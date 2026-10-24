@@ -1,0 +1,56 @@
+# nodeferry 配置示例
+#
+# 用法：cp examples/nodeferry.yaml nodeferry.yaml 后按实际环境修改。
+# 搜索顺序：$NODEFERRY_CONFIG > ./nodeferry.yaml > /etc/nodeferry/config.yaml > ~/.config/nodeferry/config.yaml
+# 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
+#
+# 注意：本文件与 docs/ 中的 IP、CA 指纹均为内网真实值，保留是为了能直接对照生产环境；
+# 对外分享前请先脱敏（例如换成 192.0.2.x 文档地址段与随机指纹）。
+
+logLevel: info          # debug | info | warn | error
+logFormat: text         # text | json
+toolsDir: /root/tools   # 日志/备份/台账所在目录（本地卫生检查用）
+
+ssh:
+  user: root
+  port: 22
+  identityFile: /root/.ssh/id_ecdsa
+  knownHostsFile: /root/.ssh/known_hosts
+  # 生产必须为 true；未知主机需先执行 `nodeferry ssh scan <host> --yes`
+  strictHostKeyChecking: true
+  connectTimeout: 8s
+  commandTimeout: 60s
+  concurrency: 4        # 并发采集/执行数
+
+move:
+  # 节点上的备份根目录（下发给脚本作 BACKUP_ROOT，留存 detach 的身份归档与快照；
+  # 留空则用 <toolsDir>/backup）。键名是历史遗留，含义就是“备份”，不是“回滚锚点”。
+  snapshotDir: /root/tools/backup
+  jobDir: /root/tools/jobs          # 台账（每步计划/结果/耗时），支撑 resume
+  readyTimeout: 300s                # 等待目标集群 Ready 的上限
+  # 单步执行超时；0 = 不限制（默认）。verify 要等节点 Ready + cilium-agent 收敛，
+  # 配得太小会把健康但收敛慢的集群判成超时失败。
+  stepTimeout: 0
+  allowSkew: false                  # 允许 kubelet/运行时版本与目标集群不一致
+
+audit:
+  certWarnDays: 30      # 客户端证书剩余天数预警线
+  certFailDays: 7       # 低于此天数判 FAIL
+  minDiskMB: 2048       # 执行机可用磁盘下限
+  backupWarnMB: 5120    # 备份目录堆积预警
+  stagingWarnMB: 2048   # 节点 staging 目录堆积预警
+  skipNodeSSH: false
+
+# 集群注册表：所有集群身份的唯一来源，禁止在代码/脚本里硬编码集群名与 IP。
+# caFingerprint 是 /etc/kubernetes/ssl/ca.crt 公钥 DER 的 sha256（小写十六进制）：
+#   openssl x509 -in /etc/kubernetes/ssl/ca.crt -pubkey -noout \
+#     | openssl pkey -pubin -outform der | sha256sum
+clusters:
+  - name: maas
+    apiServer: 192.168.3.21
+    controlPlanes: [192.168.3.21, 192.168.3.22, 192.168.3.23]
+    caFingerprint: cfb35f3c9c19a5570cd0da1a0ee619ad2403ba47341621f92daa73257da36675
+  - name: mlops
+    apiServer: 192.168.3.31
+    controlPlanes: [192.168.3.31, 192.168.3.32, 192.168.3.33]
+    caFingerprint: 9b36ca802de5ae95aa6d804c5403f2667ade2ab899b39266b76cb1ae62269eb9

@@ -5,9 +5,11 @@
 # 受限环境的本地缓存（source ./.goenv 会写这里）
 /.cache/
 
-# 本地实机配置：从 examples/nodeferry.yaml 复制而来，含内网地址与 SSH 路径
-nodeferry.yaml
-nodeferry.yml
+# 本地实机配置：从 examples/nodeferry.yaml 复制而来，含内网地址与 SSH 路径。
+# 必须锁定在仓库根：不加前导 / 会连 examples/nodeferry.yaml 一起忽略，
+# 那份模板被 README、runbook 与 make smoke 引用，漏掉就等于新克隆的环境第一步就失败。
+/nodeferry.yaml
+/nodeferry.yml
 
 # 本地试跑产生的作业台账（--job-dir ./.jobs）
 /.jobs/

@@ -1,0 +1,362 @@
+// Package cluster 是与集群 API 的唯一交互层，基于 client-go 类型化访问。
+//
+// 与 bash 版的关键差别：
+//   - 不再 shell 调用 kubectl（不再有 jsonpath 引号被二次解析、版本差异、PATH 依赖）；
+//   - CA 指纹由 Go 解析证书公钥后算 sha256，不依赖节点上的 openssl 与管道拼接；
+//   - 控制面 kubeconfig 通过 SSH 读取并**改写 server 为直连 IP**，不依赖控制面主机名。
+package cluster
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	certv1 "k8s.io/api/certificates/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/scclabs/nodeferry/internal/sshx"
+)
+
+// Executor 是 cluster 包需要的 SSH 能力（便于测试替身）。
+type Executor interface {
+	Run(ctx context.Context, host string, argv ...string) (sshx.Result, error)
+}
+
+// ciliumNodeGVR 是 Cilium 的节点对象；用 dynamic client 访问，避免引入 Cilium 依赖。
+var ciliumNodeGVR = schema.GroupVersionResource{Group: "cilium.io", Version: "v2", Resource: "ciliumnodes"}
+
+// ControlPlaneKubeconfigPath 是控制面上管理员 kubeconfig 的默认位置。
+const ControlPlaneKubeconfigPath = "/etc/kubernetes/admin.conf"
+
+// Client 封装一套集群的 typed + dynamic 客户端。
+type Client struct {
+	name       string
+	apiServer  string
+	restConfig *rest.Config
+	typed      kubernetes.Interface
+	dynamic    dynamic.Interface
+	// caFingerprint 是本 kubeconfig 信任的 CA 公钥 sha256（客户端实际信任的那份）。
+	caFingerprint string
+}
+
+// Options 控制客户端构造。
+type Options struct {
+	// Name 是集群名（用于日志）。
+	Name string
+	// Kubeconfig 是 kubeconfig 文件内容。
+	Kubeconfig []byte
+	// ServerOverride 非空时覆盖 kubeconfig 里的 server（如 https://192.168.3.21:6443）。
+	ServerOverride string
+	// Timeout 是单次请求超时。
+	Timeout time.Duration
+}
+
+// New 从 kubeconfig 构造客户端。
+func New(opts Options) (*Client, error) {
+	if len(opts.Kubeconfig) == 0 {
+		return nil, errors.New("cluster: kubeconfig 为空")
+	}
+	rc, err := clientcmd.RESTConfigFromKubeConfig(opts.Kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("解析 kubeconfig: %w", err)
+	}
+	if opts.ServerOverride != "" {
+		rc.Host = opts.ServerOverride
+	}
+	if opts.Timeout > 0 {
+		rc.Timeout = opts.Timeout
+	}
+	// 掌控 QPS/Burst：巡检会一次拉取全部节点，默认 5 QPS 太慢。
+	rc.QPS = 50
+	rc.Burst = 100
+
+	fp, err := FingerprintFromRESTConfig(rc)
+	if err != nil {
+		return nil, err
+	}
+	typed, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return nil, fmt.Errorf("构造 typed client: %w", err)
+	}
+	dyn, err := dynamic.NewForConfig(rc)
+	if err != nil {
+		return nil, fmt.Errorf("构造 dynamic client: %w", err)
+	}
+	return &Client{
+		name:          opts.Name,
+		apiServer:     rc.Host,
+		restConfig:    rc,
+		typed:         typed,
+		dynamic:       dyn,
+		caFingerprint: fp,
+	}, nil
+}
+
+// FromControlPlane 通过 SSH 读取控制面的 admin.conf 并直连该控制面 IP。
+func FromControlPlane(ctx context.Context, ex Executor, name, host string, timeout time.Duration) (*Client, error) {
+	res, err := ex.Run(ctx, host, "base64", "-w0", ControlPlaneKubeconfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取 %s:%s 失败（需要 root 且该文件存在）: %w", host, ControlPlaneKubeconfigPath, err)
+	}
+	data, err := base64.StdEncoding.DecodeString(trimSpace(res.Stdout))
+	if err != nil {
+		return nil, fmt.Errorf("解码 %s 上的 kubeconfig: %w", host, err)
+	}
+	return New(Options{
+		Name:           name,
+		Kubeconfig:     data,
+		ServerOverride: "https://" + host + ":6443",
+		Timeout:        timeout,
+	})
+}
+
+// Name 返回集群名。
+func (c *Client) Name() string { return c.name }
+
+// APIServer 返回实际连接的 API server 地址。
+func (c *Client) APIServer() string { return c.apiServer }
+
+// CAFingerprint 返回本 kubeconfig 信任的 CA 公钥 sha256。
+func (c *Client) CAFingerprint() string { return c.caFingerprint }
+
+// ReadyZ 返回 /readyz 的响应体（正常为 "ok"）。
+func (c *Client) ReadyZ(ctx context.Context) (string, error) {
+	body, err := c.typed.Discovery().RESTClient().Get().AbsPath("/readyz").DoRaw(ctx)
+	if err != nil {
+		return "", fmt.Errorf("readyz 请求失败: %w", err)
+	}
+	return string(body), nil
+}
+
+// Nodes 返回全部节点。
+func (c *Client) Nodes(ctx context.Context) ([]corev1.Node, error) {
+	list, err := c.typed.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("列取节点: %w", err)
+	}
+	return list.Items, nil
+}
+
+// Node 返回单个节点；不存在时返回 (nil, nil)。
+func (c *Client) Node(ctx context.Context, name string) (*corev1.Node, error) {
+	n, err := c.typed.CoreV1().Nodes().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("读取节点 %s: %w", name, err)
+	}
+	return n, nil
+}
+
+// DeleteNode 删除节点对象（幂等：不存在视为成功）。
+func (c *Client) DeleteNode(ctx context.Context, name string) error {
+	err := c.typed.CoreV1().Nodes().Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("删除节点 %s: %w", name, err)
+	}
+	return nil
+}
+
+// CiliumNodeInfo 是 CiliumNode 的巡检所需信息。
+type CiliumNodeInfo struct {
+	Exists       bool
+	IPAMPodCIDRs []string
+	CreationTime time.Time
+}
+
+// CiliumNode 读取 CiliumNode（不存在时 Exists=false）。
+func (c *Client) CiliumNode(ctx context.Context, name string) (CiliumNodeInfo, error) {
+	u, err := c.dynamic.Resource(ciliumNodeGVR).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return CiliumNodeInfo{}, nil
+		}
+		return CiliumNodeInfo{}, fmt.Errorf("读取 CiliumNode %s: %w", name, err)
+	}
+	cidrs, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "ipam", "podCIDRs")
+	return CiliumNodeInfo{
+		Exists:       true,
+		IPAMPodCIDRs: cidrs,
+		CreationTime: u.GetCreationTimestamp().Time,
+	}, nil
+}
+
+// DeleteCiliumNode 删除 CiliumNode（幂等）。
+func (c *Client) DeleteCiliumNode(ctx context.Context, name string) error {
+	err := c.dynamic.Resource(ciliumNodeGVR).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("删除 CiliumNode %s: %w", name, err)
+	}
+	return nil
+}
+
+// PodsOnNode 返回调度到该节点上的 Pod（含 DaemonSet 与镜像 Pod，由调用方筛选）。
+func (c *Client) PodsOnNode(ctx context.Context, nodeName string) ([]corev1.Pod, error) {
+	list, err := c.typed.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + nodeName})
+	if err != nil {
+		return nil, fmt.Errorf("列取节点 %s 上的 Pod: %w", nodeName, err)
+	}
+	return list.Items, nil
+}
+
+// CSRs 返回全部证书签名请求。
+func (c *Client) CSRs(ctx context.Context) ([]certv1.CertificateSigningRequest, error) {
+	list, err := c.typed.CertificatesV1().CertificateSigningRequests().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("列取 CSR: %w", err)
+	}
+	return list.Items, nil
+}
+
+// DeleteCSR 删除一个 CSR（幂等）。
+func (c *Client) DeleteCSR(ctx context.Context, name string) error {
+	err := c.typed.CertificatesV1().CertificateSigningRequests().Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("删除 CSR %s: %w", name, err)
+	}
+	return nil
+}
+
+// CiliumPool 描述集群的 Cilium IPAM 池（来自 kube-system/cilium-config）。
+type CiliumPool struct {
+	IPAM     string // 例如 cluster-pool
+	CIDR     string // 例如 172.24.0.0/13
+	MaskSize int    // 例如 24
+}
+
+// CiliumPool 读取集群的 Cilium IPAM 配置。Cilium 在 cluster-pool 模式下自己给节点分配
+// podCIDR 并写入 CiliumNode，**不读** kube-controller-manager 写的 Node.spec.podCIDR，
+// 因此判断"节点拿到的地址块是否正确"必须以这里为准（真机已核对）。
+func (c *Client) CiliumPool(ctx context.Context) (CiliumPool, error) {
+	cm, err := c.typed.CoreV1().ConfigMaps("kube-system").Get(ctx, "cilium-config", metav1.GetOptions{})
+	if err != nil {
+		return CiliumPool{}, fmt.Errorf("读取 kube-system/cilium-config: %w", err)
+	}
+	pool := CiliumPool{
+		IPAM: cm.Data["ipam"],
+		CIDR: cm.Data["cluster-pool-ipv4-cidr"],
+	}
+	// 掩码必须显式配好：判据依赖它（"节点块落在池内 + 掩码一致"）。
+	// 取不到就报错，而不是把 0 传下去让 PoolContains 静默跳过比较。
+	raw := strings.TrimSpace(cm.Data["cluster-pool-ipv4-mask-size"])
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return CiliumPool{}, fmt.Errorf("集群 %s 的 cilium-config 缺少合法的 cluster-pool-ipv4-mask-size（当前 %q）：无法核对节点地址块掩码",
+			c.Name(), raw)
+	}
+	pool.MaskSize = n
+	if pool.CIDR == "" {
+		return CiliumPool{}, fmt.Errorf("集群 %s 未配置 cluster-pool-ipv4-cidr（ipam=%s）", c.Name(), pool.IPAM)
+	}
+	return pool, nil
+}
+
+// PoolContains 校验 nodeCIDR 是否是 pool 内、且掩码长度为 maskSize 的合法网段。
+// 纯函数，便于离线单测（真机数据：pool=172.24.0.0/13, mask=24, node=172.24.11.0/24 ✅）。
+func PoolContains(pool string, maskSize int, nodeCIDR string) error {
+	p, err := netip.ParsePrefix(strings.TrimSpace(pool))
+	if err != nil {
+		return fmt.Errorf("非法池网段 %q: %w", pool, err)
+	}
+	n, err := netip.ParsePrefix(strings.TrimSpace(nodeCIDR))
+	if err != nil {
+		return fmt.Errorf("非法节点网段 %q: %w", nodeCIDR, err)
+	}
+	// 掩码取不到时不得静默跳过：这条比较是"地址块是否正确"判据的一半。
+	if maskSize <= 0 {
+		return fmt.Errorf("集群 IPAM 掩码 %d 非法（必须 > 0）：取不到值时不得跳过掩码核对", maskSize)
+	}
+	if n.Bits() != maskSize {
+		return fmt.Errorf("节点网段 %s 掩码 %d ≠ 集群 IPAM 掩码 %d", nodeCIDR, n.Bits(), maskSize)
+	}
+	if n.Bits() < p.Bits() {
+		return fmt.Errorf("节点网段 %s 比池 %s 还大", nodeCIDR, pool)
+	}
+	if !p.Contains(n.Masked().Addr()) {
+		return fmt.Errorf("节点网段 %s 不在集群池 %s 内", nodeCIDR, pool)
+	}
+	return nil
+}
+
+// NodeInternalIP 返回节点的 InternalIP（没有则返回空串）。
+func NodeInternalIP(n corev1.Node) string {
+	for _, a := range n.Status.Addresses {
+		if a.Type == corev1.NodeInternalIP {
+			return a.Address
+		}
+	}
+	return ""
+}
+
+// FingerprintFromRESTConfig 计算 kubeconfig 信任的 CA 公钥 sha256。
+func FingerprintFromRESTConfig(rc *rest.Config) (string, error) {
+	if len(rc.CAData) == 0 {
+		if rc.CAFile == "" {
+			return "", errors.New("kubeconfig 未提供 CA（certificate-authority-data/file）")
+		}
+		data, err := os.ReadFile(rc.CAFile)
+		if err != nil {
+			return "", fmt.Errorf("读取 CA 文件 %s: %w", rc.CAFile, err)
+		}
+		rc.CAData = data
+	}
+	return FingerprintFromCertPEM(rc.CAData)
+}
+
+// FingerprintFromCertPEM 解析证书并返回"公钥 DER 的 sha256"（小写十六进制）。
+// 与 OpenSSH 的 `openssl x509 -pubkey | openssl pkey -pubin -outform der | sha256sum` 等价。
+func FingerprintFromCertPEM(certPEM []byte) (string, error) {
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		return "", errors.New("不是合法的 PEM 证书")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", fmt.Errorf("解析证书: %w", err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
+	if err != nil {
+		return "", fmt.Errorf("序列化公钥: %w", err)
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func trimSpace(s string) string {
+	for len(s) > 0 {
+		switch s[0] {
+		case ' ', '\t', '\n', '\r':
+			s = s[1:]
+			continue
+		}
+		break
+	}
+	for len(s) > 0 {
+		switch s[len(s)-1] {
+		case ' ', '\t', '\n', '\r':
+			s = s[:len(s)-1]
+			continue
+		}
+		break
+	}
+	return s
+}

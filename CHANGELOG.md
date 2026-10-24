@@ -1,0 +1,75 @@
+# Changelog
+
+本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+### Fixed
+- `join` 失败不再把明文 bootstrap token 留在目标控制面：`join-env`（控制面 + 节点两份）的
+  删除改为 `defer` + `context.WithoutCancel`，成功/失败/中断三条路径都会清理。
+- 节点级排它锁改在解析节点身份**之后**、按解析出的节点名获取（`rollback` 同步修正）：
+  此前同一台机器用 IP 与用名字会拿到两把不同的锁。
+- 续跑时 `--clean-target` / `--force` / `--reset` 以台账为准，显式重新指定才覆盖，
+  避免"原作业带了 `--clean-target`、续跑忘了加"而带着旧 podCIDR 加入目标集群。
+- 运行时文件核对改为显式三态（相同 / 一侧缺失 / 两侧都缺失）：不再把远端命令非 0 退出
+  当成"文件不存在"，杜绝两侧都空时的"空 == 空 判一致"。
+- `PoolContains` 掩码取不到（≤0）时报错，不再静默跳过；`CiliumPool` 在
+  `cluster-pool-ipv4-mask-size` 缺失/非法时报错。
+- `audit` 读不到任何节点的 kubelet/运行时版本时给出明确 WARN，不再输出空的"版本分叉: "。
+- `detach` / `node-reset` / `rollback` 显式传 `MASTER=`，不再依赖节点脚本里写死的真机 IP 默认值。
+
+### Changed
+- 模块路径改为 `github.com/scclabs/nodeferry`，与远端仓库一致。
+- `move.snapshotDir` / `move.stepTimeout` / `move.allowSkew` 接上消费者（此前只在文档里）；
+  `stepTimeout` 默认改为 0（不限制），并新增 `NODEFERRY_STEP_TIMEOUT`。
+- 危险开关改为持久标志，`resume` 子命令可显式覆盖台账（例如补上 `--clean-target`）。
+- 巡检 JSON 增加 `collectMs`（整轮采集耗时）；移除从未赋值的 `ClusterState.CollectElapsed`。
+
+### Added
+- 回归测试：sha256 输出三态解析、`PoolContains` 掩码缺失、空版本发现项、台账危险选项优先级、
+  续跑起点（中间空洞）、`stepTimeout` 语义与配置接线。
+- `.goenv`：把 `GOPATH`/`GOCACHE`/`GOMODCACHE` 指到工作区内，不污染共享模块缓存。
+- `.gitignore`、`.github/workflows/ci.yml`。
+
+## [0.1.0] - 2026-10-24
+
+首个可投产版本：把"跨集群平移计算节点"从散落的 bash 脚本收拢为一个 Go 二进制。
+
+### Added
+- `join`：单集群接入（preflight → target-prep → node-reset → render-proxy → join → verify），
+  与 `move` 共用 token/代理/join/验收实现；默认拒绝带旧身份或运行中 kubelet 的节点，`--reset` 可归档清理。
+- `legacy/`：V0.1 之前的 bash 工具链整体迁入并冻结（含逐项对照表与一致性锚点）。
+- 作业台账新增 `kind`（move/join），`resume` 以台账为准重建步骤表。
+- `audit`：只读巡检，7 类规则（注册表、集群 CA 身份、集群健康与版本、节点本地状态、节点双归属、执行机卫生），
+  支持 `--json`、`--check`、`--node`、`--no-node-ssh`；存在 FAIL 时退出码为 1。
+- `move`：8 步状态机（preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify），
+  每步三段式门禁（Pre/Do/Ver）；台账 `jobs/<id>/job.json` 支持 `resume` / `rollback` / `status` / `list`。
+- `ssh scan`：严格主机密钥校验（默认开启），支持 `--clusters` 一次性信任注册表内全部控制面与计算节点。
+- `registry list|validate`：集群注册表查看与校验。
+- 配置分层：命令行 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值；`--config` 指定路径。
+- 工程化：`Makefile`、GitHub Actions CI、单元测试覆盖判据与解析逻辑。
+
+### Changed
+- 不再 shell 调用 `kubectl`：集群访问全部走 `client-go`（类型化，消除 jsonpath 引号被二次解析的问题）。
+- CA 指纹与 `--discovery-token-ca-cert-hash` 全部在 Go 内计算（不依赖节点 `openssl`）。
+- 节点侧仍需执行 kubeadm 相关动作的脚本改为内嵌进二进制并按 sha256 下发校验，节点上不再散落脚本。
+
+### Fixed
+- 主机密钥校验默认开启；未知主机明确提示 `ssh scan`，不再静默接受任何主机密钥。
+- 所有"取不到值"的场景一律判 FAIL，杜绝空值比较通过的假绿灯。
+- `--discovery-token-ca-cert-hash` 改为按 kubeadm 的算法（公钥 SPKI 的 sha256，等同集群 CA 指纹）；
+  早期实现误用证书整体 DER 的 sha256，被 target-prep 门禁当场拦下。
+- `resume` 不再依赖被跳过的 preflight 来初始化会话（否则续跑拿到空集群地址）；台账身份优先，
+  不需要操作者重新敲 `--node/--from/--to`。
+- 台账 `latest` 软链改用相对本目录的目标（此前写成 `jobDir/<id>`，导致 `resume` 找不到作业）。
+- 地址块验收改为"属于目标集群 Cilium IPAM 池 + cilium-agent 就绪"；不再比较
+  `Node.spec.podCIDR` 与 `CiliumNode` IPAM（该比较在现网会把所有健康节点误判为故障）。
+- \`join\` 在接入模式下 \`resolveNode\` 无条件访问源集群客户端（nil）导致 **panic**；改为
+  "有源集群用源集群、否则用目标集群，都没有就按 IP + SSH 主机名"，并按名字给出可操作提示。
+- 新增 \`ssh scan --replace\`：主机重装后换掉过期的 known_hosts 条目（支持 OpenSSH 的哈希化条目），
+  错误提示区分"未知主机"与"密钥变更"，不再靠关闭校验绕过。
+- 节点脚本的"节点 → 控制面"第二跳不再使用 `StrictHostKeyChecking=no`（等于放弃主机密钥校验），
+  收紧为 `accept-new` 并显式固定 known_hosts。
+- `cilium-agent` 就绪改为轮询等待（刚 join 完 Running-but-not-Ready 属正常收敛）。
+- 台账目录可用 `--job-dir` / `NODEFERRY_JOB_DIR` 指定（本机试跑、共享卷场景）。
+- 新增 `cp-hygiene` 巡检规则：控制面遗留的 `join-env`（含明文 bootstrap token）判 WARN。

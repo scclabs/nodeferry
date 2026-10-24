@@ -1,0 +1,111 @@
+// Package registry 定义"集群身份"的唯一真相来源。
+//
+// 设计要点：
+//   - 一份 YAML 配置里声明所有集群（名字、控制面、CA 指纹），move/join/audit 全部从
+//     这里取事实，禁止在代码里硬编码集群名或 IP（bash 版最大的漂移来源）。
+//   - 任何一次破坏性动作前都必须先用 CA 指纹核对"我是不是目标集群"，指纹格式在这里
+//     就校验死（64 位十六进制），避免"取不到指纹 → 空值比较 → 误通过"。
+package registry
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// caFingerprintRe 是 CA 公钥 DER 的 sha256（小写十六进制）。
+var caFingerprintRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Cluster 描述一套独立物理集群的身份。
+type Cluster struct {
+	// Name 是集群短名（如 maas / mlops），用于命令行 --from/--to 与日志。
+	Name string `yaml:"name" json:"name"`
+	// APIServer 是控制面主节点 IP：拉取 CA、签发 bootstrap token、执行 kubectl 等价操作都走它。
+	APIServer string `yaml:"apiServer" json:"apiServer"`
+	// ControlPlanes 是全部控制面 IP；节点侧 nginx-proxy 的 upstream 必须与它完全一致。
+	ControlPlanes []string `yaml:"controlPlanes" json:"controlPlanes"`
+	// CAFingerprint 是 /etc/kubernetes/ssl/ca.crt 公钥 DER 的 sha256（小写十六进制）。
+	CAFingerprint string `yaml:"caFingerprint" json:"caFingerprint"`
+}
+
+// Registry 是只读的集群集合。
+type Registry struct {
+	clusters map[string]Cluster
+	order    []string
+}
+
+// New 校验并构造 Registry；一次性返回所有错误，便于配置修复。
+func New(clusters []Cluster) (*Registry, error) {
+	r := &Registry{clusters: make(map[string]Cluster, len(clusters))}
+	var errs []error
+	for i, c := range clusters {
+		if err := c.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("clusters[%d] (%s): %w", i, c.Name, err))
+			continue
+		}
+		if _, dup := r.clusters[c.Name]; dup {
+			errs = append(errs, fmt.Errorf("clusters[%d]: 集群名重复: %s", i, c.Name))
+			continue
+		}
+		r.clusters[c.Name] = c
+		r.order = append(r.order, c.Name)
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return r, nil
+}
+
+func (c Cluster) validate() error {
+	var errs []error
+	if c.Name == "" {
+		errs = append(errs, errors.New("name 不能为空"))
+	} else if strings.ContainsAny(c.Name, " \t/") {
+		errs = append(errs, fmt.Errorf("name %q 不能包含空格或斜杠", c.Name))
+	}
+	if net.ParseIP(c.APIServer) == nil {
+		errs = append(errs, fmt.Errorf("apiServer %q 不是合法 IP", c.APIServer))
+	}
+	if len(c.ControlPlanes) == 0 {
+		errs = append(errs, errors.New("controlPlanes 不能为空"))
+	}
+	for _, ip := range c.ControlPlanes {
+		if net.ParseIP(ip) == nil {
+			errs = append(errs, fmt.Errorf("controlPlanes 含非法 IP: %q", ip))
+		}
+	}
+	if !slices.Contains(c.ControlPlanes, c.APIServer) {
+		errs = append(errs, fmt.Errorf("apiServer %q 不在 controlPlanes 里", c.APIServer))
+	}
+	if !caFingerprintRe.MatchString(c.CAFingerprint) {
+		errs = append(errs, fmt.Errorf("caFingerprint 必须是 64 位小写十六进制（当前 %q）", c.CAFingerprint))
+	}
+	return errors.Join(errs...)
+}
+
+// Get 返回指定集群；名字未知时错误里列出可用名字，避免"打错名字静默用默认集群"。
+func (r *Registry) Get(name string) (Cluster, error) {
+	c, ok := r.clusters[name]
+	if !ok {
+		return Cluster{}, fmt.Errorf("未知集群 %q（可用: %s）", name, strings.Join(r.order, ", "))
+	}
+	return c, nil
+}
+
+// Names 按配置顺序返回集群名。
+func (r *Registry) Names() []string { return slices.Clone(r.order) }
+
+// All 按配置顺序返回全部集群。
+func (r *Registry) All() []Cluster {
+	out := make([]Cluster, 0, len(r.order))
+	for _, n := range r.order {
+		out = append(out, r.clusters[n])
+	}
+	return out
+}
+
+// Len 返回集群数量。
+func (r *Registry) Len() int { return len(r.clusters) }

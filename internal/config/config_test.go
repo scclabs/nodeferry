@@ -1,0 +1,160 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testYAML = `
+logLevel: warn
+toolsDir: /srv/nodeferry
+ssh:
+  user: ops
+  port: 2222
+  identityFile: /keys/id
+  connectTimeout: 3s
+  concurrency: 2
+audit:
+  certWarnDays: 20
+  certFailDays: 5
+clusters:
+  - name: maas
+    apiServer: 192.168.3.21
+    controlPlanes: [192.168.3.21, 192.168.3.22]
+    caFingerprint: cfb35f3c9c19a5570cd0da1a0ee619ad2403ba47341621f92daa73257da36675
+`
+
+func write(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "nodeferry.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadFileThenEnvThenFlag(t *testing.T) {
+	env := map[string]string{"NODEFERRY_SSH_USER": "envuser", "NODEFERRY_LOG_LEVEL": "debug"}
+	cfg, err := Load(Options{Path: write(t, testYAML), Env: func(k string) string { return env[k] }})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.LogLevel != "debug" {
+		t.Errorf("环境变量应覆盖配置文件，得到 %q", cfg.LogLevel)
+	}
+	if cfg.SSH.User != "envuser" {
+		t.Errorf("环境变量应覆盖配置文件，得到 %q", cfg.SSH.User)
+	}
+	// 文件里没有的项走默认值
+	if cfg.SSH.CommandTimeout.Std() != 60*time.Second {
+		t.Errorf("未配置项应取默认值，得到 %v", cfg.SSH.CommandTimeout.Std())
+	}
+	if cfg.SSH.Port != 2222 || cfg.SSH.Concurrency != 2 {
+		t.Errorf("文件里的数值未生效: port=%d concurrency=%d", cfg.SSH.Port, cfg.SSH.Concurrency)
+	}
+	if cfg.SSH.ConnectTimeout.Std() != 3*time.Second {
+		t.Errorf("Duration 解析失败: %v", cfg.SSH.ConnectTimeout.Std())
+	}
+	if cfg.Source("NODEFERRY_SSH_USER") == "" {
+		t.Errorf("应记录配置来源")
+	}
+}
+
+func TestLoadMissingExplicitConfigFails(t *testing.T) {
+	_, err := Load(Options{Path: "/nonexistent/nodeferry.yaml"})
+	if err == nil || !strings.Contains(err.Error(), "读取配置文件") {
+		t.Fatalf("显式指定的配置文件不存在时必须报错，实际: %v", err)
+	}
+}
+
+func TestLoadRejectsBadValues(t *testing.T) {
+	cases := map[string]string{
+		"非法日志级别": "logLevel: verbose\n",
+		"非法端口":   "ssh: {port: 70000}\n",
+		"并发为 0":  "ssh: {concurrency: 0}\n",
+		"阈值倒挂":   "audit: {certWarnDays: 5, certFailDays: 30}\n",
+		"时长非法":   "ssh: {connectTimeout: 3x}\n",
+		"集群指纹非法": "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: zz}]\n",
+	}
+	for name, y := range cases {
+		if _, err := Load(Options{Path: write(t, y)}); err == nil {
+			t.Errorf("%s：应当报错但通过了", name)
+		}
+	}
+}
+
+func TestStrictHostKeyDefaultsTrue(t *testing.T) {
+	cfg, err := Load(Options{Path: write(t, "logLevel: info\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.SSH.Strict() {
+		t.Fatal("主机密钥校验必须默认开启（生产不允许静默关闭）")
+	}
+	f := false
+	cfg.SSH.StrictHostKeyChecking = &f
+	if cfg.SSH.Strict() {
+		t.Fatal("显式置 false 后应为关闭")
+	}
+}
+
+// TestStepTimeoutSemantics 锁定 stepTimeout 的语义：默认 0 = 不限制，负数非法。
+//
+// 默认必须是"不限制"：verify 要等节点 Ready + cilium-agent 收敛，可能超过 readyTimeout，
+// 若默认给 300s 会把健康的慢集群卡成超时失败。
+func TestStepTimeoutSemantics(t *testing.T) {
+	if got := Default().Move.StepTimeout.Std(); got != 0 {
+		t.Fatalf("默认 stepTimeout 应为 0（不限制），得到 %s", got)
+	}
+	cfg, err := Load(Options{Path: write(t, "move: {stepTimeout: 0}\n")})
+	if err != nil {
+		t.Fatalf("stepTimeout: 0 应被接受: %v", err)
+	}
+	if got := cfg.Move.StepTimeout.Std(); got != 0 {
+		t.Fatalf("stepTimeout 未被解析，得到 %s", got)
+	}
+	cfg, err = Load(Options{Path: write(t, "move: {stepTimeout: 90s}\n")})
+	if err != nil || cfg.Move.StepTimeout.Std() != 90*time.Second {
+		t.Fatalf("stepTimeout: 90s 应解析为 90s，得到 %v (err=%v)", cfg.Move.StepTimeout.Std(), err)
+	}
+	if _, err := Load(Options{Path: write(t, "move: {stepTimeout: -1s}\n")}); err == nil {
+		t.Fatal("负 stepTimeout 必须被拒绝")
+	}
+}
+
+// TestMoveKnobsAreWired 保证配置项真的有消费者：
+// snapshotDir / stepTimeout / allowSkew 曾经是"文档里有、代码里没人读"。
+func TestMoveKnobsAreWired(t *testing.T) {
+	cfg, err := Load(Options{Path: write(t, "move: {snapshotDir: /data/nf, allowSkew: true}\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Move.SnapshotDir != "/data/nf" {
+		t.Fatalf("snapshotDir 未解析: %q", cfg.Move.SnapshotDir)
+	}
+	if !cfg.Move.AllowSkew {
+		t.Fatal("allowSkew 未解析")
+	}
+
+	env := map[string]string{"NODEFERRY_STEP_TIMEOUT": "45s"}
+	cfg, err = Load(Options{Path: write(t, "logLevel: info\n"), Env: func(k string) string { return env[k] }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Move.StepTimeout.Std(); got != 45*time.Second {
+		t.Fatalf("NODEFERRY_STEP_TIMEOUT 未生效，得到 %s", got)
+	}
+}
+
+func TestExpand(t *testing.T) {
+	t.Setenv("NF_TEST_DIR", "/tmp/x")
+	if got := Expand("$NF_TEST_DIR/y"); got != "/tmp/x/y" {
+		t.Fatalf("Expand = %q", got)
+	}
+	if got := Expand(""); got != "" {
+		t.Fatalf("空路径应原样返回，得到 %q", got)
+	}
+}

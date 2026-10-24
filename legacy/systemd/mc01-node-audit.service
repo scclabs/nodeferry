@@ -1,0 +1,11 @@
+[Unit]
+Description=mc01 跨集群只读巡检（注册表/CA/版本/证书/代理/双归属/磁盘）
+Documentation=file:/root/tools/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# 只读脚本：无写入、无副作用；退出码 1 = 有 FAIL（systemctl status 可见）
+ExecStart=/bin/bash -c '/root/tools/mc01-node-audit.sh --quiet >> /root/tools/logs/audit-$(date +%%Y%%m).log 2>&1; ec=$?; find /root/tools/logs -name "audit-*.log" -mtime +60 -delete 2>/dev/null; exit $ec'
+Nice=10

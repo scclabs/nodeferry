@@ -1,0 +1,18 @@
+# 构建产物（make build / build-linux 输出到 bin/，体积很大，不进仓库）
+/bin/
+/dist/
+
+# 受限环境的本地缓存（source ./.goenv 会写这里）
+/.cache/
+
+# 本地实机配置：从 examples/nodeferry.yaml 复制而来，含内网地址与 SSH 路径
+nodeferry.yaml
+nodeferry.yml
+
+# 本地试跑产生的作业台账（--job-dir ./.jobs）
+/.jobs/
+
+# 临时与编辑器文件
+*.tmp
+*.swp
+.DS_Store

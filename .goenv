@@ -1,0 +1,19 @@
+# 受限环境（无法写全局 GOCACHE / GOPATH）时使用：
+#
+#   source ./.goenv
+#   make ci
+#
+# 把构建缓存与模块缓存放到项目内（.cache/ 已被 .gitignore 忽略）。
+# 需要恢复默认环境时开新 shell 即可，本文件不做任何持久化修改。
+
+export GOPATH="$PWD/.cache/gopath"
+export GOCACHE="$PWD/.cache/go-build"
+# GOPATH 变了之后 GOMODCACHE 会跟着变成 $GOPATH/pkg/mod，这里显式写出便于排查。
+export GOMODCACHE="$GOPATH/pkg/mod"
+
+# 注意：如果系统导出了 GOROOT 且它指向的 Go 版本低于 go.mod 要求的版本，
+# 会出现 "compile: version ... does not match go tool version ..."。
+# 这种情况下先 `unset GOROOT`，让 go 使用与 go.mod 匹配的工具链。
+if [ -n "${GOROOT:-}" ]; then
+	printf '.goenv: 已导出 GOROOT=%s；若构建报版本不匹配，请先 unset GOROOT\n' "$GOROOT" >&2
+fi

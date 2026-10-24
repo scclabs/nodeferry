@@ -1,0 +1,55 @@
+name: ci
+
+# 与本地 `make ci` 完全一致：格式检查 + go vet + 单测(-race) + 构建。
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: fmt / vet / test / build
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 安装 Go（版本以 go.mod 为准）
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+
+      - name: 校验依赖未被篡改
+        run: go mod verify
+
+      - name: make ci
+        run: make ci
+
+      - name: 交叉编译（linux/amd64 + arm64）
+        run: make build-linux
+
+      - name: 冒烟测试（--help 与配置校验失败路径）
+        run: |
+          ./bin/nodeferry version
+          ./bin/nodeferry --help >/dev/null
+          # 没有任何配置时 registry validate 必须失败（退出码非 0），
+          # 而不是静默通过：这正是本项目"取不到值 = 失败"的底线。
+          if ./bin/nodeferry registry validate --config /nonexistent.yaml >/dev/null 2>&1; then
+            echo "缺少配置时 registry validate 不应成功" >&2
+            exit 1
+          fi
+
+      - name: 归档二进制
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodeferry-linux
+          path: |
+            bin/nodeferry-linux-amd64
+            bin/nodeferry-linux-arm64
+          if-no-files-found: error

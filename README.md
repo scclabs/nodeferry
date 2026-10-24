@@ -63,11 +63,9 @@ nodeferry move rollback                        # 用快照把节点恢复回源�
 
 ## 平移的 8 个步骤
 
-```
-preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify
-   只读       回滚锚点      配置+token       删源侧对象        脱离旧身份    改代理指向     kubeadm join   验收
-                        └──────────── 非破坏性 ───────────┘└──────────── 破坏性（⚠）────────────┘
-```
+![工作原理：身份平移的 8 个步骤](docs/how-it-works.svg)
+
+`preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify`
 
 **顺序即安全**：快照与 token 等"稍后必需的东西"全部在破坏性动作之前准备好，因此中途失败不会
 把节点留在"既回不去也进不来"的状态：`resume` 继续，或用快照 `rollback`。每一步都是

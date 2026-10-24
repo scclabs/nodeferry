@@ -201,3 +201,50 @@ func containsSub(list []string, sub string) bool {
 	}
 	return false
 }
+
+// TestPreflightFailedTellsComponentsAreNotInstalled 锁住这条提示。
+// 用户最常问的就是“裸机能不能直接用”，所以“本工具不装组件 + 去哪儿看准备清单”
+// 必须出现在失败信息里，而不是只出现在文档里。
+func TestPreflightFailedTellsComponentsAreNotInstalled(t *testing.T) {
+	msg := preflightFailed([]string{"缺少 CNI 插件 cilium-cni", "containerd 未运行"}).Error()
+	for _, want := range []string{
+		"预检未通过（未做任何改动）",
+		"缺少 CNI 插件 cilium-cni",
+		"containerd 未运行",
+		"不会由本工具安装",
+		"docs/runbook.md",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("预检失败信息里应含 %q，实际:\n%s", want, msg)
+		}
+	}
+}
+
+// TestBareOSNodeIsRejectedWithFullList 把边界写死：只有操作系统与 IP 的裸机
+// 属于"什么都不满足"，必须在 preflight 被拦下并逐条列出缺什么。
+// 它同时也是文档（docs/runbook.md §3.6）里那份准备清单的可执行版本。
+func TestBareOSNodeIsRejectedWithFullList(t *testing.T) {
+	// 夹具必须与真实采集在裸机上的结果一致：采集不到的项是 -1 / 空 / false。
+	// 注意 Go 零值 0 会被读成“swap 设备数为 0 = 已关闭”而假通过（采集层把缺失映射为 -1，
+	// 有 TestSwapUnknownIsNotZero 锁着，这里不重复踩）。
+	f := nodefacts.Facts{DiskFreeMB: 40960, Env: nodefacts.EnvFacts{SwapOn: -1}}
+	var problems []string
+	ok := func(string, ...any) {}
+	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	_ = checkNodePreconditions(f, "", ok, fail)
+
+	for _, want := range []string{
+		"cgroup", "内核", "swap", "nft", "内核参数", "主机名",
+		"containerd", "SystemdCgroup", "hosts.toml", "runc",
+		"CNI", "cni/net.d", "nginx-proxy", "upstream",
+		"kubelet-config.yaml", "cgroupDriver",
+	} {
+		if !containsSub(problems, want) {
+			t.Errorf("裸机预检应就 %q 报错，实际: %#v", want, problems)
+		}
+	}
+	if len(problems) < 15 {
+		t.Fatalf("裸机应被全部环境类前提拦下，实际只有 %d 条: %#v", len(problems), problems)
+	}
+	t.Logf("裸机预检共 %d 条:\n  - %s", len(problems), strings.Join(problems, "\n  - "))
+}

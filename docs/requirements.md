@@ -4,6 +4,10 @@ nodeferry 只承诺**一种已声明支持的部署形态**：`kubespray v2.32.0
 且网络为 Cilium、kube-proxy 为 nftables 模式（现网这套）。组件版本与支持区间见
 `docs/compatibility.md`；本文是这套形态下的**执行前提**规范，每条给出可直接复制的判据命令。
 
+**这些前提是 nodeferry 的输入，不是它的输出**：它不安装 kubelet / containerd / runc / CNI 插件，
+也不改内核参数与 sysctl。不满足就在 `preflight` 被拒（零副作用，逐条列出缺什么）。
+一台只装了操作系统、配了 IP 的裸机属于“什么都不满足”——准备清单见 `docs/runbook.md` §3.6。
+
 等级只有三种，工具的行为由等级决定：
 
 | 等级 | 范围 | 不满足时 |
@@ -64,7 +68,7 @@ vm.panic_on_oom                        0
 
 | 前提 | 判据 | 不满足的后果 |
 |---|---|---|
-| CNI 插件齐全 | `ls /opt/cni/bin/{cilium-cni,portmap,host-local,loopback,bridge}` | Pod 网络不可用（这些插件由 nodeferry 的 staging 下发，不是集群自带） |
+| CNI 插件齐全 | `ls /opt/cni/bin/{cilium-cni,portmap,host-local,loopback,bridge}` | Pod 网络不可用。插件由 kubespray（`cni_bin_dir`）或节点镜像预置，**本工具不安装也不下发**（见 `docs/runbook.md` §3.6） |
 | `/etc/cni/net.d` 存在 | `ls -d /etc/cni/net.d` | cilium-agent 无处下发 conf（不要手写） |
 | nginx-proxy 静态 Pod 已预置 | `ls /etc/kubernetes/manifests/nginx-proxy.yml` | Cilium 用 `k8sServiceHost=localhost`，缺它该节点永远 NotReady |
 | upstream 非空 | `grep -E 'server [0-9.]+:6443' /etc/nginx/nginx.conf` | 节点没有可用的本地 apiserver 入口 |

@@ -104,7 +104,7 @@ func stepJoinPreflight(ctx context.Context, s *Session) error {
 	}
 
 	if len(problems) > 0 {
-		return fmt.Errorf("预检未通过（未做任何改动）:\n  - %s", strings.Join(problems, "\n  - "))
+		return preflightFailed(problems)
 	}
 	return nil
 }

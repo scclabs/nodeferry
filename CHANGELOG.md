@@ -28,6 +28,10 @@
 - 偏离“已声明支持形态”的差异（证书目录、`kubelet.env`、`protectKernelDefaults`、
   `serverTLSBootstrap`、containerd 开机自启、`config_path`、upstream 是否含注册表控制面）
   只警告并记台账，不阻断。
+- 预检失败信息里明确说出**本工具不安装任何集群组件**，并指向新节点上线前的准备清单
+  （`docs/runbook.md` §3.6）：裸机能不能直接用是个必被问到的问题，答案不能只躺在文档里。
+- `TestBareOSNodeIsRejectedWithFullList` 把“裸机 = 什么都不满足”写死为可执行清单
+  （实测 16 条），它就是 §3.6 那份文档的对照物。
 - 文档：`docs/requirements.md`（使用前提与判据命令）、`docs/compatibility.md`
   （支持形态、基线组件版本、支持区间、GPU 栈兼容矩阵与驱动生命周期）。
 - **GPU 栈探测与风险告知**（不阻断）：宿主有没有 `nvidia-smi`（目标集群 GPU Operator 会不会

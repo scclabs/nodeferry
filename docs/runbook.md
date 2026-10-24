@@ -101,6 +101,32 @@ nodeferry join status / resume                         # 台账 / 续跑
 接入作业**没有** `rollback`（没有源集群可回去）：要让节点离开目标集群，用
 `nodeferry move` 平移到别的集群，或在节点上执行 `kubeadm reset`。
 
+## 3.6 新节点上线前的准备（nodeferry 不做这一步）
+
+**nodeferry 不安装任何集群组件。**它假设这台机器已经是 kubespray 部署出来的计算节点形态。
+一台只装了操作系统、配了 IP 的裸机会在 `preflight` 被拦下（零副作用），逐条列出缺什么；
+“新节点上线”这条路径需要的四类东西都必须**先存在**（逐条判据命令见
+`docs/requirements.md` §A–§D）：
+
+| 类别 | 必须已具备 |
+|---|---|
+| 操作系统 | cgroup v2、内核 ≥ 5.13、swap 已关、`nft` 可用、10 项内核参数、主机名可解析 |
+| 容器运行时 | containerd 已装且在跑、`SystemdCgroup = true`、`/etc/containerd/certs.d` 镜像加速、runc 可执行 |
+| kubelet | `/usr/local/bin/kubelet`、`kubelet.service`、`/etc/kubernetes/kubelet.env`、`/etc/kubernetes/kubelet-config.yaml` |
+| 本地 API 代理 | `/etc/kubernetes/manifests/nginx-proxy.yml` + `/etc/nginx/nginx.conf`（upstream 非空） |
+| CNI | `/opt/cni/bin` 含 `cilium-cni/portmap/host-local/loopback/bridge`；`/etc/cni/net.d` 存在（不要手写配置） |
+
+两条准备途径：
+
+1. **用 kubespray 把这台机器部署成节点**（项目基线就是 kubespray v2.32.0 的产物）；
+2. **从一台已就绪的同型节点拷运行时资产**：实测 `/root/tools/staging` 约 123M
+   （containerd 配置 + certs.d 镜像加速 + `/opt/cni/bin` + runc），拷过去后跑内嵌脚本的
+   `prepare` 子命令铺好内核参数与目录。
+
+注意：`prepare`/`check` 这两个子命令 **Go 流程从不调用**（见 `docs/requirements.md` §I）——
+当前 `join`/`move` 只支持“已就绪节点”。要自动化纳管裸机，得先把 `prepare` 纳入流程或
+写一份可执行的下发清单。
+
 ## 4. 平移后
 
 ```bash

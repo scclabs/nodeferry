@@ -56,42 +56,6 @@ func TestBackupRootEnv(t *testing.T) {
 	}
 }
 
-// TestFirstUnfinishedStartsAtFirstHole 锁定"从第一个未成功步骤继续"（含中间空洞）。
-// Run 的续跑起点完全由这个返回值决定，不能另写一套跳过规则。
-func TestFirstUnfinishedStartsAtFirstHole(t *testing.T) {
-	dir := t.TempDir()
-	job, err := NewJob(dir, KindMove, "mlops", "maas", "192.168.3.54")
-	if err != nil {
-		t.Fatal(err)
-	}
-	order := StepOrder()
-	if len(order) < 3 {
-		t.Fatalf("步骤表太短: %v", order)
-	}
-	for _, r := range []StepRecord{
-		{ID: order[0], Status: StatusOK},
-		{ID: order[1], Status: StatusFailed},
-		{ID: order[2], Status: StatusOK}, // 空洞之后的已完成步骤
-	} {
-		if err := job.Record(r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	again, err := OpenJob(dir, job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	from, ok := again.FirstUnfinished(order)
-	if !ok {
-		t.Fatal("有未完成步骤却报告已全部完成")
-	}
-	if from != order[1] {
-		t.Fatalf("应从第一个未成功步骤 %s 继续，得到 %q", order[1], from)
-	}
-	if idx := indexOf(order, from); idx != 1 {
-		t.Fatalf("indexOf(%v, %q) = %d，期望 1", order, from, idx)
-	}
-}
 func TestRenderNginxConfListsAllControlPlanes(t *testing.T) {
 	conf := renderNginxConf([]string{"192.168.3.23", "192.168.3.21", "192.168.3.22"}, 6443)
 	for _, ip := range []string{"192.168.3.21", "192.168.3.22", "192.168.3.23"} {
@@ -147,91 +111,47 @@ func TestParseSnapshotDir(t *testing.T) {
 	}
 }
 
-func TestJournalLifecycle(t *testing.T) {
+// TestNodeLockPreventsConcurrentRuns 锁定"同一节点不允许被两次搬运同时操作"。
+//
+// 用 flock 而不是写 pid 文件：进程无论怎么死，锁都由内核释放，因此中断不会留下挡住重跑的
+// 陈旧锁——这正是"重跑就是续跑"能成立的前提。
+func TestNodeLockPreventsConcurrentRuns(t *testing.T) {
 	dir := t.TempDir()
-	job, err := NewJob(dir, KindMove, "mlops", "maas", "192.168.3.54")
+	release, err := AcquireLock(dir, "192.168.3.54")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := job.Record(StepRecord{ID: "preflight", Title: "预检", Status: StatusOK, ElapsedMS: 1700}); err != nil {
-		t.Fatal(err)
-	}
-	if err := job.Record(StepRecord{ID: "target-prep", Title: "目标准备", Status: StatusFailed, Err: "boom"}); err != nil {
-		t.Fatal(err)
-	}
-
-	reopened, err := OpenJob(dir, job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st, ok := reopened.Status("preflight"); !ok || st != StatusOK {
-		t.Fatalf("preflight 状态 = %q ok=%v", st, ok)
-	}
-	first, ok := reopened.FirstUnfinished(StepOrder())
-	if !ok || first != "target-prep" {
-		t.Fatalf("resume 应从第一个未成功步骤开始，得到 %q", first)
-	}
-	if !strings.Contains(reopened.Summary(), "✓preflight") {
-		t.Fatalf("摘要应包含已完成步骤: %s", reopened.Summary())
-	}
-
-	// latest 软链应指向本作业
-	latest, err := OpenJob(dir, "")
-	if err != nil {
-		t.Fatalf("latest 打开失败: %v", err)
-	}
-	if latest.ID != job.ID {
-		t.Fatalf("latest 指向 %s，期望 %s", latest.ID, job.ID)
-	}
-
-	if _, err := List(dir); err != nil {
-		t.Fatalf("List 失败: %v", err)
-	}
-}
-
-func TestJournalResumeAfterAllOK(t *testing.T) {
-	dir := t.TempDir()
-	job, _ := NewJob(dir, KindMove, "a", "b", "10.0.0.1")
-	for _, id := range StepOrder() {
-		_ = job.Record(StepRecord{ID: id, Status: StatusOK})
-	}
-	again, _ := OpenJob(dir, job.ID)
-	if _, ok := again.FirstUnfinished(StepOrder()); ok {
-		t.Fatal("全部成功时不应还有未完成步骤")
-	}
-}
-
-func TestNodeLockPreventsConcurrentJobs(t *testing.T) {
-	dir := t.TempDir()
-	release, err := AcquireLock(dir, "192.168.3.54", "job-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := AcquireLock(dir, "192.168.3.54", "job-2"); err == nil {
-		t.Fatal("同一节点并发平移必须被拒绝")
-	} else if !strings.Contains(err.Error(), "job-1") {
-		t.Fatalf("错误信息应指出占用者，实际: %v", err)
+	if _, err := AcquireLock(dir, "192.168.3.54"); err == nil {
+		t.Fatal("同一节点并发搬运必须被拒绝")
+	} else if !strings.Contains(err.Error(), "pid=") {
+		t.Fatalf("错误信息应指出持锁进程，实际: %v", err)
 	}
 	release()
-	if _, err := AcquireLock(dir, "192.168.3.54", "job-3"); err != nil {
+	again, err := AcquireLock(dir, "192.168.3.54")
+	if err != nil {
 		t.Fatalf("释放后应能再次加锁: %v", err)
 	}
+	again()
 }
 
-func TestJobIDIsFilesystemSafe(t *testing.T) {
+// TestNodeLockIsPerNode 锁定锁的粒度：不同节点互不影响。
+func TestNodeLockIsPerNode(t *testing.T) {
 	dir := t.TempDir()
-	job, err := NewJob(dir, KindMove, "mlops", "maas", "cn-192-168-3-54")
+	r1, err := AcquireLock(dir, "192.168.3.54")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.ContainsAny(job.ID, "/: ") {
-		t.Fatalf("作业 ID 含不安全字符: %s", job.ID)
+	defer r1()
+	r2, err := AcquireLock(dir, "192.168.3.55")
+	if err != nil {
+		t.Fatalf("不同节点不应互相阻塞: %v", err)
 	}
+	r2()
 }
 
 func TestStepOrderIsFixedAndComplete(t *testing.T) {
 	want := []string{"preflight", "target-prep", "source-cleanup", "detach", "render-proxy", "join", "verify"}
-	got := StepOrder()
+	got := StepOrderFor(PathSource)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("步骤顺序变化会影响安全性，得到 %v", got)
 	}
@@ -258,7 +178,7 @@ func TestIsIP(t *testing.T) {
 // TestNoSourceStepsShape 锁定无源路径的步骤表：没有源集群相关的两步，
 // 且 node-reset 必须排在 render-proxy/join 之前（清理先于改代理与 join）。
 func TestNoSourceStepsShape(t *testing.T) {
-	got := StepOrderFor(true)
+	got := StepOrderFor(PathNoSource)
 	want := []string{"preflight", "target-prep", "node-reset", "render-proxy", "join", "verify"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("无源步骤顺序 = %v，期望 %v", got, want)
@@ -279,54 +199,8 @@ func TestNoSourceStepsShape(t *testing.T) {
 			t.Fatalf("非破坏性步骤 %s 出现在破坏性步骤之后", st.ID)
 		}
 	}
-	if StepOrderFor(false)[0] != "preflight" || len(StepOrderFor(false)) != len(DefaultSteps()) {
+	if StepOrderFor(PathSource)[0] != "preflight" || len(StepOrderFor(PathSource)) != len(DefaultSteps()) {
 		t.Fatal("有源路径应当用 move 步骤表")
-	}
-}
-
-// TestNewJobNoSourceIDAndSummary 锁定无源作业的台账：ID 里写 none，from 为空，
-// 而"无源"这件事在续跑时能被认出来。
-func TestNewJobNoSourceIDAndSummary(t *testing.T) {
-	dir := t.TempDir()
-	job, err := NewJob(dir, KindMove, "", "mlops", "192.168.3.54")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(job.ID, "-none2mlops") {
-		t.Fatalf("无源作业 ID 应体现“未声明源集群”: %s", job.ID)
-	}
-	if !jobNoSource(job) {
-		t.Fatal("from 为空的台账必须被认成无源作业")
-	}
-	if !strings.Contains(job.Summary(), "接入mlops") {
-		t.Fatalf("摘要应说明是接入: %s", job.Summary())
-	}
-	// 台账落盘后 from 必须保留（它才是权威），否则续跑会走错步骤表
-	again, err := OpenJob(dir, job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !jobNoSource(again) {
-		t.Fatal("重新打开后仍必须判定为无源作业")
-	}
-	if first, ok := again.FirstUnfinished(StepOrderFor(true)); !ok || first != "preflight" {
-		t.Fatalf("续跑起点 = %q ok=%v", first, ok)
-	}
-}
-
-// TestLegacyJoinJobStillResumes 锁定兼容性：0.2 及更早的 kind=join 台账
-// （命令已删除）仍必须能续跑，且走无源步骤表。
-func TestLegacyJoinJobStillResumes(t *testing.T) {
-	dir := t.TempDir()
-	job, err := NewJob(dir, KindJoin, "", "mlops", "192.168.3.54")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !jobNoSource(job) {
-		t.Fatal("kind=join 的旧台账必须被认成无源作业")
-	}
-	if order := StepOrderFor(jobNoSource(job)); contains(order, "source-cleanup") || contains(order, "detach") {
-		t.Fatalf("旧 join 作业续跑不应出现源集群相关步骤: %v", order)
 	}
 }
 
@@ -376,6 +250,40 @@ func TestNoSourceStepsNeverTouchSourceCluster(t *testing.T) {
 		}
 		if st.Do == nil {
 			t.Fatalf("步骤 %s 缺少动作函数", st.ID)
+		}
+	}
+}
+
+// TestVerifyOnlyStepsShape 锁定"已是目标成员"的路径：只有一个只读步骤。
+//
+// 这一条是幂等的关键：把"已经搬完了"从错误变成验收，重跑才永远有意义。
+func TestVerifyOnlyStepsShape(t *testing.T) {
+	got := StepOrderFor(PathVerifyOnly)
+	if len(got) != 1 || got[0] != "verify" {
+		t.Fatalf("只做验收的路径应只有 verify，得到 %v", got)
+	}
+	for _, st := range VerifyOnlySteps() {
+		if st.Destructive {
+			t.Fatalf("只做验收的路径不允许有破坏性步骤: %s", st.ID)
+		}
+	}
+}
+
+// TestEveryPathEndsWithVerify 锁定"任何一条路都以便于人判断的验收收尾"。
+func TestEveryPathEndsWithVerify(t *testing.T) {
+	for _, p := range []Path{PathSource, PathNoSource, PathVerifyOnly} {
+		steps := stepsFor(p)
+		if len(steps) == 0 || steps[len(steps)-1].ID != "verify" {
+			t.Fatalf("路径 %s 的最后一步应当是 verify", p)
+		}
+	}
+}
+
+// TestFirstStepIsNeverDestructive 锁定"顺序即安全"的第一条：每条路径的第一步都不是破坏性动作。
+func TestFirstStepIsNeverDestructive(t *testing.T) {
+	for _, p := range []Path{PathSource, PathNoSource, PathVerifyOnly} {
+		if stepsFor(p)[0].Destructive {
+			t.Fatalf("路径 %s 的第一步不允许是破坏性动作", p)
 		}
 	}
 }

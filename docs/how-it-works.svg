@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="540" viewBox="0 0 860 540" role="img"
-     aria-label="nodeferry 工作原理：一台 GPU 节点的集群身份沿 7 个步骤从 mlops 平移到 maas。前两步 preflight、target-prep 是非破坏性的：只读扫描，并把 bootstrap token 下发到节点。后五步 source-cleanup、detach、render-proxy、join、verify 是破坏性的：先删源集群的同名对象，再让节点脱离旧身份进入无身份的 limbo 状态（旧身份由 detach 自己归档到节点 backup 目录），然后把代理 upstream 指向目标集群并用 token 重新加入，最后验收 Ready 与地址块。任一步失败都可 resume 继续，或反向再 move 一次搬回源集群。">
+     aria-label="nodeferry 工作原理：一台 GPU 节点的集群身份沿 7 个步骤从 mlops 平移到 maas。前两步 preflight、target-prep 是非破坏性的：只读扫描，并把 bootstrap token 下发到节点。后五步 source-cleanup、detach、render-proxy、join、verify 是破坏性的：先删源集群的同名对象，再让节点脱离旧身份进入无身份的 limbo 状态（旧身份由 detach 自己归档到节点 backup 目录），然后把代理 upstream 指向目标集群并用 token 重新加入，最后验收 Ready 与地址块。任一步失败都可重跑同一条命令继续（幂等），或反向再 move 一次搬回源集群。">
   <title>nodeferry 工作原理：身份平移的 7 个步骤</title>
 
   <style>
@@ -219,7 +219,7 @@
   <!-- ══ 为什么中途失败不会两头不靠 ══ -->
   <rect class="box" x="18" y="398" width="824" height="122" rx="10"/>
   <text class="note" x="430" y="424">每步都是 Pre（门禁）→ Do（动作）→ Ver（验收）；前 2 步只读/准备，token 先于破坏性动作就位</text>
-  <text class="note" x="430" y="448">任一步失败：resume 接着走，或反向 move 回 A —— 不会卡在无身份状态</text>
+  <text class="note" x="430" y="448">任一步失败：重跑同一条命令接着走，或反向 move 回 A —— 不会卡在无身份状态</text>
   <rect class="fillB" x="40" y="466" width="14" height="14" rx="3"/>
   <text class="legend" x="62" y="477">非破坏性</text>
   <rect class="fillW" x="180" y="466" width="14" height="14" rx="3"/>

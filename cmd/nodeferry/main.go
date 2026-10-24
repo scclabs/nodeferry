@@ -11,8 +11,9 @@ import (
 )
 
 func main() {
-	// Ctrl-C / SIGTERM 只取消，不做清理：平移的状态机负责把"进行到哪一步"写进台账，
-	// 中断后可以 resume 续跑，这比在信号处理里做半吊子回滚安全得多。
+	// Ctrl-C / SIGTERM 只取消，不做清理，也不写任何"取消状态"：每一步都可安全重做，
+	// 中断后重跑同一条命令即可（工具按节点现状重新选路）。在信号处理里做半吊子回滚，
+	// 恰恰是最危险的：它会在最没有信息的时候做破坏性动作。
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(cli.Execute(ctx))

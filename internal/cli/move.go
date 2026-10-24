@@ -2,7 +2,6 @@ package cli
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -19,21 +18,19 @@ func (a *App) newMoveCmd() *cobra.Command {
 		force             bool
 		allowSkew         bool
 		allowRuntimeDrift bool
+		reset             bool
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
-		jobID             string
-		jobDir            string
 	)
 	opts := func() move.Options {
 		return move.Options{
 			Node: node, From: from, To: to,
-			JobID: jobID, Plan: plan, Force: force,
+			Plan: plan, Force: force, Reset: reset,
 			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift,
 			ReadyTimeout: readyTimeout, TokenTTL: tokenTTL,
 		}
 	}
 	run := func(cmd *cobra.Command, o move.Options) error {
-		a.applyJobDir(jobDir)
 		// 风险类开关不做任何记忆：只在对应门禁真的要跑的那次生效。
 		reg, err := a.Registry()
 		if err != nil {
@@ -45,169 +42,137 @@ func (a *App) newMoveCmd() *cobra.Command {
 		}
 		res, err := move.Run(cmd.Context(), o, a.Cfg, reg, client, a.Log)
 		if err != nil {
-			if res != nil && res.Job != nil {
-				fmt.Fprintf(a.ErrOut, "\n作业台账: %s\n", res.Job.Dir())
-				fmt.Fprintf(a.ErrOut, "续跑: nodeferry move resume --job %s\n", res.Job.ID)
-				if back := reverseMoveHint(res.Job); back != "" {
-					fmt.Fprintf(a.ErrOut, "掉头: %s    # 撤销 = 反向再搬一次\n", back)
+			if res != nil {
+				for _, h := range failureHints(res) {
+					fmt.Fprintln(a.ErrOut, h)
 				}
 			}
 			return err
 		}
-		if res.Job != nil {
-			fmt.Fprintf(a.Out, "\n%s\n台账: %s\n", res.Job.Summary(), res.Job.Dir())
+		if res.Path == move.PathVerifyOnly {
+			fmt.Fprintf(a.Out, "\n节点已经是 %s 的成员：本次只做验收（无任何改动）\n", res.To)
 		}
 		return nil
 	}
 
 	cmd := &cobra.Command{
 		Use:   "move",
-		Short: "把计算节点搬到指定集群（自动判定它当前在哪；可续跑）",
-		Long: `把一台节点搬到 --to 指定的集群。节点当前属于哪套集群由工具自动判定（读节点上的
-CA 指纹与注册表比对），因此不需要先选命令、也不需要先声明源集群：
+		Short: "把计算节点搬到指定集群（自动判定它当前在哪；可重复执行）",
+		Long: `把一台节点搬到 --to 指定的集群。节点当前是什么状态由工具自动判定（读节点上的 CA
+指纹与 kubelet.conf），因此不需要先选命令、也不需要先声明源集群：
 
-  节点属于集群 A      → 有源 7 步（含源集群摘除与旧身份归档）：
+  已是目标集群的成员  → 只做验收 1 步（纯只读：重跑一遍就是一次体检）
+  属于集群 A          → 有源 7 步（含源集群摘除与旧身份归档）：
                         preflight → target-prep → source-cleanup → detach → render-proxy → join → verify
-  节点不属于任何集群  → 无源 6 步（新节点上线 / 孤儿节点）：
-                        preflight → target-prep → node-reset（仅 --reset）→ render-proxy → join → verify
+  不属于任何集群      → 无源 6 步（新节点上线 / 孤儿节点 / 上一次 join 没做完）：
+                        preflight → target-prep → node-reset（需要时才动作）→ render-proxy → join → verify
 
---from 是可选断言：写了就要求与判定结果一致，不一致直接拒绝（防敲错源集群）；
-不写则由工具判定（台账 from 字段记录结果）。
+--from 是可选断言：写了就要求与判定结果一致，不一致直接拒绝（防敲错源集群）；不写则由工具判定。
+
+无状态、幂等：工具不写台账、没有 resume。每一步都能安全重做，重跑命令就是续跑——
+中断在任何一步，直接再执行一次同样的命令即可；已经做完的步骤不会被重复破坏（判定按
+节点现状重新选路），需要清理的半成品残留会被自动归档清理。
 
 顺序即安全：target-prep（token、按需推送配置）等非破坏性动作全部在破坏性动作之前完成，
-因此中途失败不会把节点留在"既回不去也进不来"的状态；失败后 resume 续跑即可。
+因此中途失败不会把节点留在"既回不去也进不来"的状态。
 想撤销一次搬迁就反向再搬一次（撤销不是另一套机制，而是一次普通的 move）——
-节点上的旧身份由 detach 自己归档在 backup 目录，必要时可人工恢复。`,
+节点上的旧身份由 detach 自己归档在 backup 目录，必要时可人工恢复（move status 会告诉你路径）。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return run(cmd, opts()) },
 	}
 	f := cmd.Flags()
-	// 节点与集群对 move 及其子命令（resume/status/list）都适用：挂持久标志。
-	// resume 会以台账里的值为准，这里只是允许显式覆盖。
 	pf := cmd.PersistentFlags()
-	pf.StringVar(&node, "node", "", "节点 IP 或 node 名（执行时必填；续跑以台账为准）")
-	pf.StringVar(&from, "from", "", "源集群名（可选断言：不写则按节点身份自动判定；续跑以台账为准）")
-	pf.StringVar(&to, "to", "", "目标集群名（续跑以台账为准）")
+	pf.StringVar(&node, "node", "", "节点 IP 或 node 名（必填）")
+	pf.StringVar(&from, "from", "", "源集群名（可选断言：不写则按节点身份自动判定）")
+	pf.StringVar(&to, "to", "", "目标集群名（必填）")
 	f.BoolVar(&plan, "plan", false, "只做预检并打印计划（零副作用）")
-	// 风险确认开关挂在持久标志上：resume 子命令也要能用（例如预检因版本不一致失败，
-	// 确认可互换后续跑时补上 --allow-skew）。它们只在对应门禁真的要跑的那次生效，
-	// 不做任何记忆；忘掉其中任何一个的后果都是"拒绝执行并指名该加哪个"。
+	// 风险确认开关挂在持久标志上：status 也用得到（例如按名字定位时限定集群）。
+	// 它们只在对应门禁真的要跑的那次生效，不做任何记忆；忘掉其中任何一个的后果都是
+	// "拒绝执行并指名该加哪个"。
 	pf.BoolVar(&force, "force", false, "放行源集群上的非 DaemonSet 负载（会让这些 Pod 中断）")
 	pf.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
 	pf.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
+	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：归档清理后重做（不清则拒绝执行）")
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期")
-	f.StringVar(&jobID, "job", "", "指定作业 ID（配合 resume/status）")
 
-	// 台账目录对 move 及其所有子命令生效（持久标志）
-	cmd.PersistentFlags().StringVar(&jobDir, "job-dir", "", "台账目录（默认取配置 move.jobDir；本机试跑可用 ./.jobs）")
+	// 必填标志交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
+	// 并且被 isUsageErr 认成用法错误（退出码 2），不会伪装成业务失败。
+	_ = cmd.MarkPersistentFlagRequired("node")
+	_ = cmd.MarkFlagRequired("to")
 
-	a.addJobSubcommands(cmd, &jobDir, &jobID, func(c *cobra.Command) error {
-		o := opts()
-		o.Resume = true
-		return run(c, o)
-	})
+	a.addStatusCmd(cmd, &node, &from)
 	return cmd
 }
 
-// addJobSubcommands 给 move 挂上作业子命令（resume / status / list）。
+// addStatusCmd 挂上唯一的作业侧子命令：只读的现状剖面。
 //
-// resume 不区分路径：有源/无源从台账的 from 字段读（旧台账看 kind），因此两种作业
-// 都能续跑。没有 rollback：撤销一次搬迁就是反向再搬一次，不需要第二套机制。
-func (a *App) addJobSubcommands(cmd *cobra.Command, jobDir, jobID *string,
-	resumeFn func(*cobra.Command) error) {
-	cmd.AddCommand(&cobra.Command{
-		Use:   "resume",
-		Short: "从第一个未成功的步骤继续（不重新做已完成步骤）",
-		Args:  noArgs,
-		RunE:  func(c *cobra.Command, _ []string) error { return resumeFn(c) },
-	})
+// 没有 list：工具不落台账，也就没有"作业列表"这种东西可列——要巡检就用 audit。
+func (a *App) addStatusCmd(cmd *cobra.Command, node, from *string) {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
-		Short: "查看最近（或指定）作业的台账",
-		Args:  noArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			a.applyJobDir(*jobDir)
-			job, err := move.Status(a.Cfg.Move.JobDir, *jobID)
+		Short: "只读报告一台节点的现状（属于谁 / 落地是否完好 / 从哪来）",
+		Long: `现算现报，不读任何台账：读节点的 CA 指纹、身份文件、代理 upstream 与 backup 归档，
+与集群注册表比对后回答三个问题——这台机器现在属于谁、它落地是否完好、它从哪来。
+
+退出码：0 = 未发现问题；1 = 有异常（与 audit 一致，便于放进脚本/告警）。`,
+		Args: noArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			reg, err := a.Registry()
 			if err != nil {
 				return err
 			}
-			a.printJob(job)
-			return nil
-		},
-	})
-	cmd.AddCommand(&cobra.Command{
-		Use:   "list",
-		Short: "列出全部作业",
-		Args:  noArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
-			a.applyJobDir(*jobDir)
-			ids, err := move.List(a.Cfg.Move.JobDir)
+			client, err := a.SSH()
 			if err != nil {
 				return err
 			}
-			for _, id := range ids {
-				job, err := move.Status(a.Cfg.Move.JobDir, id)
-				if err != nil {
-					fmt.Fprintf(a.Out, "%s (台账读取失败)\n", id)
-					continue
-				}
-				fmt.Fprintf(a.Out, "%s\n", job.Summary())
+			st, err := move.RunStatus(cmd.Context(), move.StatusOptions{Node: *node, From: *from},
+				a.Cfg, reg, client, a.Log)
+			if err != nil {
+				return err
+			}
+			a.printNodeStatus(st)
+			if !st.OK() {
+				return fmt.Errorf("节点 %s 有 %d 项异常", st.NodeName, len(st.Health))
 			}
 			return nil
 		},
 	})
 }
 
-// printJob 打印一份作业台账。
-func (a *App) printJob(job *move.Job) {
-	arrow := fmt.Sprintf("%s → %s", job.From, job.To)
-	if job.From == "" {
-		arrow = fmt.Sprintf("接入 %s", job.To)
+// printNodeStatus 打印节点现状剖面。
+func (a *App) printNodeStatus(st *move.NodeStatus) {
+	fmt.Fprintf(a.Out, "节点 %s(%s)  采集于 %s\n",
+		st.NodeName, st.NodeIP, st.CollectedAt.Format("2006-01-02 15:04:05"))
+	for _, n := range st.Notes {
+		fmt.Fprintf(a.Out, "  · %s\n", n)
 	}
-	fmt.Fprintf(a.Out, "作业 %s（%s）  %s  节点 %s(%s)\n", job.ID, job.Kind, arrow, job.NodeName, job.NodeIP)
-	fmt.Fprintf(a.Out, "创建 %s   更新 %s\n",
-		job.CreatedAt.Format("2006-01-02 15:04:05"), job.UpdatedAt.Format("2006-01-02 15:04:05"))
-	fmt.Fprintf(a.Out, "\n%-14s %-8s %-10s %s\n", "STEP", "STATUS", "ELAPSED", "备注")
-	for _, s := range job.Steps {
-		note := s.Note
-		if s.Err != "" {
-			note = "ERROR: " + s.Err
+	if st.Archive != nil && st.Archive.MetaNote != "" {
+		fmt.Fprintf(a.Out, "  · %s\n", st.Archive.MetaNote)
+	}
+	if len(st.Health) > 0 {
+		fmt.Fprintf(a.Out, "\n异常（%d）:\n", len(st.Health))
+		for _, h := range st.Health {
+			fmt.Fprintf(a.Out, "  ✗ %s\n", h)
 		}
-		fmt.Fprintf(a.Out, "%-14s %-8s %-10s %s\n", s.ID, s.Status,
-			fmt.Sprintf("%dms", s.ElapsedMS), truncate(note, 160))
+		return
 	}
+	fmt.Fprintf(a.Out, "\n未发现问题。\n")
 }
 
-// reverseMoveHint 给出“不搬了”的撤销方式。
+// failureHints 给出失败后可以照抄的下一步命令。
 //
-// 撤销不是另一套机制：把节点反向再搬一次即可——带旧身份就正常摘除后接入，没有身份
-// （卡在 detach 之后）就走无源路径；两种情况都不需要用户先判断自己卡在哪一步。
-// 无源作业没有可回去的源集群，因此不给这句提示（要让它离开就在 move 里指定别的集群）。
-func reverseMoveHint(job *move.Job) string {
-	if job == nil || job.From == "" {
-		return ""
-	}
-	node := job.NodeIP
+// 没有台账、没有 resume，所以恢复的入口只有两个动作：把同一条命令再跑一次（幂等，
+// 工具会按节点现状接着走），或者反向再搬一次（撤销）。两个都直接用 IP——
+// 节点处于 limbo 时按名字可能根本解析不了。
+func failureHints(res *move.Result) []string {
+	node := res.NodeIP
 	if node == "" {
-		node = job.Node
+		node = res.NodeName
 	}
-	if node == "" {
-		return ""
+	hints := []string{fmt.Sprintf("重跑: nodeferry move --node %s --to %s    # 幂等：按节点现状接着走", node, res.To)}
+	if res.From != "" {
+		hints = append(hints, fmt.Sprintf("掉头: nodeferry move --node %s --to %s    # 撤销 = 反向再搬一次", node, res.From))
 	}
-	return fmt.Sprintf("nodeferry move --node %s --to %s", node, job.From)
-}
-
-// applyJobDir 用 --job-dir 覆盖配置里的台账目录（本机试跑或共享卷场景）。
-func (a *App) applyJobDir(dir string) {
-	if strings.TrimSpace(dir) != "" {
-		a.Cfg.Move.JobDir = dir
-	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
+	return append(hints, fmt.Sprintf("现状: nodeferry move status --node %s", node))
 }

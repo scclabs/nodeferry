@@ -9,7 +9,7 @@
 
 logLevel: info          # debug | info | warn | error
 logFormat: text         # text | json
-toolsDir: /root/tools   # 日志/备份/台账所在目录（本地卫生检查用）
+toolsDir: /root/tools   # 日志/备份/身份归档所在目录（本地卫生检查用）
 
 ssh:
   user: root
@@ -26,7 +26,6 @@ move:
   # 节点上的备份根目录（下发给脚本作 BACKUP_ROOT，留存 detach 的身份归档与快照；
   # 留空则用 <toolsDir>/backup）。键名是历史遗留，含义就是“备份”，不是“回滚锚点”。
   snapshotDir: /root/tools/backup
-  jobDir: /root/tools/jobs          # 台账（每步计划/结果/耗时），支撑 resume
   readyTimeout: 300s                # 等待目标集群 Ready 的上限
   # 单步执行超时；0 = 不限制（默认）。verify 要等节点 Ready + cilium-agent 收敛，
   # 配得太小会把健康但收敛慢的集群判成超时失败。

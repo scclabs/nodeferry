@@ -41,6 +41,12 @@ type Facts struct {
 
 	// CAFingerprint 是节点 /etc/kubernetes/ssl/ca.crt 的公钥 sha256（节点实际信任的集群 CA）。
 	CAFingerprint string `json:"caFingerprint"`
+	// KubeletConf 表示 /etc/kubernetes/kubelet.conf 存在：kubeadm join 真正写完身份的标志。
+	// “有 CA 但没有它”= join 半途而废（kubeadm 先落 PKI 再写 kubelet.conf），
+	// 因此它是“算不算已搬完”的第二个必要条件（见 internal/move/locate.go）。
+	KubeletConf bool `json:"kubeletConf"`
+	// BootstrapKubeletConf 表示 /etc/kubernetes/bootstrap-kubelet.conf 存在：引导残留。
+	BootstrapKubeletConf bool `json:"bootstrapKubeletConf"`
 	// ClientCertNotAfter / ClientCertCN 是 kubelet 实际加载的客户端证书信息。
 	ClientCertNotAfter time.Time `json:"clientCertNotAfter"`
 	ClientCertCN       string    `json:"clientCertCN"`
@@ -131,6 +137,9 @@ kv disk_free_mb "$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}')"
 kv staging_mb "$(du -sm /root/tools/staging 2>/dev/null | cut -f1)"
 kv identities "$(ls /etc/kubernetes-identities 2>/dev/null | tr '\n' ',')"
 kv ca_b64 "$(b64 /etc/kubernetes/ssl/ca.crt)"
+# 身份文件是否完整，是“算不算已搬完”的判据（见 internal/move/locate.go）：只看 CA 不够。
+kv kubelet_conf "$([ -r /etc/kubernetes/kubelet.conf ] && echo 1 || echo 0)"
+kv bootstrap_conf "$([ -r /etc/kubernetes/bootstrap-kubelet.conf ] && echo 1 || echo 0)"
 kv client_b64 "$(b64 /var/lib/kubelet/pki/kubelet-client-current.pem)"
 kv upstreams "$(awk '/^[[:space:]]*server[[:space:]]+[0-9.]+:6443/ {for(i=1;i<=NF;i++) if ($i ~ /:6443;?$/) {gsub(/;/,"",$i); print $i}}' /etc/nginx/nginx.conf 2>/dev/null | cut -d: -f1 | sort -u | tr '\n' ',')"
 kv kubelet_server "$(awk '/^[[:space:]]*server:/{print $2; exit}' /etc/kubernetes/kubelet.conf 2>/dev/null)"
@@ -196,18 +205,20 @@ func Collect(ctx context.Context, ex Executor, host string) (Facts, error) {
 		return Facts{}, fmt.Errorf("解析 %s 的采集输出: %w", host, err)
 	}
 	f := Facts{
-		Host:              host,
-		CollectedAt:       time.Now(),
-		Hostname:          kv["hostname"],
-		KubeletState:      orUnknown(kv["kubelet_state"]),
-		DiskFreeMB:        atoi(kv["disk_free_mb"]),
-		StagingMB:         atoi(kv["staging_mb"]),
-		IdentityStores:    splitCSV(kv["identities"]),
-		ProxyUpstreams:    splitCSV(kv["upstreams"]),
-		KubeletServer:     kv["kubelet_server"],
-		KubeletVersion:    kv["kubelet_version"],
-		ContainerdVersion: kv["containerd_version"],
-		RuncVersion:       kv["runc_version"],
+		Host:                 host,
+		CollectedAt:          time.Now(),
+		Hostname:             kv["hostname"],
+		KubeletState:         orUnknown(kv["kubelet_state"]),
+		DiskFreeMB:           atoi(kv["disk_free_mb"]),
+		StagingMB:            atoi(kv["staging_mb"]),
+		IdentityStores:       splitCSV(kv["identities"]),
+		ProxyUpstreams:       splitCSV(kv["upstreams"]),
+		KubeletServer:        kv["kubelet_server"],
+		KubeletConf:          flag(kv, "kubelet_conf"),
+		BootstrapKubeletConf: flag(kv, "bootstrap_conf"),
+		KubeletVersion:       kv["kubelet_version"],
+		ContainerdVersion:    kv["containerd_version"],
+		RuncVersion:          kv["runc_version"],
 	}
 	f.Env = parseEnvFacts(kv)
 	f.GPU = parseGPUFacts(kv)

@@ -32,7 +32,6 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	var problems []string
 	ok := func(format string, args ...any) { s.Log.Info("预检通过 " + fmt.Sprintf(format, args...)) }
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	resuming := s.Opts.Resume || s.Opts.JobID != ""
 
 	// 1) 节点侧事实（resolve 阶段为了判定归属已经采集过，这里直接复用，不重复 SSH）
 	facts, err := s.nodeFacts(ctx)
@@ -40,83 +39,23 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		return err
 	}
 	s.nodeCA = facts.CAFingerprint
-	if s.noSource {
-		// 无源接入：节点上不该有"活着的"旧身份（有就串集群）。
-		switch {
-		case facts.CAFingerprint == "":
-			ok("节点 %s 上没有集群身份（干净节点）", s.label())
-		case facts.CAFingerprint == s.To.CAFingerprint:
-			if resuming {
-				ok("resume：节点 %s 已在目标集群 %s", s.label(), s.To.Name)
-			} else {
-				fail("节点 %s 已经在目标集群 %s 里，无需再接入", s.label(), s.To.Name)
-			}
-		default:
-			if s.Opts.Reset || resuming {
-				s.Log.Warn("节点上已有其它集群的身份，将在 node-reset 步骤归档清理",
-					"ca", short(facts.CAFingerprint))
-			} else {
-				fail("节点 %s 上已有其它集群的身份（CA %s）：直接接入会串集群，确认后加 --reset（工具会归档旧身份并清运行时残留）",
-					s.label(), short(facts.CAFingerprint))
-			}
-		}
-		// kubelet 与 kubelet.conf：用明确的探测，而不是"读不到就当没有"。
-		if res, err := s.SSH.Run(ctx, s.NodeIP, "systemctl", "is-active", "kubelet"); err == nil {
-			if strings.TrimSpace(res.Stdout) == "active" {
-				if s.Opts.Reset || resuming {
-					s.Log.Warn("kubelet 正在运行，node-reset 会先停掉它")
-				} else {
-					fail("节点 kubelet 正在运行：接入前必须停止（或加 --reset 由工具归档并清理）")
-				}
-			} else {
-				ok("节点 kubelet 未运行")
-			}
-		} else {
-			fail("无法确认 kubelet 状态: %v", err)
-		}
-		if _, err := s.SSH.Run(ctx, s.NodeIP, "test", "!", "-f", "/etc/kubernetes/kubelet.conf"); err != nil {
-			if s.Opts.Reset || resuming {
-				s.Log.Warn("节点上存在 /etc/kubernetes/kubelet.conf，node-reset 会归档它")
-			} else {
-				fail("节点上已有 /etc/kubernetes/kubelet.conf（旧集群身份）：请先 kubeadm reset，或加 --reset 由工具归档清理")
-			}
-		} else {
-			ok("节点上没有残留的 /etc/kubernetes/kubelet.conf")
-		}
-	} else {
-		// 有源：节点应该是源集群的活成员。
-		switch {
-		case facts.CAFingerprint == "":
-			fail("节点 %s 读不到 /etc/kubernetes/ssl/ca.crt，无法确认当前位置", s.label())
-		case facts.CAFingerprint == s.From.CAFingerprint:
-			ok("节点 %s 当前属于源集群 %s", s.label(), s.From.Name)
-		case facts.CAFingerprint == s.To.CAFingerprint:
-			if resuming {
-				ok("resume：节点 %s 已在目标集群 %s（join 已完成）", s.label(), s.To.Name)
-			} else {
-				fail("节点 %s 已经在目标集群 %s，无需平移", s.label(), s.To.Name)
-			}
-		default:
-			if resuming {
-				ok("resume：节点 %s 已脱离源集群（limbo，符合中途失败的预期）", s.label())
-			} else {
-				fail("节点 %s 的 CA 指纹（%s）既不属于 %s 也不属于 %s：位置不明",
-					s.label(), short(facts.CAFingerprint), s.From.Name, s.To.Name)
-			}
-		}
-		if facts.KubeletState != "active" && !resuming {
-			fail("节点 kubelet 状态为 %s（源集群里应处于 active）", facts.KubeletState)
-		}
+
+	// 节点现状门禁：一条纯函数，覆盖"有源/无源/已是目标成员"三种现状。
+	// 判据全部是节点事实，不看"上次跑到哪一步"——重跑因此永远可行（见 gates.go）。
+	gate := nodeStateGate(facts, s.path, s.From, s.To, s.Opts.Reset)
+	problems = append(problems, gate.Problems...)
+	for _, n := range gate.Notes {
+		ok("%s", n)
 	}
-	if facts.KubeletState != "active" && !resuming {
-		fail("节点 kubelet 状态为 %s（源集群里应处于 active）", facts.KubeletState)
+	for _, w := range gate.Warnings {
+		s.Log.Warn("预检提示: " + w)
 	}
 	if facts.DiskFreeMB < minNodeDiskMB {
 		fail("节点根分区余量 %dMB < %dMB", facts.DiskFreeMB, minNodeDiskMB)
 	}
 
-	// 2/3) 源集群相关判据：无源作业不存在这些事实，显式声明跳过（不是静默略过）。
-	if s.noSource {
+	// 2/3) 源集群相关判据：无源路径不存在这些事实，显式声明跳过（不是静默略过）。
+	if s.path != PathSource {
 		s.Log.Info("无源接入：跳过源集群相关判据（控制面可达性 / 源节点对象 / 节点负载）")
 	} else {
 		// 源集群控制面可达且 CA 与注册表一致
@@ -133,24 +72,20 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		if n, err := s.fromClient.Node(ctx, s.NodeName); err != nil {
 			fail("读取源集群节点对象失败: %v", err)
 		} else if n == nil {
-			if !resuming {
-				problems = append(problems, fmt.Sprintf("源集群 %s 里没有 node 对象 %s（cleanup 将跳过）", s.From.Name, s.NodeName))
-			}
+			problems = append(problems, fmt.Sprintf("源集群 %s 里没有 node 对象 %s（cleanup 将跳过）", s.From.Name, s.NodeName))
 		} else {
 			ok("源集群存在 node 对象 %s", s.NodeName)
 		}
-		if !resuming {
-			busy, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
-			switch {
-			case err != nil:
-				fail("检查节点负载失败: %v", err)
-			case len(busy) > 0 && !s.Opts.Force:
-				fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(busy, ", "))
-			case len(busy) > 0:
-				s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行", "pods", strings.Join(busy, ", "))
-			default:
-				ok("节点上只有 DaemonSet / 镜像 Pod")
-			}
+		busy, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
+		switch {
+		case err != nil:
+			fail("检查节点负载失败: %v", err)
+		case len(busy) > 0 && !s.Opts.Force:
+			fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(busy, ", "))
+		case len(busy) > 0:
+			s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行", "pods", strings.Join(busy, ", "))
+		default:
+			ok("节点上只有 DaemonSet / 镜像 Pod")
 		}
 	}
 	// 4) 目标集群同名对象：按集群事实判定，不需要操作者预先授权（见 residue.go）
@@ -162,7 +97,7 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		ok("目标集群无同名残留对象（将全新分配 podCIDR）")
 	case d.Action == ResidueClean:
 		cleaner := "source-cleanup"
-		if s.noSource {
+		if s.path == PathNoSource {
 			cleaner = "target-prep"
 		}
 		ok("目标集群有这台机器的旧记录（%s）：将在 %s 自动清理，按全新节点加入", d.Detail, cleaner)
@@ -310,7 +245,9 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 	}
 	env := fmt.Sprintf("JOIN_TOKEN=%s\nJOIN_TOKEN_CACERT_HASH=%s\nJOIN_URL=%s:6443\n",
 		token, hash, s.To.APIServer)
-	path := strings.TrimRight(s.Cfg.ToolsDir, "/") + "/join-env-" + s.Job.ID + ".sh"
+	// 文件名按**节点**而不是作业：工具不再有作业 ID，而且同一个节点重复执行时
+	// 覆盖的是同一个文件（dropJoinEnv 必删），不在控制面上积累凭据残留。
+	path := strings.TrimRight(s.Cfg.ToolsDir, "/") + "/join-env-" + sanitize(s.NodeName) + ".sh"
 	remote := fmt.Sprintf("umask 077; cat > %s && chmod 600 %s && sha256sum %s | cut -d' ' -f1",
 		sshx.ShellQuote(path), sshx.ShellQuote(path), sshx.ShellQuote(path))
 	res, err := s.SSH.RunScriptStdin(ctx, s.To.APIServer, strings.NewReader(env), s.SSH.CommandTimeout(), remote)
@@ -319,11 +256,7 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 	}
 	_ = res
 	s.joinEnvRemote = path
-	s.Job.CAHash = hash
-	if err := s.Job.Save(); err != nil {
-		return err
-	}
-	s.Log.Info("token 已生成并校验（明文只存在于控制面 0600 文件，不落台账/日志）",
+	s.Log.Info("token 已生成并校验（明文只存在于控制面 0600 文件，不落日志）",
 		"caHash", short(hash), "env", path)
 	return nil
 }
@@ -499,7 +432,7 @@ func stepJoin(ctx context.Context, s *Session) error {
 	if err != nil {
 		return fmt.Errorf("解码 join-env 失败: %w", err)
 	}
-	remoteEnv := fmt.Sprintf("%s/.join-env-%s.sh", strings.TrimRight(s.Cfg.ToolsDir, "/"), s.Job.ID)
+	remoteEnv := fmt.Sprintf("%s/.join-env-%s.sh", strings.TrimRight(s.Cfg.ToolsDir, "/"), sanitize(s.NodeName))
 	nodeEnvFile = remoteEnv
 	push := fmt.Sprintf("umask 077; cat > %s && chmod 600 %s", sshx.ShellQuote(remoteEnv), sshx.ShellQuote(remoteEnv))
 	if _, err := s.SSH.RunScriptStdin(ctx, s.NodeIP, strings.NewReader(string(envBytes)), s.SSH.CommandTimeout(), push); err != nil {

@@ -208,6 +208,22 @@ func (c *Client) Node(ctx context.Context, name string) (*corev1.Node, error) {
 	return n, nil
 }
 
+// NodeByIP 按内网 IP 找节点（只读）；不存在时返回 (nil, nil)。
+//
+// 用 IP 而不是名字是因为节点名可能已经不在集群里（刚被摘除/刚接入）。
+func (c *Client) NodeByIP(ctx context.Context, ip string) (*corev1.Node, error) {
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range nodes {
+		if NodeInternalIP(nodes[i]) == ip {
+			return &nodes[i], nil
+		}
+	}
+	return nil, nil
+}
+
 // DeleteNode 删除节点对象（幂等：不存在视为成功）。
 func (c *Client) DeleteNode(ctx context.Context, name string) error {
 	err := c.typed.CoreV1().Nodes().Delete(ctx, name, metav1.DeleteOptions{})

@@ -11,29 +11,30 @@ import (
 // join 相关步骤：单集群接入（没有源集群）。
 //
 // 与 move 的区别只有"少了源集群"这一件事：
-//   - 没有身份快照（没有可回去的地方）；
 //   - 没有源集群摘除；
-//   - 只在节点上已有旧身份/运行时残留且显式 --reset 时才清理（node-reset）。
+//   - 身份归档仍由脚本的 detach 完成（所以即使本来就没有可回去的地方，旧身份也不会被直接删掉）；
+//   - 只在需要时才清理：干净节点空操作，半成品残留自动清理，**活的完整外来身份**要 --reset。
 //
 // token 准备、代理渲染、kubeadm join、验收全部与平移复用同一份实现。
 
-// stepNodeReset 清理节点上的旧身份与运行时残留（仅 --reset 时动作）。
+// stepNodeReset 清理节点上的旧身份与运行时残留。
 //
-// 干净节点上这一步是空操作：只做探测，不写任何东西。
+// 是否需要动作完全由节点现状决定（不靠“上次跑到哪一步”这类记忆）：
+//   - 干净节点：空操作，只做探测；
+//   - 上一次搬运没做完留下的残留（只有 CA、只剩 bootstrap-kubelet.conf、kubelet 空转）：
+//     自动归档清理后重做——这是恢复而不是破坏，不该让操作者去判断该加什么参数；
+//   - **完整的**外来身份（CA + kubelet.conf）：那意味着这台机器正活在另一套集群里，
+//     清它会串集群，必须显式 --reset 确认。
 func stepNodeReset(ctx context.Context, s *Session) error {
-	needsReset := s.Opts.Reset
-	if !needsReset {
-		// 未显式 --reset：确认节点确实干净才放行，否则宁可停下。
-		dirty := false
-		if res, err := s.SSH.Run(ctx, s.NodeIP, "test", "-f", "/etc/kubernetes/kubelet.conf"); err == nil && res.ExitCode == 0 {
-			dirty = true
-		}
-		if res, err := s.SSH.Run(ctx, s.NodeIP, "systemctl", "is-active", "kubelet"); err == nil && strings.TrimSpace(res.Stdout) == "active" {
-			dirty = true
-		}
-		if dirty {
-			return fmt.Errorf("节点上有残留身份/运行中的 kubelet，但未指定 --reset：请显式加 --reset（会归档旧身份到 backup 目录）后再执行")
-		}
+	facts, err := s.nodeFacts(ctx)
+	if err != nil {
+		return err
+	}
+	if needsExplicitReset(facts, s.To, s.Opts.Reset) {
+		return fmt.Errorf("节点上有完整的旧身份（CA %s，带 kubelet.conf）：这是另一套集群的活节点，"+
+			"确认要归档清理再加 --reset（工具会把旧身份归档到 backup 目录，不是直接删）", short(facts.CAFingerprint))
+	}
+	if !s.Opts.Reset && !hasResidue(facts) {
 		s.Log.Info("节点干净，无需清理")
 		return nil
 	}
@@ -75,10 +76,6 @@ func verifyNodeReset(ctx context.Context, s *Session) error {
 	if _, err := s.SSH.Run(ctx, s.NodeIP, "test", "!", "-f", "/etc/kubernetes/kubelet.conf"); err != nil {
 		return fmt.Errorf("旧身份 /etc/kubernetes/kubelet.conf 仍在")
 	}
-	if s.Opts.Reset {
-		s.Log.Info("门禁：kubelet 已停止，旧身份已归档")
-	} else {
-		s.Log.Info("门禁：kubelet 未运行、无残留 kubelet.conf（未启用 --reset，本步未做任何清理）")
-	}
+	s.Log.Info("门禁：kubelet 未运行、无残留 kubelet.conf，节点处于可接入状态")
 	return nil
 }

@@ -93,7 +93,7 @@ func TestClassifyResidue(t *testing.T) {
 				t.Fatalf("对象存在性记录不对: %+v", d)
 			}
 			if c.want == ResidueClean && d.Detail == "" {
-				t.Fatal("清理类判定必须带上事实（写进日志与台账）")
+				t.Fatal("清理类判定必须带上事实（要写进日志让人看懂为什么清）")
 			}
 			if c.want == ResidueRefuse {
 				if !strings.Contains(d.Reason, c.whyWord) {

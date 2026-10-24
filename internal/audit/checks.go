@@ -338,7 +338,7 @@ func (LocalHygieneCheck) Run(st *State) []Finding {
 		out = append(out, finding(id, LevelWarn, l.Hostname, "备份目录 %dMB 超过 %dMB，建议清理旧快照", l.BackupMB, st.Thresholds.BackupWarnMB))
 	}
 	out = append(out, finding(id, LevelOK, l.Hostname,
-		"备份 %dMB / 日志 %dMB / staging %dMB / 台账 %d 个", l.BackupMB, l.LogsMB, l.StagingMB, l.JobsCount))
+		"备份 %dMB / 日志 %dMB / staging %dMB / 旧作业目录 %d 个（≤0.2 的台账残留，可删）", l.BackupMB, l.LogsMB, l.StagingMB, l.JobsCount))
 	return out
 }
 

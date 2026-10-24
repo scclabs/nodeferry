@@ -114,18 +114,20 @@ func TestMoveHelpStatesAutoDetection(t *testing.T) {
 	if mv == nil {
 		t.Fatal("找不到 move 子命令")
 	}
-	for _, want := range []string{"自动判定", "无源 6 步", "可选断言"} {
+	for _, want := range []string{"自动判定", "无源 6 步", "可选断言", "无状态、幂等", "只做验收"} {
 		if !strings.Contains(mv.Long, want) {
 			t.Errorf("move --help 里应含 %q，实际:\n%s", want, mv.Long)
 		}
 	}
 }
 
-// TestNoRollbackCommand 锁住“撤销 = 反向 move”这个决定：
+// TestNoSecondMechanism 锁住这次简化的三条决定，任何一条被加回来都意味着
+// "又多了一套需要用户理解与维护的机制"：
 //
-// 没有独立的 rollback 子命令，也没有单独的 snapshot 步骤——detach 自己就在归档旧身份。
-// 一旦有人把 rollback 加回来，就意味着又出现了“第二套机制”，那就违背了这次简化的目的。
-func TestNoRollbackCommand(t *testing.T) {
+//   - 没有 rollback 子命令：撤销 = 反向再 move 一次；
+//   - 没有 resume 子命令、没有 --job：工具不落台账，重跑同一条命令就是续跑；
+//   - 没有 list 子命令：不存状态就没有东西可列，巡检用 audit。
+func TestNoSecondMechanism(t *testing.T) {
 	root := NewApp().NewRootCmd()
 	var mv *cobra.Command
 	for _, c := range root.Commands() {
@@ -137,26 +139,83 @@ func TestNoRollbackCommand(t *testing.T) {
 		t.Fatal("找不到 move 子命令")
 	}
 	for _, c := range mv.Commands() {
-		if c.Name() == "rollback" {
+		switch c.Name() {
+		case "rollback":
 			t.Fatal("不应存在 rollback 子命令：撤销就是反向再 move 一次")
+		case "resume":
+			t.Fatal("不应存在 resume 子命令：幂等重跑就是续跑，不需要读台账")
+		case "list":
+			t.Fatal("不应存在 list 子命令：工具不存状态，巡检用 audit")
 		}
+	}
+	for _, flag := range []string{"job", "job-dir"} {
+		if mv.Flags().Lookup(flag) != nil || mv.PersistentFlags().Lookup(flag) != nil {
+			t.Fatalf("不应存在 --%s：没有台账可供指定", flag)
+		}
+	}
+	if mv.Flags().Lookup("reset") == nil {
+		t.Error("--reset 必须保留：它是唯一的显式强制开关")
 	}
 	if !strings.Contains(mv.Long, "反向再搬一次") {
 		t.Errorf("move --help 应说清撤销方式是反向 move，实际:\n%s", mv.Long)
 	}
+	if !strings.Contains(mv.Long, "没有 resume") {
+		t.Errorf("move --help 应说清为什么不需要 resume，实际:\n%s", mv.Long)
+	}
 }
 
-// TestReverseMoveHint 锁定失败提示里的“掉头”命令：
-// 有源作业给出反向 move（用 IP，因为节点可能已无身份/名字解析不了），无源作业不给。
-func TestReverseMoveHint(t *testing.T) {
-	src := reverseMoveHint(&move.Job{From: "mlops", To: "maas", Node: "192.168.3.54", NodeIP: "192.168.3.54"})
-	if !strings.Contains(src, "--to mlops") || !strings.Contains(src, "--node 192.168.3.54") {
-		t.Fatalf("有源作业应给出反向 move，实际 %q", src)
+// TestMoveStatusExists 锁住唯一保留的观察入口：只读的 status。
+func TestMoveStatusExists(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	var status *cobra.Command
+	for _, c := range root.Commands() {
+		if c.Name() != "move" {
+			continue
+		}
+		for _, sub := range c.Commands() {
+			if sub.Name() == "status" {
+				status = sub
+			}
+		}
 	}
-	if got := reverseMoveHint(&move.Job{From: "", To: "mlops", NodeIP: "192.168.3.54"}); got != "" {
-		t.Fatalf("无源作业没有可回去的源集群，不应给提示，实际 %q", got)
+	if status == nil {
+		t.Fatal("move status 必须存在：没有台账之后，它是唯一的现状入口")
 	}
-	if got := reverseMoveHint(nil); got != "" {
-		t.Fatalf("nil 作业不应给提示，实际 %q", got)
+	// --node/--from 是 move 的持久标志（status 继承），两种写法都应当能用。
+	if status.Flags().Lookup("node") == nil && status.InheritedFlags().Lookup("node") == nil {
+		t.Error("move status 应当接受 --node")
+	}
+	for _, want := range []string{"现算现报", "退出码"} {
+		if !strings.Contains(status.Long, want) {
+			t.Errorf("move status --help 里应含 %q，实际:\n%s", want, status.Long)
+		}
+	}
+}
+
+// TestFailureHints 锁定失败提示里的三条出路：重跑（幂等）、掉头（反向 move）、看现状。
+// 有源时三条都给；无源（没有可回去的源集群）不给掉头。都用 IP——节点处于 limbo 时
+// 按名字可能解析不了。
+func TestFailureHints(t *testing.T) {
+	src := failureHints(&move.Result{From: "mlops", To: "maas", NodeName: "cn-1", NodeIP: "192.168.3.54"})
+	joined := strings.Join(src, "\n")
+	if !strings.Contains(joined, "重跑: nodeferry move --node 192.168.3.54 --to maas") {
+		t.Fatalf("应给出重跑命令，实际 %q", joined)
+	}
+	if !strings.Contains(joined, "掉头: nodeferry move --node 192.168.3.54 --to mlops") {
+		t.Fatalf("有源时应给出反向 move，实际 %q", joined)
+	}
+	if !strings.Contains(joined, "status --node 192.168.3.54") {
+		t.Fatalf("应指出看现状的命令，实际 %q", joined)
+	}
+
+	noSrc := strings.Join(failureHints(&move.Result{To: "mlops", NodeName: "cn-1", NodeIP: "10.0.0.9"}), "\n")
+	if strings.Contains(noSrc, "掉头") {
+		t.Fatalf("无源时没有可回去的源集群，不应给掉头提示，实际 %q", noSrc)
+	}
+
+	// 没有 IP 时退回名字，不能给出空节点标识。
+	nameOnly := strings.Join(failureHints(&move.Result{To: "mlops", NodeName: "cn-1"}), "\n")
+	if !strings.Contains(nameOnly, "--node cn-1") {
+		t.Fatalf("没有 IP 时应退回节点名，实际 %q", nameOnly)
 	}
 }

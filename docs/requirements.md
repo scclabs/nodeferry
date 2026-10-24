@@ -13,9 +13,9 @@ nodeferry 只承诺**一种已声明支持的部署形态**：`kubespray v2.32.0
 | 等级 | 范围 | 不满足时 |
 |---|---|---|
 | **硬门禁** | 环境类：缺了工具就无法正确工作 | 拒绝执行，不提供放行开关 |
-| **需确认** | 版本类：取决于现场取舍 | 默认阻断，`--allow-skew` 显式放行并记台账 |
-| **风险告知** | GPU 栈：后果由目标集群那一侧决定 | 只警告并记台账，不阻断 |
-| **边界** | 偏离了已声明支持形态 | 只警告并记台账，不阻断 |
+| **需确认** | 版本类：取决于现场取舍 | 默认阻断，`--allow-skew` 显式放行并写进日志 |
+| **风险告知** | GPU 栈：后果由目标集群那一侧决定 | 只警告，不阻断 |
+| **边界** | 偏离了已声明支持形态 | 只警告，不阻断 |
 
 边界的判据为什么只警告：它们不影响机制成立（例如证书目录换了位置、containerd 没设开机自启），
 硬失败会把"本来能用的机器"挡在门外。是否收紧是策略问题，改一处 `internal/move/preconditions.go` 即可。
@@ -101,7 +101,7 @@ vm.panic_on_oom                        0
 
 | 前提 | 判据 | 等级 |
 |---|---|---|
-| 节点当前属于源集群 | 比 CA 指纹（`openssl x509 -pubkey \| pkey -pubin -outform der \| sha256sum`） | 硬门禁（位置不明直接拒绝，resume 时允许 limbo） |
+| 节点当前属于源集群 | 比 CA 指纹（`openssl x509 -pubkey \| pkey -pubin -outform der \| sha256sum`） | 硬门禁（位置不明直接拒绝；有源路径额外要求"CA + `kubelet.conf`"齐全，半摘除状态允许继续） |
 | 根分区余量 ≥ 2048MB | `df -Pm /` | 硬门禁（快照与归档写不下） |
 | `/etc/kubernetes-identities` 为空 | `ls /etc/kubernetes-identities` | 提示：历史双身份库，两套集群凭据常驻 |
 | `/var/lib/kubelet/pki` 无旧客户端证书 | `ls /var/lib/kubelet/pki` | 由工具自身保证：detach 会归档并清理 |
@@ -164,7 +164,7 @@ vm.panic_on_oom                        0
 它的 `detach`/`join`/`verify`/`hygiene`，**`check` 与 `prepare` 从未被调用**（`snapshot` 现由
 `detach` 内部自己调用，不再是独立步骤）。
 A/B/C/D 的环境类判据现已接入 Go preflight（`internal/move/preconditions.go`，
-由 `stepPreflight` 统一承担，两条路径共用）；§G 的版本门禁与 §H 的 GPU 探测也已改完。
+由 `stepPreflight` 统一承担，三条路径共用）；§G 的版本门禁与 §H 的 GPU 探测也已改完。
 剩下的是两类“知道了但还没动”的事：
 
 1. **节点侧脚本自己的 `check` 仍未调用**：它比 Go 侧多两件事——`modprobe` 内核模块、

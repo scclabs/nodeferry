@@ -44,7 +44,8 @@ nodeferry move --node <ip|name> --from A --to B --plan
 
 | 预检结论 | 处理 |
 | --- | --- |
-| 节点 CA 既不属于 A 也不属于 B | 节点位置不明，先人工确认它到底在哪套集群 |
+| 节点 CA 既不属于 A 也不属于 B（写了 `--from` 时） | 位置不明：先人工确认它到底在哪套集群；若确实是待接入的机器，去掉 `--from` 走无源路径 |
+| 节点上有**完整的**旧身份（CA + `kubelet.conf`，即它正活在另一套集群里） | 直接接入会串集群，因此默认拒绝：确认要复用就加 `--reset`（旧身份先归档到节点 backup，可人工恢复） |
 | 源集群里有非 DaemonSet 负载 | 与业务确认可中断，或先驱逐；确认后加 `--force` |
 | 目标集群有同名对象，且是**这台机器的死记录** | 无需操作：工具自动清理后按全新节点加入（日志会写明清理了什么） |
 | 目标集群有同名节点，且是**活的成员或归属不明** | 工具拒绝执行并说明原因：先人工弄清这个名字到底属于哪个集群，处理后再跑 |
@@ -59,28 +60,33 @@ nodeferry move --node <ip|name> --from A --to B --plan
 nodeferry move --node <ip|name> --from A --to B
 ```
 
-- 正常耗时 **30–40 秒**（含 Ready 等待）；步骤耗时写在台账里。
-- 中断（Ctrl-C）是安全的：状态已落盘，重跑 `nodeferry move resume` 会从第一个未成功步骤继续。
-- 同一节点并发执行会被锁拒绝（`jobs/.lock-<node>`）。
+- 正常耗时 **30–40 秒**（含 Ready 等待）；每一步的耗时都打在日志里。
+- 中断（Ctrl-C）是安全的：工具不落状态，**重跑同一条命令就是续跑**（按节点现状重新选路）。
+- 同一节点并发执行会被锁拒绝（执行机上的 `flock` 锁文件，进程一死自动释放，不会留下陈旧锁）。
 
 ## 3. 失败处理
 
 ```bash
-nodeferry move status          # 看哪一步失败、报什么错、各步耗时
-nodeferry move list            # 历史作业
+nodeferry move --node <ip> --to <集群>     # 修好问题后：重跑同一条命令（幂等续跑）
+nodeferry move status --node <ip>          # 只读现状：属于谁 / 落地是否完好 / 从哪来
 ```
 
+失败输出最后会直接给出"重跑 / 掉头 / 看现状"三行可照抄的命令，通常照着执行即可。
 按失败步骤处理（"哪一步失败 → 节点处于什么状态"见 [design.md §5](design.md#5-状态机与不变量)）：
 
 - 非破坏性两步（`preflight`/`target-prep`）失败：节点未动，修问题后重跑；
-- 无源路径没有 `source-cleanup`/`detach` 两步，失败恢复方式与有源路径一致（`resume`）；
-- `source-cleanup`/`detach`/`render-proxy` 失败：`resume` 继续；决定不搬了就“掉头”——
+- 无源路径没有 `source-cleanup`/`detach` 两步，恢复方式与有源路径一致（重跑）；
+- `source-cleanup`/`detach`/`render-proxy` 失败：**重跑**继续（删除已是空操作；`detach` 中断后
+  节点处于"半摘除"，预检会识别并继续，不要求额外参数）；决定不搬了就“掉头”——
   `nodeferry move --node <ip> --to <原集群>`（反向再搬一次）；
-- `join` **步骤**（两条路径共用）失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
-  节点时间不同步、代理未生效。修好后 `resume`（会重新生成 token 并把 join 再跑一遍）；
+- `join` **步骤**（各路径共用）失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
+  节点时间不同步、代理未生效。修好后**重跑**（会重新生成 token 并把 join 再跑一遍）；
 - `verify` 失败：看具体门禁。地址块那条判的是"`CiliumNode` 的地址块落在目标集群 IPAM 池内、
   掩码与 `cluster-pool-ipv4-mask-size` 一致"；不满足说明节点带着源集群的旧块 join 了——
-  先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再 `resume`。
+  先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再**重跑**。
+
+> 为什么没有 `resume`：工具不写台账，"接着上次跑到哪"没有可靠来源；而每一步都能安全重做，
+> 因此**重跑本身就是续跑**，并且永远基于节点现状（不会照着过期记录走）。
 
 撤销语义：**撤销一次搬迁就是反向再搬一次**，没有单独的 `rollback` 子命令。无论节点处于哪个
 中间态，`move --to <原集群>` 都能把它搬回去：还持有旧身份就正常摘除后接入，已 detach 成孤儿
@@ -97,11 +103,13 @@ nodeferry move list            # 历史作业
 ```bash
 nodeferry move --node <ip|name> --to <集群> --plan     # 只读预检
 nodeferry move --node <ip|name> --to <集群>            # 执行
-nodeferry move status / resume                         # 台账 / 续跑
+nodeferry move status --node <ip|name>                 # 执行后看现状
 ```
 
-预检会拦住三类情况：节点上已有其它集群的 CA、kubelet 仍在运行、存在
-`/etc/kubernetes/kubelet.conf`。确认要复用这台机器时加 `--reset`：工具会把旧身份
+预检对"半成品"是自动处理的：上一次 join 没做完留下的残留（只有 CA、只剩
+`bootstrap-kubelet.conf`、kubelet 空转）会在 `node-reset` 步骤被**自动**归档清理后重做，
+不需要额外参数。只有节点上存在**完整的旧身份**（CA + `/etc/kubernetes/kubelet.conf`，
+即它正活在另一套集群里）才会拒绝执行——确认要复用这台机器时加 `--reset`：工具会把旧身份
 归档到节点 backup 目录（可人工恢复）并清理运行时残留；干净节点上这一步是空操作。
 
 撤销同样不靠单独的机制：`move --node <ip> --to <原集群>` 反向再搬一次。
@@ -129,13 +137,14 @@ nodeferry move status / resume                         # 台账 / 续跑
    `prepare` 子命令铺好内核参数与目录。
 
 注意：`prepare`/`check` 这两个子命令 **Go 流程从不调用**（见 `docs/requirements.md` §I）——
-当前 `move`（两条路径）只支持“已就绪节点”。要自动化纳管裸机，得先把 `prepare` 纳入流程或
+当前 `move`（各条路径）只支持“已就绪节点”。要自动化纳管裸机，得先把 `prepare` 纳入流程或
 写一份可执行的下发清单。
 
 ## 4. 平移后
 
 ```bash
-nodeferry audit
+nodeferry move status --node <ip>    # 单台：属于谁 / 落地是否完好 / 从哪来（含归档恢复入口）
+nodeferry audit                     # 全局：注册表与所有节点的规则化巡检
 ```
 
 确认：节点在目标集群 Ready、CA 属于目标集群、代理 upstream 等于目标控制面清单、

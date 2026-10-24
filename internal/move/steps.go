@@ -116,6 +116,11 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	// 5) 目标集群：CA 一致 + apiserver 就绪 + 版本/运行时可比
 	checkTargetReady(ctx, s, ok, fail)
 
+	// 6) 节点环境类前提：环境类硬失败；形态偏离只警告（判据与分级见 docs/requirements.md）
+	for _, n := range checkNodePreconditions(facts, hostOf(s.From.APIServer), ok, fail) {
+		s.Log.Warn("前提偏离（未验证形态）: " + n)
+	}
+
 	if len(problems) > 0 {
 		return fmt.Errorf("预检未通过（未做任何改动）:\n  - %s", strings.Join(problems, "\n  - "))
 	}

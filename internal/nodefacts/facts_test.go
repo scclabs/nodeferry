@@ -69,6 +69,108 @@ func TestParseKVKeepsEqualSignInValue(t *testing.T) {
 	}
 }
 
+// TestParseEnvFacts 固定环境类事实的解析：这些值直接进入前提条件门禁，
+// 解析错一个字段就会错误放行。
+func TestParseEnvFacts(t *testing.T) {
+	kv := map[string]string{
+		"cgroup_version":               "cgroup2fs",
+		"kernel_release":               "5.15.0-119-generic",
+		"swap_on":                      "0",
+		"nft_ok":                       "1",
+		"host_resolvable":              "1",
+		"sysctl":                       "net.ipv4.ip_forward=1;vm.overcommit_memory=1;",
+		"containerd_active":            "active",
+		"containerd_enabled":           "enabled",
+		"containerd_systemd_cgroup":    "1",
+		"runc_ok":                      "1",
+		"containerd_config_path":       "/etc/containerd/certs.d",
+		"containerd_sandbox":           "registry.k8s.io/pause:3.10",
+		"containerd_runc":              "/usr/local/bin/runc",
+		"registry_mirror":              "1",
+		"cni_bins":                     "cilium-cni,portmap,host-local,loopback,bridge,",
+		"cni_conf_dir":                 "1",
+		"proxy_manifest":               "1",
+		"proxy_image":                  "mir.blsc.cn/docker.io/library/nginx:1.30.1-alpine",
+		"kubeadm_version":              "v1.34.1",
+		"kubelet_unit_bin":             "/usr/local/bin/kubelet",
+		"kubelet_env":                  "1",
+		"kubelet_config":               "1",
+		"kubelet_client_ca":            "/etc/kubernetes/ssl/ca.crt",
+		"kubelet_cgroup_driver":        "systemd",
+		"kubelet_protect_kernel":       "1",
+		"kubelet_server_tls_bootstrap": "0",
+		"pki_layout":                   "/etc/kubernetes/ssl",
+	}
+	e := parseEnvFacts(kv)
+	if e.CgroupVersion != "cgroup2fs" || e.SwapOn != 0 || !e.NftOK || !e.HostResolvable {
+		t.Fatalf("主机类字段解析错误: %#v", e)
+	}
+	if e.Sysctl["net.ipv4.ip_forward"] != "1" || e.Sysctl["vm.overcommit_memory"] != "1" {
+		t.Fatalf("sysctl 解析错误: %#v", e.Sysctl)
+	}
+	if len(e.CNIBins) != 5 || e.CNIBins[0] != "cilium-cni" {
+		t.Fatalf("CNI 插件解析错误: %#v", e.CNIBins)
+	}
+	if !e.ContainerdActive || !e.ContainerdEnabled || !e.ContainerdSystemdCgroup || !e.RegistryMirror || !e.RuncOK {
+		t.Fatalf("容器运行时字段解析错误: %#v", e)
+	}
+	if e.KubeletClientCAFile != "/etc/kubernetes/ssl/ca.crt" || e.KubeletCgroupDriver != "systemd" {
+		t.Fatalf("kubelet 配置解析错误: %#v", e)
+	}
+	if !e.ProtectKernelDefaults || e.ServerTLSBootstrap {
+		t.Fatalf("kubelet 布尔项解析错误: %#v", e)
+	}
+	if e.PkiLayout != "/etc/kubernetes/ssl" {
+		t.Fatalf("pki 布局解析错误: %q", e.PkiLayout)
+	}
+}
+
+// TestSwapUnknownIsNotZero：swapon 不存在时不能把"读不到"当成"swap 已关闭"。
+func TestSwapUnknownIsNotZero(t *testing.T) {
+	if got := parseEnvFacts(map[string]string{"swap_on": "unknown"}).SwapOn; got != -1 {
+		t.Fatalf("未知取值应为 -1，实际 %d", got)
+	}
+	if got := parseEnvFacts(map[string]string{}).SwapOn; got != -1 {
+		t.Fatalf("缺失取值应为 -1，实际 %d", got)
+	}
+	if got := parseEnvFacts(map[string]string{"swap_on": "2"}).SwapOn; got != 2 {
+		t.Fatalf("正常取值应为 2，实际 %d", got)
+	}
+}
+
+func TestParsePairs(t *testing.T) {
+	got := parsePairs("a=1;b=2;")
+	if got["a"] != "1" || got["b"] != "2" {
+		t.Fatalf("parsePairs = %#v", got)
+	}
+	if got := parsePairs("d=x=y;"); got["d"] != "x=y" {
+		t.Fatalf("值里的 = 应保留: %#v", got)
+	}
+	if len(parsePairs("")) != 0 {
+		t.Fatal("空串应得到空表")
+	}
+}
+
+// TestCollectScriptIsReadOnly 守住采集脚本的"只读"不变量：
+// 它会在生产节点上执行，任何写入/重启动作都不该出现在这里。
+func TestCollectScriptIsReadOnly(t *testing.T) {
+	forbidden := []string{"rm ", "mv ", "sed -i", "chmod ", "chown ", "tee ", "systemctl stop",
+		"systemctl start", "systemctl restart", "systemctl enable", "systemctl disable", "kubeadm reset", "> /etc"}
+	for _, f := range forbidden {
+		if strings.Contains(collectScript, f) {
+			t.Errorf("采集脚本不应包含写操作 %q", f)
+		}
+	}
+	// 门禁判据必须真的被采集，否则上层只能靠默认值判断（假绿灯）。
+	for _, key := range []string{"cgroup_version", "kernel_release", "swap_on", "sysctl", "containerd_active",
+		"containerd_systemd_cgroup", "runc_ok", "registry_mirror", "cni_bins", "proxy_manifest", "kubelet_config",
+		"kubelet_client_ca", "kubelet_protect_kernel", "kubelet_server_tls_bootstrap", "pki_layout"} {
+		if !strings.Contains(collectScript, "kv "+key+" ") {
+			t.Errorf("采集脚本缺少字段 %q", key)
+		}
+	}
+}
+
 func TestSplitCSV(t *testing.T) {
 	got := splitCSV("192.168.3.21,192.168.3.22,")
 	if len(got) != 2 || got[0] != "192.168.3.21" {

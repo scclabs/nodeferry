@@ -98,6 +98,11 @@ func stepJoinPreflight(ctx context.Context, s *Session) error {
 		fail("%s", d.Reason)
 	}
 
+	// 5) 节点环境类前提：与 move 共用同一份判据（环境类硬失败，形态偏离只警告）
+	for _, n := range checkNodePreconditions(facts, hostOf(s.From.APIServer), ok, fail) {
+		s.Log.Warn("前提偏离（未验证形态）: " + n)
+	}
+
 	if len(problems) > 0 {
 		return fmt.Errorf("预检未通过（未做任何改动）:\n  - %s", strings.Join(problems, "\n  - "))
 	}

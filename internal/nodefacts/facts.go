@@ -55,6 +55,45 @@ type Facts struct {
 	KubeletVersion    string `json:"kubeletVersion"`
 	ContainerdVersion string `json:"containerdVersion"`
 	RuncVersion       string `json:"runcVersion"`
+
+	// Env 是环境类事实：与集群身份无关，只回答"这台机器是否满足前提条件"。
+	// 判据与分级见 docs/requirements.md A/B/C/D。
+	Env EnvFacts `json:"env"`
+}
+
+// EnvFacts 是节点的环境类事实，全部来自只读命令。
+type EnvFacts struct {
+	CgroupVersion  string            `json:"cgroupVersion"` // 期望 cgroup2fs
+	KernelRelease  string            `json:"kernelRelease"` // uname -r
+	SwapOn         int               `json:"swapOn"`        // 开启 swap 的设备数，-1 表示无法判定
+	NftOK          bool              `json:"nftOk"`
+	HostResolvable bool              `json:"hostResolvable"`
+	Sysctl         map[string]string `json:"sysctl"` // 关键内核参数的实际值
+
+	ContainerdActive        bool   `json:"containerdActive"`
+	ContainerdEnabled       bool   `json:"containerdEnabled"`
+	ContainerdSystemdCgroup bool   `json:"containerdSystemdCgroup"`
+	ContainerdConfigPath    string `json:"containerdConfigPath"`
+	ContainerdSandbox       string `json:"containerdSandbox"`
+	ContainerdRunc          string `json:"containerdRunc"`
+	RuncOK                  bool   `json:"runcOk"`
+	RegistryMirror          bool   `json:"registryMirror"`
+
+	CNIBins       []string `json:"cniBins"`
+	CNIConfDir    bool     `json:"cniConfDir"`
+	ProxyManifest bool     `json:"proxyManifest"`
+	ProxyImage    string   `json:"proxyImage"`
+
+	KubeadmVersion        string `json:"kubeadmVersion"`
+	KubeletUnitBin        string `json:"kubeletUnitBin"`
+	KubeletEnv            bool   `json:"kubeletEnv"`
+	KubeletConfig         bool   `json:"kubeletConfig"`
+	KubeletClientCAFile   string `json:"kubeletClientCaFile"`
+	KubeletCgroupDriver   string `json:"kubeletCgroupDriver"`
+	ProtectKernelDefaults bool   `json:"protectKernelDefaults"`
+	ServerTLSBootstrap    bool   `json:"serverTlsBootstrap"`
+	// PkiLayout 是 readlink -f /etc/kubernetes/pki 的结果：kubespray 下应是 /etc/kubernetes/ssl。
+	PkiLayout string `json:"pkiLayout"`
 }
 
 // collectScript 是唯一在节点上执行的脚本：只读、幂等、不依赖 openssl。
@@ -73,6 +112,38 @@ kv kubelet_server "$(awk '/^[[:space:]]*server:/{print $2; exit}' /etc/kubernete
 kv kubelet_version "$(kubelet --version 2>/dev/null | awk '{print $2}')"
 kv containerd_version "$(containerd --version 2>/dev/null | awk '{print $3}')"
 kv runc_version "$(runc --version 2>/dev/null | head -1 | awk '{print $3}')"
+# ---- 环境类事实：前提条件门禁的判据（见 docs/requirements.md A/B/C/D）----
+# 全部只读；不要在这里增加任何写入、重启或卸载动作。
+kc=/etc/kubernetes/kubelet-config.yaml
+cc=/etc/containerd/config.toml
+kv cgroup_version "$(stat -fc %T /sys/fs/cgroup 2>/dev/null)"
+kv kernel_release "$(uname -r 2>/dev/null)"
+kv swap_on "$(command -v swapon >/dev/null 2>&1 && swapon --show=NAME --noheadings 2>/dev/null | wc -l | tr -d ' ' || echo unknown)"
+kv nft_ok "$(command -v nft >/dev/null 2>&1 && echo 1 || echo 0)"
+kv host_resolvable "$(getent hosts "$(hostname)" >/dev/null 2>&1 && echo 1 || echo 0)"
+kv sysctl "$(for k in net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables net.bridge.bridge-nf-call-arptables net.bridge.bridge-nf-call-ip6tables kernel.keys.root_maxbytes kernel.keys.root_maxkeys kernel.panic kernel.panic_on_oops vm.overcommit_memory vm.panic_on_oom; do printf '%s=%s;' "$k" "$(sysctl -n "$k" 2>/dev/null)"; done)"
+kv containerd_active "$(systemctl is-active containerd 2>/dev/null || true)"
+kv containerd_enabled "$(systemctl is-enabled containerd 2>/dev/null || true)"
+kv containerd_systemd_cgroup "$(grep -Eq '^[[:space:]]*SystemdCgroup[[:space:]]*=[[:space:]]*true' "$cc" 2>/dev/null && echo 1 || echo 0)"
+kv containerd_config_path "$(awk -F'"' '/^[[:space:]]*config_path/{print $2; exit}' "$cc" 2>/dev/null)"
+kv containerd_sandbox "$(awk -F'"' '/^[[:space:]]*sandbox[[:space:]]*=/{print $2; exit}' "$cc" 2>/dev/null)"
+kv containerd_runc "$(awk -F'"' '/^[[:space:]]*BinaryName/{print $2; exit}' "$cc" 2>/dev/null)"
+# "配置里写了 runc"不等于"runc 可执行"：单独探测，避免假绿灯。
+kv runc_ok "$(r=$(awk -F'"' '/^[[:space:]]*BinaryName/{print $2; exit}' "$cc" 2>/dev/null); [ -n "$r" ] && [ -x "$r" ] && echo 1 || echo 0)"
+kv registry_mirror "$([ -f /etc/containerd/certs.d/registry.k8s.io/hosts.toml ] && echo 1 || echo 0)"
+kv cni_bins "$(ls /opt/cni/bin 2>/dev/null | tr '\n' ',')"
+kv cni_conf_dir "$([ -d /etc/cni/net.d ] && echo 1 || echo 0)"
+kv proxy_manifest "$([ -r /etc/kubernetes/manifests/nginx-proxy.yml ] && echo 1 || echo 0)"
+kv proxy_image "$(awk '/image:/{print $2; exit}' /etc/kubernetes/manifests/nginx-proxy.yml 2>/dev/null)"
+kv kubeadm_version "$(kubeadm version -o short 2>/dev/null)"
+kv kubelet_unit_bin "$(systemctl cat kubelet 2>/dev/null | sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' | head -1)"
+kv kubelet_env "$([ -r /etc/kubernetes/kubelet.env ] && echo 1 || echo 0)"
+kv kubelet_config "$([ -r "$kc" ] && echo 1 || echo 0)"
+kv kubelet_client_ca "$(awk '/^[[:space:]]*clientCAFile:/{print $2; exit}' "$kc" 2>/dev/null)"
+kv kubelet_cgroup_driver "$(awk '/^[[:space:]]*cgroupDriver:/{print $2; exit}' "$kc" 2>/dev/null)"
+kv kubelet_protect_kernel "$(grep -Eq '^[[:space:]]*protectKernelDefaults:[[:space:]]*true' "$kc" 2>/dev/null && echo 1 || echo 0)"
+kv kubelet_server_tls_bootstrap "$(grep -Eq '^[[:space:]]*serverTLSBootstrap:[[:space:]]*true' "$kc" 2>/dev/null && echo 1 || echo 0)"
+kv pki_layout "$(readlink -f /etc/kubernetes/pki 2>/dev/null)"
 exit 0
 `
 
@@ -100,6 +171,7 @@ func Collect(ctx context.Context, ex Executor, host string) (Facts, error) {
 		ContainerdVersion: kv["containerd_version"],
 		RuncVersion:       kv["runc_version"],
 	}
+	f.Env = parseEnvFacts(kv)
 
 	// CA 指纹：节点上没有 ca.crt 时留空，由上层给出明确 FAIL（而不是静默通过）。
 	if b64 := kv["ca_b64"]; b64 != "" {
@@ -206,6 +278,64 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// parseEnvFacts 把环境类 KV 组装成结构化事实。
+func parseEnvFacts(kv map[string]string) EnvFacts {
+	return EnvFacts{
+		CgroupVersion:           kv["cgroup_version"],
+		KernelRelease:           kv["kernel_release"],
+		SwapOn:                  atoiOrUnknown(kv["swap_on"]),
+		NftOK:                   flag(kv, "nft_ok"),
+		HostResolvable:          flag(kv, "host_resolvable"),
+		Sysctl:                  parsePairs(kv["sysctl"]),
+		ContainerdActive:        kv["containerd_active"] == "active",
+		ContainerdEnabled:       kv["containerd_enabled"] == "enabled",
+		ContainerdSystemdCgroup: flag(kv, "containerd_systemd_cgroup"),
+		ContainerdConfigPath:    kv["containerd_config_path"],
+		ContainerdSandbox:       kv["containerd_sandbox"],
+		ContainerdRunc:          kv["containerd_runc"],
+		RuncOK:                  flag(kv, "runc_ok"),
+		RegistryMirror:          flag(kv, "registry_mirror"),
+		CNIBins:                 splitCSV(kv["cni_bins"]),
+		CNIConfDir:              flag(kv, "cni_conf_dir"),
+		ProxyManifest:           flag(kv, "proxy_manifest"),
+		ProxyImage:              kv["proxy_image"],
+		KubeadmVersion:          kv["kubeadm_version"],
+		KubeletUnitBin:          kv["kubelet_unit_bin"],
+		KubeletEnv:              flag(kv, "kubelet_env"),
+		KubeletConfig:           flag(kv, "kubelet_config"),
+		KubeletClientCAFile:     kv["kubelet_client_ca"],
+		KubeletCgroupDriver:     kv["kubelet_cgroup_driver"],
+		ProtectKernelDefaults:   flag(kv, "kubelet_protect_kernel"),
+		ServerTLSBootstrap:      flag(kv, "kubelet_server_tls_bootstrap"),
+		PkiLayout:               kv["pki_layout"],
+	}
+}
+
+// flag 读采集脚本输出的布尔标记（1/0）。
+func flag(kv map[string]string, key string) bool { return kv[key] == "1" }
+
+// parsePairs 解析 "k=v;k=v;" 形式：采集脚本用它一次带回多个同类取值，
+// 避免把 sysctl 的每个键铺成独立 KV 项。
+func parsePairs(s string) map[string]string {
+	out := make(map[string]string)
+	for _, part := range strings.Split(strings.Trim(s, ";"), ";") {
+		if i := strings.IndexByte(part, '='); i > 0 {
+			out[part[:i]] = part[i+1:]
+		}
+	}
+	return out
+}
+
+// atoiOrUnknown 与 atoi 的区别：空值或非法值返回 -1（未知），而不是 0。
+// 用于"取不到就必须是未知、不能默认为通过"的判据（如 swap 是否开启）。
+func atoiOrUnknown(s string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
+		return -1
+	}
+	return n
 }
 
 func atoi(s string) int {

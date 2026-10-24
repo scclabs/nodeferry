@@ -59,7 +59,20 @@ nodeferry move rollback                        # 用快照把节点恢复回源�
 | `move` | `preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify` | 节点在两套集群之间平移 |
 
 两者共用同一套 token 准备、代理渲染、`kubeadm join` 与验收实现，因此门禁与台账语义一致。
-`join` 默认拒绝"节点上已有其它集群身份"的机器（那正是会串集群的情形），确认要复用时加 `--reset`。
+`join` 默认拒绝“节点上已有其它集群身份”的机器（那正是会串集群的情形），确认要复用时加 `--reset`。
+
+### 什么时候用 `join` 而不是 `move`
+
+`move` 的前提是“两套集群都在册且可达”——它要拿快照（在源集群里定位）、要去源集群删
+Node/CiliumNode/CSR。**没有源集群时这三步不是多余，而是根本做不了**，所以需要一条只表达
+“接进来”这个动作的命令：
+
+- 新节点上线/重装后接入（不跑 ansible，也不用 kubespray 的 scale.yml）；
+- 节点是别人从源集群摘的、或源集群已下线/不可达，只能从“接进来”开始；
+- `move` 中途失败且台账丢了（节点已 detach 成孤儿），只剩接入这一半。
+
+代价要说清楚：接入作业**没有 `rollback`**（没有源集群可回去）。要让节点离开目标集群，
+用 `nodeferry move` 平到别的集群，或在节点上 `kubeadm reset`。
 
 ## 平移的 8 个步骤
 

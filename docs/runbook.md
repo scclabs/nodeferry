@@ -30,12 +30,8 @@
 
 | 报错 | 含义 | 处理 |
 | --- | --- | --- |
-| \`key is unknown\` | 没有该主机的记录 | 核对该机指纹后 \`nodeferry ssh scan <host> --yes\` |
-| \`key mismatch\` | 记录与当前密钥不一致（主机重装/换密钥） | **不要关校验**：\`nodeferry ssh scan <host> --yes --replace\` 换掉过期条目 |
-
-真机实例：某控制面自身的 known_hosts 里留着一条哈希化的旧密钥（\`SHA256:KAP2I8Y…\` vs 实际
-\`SHA256:evufDpvx…\`），严格校验会（正确地）拒绝自连；旧 bash 工具用
-\`StrictHostKeyChecking=no\` 把这件事掩盖了过去。
+| `key is unknown` | 没有该主机的记录 | 核对该机指纹后 `nodeferry ssh scan <host> --yes` |
+| `key mismatch` | 记录与当前密钥不一致（主机重装/换密钥） | **不要关校验**：`nodeferry ssh scan <host> --yes --replace` 换掉过期条目 |
 
 ## 1. 平移前
 
@@ -74,25 +70,19 @@ nodeferry move status          # 看哪一步失败、报什么错、各步耗�
 nodeferry move list            # 历史作业
 ```
 
-按失败步骤处理：
+按失败步骤处理（"哪一步失败 → 节点处于什么状态"见 [design.md §5](design.md#5-状态机与不变量)）：
 
-- `preflight`/`snapshot`/`target-prep` 失败：节点未动，修问题后重跑；
-- `source-cleanup` 失败：源集群对象没删干净 → 修权限后 `resume`；
-- `detach`/`render-proxy` 失败：节点处于 limbo，`resume` 继续；若决定放弃则：
-
-  ```bash
-  nodeferry move rollback        # 用快照恢复身份并回到源集群
-  ```
-
+- 非破坏性三步（`preflight`/`snapshot`/`target-prep`）失败：节点未动，修问题后重跑；
+- `source-cleanup`/`detach`/`render-proxy` 失败：`resume` 继续；决定放弃则
+  `nodeferry move rollback`（用快照恢复身份并回到源集群）；
 - `join` 失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
-  节点时间不同步、代理未生效。修好后 `resume`（会重新生成 token 并把 join 再跑一遍）。
-- `verify` 失败：看具体门禁。地址块那条比的是"目标集群里同名对象的 `CiliumNode` 地址块是否落在
-  目标集群 IPAM 池内、掩码是否与 `cluster-pool-ipv4-mask-size` 一致"。不满足说明节点带着源集群
-  的旧块 join 了：先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），
-  处理后再 `resume`。注意：`Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不相等**本身不是故障**。
+  节点时间不同步、代理未生效。修好后 `resume`（会重新生成 token 并把 join 再跑一遍）；
+- `verify` 失败：看具体门禁。地址块那条判的是"`CiliumNode` 的地址块落在目标集群 IPAM 池内、
+  掩码与 `cluster-pool-ipv4-mask-size` 一致"；不满足说明节点带着源集群的旧块 join 了——
+  先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再 `resume`。
 
 回滚语义：`rollback` 用快照把身份文件恢复回去并重新加入源集群；它**不**恢复目标集群里
-被删掉的 Node 对象——这不是问题，节点重新 join 后会新建，但 podCIDR 会重新分配。
+被删掉的 Node 对象：节点重新 join 后会新建，但 podCIDR 会重新分配。
 
 ## 3.5 单集群接入（join）
 
@@ -120,9 +110,8 @@ nodeferry audit
 确认：节点在目标集群 Ready、CA 属于目标集群、代理 upstream 等于目标控制面清单、
 Cilium 分配的地址块落在目标集群 IPAM 池内、cilium-agent 就绪、客户端证书有效期正常。
 
-> `Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不相等是**正常现象**：前者由
-> kube-controller-manager 顺序切分，Cilium（cluster-pool）根本不读它。只有当 Cilium 的块
-> 不在集群池内（跨集群残留）时才是故障。
+> `Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不相等是**正常现象**，判据只看 Cilium 的块是否
+> 落在集群池内（原因见 [design.md §2](design.md#2-关键洞察节点上的集群身份只有几处)）。
 >
 > 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；验收会轮询等待。
 

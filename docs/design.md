@@ -66,10 +66,7 @@ bash 版的三个真实故障：
 
 ## 4.1 两条编排命令共用一套步骤实现
 
-| 命令 | 步骤表 | 说明 |
-| --- | --- | --- |
-| `move` | preflight, snapshot, target-prep, source-cleanup⚠, detach⚠, render-proxy⚠, join⚠, verify | 有源集群 |
-| `join` | preflight, target-prep, node-reset⚠(仅 `--reset`), render-proxy⚠, join⚠, verify | 无源集群 |
+步骤表见 [README 的"两条编排命令"](../README.md#两条编排命令)。
 
 `target-prep` / `render-proxy` / `join` / `verify` 四个步骤是**同一份代码**，因此两条命令的
 token 处理、代理渲染、join 命令与验收判据不会漂移；差异只在"有没有源集群"。
@@ -84,6 +81,14 @@ token 处理、代理渲染、join 命令与验收判据不会漂移；差异只
 - **I3 身份唯一**：任一步之后，节点 CA 只能等于源 CA、目标 CA 之一，出现第三种即停止；
 - **I4 门禁非空**：门禁读取的每个值都必须存在且合法，否则失败；
 - **I5 幂等**：`snapshot`/`target-prep` 可重复执行；已 `ok` 的步骤在 `resume` 时跳过。
+
+具体门禁（违反即串集群或错分配 IP）：
+
+- `detach` 后 kubelet 必须已停止、旧 `kubelet.conf` 已归档，否则拒绝下发代理；
+- `render-proxy` 后节点 upstream 必须恰好等于目标集群控制面清单；
+- `join` 后节点 CA 指纹必须等于目标集群 CA；
+- 地址块必须落在目标集群 IPAM 池内（掩码一致 + 池内）且 cilium-agent 就绪——**不**比较
+  `Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM（§2：两者不相等是正常现象）。
 
 失败模式与恢复：
 
@@ -114,14 +119,9 @@ token 处理、代理渲染、join 命令与验收判据不会漂移；差异只
 
 ### 与 bash 版（`legacy/`）的一致性锚点
 
-`internal/move/scripts/mc01-node-join.sh` 与 `legacy/mc01-node-join.sh` 只差两处安全收紧：
-
-1. 节点 → 控制面的第二跳由 `StrictHostKeyChecking=no` 改为 `accept-new` + 显式 known_hosts；
-2. `ssh_master` 在建立控制连接前先 `mkdir -p -m 700 /root/.ssh`（strict 模式下 known_hosts 的
-   父目录必须存在，否则控制连接直接失败）。
-
-除这两处外逐字节相同（`legacy` 的 sha256 为 `96321dbd…`，内嵌版为 `7ecfc048…`，可用
-`diff legacy/mc01-node-join.sh internal/move/scripts/mc01-node-join.sh` 复核），
+内嵌脚本与 `legacy/mc01-node-join.sh` 只差两处安全收紧：节点 → 控制面的第二跳由
+`StrictHostKeyChecking=no` 改为 `accept-new` + 显式 known_hosts；`ssh_master` 先
+`mkdir -p -m 700 /root/.ssh`（strict 模式下 known_hosts 的父目录必须存在）。其余逐字节相同，
 因此 V0.1 的节点侧行为与 bash 版一致，差异集中在编排层（Go）。
 `legacy/README.md` 提供逐项对照表与 diff 校验方法；legacy 里的脚本已冻结，不再修改。
 

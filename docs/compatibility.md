@@ -47,9 +47,8 @@ v1beta3 已在 1.37 移除，v1beta2 在 1.27 移除——所以 1.34–1.36 区
 | 节点上的 kubeadm ↔ 目标集群 | **不得比目标集群旧**（kubeadm 的 `KubernetesVersionCheck` 会直接报错） |
 | kubeadm 能管理的组件 | 同版本或旧一个 minor；kubelet 可旧三个 minor |
 
-**现状与差距**：preflight 目前把节点的 `kubelet+containerd+runc` 与目标控制面节点的同名三元组
-做**字符串全等**比较，同 minor 不同 patch 会被误判为失败（`internal/move/steps.go:checkTargetReady`）。
-应当改为"落在上面的支持区间 + 满足 skew 规则"。详见 `docs/requirements.md` §G 与 §I。
+**门禁已经这么判了**：`internal/move/version.go` 的 `versionFacts.evaluate()` 按上表判定，
+支持区间只有一处定义，`nodeferry version` 打出的声明与它同源（`docs/requirements.md` §G）。
 
 ## GPU 计算节点
 

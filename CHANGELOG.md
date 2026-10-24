@@ -30,10 +30,19 @@
   只警告并记台账，不阻断。
 - 文档：`docs/requirements.md`（使用前提与判据命令）、`docs/compatibility.md`
   （支持形态、基线组件版本、支持区间、GPU 栈兼容矩阵与驱动生命周期）。
+- **GPU 栈探测与风险告知**（不阻断）：宿主有没有 `nvidia-smi`（目标集群 GPU Operator 会不会
+  `rmmod` 重装驱动的分水岭）、`/run/nvidia/nvidia-driver.state`、MIG 实例、旧 device plugin
+  socket 与运行时残留，以及目标集群有没有 GPU 供给方（没有则 `nvidia.com/gpu` 不会回来，
+  节点会静默降级）。
+- `nodeferry version` 增加一行**支持范围声明**（支持形态 + K8s 区间），与 preflight 门禁同源。
 
 ### Fixed
 - 内核判据按 5.13 正确比较：此前只比 major（`>= 5`），内核 5.4 会被误判通过，与提示文案不符。
 - swap 状态读不到时不再当成“已关闭”（用 -1 表示未知），避免“空值即通过”的假绿灯。
+- **版本门禁换成“支持区间 + skew 规则”**：此前拿节点的 `kubelet+containerd+runc` 与目标
+  控制面节点的同名三元组做**字符串全等**比较，同 minor 不同 patch 会被误拒；现在按
+  1.34–1.36 + 上游 skew（kubelet 不得高于 apiserver、最多落后 3 个 minor、kubeadm 不得旧于
+  目标集群、containerd ≥ 2.0.0）判定，越界的提示与阻断各自说清楚原因。
 
 ## [0.2.0] - 2026-10-24
 

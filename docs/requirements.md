@@ -9,7 +9,8 @@ nodeferry 只承诺**一种已声明支持的部署形态**：`kubespray v2.32.0
 | 等级 | 范围 | 不满足时 |
 |---|---|---|
 | **硬门禁** | 环境类：缺了工具就无法正确工作 | 拒绝执行，不提供放行开关 |
-| **需确认** | 版本与 GPU 栈类：取决于现场取舍 | 默认阻断，显式放行并记台账 |
+| **需确认** | 版本类：取决于现场取舍 | 默认阻断，`--allow-skew` 显式放行并记台账 |
+| **风险告知** | GPU 栈：后果由目标集群那一侧决定 | 只警告并记台账，不阻断 |
 | **边界** | 偏离了已声明支持形态 | 只警告并记台账，不阻断 |
 
 边界的判据为什么只警告：它们不影响机制成立（例如证书目录换了位置、containerd 没设开机自启），
@@ -113,47 +114,60 @@ vm.panic_on_oom                        0
 
 ## G 版本（需确认）
 
-判据：节点与目标集群的 K8s 版本落在 `docs/compatibility.md` 的支持区间，且满足上游 skew 规则
-（kubelet 不比 apiserver 新、最多落后 3 个 minor；节点上的 kubeadm 不比目标集群旧）。
+判据：节点 kubelet 与目标集群 apiserver 的 minor 落在支持区间（`1.34–1.36`），且满足上游 skew 规则。
+实现是 `internal/move/version.go` 里的 `versionFacts.evaluate()`（纯函数，便于单测）。
 
-**现状**：preflight 用的是"节点 `kubelet+containerd+runc` 与目标控制面节点的同名三元组字符串全等"，
-同 minor 不同 patch 会被误拒。待改为区间 + skew 判定，见 §I。
+| 判定 | 结果 |
+|---|---|
+| 节点 kubelet 高于 apiserver | 阻断（上游 skew 策略不允许） |
+| 节点 kubelet 落后 apiserver 超过 3 个 minor | 阻断 |
+| 节点或目标不在支持区间 | 阻断 |
+| 节点 kubeadm 旧于目标集群 kubeadm | 阻断（kubeadm 的 `KubernetesVersionCheck` 会直接拒 join） |
+| 节点 containerd < 2.0.0 | 阻断（1.34+ 需要 CRI 的 `RuntimeConfig`） |
+| 同 minor、patch 不同 | 提示 |
+| containerd / runc 的 minor 与控制面不同 | 提示 |
 
-## H GPU 计算节点（需确认）
+以前的判据是“节点 `kubelet+containerd+runc` 与目标控制面同名三元组**字符串全等**”——
+同 minor 不同 patch 会被误拒，已修正（回归测试 `TestVersionGateAllowsSameMinorDifferentPatch`）。
+“支持区间”只有一处定义，CLI 的 `nodeferry version` 直接复用它，
+`TestSupportedRangeMatchesDoc` 还会拿本文与 `docs/compatibility.md` 对账。
+
+## H GPU 计算节点（风险告知，不阻断）
 
 基线集群**默认不含任何 GPU 栈**（kubespray v2.32.0 的 NVIDIA role 默认关闭），
-所以真正要问的是"目标集群装了什么、会不会动宿主机驱动"。兼容矩阵与驱动生命周期见
-`docs/compatibility.md`；需要确认的是三件事：
+所以真正要问的是“目标集群装了什么、会不会动宿主机驱动”。兼容矩阵与驱动生命周期见
+`docs/compatibility.md`。实测到的判据（`internal/move/gpu.go`）：
 
-1. 目标集群的 GPU 栈形态：NVIDIA GPU Operator、裸 device plugin DaemonSet，或都没有；
-2. 宿主驱动能否被目标集群探测到（`chroot /host nvidia-smi` 成功 → 走 `pre-installed`，**不碰宿主驱动**；
-   失败且 GPU 存在 → 会 `rmmod` 并重装驱动）；
-3. 平移后 `nvidia.com/gpu` 会随插件重新注册自动恢复，但 **MIG 与 time-slicing 的期望状态在集群侧**，
-   必须在目标集群重做，否则资源量会掉回 1×。
+| 判据 | 结论 |
+|---|---|
+| `lspci` 有 NVIDIA 设备（10de），但没有任何 `/dev/nvidia*` | 驱动没装；目标集群的 operator 会走安装流程 |
+| 有 `/dev/nvidia*`、`nvidia-smi` 可用 | 警告不触发：operator 会判 `pre-installed`，**不碰宿主驱动** |
+| 有 GPU 但宿主上没有 `nvidia-smi` | **风险**：operator 的驱动探测会失败，可能 `rmmod` 并重装驱动 |
+| 存在 `/run/nvidia/nvidia-driver.state` | **风险**：驱动由容器安装，`/run` 是 tmpfs，重启后会丢 |
+| 目标集群没有 GPU 供给方 | **风险**：平移后 `nvidia.com/gpu` 不会回来，节点静默降级为无 GPU |
+| GPU 上还有 MIG 实例 | **风险**：MIG 与 time-slicing 的期望状态在集群侧，必须在新集群重做 |
+| 旧 device plugin socket / 运行时残留 | 说明：新 kubelet 会清掉 socket 并重新注册 |
 
-当前实现对此**没有任何探测或提示**。要补的判据（都是只读探测）：
+为什么这一类不阻断：后果取决于目标集群那一侧的配置（是否重装驱动、有没有 device plugin），
+拦住平移并不能解决那些问题，只会把可用路径堵死。**风险必须人工看过并确认**。
 
-| 探测 | 命令 | 用途 |
-|---|---|---|
-| 有没有 GPU | `lspci -nn \| grep -i nvidia` | 区分"GPU 节点"与普通节点 |
-| 宿主驱动版本 | `nvidia-smi --query-gpu=driver_version --format=csv,noheader` | 模拟 operator 的 `chroot /host` 探测，**它是会不会重装驱动的分水岭** |
-| 旧 device plugin socket | `ls /var/lib/kubelet/device-plugins/` | 预期由新 kubelet 清掉 |
-| 驱动状态文件 | `ls /run/nvidia/nvidia-driver.state`、`cat /sys/module/nvidia/refcnt` | snapshot 记下、verify 比对，判断是否发生了重装 |
-| 目标集群有无 GPU 供给方 | `kubectl -n kube-system get ds \| grep -Ei 'nvidia\|gpu'` | 没有则 `nvidia.com/gpu` 永远不回来（静默降级） |
+这些探测全部在 `nodefacts` 的只读采集脚本里一次拿完（`gpu_*` / `device_plugins` / `cdi_dirs`），
+目标集群那一侧的供给方在 `cluster.GPUProviderDaemonSets()` 里查。
 
 ## I 与当前实现的差距
 
 前提条件原本只活在节点侧那份内嵌 bash 的 `check`/`prepare` 里（7 节体检），而 Go 流程只调用
 它的 `snapshot`/`detach`/`join`/`verify`/`hygiene`，**`check` 与 `prepare` 从未被调用**。
 A/B/C/D 的环境类判据现已接入 Go preflight（`internal/move/preconditions.go`，
-由 `stepPreflight` 与 `stepJoinPreflight` 共用），但仍有三处待修：
+由 `stepPreflight` 与 `stepJoinPreflight` 共用）；§G 的版本门禁与 §H 的 GPU 探测也已改完。
+剩下的是两类“知道了但还没动”的事：
 
-1. **版本门禁语义**（§G）：字符串全等 → 支持区间 + skew 规则；
-2. **GPU 探测**（§H）：目前零处理；
-3. `--ignore-preflight-errors` 硬编码了 4 个 preflight 错误名
-   （`DirAvailable--etc-kubernetes-manifests`、`FileAvailable--etc-kubernetes-kubelet.conf`、
-   `FileAvailable--etc-kubernetes-pki-ca.crt`、`Port-10250`）。这些名字是运行时由路径拼出来的，
-   **不属于版本化 API**（上游无兼容承诺），应抽成常量并加回归测试，或直接用 `all`。
+1. **节点侧脚本自己的 `check` 仍未调用**：它比 Go 侧多两件事——`modprobe` 内核模块、
+   真的拉一次镜像（`PULL_IMAGES=1`）。前者会改动内核状态，后者要联网，都不适合放进只读采集；
+   当前靠文档要求操作者单独跑一次 `check`（脚本子命令，不经 Go 流程）。
+2. **内核判据未回写脚本**：Go 侧已按 5.13 判定，但脚本那一处仍是 `uname -r | cut -d. -f1 >= 5`，
+   会把 5.4 误判通过，与自己的提示文案不符。改它不影响机制，但需要重跑一遍真机验证。
 
-已修：内核明文按 5.13 比较（节点侧脚本那一处仍是 `uname -r | cut -d. -f1 >= 5`，
-会把 5.4 误判通过，文案却写 5.13——Go 侧已按 5.13 判定，脚本待同步）。
+`--ignore-preflight-errors` 的四个错误名仍在脚本里硬编码（它们是运行时由路径拼出来的，
+**不属于版本化 API**）：现在由 `TestIgnorePreflightErrorsAreLocked` 锁住，
+名单一变就会有人被拦下来重新审视，而不是默默失效。

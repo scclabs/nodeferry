@@ -72,11 +72,13 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
 
 命令：
   audit     只读巡检（注册表漂移、CA 轮换、证书到期、代理指错集群、节点双归属…）
-  move      把节点从一套集群平移到另一套（状态机 + 硬门禁 + 可续跑/可回滚）
-  join      把一台裸机/复位节点接入指定集群
+  move      把节点搬到指定集群（自动判定它当前在哪：有源可回滚，无源则接入）
   registry  查看并校验集群注册表
   ssh       管理 SSH 主机密钥（严格校验，未知主机需显式 scan）
-  version   版本信息`,
+  version   版本信息
+
+节点当前属于哪套集群由工具自己判定（依据节点上的 CA 指纹），不需要先选命令、
+也不需要先声明源集群；--from 只在你想显式锁定时才需要写。`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -105,7 +107,6 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
 		a.newSSHCmd(),
 		a.newAuditCmd(),
 		a.newMoveCmd(),
-		a.newJoinCmd(),
 	)
 	return root
 }

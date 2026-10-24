@@ -34,29 +34,78 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	resuming := s.Opts.Resume || s.Opts.JobID != ""
 
-	// 1) 节点侧事实（一次 SSH 往返）
-	facts, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP)
+	// 1) 节点侧事实（resolve 阶段为了判定归属已经采集过，这里直接复用，不重复 SSH）
+	facts, err := s.nodeFacts(ctx)
 	if err != nil {
-		return fmt.Errorf("无法采集节点 %s 的事实: %w", s.NodeIP, err)
+		return err
 	}
 	s.nodeCA = facts.CAFingerprint
-	switch {
-	case facts.CAFingerprint == "":
-		fail("节点 %s 读不到 /etc/kubernetes/ssl/ca.crt，无法确认当前位置", s.label())
-	case facts.CAFingerprint == s.From.CAFingerprint:
-		ok("节点 %s 当前属于源集群 %s", s.label(), s.From.Name)
-	case facts.CAFingerprint == s.To.CAFingerprint:
-		if resuming {
-			ok("resume：节点 %s 已在目标集群 %s（join 已完成）", s.label(), s.To.Name)
-		} else {
-			fail("节点 %s 已经在目标集群 %s，无需平移", s.label(), s.To.Name)
+	if s.noSource {
+		// 无源接入：节点上不该有"活着的"旧身份（有就串集群）。
+		switch {
+		case facts.CAFingerprint == "":
+			ok("节点 %s 上没有集群身份（干净节点）", s.label())
+		case facts.CAFingerprint == s.To.CAFingerprint:
+			if resuming {
+				ok("resume：节点 %s 已在目标集群 %s", s.label(), s.To.Name)
+			} else {
+				fail("节点 %s 已经在目标集群 %s 里，无需再接入", s.label(), s.To.Name)
+			}
+		default:
+			if s.Opts.Reset || resuming {
+				s.Log.Warn("节点上已有其它集群的身份，将在 node-reset 步骤归档清理",
+					"ca", short(facts.CAFingerprint))
+			} else {
+				fail("节点 %s 上已有其它集群的身份（CA %s）：直接接入会串集群，确认后加 --reset（工具会归档旧身份并清运行时残留）",
+					s.label(), short(facts.CAFingerprint))
+			}
 		}
-	default:
-		if resuming {
-			ok("resume：节点 %s 已脱离源集群（limbo，符合中途失败的预期）", s.label())
+		// kubelet 与 kubelet.conf：用明确的探测，而不是"读不到就当没有"。
+		if res, err := s.SSH.Run(ctx, s.NodeIP, "systemctl", "is-active", "kubelet"); err == nil {
+			if strings.TrimSpace(res.Stdout) == "active" {
+				if s.Opts.Reset || resuming {
+					s.Log.Warn("kubelet 正在运行，node-reset 会先停掉它")
+				} else {
+					fail("节点 kubelet 正在运行：接入前必须停止（或加 --reset 由工具归档并清理）")
+				}
+			} else {
+				ok("节点 kubelet 未运行")
+			}
 		} else {
-			fail("节点 %s 的 CA 指纹（%s）既不属于 %s 也不属于 %s：位置不明",
-				s.label(), short(facts.CAFingerprint), s.From.Name, s.To.Name)
+			fail("无法确认 kubelet 状态: %v", err)
+		}
+		if _, err := s.SSH.Run(ctx, s.NodeIP, "test", "!", "-f", "/etc/kubernetes/kubelet.conf"); err != nil {
+			if s.Opts.Reset || resuming {
+				s.Log.Warn("节点上存在 /etc/kubernetes/kubelet.conf，node-reset 会归档它")
+			} else {
+				fail("节点上已有 /etc/kubernetes/kubelet.conf（旧集群身份）：请先 kubeadm reset，或加 --reset 由工具归档清理")
+			}
+		} else {
+			ok("节点上没有残留的 /etc/kubernetes/kubelet.conf")
+		}
+	} else {
+		// 有源：节点应该是源集群的活成员。
+		switch {
+		case facts.CAFingerprint == "":
+			fail("节点 %s 读不到 /etc/kubernetes/ssl/ca.crt，无法确认当前位置", s.label())
+		case facts.CAFingerprint == s.From.CAFingerprint:
+			ok("节点 %s 当前属于源集群 %s", s.label(), s.From.Name)
+		case facts.CAFingerprint == s.To.CAFingerprint:
+			if resuming {
+				ok("resume：节点 %s 已在目标集群 %s（join 已完成）", s.label(), s.To.Name)
+			} else {
+				fail("节点 %s 已经在目标集群 %s，无需平移", s.label(), s.To.Name)
+			}
+		default:
+			if resuming {
+				ok("resume：节点 %s 已脱离源集群（limbo，符合中途失败的预期）", s.label())
+			} else {
+				fail("节点 %s 的 CA 指纹（%s）既不属于 %s 也不属于 %s：位置不明",
+					s.label(), short(facts.CAFingerprint), s.From.Name, s.To.Name)
+			}
+		}
+		if facts.KubeletState != "active" && !resuming {
+			fail("节点 kubelet 状态为 %s（源集群里应处于 active）", facts.KubeletState)
 		}
 	}
 	if facts.KubeletState != "active" && !resuming {
@@ -66,40 +115,44 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		fail("节点根分区余量 %dMB < %dMB", facts.DiskFreeMB, minNodeDiskMB)
 	}
 
-	// 2) 源集群控制面可达且 CA 与注册表一致
-	if fp, err := controlPlaneCA(ctx, s, s.From.APIServer); err != nil {
-		fail("控制面 %s(%s) 不可达或读不到 CA: %v", s.From.Name, s.From.APIServer, err)
-	} else if fp != s.From.CAFingerprint {
-		fail("控制面 %s(%s) 的 CA 指纹 %s ≠ 注册表 %s（CA 轮换或注册表过期）",
-			s.From.Name, s.From.APIServer, short(fp), short(s.From.CAFingerprint))
+	// 2/3) 源集群相关判据：无源作业不存在这些事实，显式声明跳过（不是静默略过）。
+	if s.noSource {
+		s.Log.Info("无源接入：跳过源集群相关判据（控制面可达性 / 源节点对象 / 节点负载）")
 	} else {
-		ok("控制面 %s(%s) 可达，CA 与注册表一致", s.From.Name, s.From.APIServer)
-	}
+		// 源集群控制面可达且 CA 与注册表一致
+		if fp, err := controlPlaneCA(ctx, s, s.From.APIServer); err != nil {
+			fail("控制面 %s(%s) 不可达或读不到 CA: %v", s.From.Name, s.From.APIServer, err)
+		} else if fp != s.From.CAFingerprint {
+			fail("控制面 %s(%s) 的 CA 指纹 %s ≠ 注册表 %s（CA 轮换或注册表过期）",
+				s.From.Name, s.From.APIServer, short(fp), short(s.From.CAFingerprint))
+		} else {
+			ok("控制面 %s(%s) 可达，CA 与注册表一致", s.From.Name, s.From.APIServer)
+		}
 
-	// 3) 源集群对象与负载
-	if n, err := s.fromClient.Node(ctx, s.NodeName); err != nil {
-		fail("读取源集群节点对象失败: %v", err)
-	} else if n == nil {
+		// 源集群对象与负载
+		if n, err := s.fromClient.Node(ctx, s.NodeName); err != nil {
+			fail("读取源集群节点对象失败: %v", err)
+		} else if n == nil {
+			if !resuming {
+				problems = append(problems, fmt.Sprintf("源集群 %s 里没有 node 对象 %s（cleanup 将跳过）", s.From.Name, s.NodeName))
+			}
+		} else {
+			ok("源集群存在 node 对象 %s", s.NodeName)
+		}
 		if !resuming {
-			problems = append(problems, fmt.Sprintf("源集群 %s 里没有 node 对象 %s（cleanup 将跳过）", s.From.Name, s.NodeName))
-		}
-	} else {
-		ok("源集群存在 node 对象 %s", s.NodeName)
-	}
-	if !resuming {
-		busy, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
-		switch {
-		case err != nil:
-			fail("检查节点负载失败: %v", err)
-		case len(busy) > 0 && !s.Opts.Force:
-			fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(busy, ", "))
-		case len(busy) > 0:
-			s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行", "pods", strings.Join(busy, ", "))
-		default:
-			ok("节点上只有 DaemonSet / 镜像 Pod")
+			busy, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
+			switch {
+			case err != nil:
+				fail("检查节点负载失败: %v", err)
+			case len(busy) > 0 && !s.Opts.Force:
+				fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(busy, ", "))
+			case len(busy) > 0:
+				s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行", "pods", strings.Join(busy, ", "))
+			default:
+				ok("节点上只有 DaemonSet / 镜像 Pod")
+			}
 		}
 	}
-
 	// 4) 目标集群同名对象：按集群事实判定，不需要操作者预先授权（见 residue.go）
 	d, err := assessResidue(ctx, s)
 	switch {
@@ -108,7 +161,11 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	case d.Action == ResidueNone:
 		ok("目标集群无同名残留对象（将全新分配 podCIDR）")
 	case d.Action == ResidueClean:
-		ok("目标集群有这台机器的旧记录（%s）：将在 source-cleanup 自动清理，按全新节点加入", d.Detail)
+		cleaner := "source-cleanup"
+		if s.noSource {
+			cleaner = "target-prep"
+		}
+		ok("目标集群有这台机器的旧记录（%s）：将在 %s 自动清理，按全新节点加入", d.Detail, cleaner)
 	default:
 		fail("%s", d.Reason)
 	}

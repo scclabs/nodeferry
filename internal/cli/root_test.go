@@ -87,23 +87,36 @@ func TestVersionCmdDeclaresSupportedScope(t *testing.T) {
 	}
 }
 
-// TestJoinHelpStatesPrerequisite 锁住 join 的 help 里那句前提。
-// 在 k8s 语境里 join 常被读成“从裸机开始装机”（kubespray 的 add-node 就是那个意思），
-// 而本命令只换身份；前提必须出现在用户真正会读的地方（--help 第一段），不能只躺在文档里。
-func TestJoinHelpStatesPrerequisite(t *testing.T) {
+// TestJoinCommandIsGone 锁住这次简化：不再有 join 子命令。
+//
+// 曾经的困惑是：k8s 语境里 join 常被读成"从裸机开始装机"（kubespray 的 add-node
+// 就是那个意思），而本工具只换身份。与其让用户先选对命令再理解边界，不如由工具
+// 自己判定节点当前归属（有源 / 无源）。这个测试就是阻止它以任何名字回来。
+func TestJoinCommandIsGone(t *testing.T) {
 	root := NewApp().NewRootCmd()
-	var join *cobra.Command
 	for _, c := range root.Commands() {
 		if c.Name() == "join" {
-			join = c
+			t.Fatal("join 子命令应当已被移除：有源/无源由工具按节点身份判定，不由用户选命令")
 		}
 	}
-	if join == nil {
-		t.Fatal("找不到 join 子命令")
+}
+
+// TestMoveHelpStatesAutoDetection 锁住 move 的 help 说清了"源集群是判出来的"，
+// 否则用户仍会以为必须写 --from，或者以为工具不处理新节点/孤儿节点。
+func TestMoveHelpStatesAutoDetection(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	var mv *cobra.Command
+	for _, c := range root.Commands() {
+		if c.Name() == "move" {
+			mv = c
+		}
 	}
-	for _, want := range []string{"已就绪", "不安装任何集群组件", "runbook.md"} {
-		if !strings.Contains(join.Long, want) {
-			t.Errorf("join --help 里应含 %q，实际:\n%s", want, join.Long)
+	if mv == nil {
+		t.Fatal("找不到 move 子命令")
+	}
+	for _, want := range []string{"自动判定", "无源 6 步", "可选断言"} {
+		if !strings.Contains(mv.Long, want) {
+			t.Errorf("move --help 里应含 %q，实际:\n%s", want, mv.Long)
 		}
 	}
 }

@@ -110,7 +110,7 @@ node-feature-discovery 也默认关闭（`node_feature_discovery_enabled: false`
 | 形态 | 说明 |
 |---|---|
 | kubespray 默认的 Calico + ipvs | 不在基线内；CNI 插件判据按 Cilium 形态写 |
-| 外部 LB 而非节点本地 nginx-proxy | join 时 nodeferry 会把 `kubelet.conf` 的 server 写回 `localhost:6443`，跟随外部 LB 需要改这一处 |
+| 外部 LB 而非节点本地 nginx-proxy | 接入（无源路径）时 nodeferry 会把 `kubelet.conf` 的 server 写回 `localhost:6443`，跟随外部 LB 需要改这一处 |
 | k8s 1.34 | 可以跑，但 kubespray v2.32.0 的默认 minor 是 1.36，且 `failCgroupV1` 从 1.35 才落盘 |
 | nftables 模式的 kube-proxy | kubespray v2.32.0 里没有任何 nftables 用例（无 CI 覆盖） |
 | 非 containerd 运行时 | CRI-O 等在 kubespray 里是 experimental，nodeferry 未验证 |

@@ -64,14 +64,18 @@ bash 版的三个真实故障：
 | 假 FAIL（CA 指纹比较） | `MASTER='$(c_master …)\'` 多了一个反斜杠 | 类型化字符串 + 单测 |
 | 假绿灯 | 取不到值时变量为空，空 == 空 通过 | 所有比较要求非空 + 格式校验（指纹必须 64 位十六进制） |
 
-## 4.1 两条编排命令共用一套步骤实现
+## 4.1 一条命令、两条路径，共用一套步骤实现
 
-步骤表见 [README 的"两条编排命令"](../README.md#两条编排命令)。
+步骤表见 [README 的“只有一条编排命令”](../README.md#只有一条编排命令move)。
 
-`target-prep` / `render-proxy` / `join` / `verify` 四个步骤是**同一份代码**，因此两条命令的
-token 处理、代理渲染、join 命令与验收判据不会漂移；差异只在"有没有源集群"。
-作业台账带 `kind` 字段，`resume` 以台账为准重建步骤表——否则接入作业会被当成平移而漏跑或多跑步骤。
+**有没有源集群是判出来的，不是选出来的**：`resolve` 阶段读节点 `/etc/kubernetes/ssl/ca.crt`
+的指纹与注册表比对（`locate.go`，纯函数 + 穷举单测），得出有源（8 步）/ 无源（6 步）两条路径。
+因此用户不需要先选命令、也不需要先声明源集群；`--from` 降级为可选断言，写了就强校验。
 
+`target-prep` / `render-proxy` / `join` / `verify` 四个步骤是**同一份代码**，因此两条路径的
+token 处理、代理渲染、join 命令与验收判据不会漂移；差异只在“有没有源集群”。
+台账以 `from` 是否为空记录路径（旧台账的 `kind: join` 仍兼容），`resume` 据此重建步骤表——
+否则无源作业会被当成平移而漏跑或多跑步骤。
 ## 5. 状态机与不变量
 
 不变量（违反即事故）：
@@ -97,8 +101,13 @@ token 处理、代理渲染、join 命令与验收判据不会漂移；差异只
 | preflight / snapshot / target-prep | 完全未动 | 修问题后重跑 |
 | source-cleanup | 源集群对象已删，节点身份未动 | `resume` 继续（节点仍能自己拉回来） |
 | detach / render-proxy | limbo（无身份，代理已指向目标） | `resume`；或 `rollback` 回源集群 |
-| join / verify | 多半已加入目标 | `resume` 重跑 verify；必要时 `rollback` |
+| join / verify | 多半已加入目标 | `resume` 重跑 verify；有源作业必要时 `rollback` |
 
+无源作业（新节点上线 / 孤儿节点）没有 `snapshot` 与 `source-cleanup`，也没有 `rollback`：
+失败后用 `resume`，要放弃就让节点留在目标集群或人工 `kubeadm reset`。
+
+> `legacy/README.md` 里“`mc01-node-join.sh join` → `nodeferry join`”的对照已过时（legacy 目录冻结不改）：
+> 现在对应 `nodeferry move --node <ip> --to <集群>`（不写 `--from` 即无源路径）。
 ## 6. 台账格式
 
 `jobs/<id>/job.json`（原子写：临时文件 + rename），`jobs/latest` 软链指向最近作业：

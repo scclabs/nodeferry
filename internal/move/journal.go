@@ -29,9 +29,12 @@ type StepRecord struct {
 	Err       string    `json:"err,omitempty"`
 }
 
-// 作业类型：move = 跨集群平移（有源集群），join = 单集群接入（无源集群）。
+// 作业类型。现在只有一种命令（move），"有没有源集群"由节点身份判定，
+// 记在台账的 from 字段里（为空 = 无源接入）。
 const (
 	KindMove = "move"
+	// KindJoin 是 0.2 及更早的台账值，已不再由 CLI 产生；保留仅为让旧作业能
+	// 继续 resume / status / rollback（步骤表按 jobNoSource 判定）。
 	KindJoin = "join"
 )
 
@@ -59,10 +62,13 @@ func NewJob(jobDir, kind, from, to, node string) (*Job, error) {
 		kind = KindMove
 	}
 	now := time.Now()
-	id := now.Format("20060102-150405") + "-" + sanitize(from) + "2" + sanitize(to)
-	if kind == KindJoin {
-		id = now.Format("20060102-150405") + "-join-" + sanitize(to)
+	// 作业 ID 里的源集群写成 none 时，表示"提交时没声明 --from"：
+	// 归属判定发生在之后（见 locate.go），台账的 from 字段才是权威。
+	src := sanitize(from)
+	if src == "" {
+		src = "none"
 	}
+	id := now.Format("20060102-150405") + "-" + src + "2" + sanitize(to)
 	dir := filepath.Join(jobDir, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err

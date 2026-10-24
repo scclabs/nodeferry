@@ -43,37 +43,34 @@ nodeferry ssh check 192.168.3.21 192.168.3.54  # 验证严格主机密钥 + 认�
 nodeferry ssh scan <host> --yes --replace      # 主机重装、密钥变更后更新
 nodeferry audit                                # 只读巡检（存在 FAIL 时退出码 1）
 
-nodeferry join --node 192.168.3.54 --to maas --plan                # 单集群接入：零副作用预检
-nodeferry move --node 192.168.3.54 --from mlops --to maas --plan   # 跨集群平移：零副作用预检
-nodeferry move --node 192.168.3.54 --from mlops --to maas          # 真实执行
+nodeferry move --node 192.168.3.54 --to maas --plan                  # 零副作用预检（源集群自动判定）
+nodeferry move --node 192.168.3.54 --from mlops --to maas --plan     # 显式锁定源集群（可选断言）
+nodeferry move --node 192.168.3.54 --from mlops --to maas            # 真实执行
 nodeferry move status                          # 查看最近作业台账
 nodeferry move resume                          # 失败后从第一个未成功步骤继续
 nodeferry move rollback                        # 用快照把节点恢复回源集群
 ```
 
-## 两条编排命令
+## 只有一条编排命令：`move`
 
-| 命令 | 步骤 | 适用 |
+用户只需说清“把哪台机器搬到哪个集群”，**不需要先判断它算平移还是接入**。
+节点当前属于哪套集群由工具自己判定（读节点上的 CA 指纹与集群注册表比对），
+两种结果对应两条路径、同一个命令：
+
+| 判定结果 | 路径 | 步骤 |
 | --- | --- | --- |
-| `join` | `preflight → target-prep → node-reset(仅 --reset) → render-proxy → join → verify` | 把一台**已就绪**节点接入一套集群（没有源集群；裸机见 `docs/runbook.md` §3.6） |
-| `move` | `preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify` | 节点在两套集群之间平移 |
+| 节点属于某套已注册集群 | **有源**（可回滚回原集群） | `preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify` |
+| 节点不属于任何集群（新机/孤儿） | **无源**（无快照、无 rollback） | `preflight → target-prep → node-reset(仅 --reset) → render-proxy → join → verify` |
 
-两者共用同一套 token 准备、代理渲染、`kubeadm join` 与验收实现，因此门禁与台账语义一致。
-`join` 默认拒绝“节点上已有其它集群身份”的机器（那正是会串集群的情形），确认要复用时加 `--reset`。
+- 两条路径共用同一套 token 准备、代理渲染、`kubeadm join` 与验收实现，门禁与台账语义一致；
+- 节点上存在“不属于源集群”的旧身份时默认**拒绝**（那正是会串集群的情形），确认要复用加 `--reset`；
+- `--from` 是**可选断言**：写了就要求与判定结果一致，不一致直接拒绝（防复制粘贴/续跑时敲错源集群）。
 
-### 什么时候用 `join` 而不是 `move`
-
-`move` 的前提是“两套集群都在册且可达”——它要拿快照（在源集群里定位）、要去源集群删
-Node/CiliumNode/CSR。**没有源集群时这三步不是多余，而是根本做不了**，所以需要一条只表达
-“接进来”这个动作的命令：
-
-- 新节点上线/重装后接入（不跑 ansible，也不用 kubespray 的 scale.yml）；
-- 节点是别人从源集群摘的、或源集群已下线/不可达，只能从“接进来”开始；
-- `move` 中途失败且台账丢了（节点已 detach 成孤儿），只剩接入这一半。
-
-代价要说清楚：接入作业**没有 `rollback`**（没有源集群可回去）。要让节点离开目标集群，
-用 `nodeferry move` 平到别的集群，或在节点上 `kubeadm reset`。
-
+无源路径覆盖的场景：新节点上线或重装后接入（不跑 ansible、不用 kubespray 的 scale.yml）；
+节点被别人从源集群摘了、或源集群已下线/不可达；`move` 中途失败且台账丢了（节点已 detach 成孤儿）。
+代价要说清楚：无源作业**没有 `rollback`**（没有源集群可回去）——要让节点离开目标集群，
+再 `move` 到别的集群，或在节点上 `kubeadm reset`。裸机（只有 OS + IP）的先决准备见
+`docs/runbook.md` §3.6。
 ## 平移的 8 个步骤
 
 ![工作原理：身份平移的 8 个步骤](docs/how-it-works.svg)
@@ -107,7 +104,7 @@ clusters:
 
 - **严格主机密钥校验默认开启**：未知主机直接拒绝连接，并提示 `nodeferry ssh scan`；
   只有显式 `--insecure-host-key` 才关闭，且会打印显著警告。
-- **token 不进命令行、不进日志**：以 0600 写在控制面，临时下发到节点 0600，`join` 后立即删除；
+- **token 不进命令行、不进日志**：以 0600 写在控制面，临时下发到节点 0600，`join` 步骤后立即删除；
   台账只记录 CA hash。
 - **CA 必须对得上**：每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，
   并校验 `kubeadm` 给出的 `--discovery-token-ca-cert-hash` 属于目标集群 CA。

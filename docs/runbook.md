@@ -73,9 +73,10 @@ nodeferry move list            # 历史作业
 按失败步骤处理（"哪一步失败 → 节点处于什么状态"见 [design.md §5](design.md#5-状态机与不变量)）：
 
 - 非破坏性三步（`preflight`/`snapshot`/`target-prep`）失败：节点未动，修问题后重跑；
+- 无源路径没有 `snapshot`/`source-cleanup`/`detach` 三步，失败恢复方式与有源路径一致（`resume`）；
 - `source-cleanup`/`detach`/`render-proxy` 失败：`resume` 继续；决定放弃则
   `nodeferry move rollback`（用快照恢复身份并回到源集群）；
-- `join` 失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
+- `join` **步骤**（两条路径共用）失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
   节点时间不同步、代理未生效。修好后 `resume`（会重新生成 token 并把 join 再跑一遍）；
 - `verify` 失败：看具体门禁。地址块那条判的是"`CiliumNode` 的地址块落在目标集群 IPAM 池内、
   掩码与 `cluster-pool-ipv4-mask-size` 一致"；不满足说明节点带着源集群的旧块 join 了——
@@ -84,23 +85,25 @@ nodeferry move list            # 历史作业
 回滚语义：`rollback` 用快照把身份文件恢复回去并重新加入源集群；它**不**恢复目标集群里
 被删掉的 Node 对象：节点重新 join 后会新建，但 podCIDR 会重新分配。
 
-## 3.5 单集群接入（join）
+## 3.5 无源路径（新节点上线 / 孤儿节点）
 
-适用：一台**已就绪**的计算节点（已装 kubelet/containerd+runc/CNI/本地 API 代理）要接进某套集群。
+**没有单独的命令**：仍然用 `move`，只是不写 `--from`——工具读节点上的 CA 指纹发现它不属于
+任何已注册集群，就走无源路径（少 snapshot / source-cleanup / detach 三步）。
+适用：一台**已就绪**的计算节点（已装 kubelet/containerd+runc/CNI/本地 API 代理）要接进某套集群；
 “接入”指的是**换身份 + kubeadm join**，不是装机：只有 OS + IP 的裸机见 §3.6。
 
 ```bash
-nodeferry join --node <ip|name> --to <集群> --plan     # 只读预检
-nodeferry join --node <ip|name> --to <集群>            # 执行
-nodeferry join status / resume                         # 台账 / 续跑
+nodeferry move --node <ip|name> --to <集群> --plan     # 只读预检
+nodeferry move --node <ip|name> --to <集群>            # 执行
+nodeferry move status / resume                         # 台账 / 续跑
 ```
 
 预检会拦住三类情况：节点上已有其它集群的 CA、kubelet 仍在运行、存在
 `/etc/kubernetes/kubelet.conf`。确认要复用这台机器时加 `--reset`：工具会把旧身份
 归档到节点 backup 目录（可人工恢复）并清理运行时残留；干净节点上这一步是空操作。
 
-接入作业**没有** `rollback`（没有源集群可回去）：要让节点离开目标集群，用
-`nodeferry move` 平移到别的集群，或在节点上执行 `kubeadm reset`。
+无源作业**没有** `rollback`（没有源集群可回去）：要让节点离开目标集群，再 `move` 到
+别的集群，或在节点上执行 `kubeadm reset`。
 
 ## 3.6 新节点上线前的准备（nodeferry 不做这一步）
 
@@ -125,7 +128,7 @@ nodeferry join status / resume                         # 台账 / 续跑
    `prepare` 子命令铺好内核参数与目录。
 
 注意：`prepare`/`check` 这两个子命令 **Go 流程从不调用**（见 `docs/requirements.md` §I）——
-当前 `join`/`move` 只支持“已就绪节点”。要自动化纳管裸机，得先把 `prepare` 纳入流程或
+当前 `move`（两条路径）只支持“已就绪节点”。要自动化纳管裸机，得先把 `prepare` 纳入流程或
 写一份可执行的下发清单。
 
 ## 4. 平移后

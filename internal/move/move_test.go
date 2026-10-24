@@ -255,22 +255,22 @@ func TestIsIP(t *testing.T) {
 	}
 }
 
-// TestJoinStepsShape 锁定接入模式的步骤表：没有源集群相关的三步，
+// TestNoSourceStepsShape 锁定无源路径的步骤表：没有源集群相关的三步，
 // 且 node-reset 必须排在 render-proxy/join 之前（清理先于改代理与 join）。
-func TestJoinStepsShape(t *testing.T) {
-	got := StepOrderFor(KindJoin)
+func TestNoSourceStepsShape(t *testing.T) {
+	got := StepOrderFor(true)
 	want := []string{"preflight", "target-prep", "node-reset", "render-proxy", "join", "verify"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("接入步骤顺序 = %v，期望 %v", got, want)
+		t.Fatalf("无源步骤顺序 = %v，期望 %v", got, want)
 	}
 	for _, forbidden := range []string{"snapshot", "source-cleanup", "detach"} {
 		if contains(got, forbidden) {
-			t.Fatalf("接入模式不应包含 %s（没有源集群）", forbidden)
+			t.Fatalf("无源路径不应包含 %s（没有源集群）", forbidden)
 		}
 	}
 	// 破坏性步骤必须在非破坏性步骤之后
 	seenDestructive := false
-	for _, st := range JoinSteps() {
+	for _, st := range NoSourceSteps() {
 		if st.Destructive {
 			seenDestructive = true
 			continue
@@ -279,62 +279,78 @@ func TestJoinStepsShape(t *testing.T) {
 			t.Fatalf("非破坏性步骤 %s 出现在破坏性步骤之后", st.ID)
 		}
 	}
-	if StepOrderFor("")[0] != "preflight" || len(StepOrderFor("")) != len(DefaultSteps()) {
-		t.Fatal("未知类型应当回退到 move 步骤表")
+	if StepOrderFor(false)[0] != "preflight" || len(StepOrderFor(false)) != len(DefaultSteps()) {
+		t.Fatal("有源路径应当用 move 步骤表")
 	}
 }
 
-func TestNewJobJoinIDAndSummary(t *testing.T) {
+// TestNewJobNoSourceIDAndSummary 锁定无源作业的台账：ID 里写 none，from 为空，
+// 而"无源"这件事在续跑时能被认出来。
+func TestNewJobNoSourceIDAndSummary(t *testing.T) {
+	dir := t.TempDir()
+	job, err := NewJob(dir, KindMove, "", "mlops", "192.168.3.54")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(job.ID, "-none2mlops") {
+		t.Fatalf("无源作业 ID 应体现“未声明源集群”: %s", job.ID)
+	}
+	if !jobNoSource(job) {
+		t.Fatal("from 为空的台账必须被认成无源作业")
+	}
+	if !strings.Contains(job.Summary(), "接入mlops") {
+		t.Fatalf("摘要应说明是接入: %s", job.Summary())
+	}
+	// 台账落盘后 from 必须保留（它才是权威），否则续跑会走错步骤表
+	again, err := OpenJob(dir, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !jobNoSource(again) {
+		t.Fatal("重新打开后仍必须判定为无源作业")
+	}
+	if first, ok := again.FirstUnfinished(StepOrderFor(true)); !ok || first != "preflight" {
+		t.Fatalf("续跑起点 = %q ok=%v", first, ok)
+	}
+}
+
+// TestLegacyJoinJobStillResumes 锁定兼容性：0.2 及更早的 kind=join 台账
+// （命令已删除）仍必须能续跑，且走无源步骤表。
+func TestLegacyJoinJobStillResumes(t *testing.T) {
 	dir := t.TempDir()
 	job, err := NewJob(dir, KindJoin, "", "mlops", "192.168.3.54")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(job.ID, "-join-mlops") {
-		t.Fatalf("接入作业 ID 应体现类型与目标集群: %s", job.ID)
+	if !jobNoSource(job) {
+		t.Fatal("kind=join 的旧台账必须被认成无源作业")
 	}
-	if job.Kind != KindJoin {
-		t.Fatalf("Kind = %q", job.Kind)
-	}
-	if !strings.Contains(job.Summary(), "接入mlops") {
-		t.Fatalf("摘要应说明是接入: %s", job.Summary())
-	}
-	// 台账落盘后 kind 必须保留，否则 resume 会走错步骤表
-	again, err := OpenJob(dir, job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again.Kind != KindJoin {
-		t.Fatalf("重新打开后 Kind = %q，必须是 join", again.Kind)
-	}
-	if first, ok := again.FirstUnfinished(StepOrderFor(again.Kind)); !ok || first != "preflight" {
-		t.Fatalf("续跑起点 = %q ok=%v", first, ok)
+	if order := StepOrderFor(jobNoSource(job)); contains(order, "snapshot") {
+		t.Fatalf("旧 join 作业续跑不应出现 snapshot: %v", order)
 	}
 }
 
-// TestResolveJoinRequiresTo 覆盖接入模式的参数校验（不需要真实集群：
-// 目标为空时在读注册表之前就应当报错）。
-func TestResolveJoinRequiresTo(t *testing.T) {
-	s := &Session{joinOnly: true, Opts: Options{Kind: KindJoin}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+// TestResolveRequiresTo 覆盖参数校验（不需要真实集群：目标为空时在读注册表之前就应当报错）。
+func TestResolveRequiresTo(t *testing.T) {
+	s := &Session{Opts: Options{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	err := s.resolve(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "--to") {
-		t.Fatalf("接入模式缺少 --to 必须报错，实际: %v", err)
+		t.Fatalf("缺少 --to 必须报错，实际: %v", err)
 	}
 }
 
-// TestResolveNodeJoinModeHasNoFromClient 是一条回归用例：
-// 接入模式没有源集群（fromClient == nil），resolveNode 曾经无条件调用
-// s.fromClient.Nodes() 而直接 nil panic——真实后果是 `join` 一执行就崩。
+// TestResolveNodeWithoutFromClient 是一条回归用例：
+// 还没判定出源集群时（fromClient == nil），resolveNode 曾经无条件调用
+// s.fromClient.Nodes() 而直接 nil panic——真实后果是接入路径一执行就崩。
 // 这里按名字解析会在触达 SSH 之前返回可操作的错误，因此不需要任何真实主机。
-func TestResolveNodeJoinModeHasNoFromClient(t *testing.T) {
+func TestResolveNodeWithoutFromClient(t *testing.T) {
 	s := &Session{
-		joinOnly: true,
-		Opts:     Options{Kind: KindJoin, Node: "cn-192-168-3-54"},
-		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Opts: Options{Node: "cn-192-168-3-54"},
+		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	err := s.resolveNode(context.Background())
 	if err == nil {
-		t.Fatal("接入模式按名字解析应当报错（目标集群里还没有这个节点）")
+		t.Fatal("源集群未知时按名字解析应当报错（目标集群里还没有这个节点）")
 	}
 	if !strings.Contains(err.Error(), "改用 IP") {
 		t.Fatalf("错误信息应当给出可操作的下一步，实际: %v", err)
@@ -343,20 +359,20 @@ func TestResolveNodeJoinModeHasNoFromClient(t *testing.T) {
 
 // TestResolveNodeRequiresNode 覆盖"取不到值 = 失败"。
 func TestResolveNodeRequiresNode(t *testing.T) {
-	s := &Session{joinOnly: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := &Session{Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if err := s.resolveNode(context.Background()); err == nil {
 		t.Fatal("未指定 --node 必须报错")
 	}
 }
 
-// TestJoinStepsNeverTouchSourceCluster 结构性约束：接入步骤表里的每一步都不应依赖源集群。
+// TestNoSourceStepsNeverTouchSourceCluster 结构性约束：无源步骤表里的每一步都不应依赖源集群。
 // 通过检查步骤函数指针是否为 nil 之外，还断言步骤表里不含 move 专属的三步
 // （它们内部会访问 fromClient）。
-func TestJoinStepsNeverTouchSourceCluster(t *testing.T) {
+func TestNoSourceStepsNeverTouchSourceCluster(t *testing.T) {
 	moveOnly := map[string]bool{"snapshot": true, "source-cleanup": true, "detach": true}
-	for _, st := range JoinSteps() {
+	for _, st := range NoSourceSteps() {
 		if moveOnly[st.ID] {
-			t.Fatalf("接入步骤表不应包含 %s", st.ID)
+			t.Fatalf("无源步骤表不应包含 %s", st.ID)
 		}
 		if st.Do == nil {
 			t.Fatalf("步骤 %s 缺少动作函数", st.ID)

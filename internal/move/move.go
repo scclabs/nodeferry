@@ -21,15 +21,16 @@ import (
 
 	"github.com/scclabs/nodeferry/internal/cluster"
 	"github.com/scclabs/nodeferry/internal/config"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
 
-// Options 是一次作业（平移或接入）的全部输入。
+// Options 是一次作业的全部输入。
 type Options struct {
-	Kind              string // KindMove（默认）或 KindJoin
+	Kind              string // 台账里的作业类型；新作业恒为 KindMove（KindJoin 仅用于读旧台账）
 	Node              string // IP 或 node 名
-	From              string // 源集群名（接入模式不使用）
+	From              string // 源集群名；可选，缺省时按节点当前身份自动判定；写了就强校验（防敲错）
 	To                string // 目标集群名
 	Plan              bool   // 只做预检并打印计划，零副作用
 	Resume            bool   // 续跑最近的作业
@@ -37,13 +38,10 @@ type Options struct {
 	Force             bool   // 放行"节点上有非 DaemonSet 负载"等风险
 	AllowSkew         bool   // 放行 kubelet/运行时版本不一致
 	AllowRuntimeDrift bool   // 放行 CNI/runc/containerd 配置差异
-	Reset             bool   // 接入模式：先归档并清掉节点上的旧身份/运行时残留
+	Reset             bool   // 节点上有不属于源集群的旧身份时：先归档并清掉它们
 	ReadyTimeout      time.Duration
 	TokenTTL          time.Duration
 }
-
-// JoinOnly 表示这是单集群接入（没有源集群）。
-func (o Options) JoinOnly() bool { return o.Kind == KindJoin }
 
 // Step 是一个步骤：三段式 + 是否破坏性（破坏性步骤失败后节点已"偏向目标侧"）。
 type Step struct {
@@ -78,8 +76,13 @@ type Session struct {
 	nodeCA     string
 	nginxImage string
 
-	// joinOnly 表示这是单集群接入（无源集群），resolve 只解析目标集群。
-	joinOnly bool
+	// noSource 表示这次作业没有源集群（节点不属于任何已注册集群）：
+	// 步骤表因此没有 snapshot / source-cleanup / detach，也没有 rollback。
+	// 由 resolve 阶段的归属判定得出，不靠用户指定命令。
+	noSource bool
+
+	// facts 缓存节点事实：归属判定与 preflight 共用同一批，不多跑 SSH 往返。
+	facts *nodefacts.Facts
 
 	// resolved 保证会话初始化（注册表 + 两个 client-go 客户端 + 节点身份）只做一次，
 	// 且与"preflight 步骤是否被跳过"解耦：续跑时 preflight 已 ok，但后续步骤仍需要这些字段。
@@ -100,14 +103,14 @@ func DefaultSteps() []Step {
 	}
 }
 
-// JoinSteps 返回"单集群接入"的步骤表：没有源集群，因此没有 snapshot / source-cleanup /
-// detach 这三步；其余步骤与平移共用同一套实现（token、代理渲染、join、验收）。
+// NoSourceSteps 返回"无源接入"的步骤表：节点不属于任何已注册集群，因此没有
+// snapshot / source-cleanup / detach 这三步；其余步骤与平移共用同一套实现。
 //
 // node-reset 只在节点上存在旧身份/运行时残留且显式 --reset 时才有意义，默认干净节点上
 // 这一步是空操作（步骤自身会先探测再决定做什么）。
-func JoinSteps() []Step {
+func NoSourceSteps() []Step {
 	return []Step{
-		{ID: "preflight", Title: "预检（只读）", Do: stepJoinPreflight},
+		{ID: "preflight", Title: "预检（只读）", Do: stepPreflight},
 		{ID: "target-prep", Title: "目标集群准备（staging + token）", Do: stepTargetPrep, Ver: verifyTargetPrep},
 		{ID: "node-reset", Title: "清理节点旧身份与运行时残留（仅在 --reset 时动作）", Destructive: true, Do: stepNodeReset, Ver: verifyNodeReset},
 		{ID: "render-proxy", Title: "渲染 kube-proxy 上游指向目标控制面", Destructive: true, Do: stepRenderProxy, Ver: verifyRenderProxy},
@@ -116,27 +119,31 @@ func JoinSteps() []Step {
 	}
 }
 
-// StepsFor 按作业类型返回步骤表。
-func StepsFor(kind string) []Step {
-	if kind == KindJoin {
-		return JoinSteps()
+// stepsFor 按"有没有源集群"返回步骤表。这个事实来自节点身份判定（见 locate.go），
+// 不由用户选的命令决定：用户只需说清"把哪台机器搬到哪个集群"。
+func stepsFor(noSource bool) []Step {
+	if noSource {
+		return NoSourceSteps()
 	}
 	return DefaultSteps()
 }
 
-// StepOrder 返回平移的步骤 ID 顺序（供 resume 计算）。
-func StepOrder() []string {
-	steps := DefaultSteps()
-	ids := make([]string, 0, len(steps))
-	for _, s := range steps {
-		ids = append(ids, s.ID)
+// jobNoSource 判定一份台账是不是无源作业：新台账看 from 是否为空；
+// 0.2 及更早是 kind=join（该值已不再由 CLI 产生，仅为旧作业续跑/回滚兼容而保留）。
+func jobNoSource(j *Job) bool {
+	if j == nil {
+		return false
 	}
-	return ids
+	return j.Kind == KindJoin || j.From == ""
 }
 
-// StepOrderFor 返回指定作业类型的步骤 ID 顺序。
-func StepOrderFor(kind string) []string {
-	steps := StepsFor(kind)
+// StepOrder 返回平移的步骤 ID 顺序（供 resume 计算）。
+func StepOrder() []string { return stepOrder(DefaultSteps()) }
+
+// StepOrderFor 返回指定路径的步骤 ID 顺序。
+func StepOrderFor(noSource bool) []string { return stepOrder(stepsFor(noSource)) }
+
+func stepOrder(steps []Step) []string {
 	ids := make([]string, 0, len(steps))
 	for _, s := range steps {
 		ids = append(ids, s.ID)
@@ -167,13 +174,14 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 	if opts.Kind == "" {
 		opts.Kind = KindMove
 	}
-	s := &Session{Cfg: cfg, Reg: reg, SSH: ssh, Log: log, Opts: opts, joinOnly: opts.JoinOnly()}
-	steps := StepsFor(opts.Kind)
+	s := &Session{Cfg: cfg, Reg: reg, SSH: ssh, Log: log, Opts: opts}
 
 	if opts.Plan {
+		// 步骤表要等 resolve 判定出"有没有源集群"才能确定（见 locate.go）。
 		if err := s.resolve(ctx); err != nil {
 			return &Result{Planned: true, FailedAt: "preflight", Err: err}, err
 		}
+		steps := stepsFor(s.noSource)
 		if err := steps[0].Do(ctx, s); err != nil {
 			return &Result{Planned: true, FailedAt: steps[0].ID, Err: err}, err
 		}
@@ -201,11 +209,9 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 		}
 	}
 
-	// 续跑时以台账里的作业类型为准：否则 join 作业会被当成 move（步骤表不同，会漏跑/多跑）。
-	if (opts.Resume || opts.JobID != "") && s.Job.Kind != "" {
+	// 续跑时一切以台账为准：作业类型/源集群/节点都不能靠操作者再敲一遍。
+	if s.resuming() && s.Job.Kind != "" {
 		s.Opts.Kind = s.Job.Kind
-		s.joinOnly = s.Opts.JoinOnly()
-		steps = StepsFor(s.Opts.Kind)
 	}
 
 	// 台账只记事实（作业身份/快照/步骤结果），不记授权：风险类开关只在"对应门禁真的要跑"
@@ -213,9 +219,12 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 
 	// 关键：会话初始化不放在 preflight 步骤里。续跑时 preflight 已经 ok 会被跳过，
 	// 若把初始化塞在步骤内，后续所有步骤都会拿着空的集群客户端跑（真实踩过）。
+	//
+	// resolve 还负责判定节点当前归属（有源 / 无源），因此步骤表在它之后才确定。
 	if err := s.resolve(ctx); err != nil {
 		return nil, err
 	}
+	steps := stepsFor(s.noSource)
 
 	// 锁必须在 resolve 之后按"解析出的节点名"加：否则 --node 192.168.3.54 与
 	// --node cn-192-168-3-54 会拿到两把不同的锁，同一台机器就能被两个作业并发操作——
@@ -227,7 +236,7 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 	defer release()
 
 	from := s.From.Name
-	if s.joinOnly {
+	if s.noSource {
 		from = "-"
 	}
 	log.Info("作业开始", "job", s.Job.ID, "node", s.label(), "from", from, "to", s.To.Name,
@@ -269,7 +278,7 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 		_ = s.Job.Record(rec)
 		log.Info("步骤完成", "step", st.ID, "elapsed", time.Since(start).Round(time.Millisecond))
 	}
-	log.Info(doneVerb(opts.Kind)+"完成", "job", s.Job.ID, "node", s.NodeName, "to", s.To.Name)
+	log.Info(doneVerb(s.noSource)+"完成", "job", s.Job.ID, "node", s.NodeName, "to", s.To.Name)
 	return res, nil
 }
 
@@ -337,24 +346,18 @@ func (s *Session) resolve(ctx context.Context) error {
 			s.Opts.Node = s.Job.Node
 		}
 	}
-	if s.joinOnly {
-		// 接入模式：只有目标集群。
-		if s.Opts.To == "" {
-			return errors.New("必须指定 --to")
-		}
-	} else {
-		if s.Opts.From == "" || s.Opts.To == "" {
-			return errors.New("必须指定 --from 与 --to")
-		}
-		if s.Opts.From == s.Opts.To {
-			return errors.New("--from 与 --to 不能相同")
-		}
+	if s.Opts.To == "" {
+		return errors.New("必须指定 --to")
+	}
+	if s.Opts.From != "" && s.Opts.From == s.Opts.To {
+		return errors.New("--from 与 --to 不能相同")
 	}
 	var err error
 	if s.To, err = s.Reg.Get(s.Opts.To); err != nil {
 		return err
 	}
-	if !s.joinOnly {
+	// 声明了源集群就先解析出来：按名字定位节点时需要源集群的节点列表。
+	if s.Opts.From != "" {
 		if s.From, err = s.Reg.Get(s.Opts.From); err != nil {
 			return err
 		}
@@ -367,21 +370,28 @@ func (s *Session) resolve(ctx context.Context) error {
 	}
 	if s.Job != nil && s.Job.NodeName != "" && s.Job.NodeIP != "" {
 		s.NodeName, s.NodeIP = s.Job.NodeName, s.Job.NodeIP
-		s.resolved = true
-		return nil
-	}
-	if err := s.resolveNode(ctx); err != nil {
+	} else if err := s.resolveNode(ctx); err != nil {
 		return err
 	}
+
+	// 判定节点当前归属：这是"用户不需要选命令"的关键——有源还是无源，由事实决定。
+	if s.resuming() {
+		// 续跑：一切以台账为准。中途状态（已 detach 所以没身份 / 已 join 所以是目标身份）
+		// 都是预期状态，不应重新判定，也不应报错。
+		s.noSource = jobNoSource(s.Job)
+	} else if err := s.detectLocation(ctx); err != nil {
+		return err
+	}
+
 	s.resolved = true
 	return nil
 }
 
 // resolveNode 支持 IP 或 node 名两种输入。
 //
-// 接入模式（joinOnly）下没有源集群，`fromClient` 为 nil：此时只能靠"IP + 节点主机名"定位，
+// 还没判定出源集群时 `fromClient` 可能为 nil：此时只能靠"IP + 节点主机名"定位，
 // 目标集群里也可能还没有该节点对象。**绝不能无条件调用 fromClient**——曾经这样写，
-// 导致 `join` 一执行就 nil panic（move 不受影响，因为它的 fromClient 一定存在）。
+// 导致接入路径一执行就 nil panic（平移不受影响，因为声明了 --from 就一定有 fromClient）。
 func (s *Session) resolveNode(ctx context.Context) error {
 	arg := strings.TrimSpace(s.Opts.Node)
 	if arg == "" {
@@ -428,8 +438,8 @@ func (s *Session) resolveNode(ctx context.Context) error {
 			}
 		}
 		if s.NodeIP == "" {
-			if s.joinOnly {
-				return fmt.Errorf("接入模式按名字 %q 无法定位节点（目标集群里还没有它）：请改用 IP", arg)
+			if s.Opts.From == "" {
+				return fmt.Errorf("按名字 %q 无法定位节点（目标集群里还没有它，而源集群未知）：请改用 IP，或加 --from <源集群> 以便在源集群里按名字查", arg)
 			}
 			return fmt.Errorf("源集群 %s 里找不到节点 %s（resume 场景请直接用 IP）", s.From.Name, arg)
 		}
@@ -451,8 +461,10 @@ func Rollback(ctx context.Context, jobID string, cfg config.Config, reg *registr
 	if err != nil {
 		return nil, err
 	}
-	if job.Kind == KindJoin {
-		return nil, fmt.Errorf("作业 %s 是单集群接入（join），没有可回滚的源集群；如需让节点离开 %s，请用 nodeferry move 平移到别的集群，或在节点上执行 kubeadm reset", job.ID, job.To)
+	if jobNoSource(job) {
+		return nil, fmt.Errorf("作业 %s 是无源作业（接入时节点不属于任何集群），没有可回滚的源集群；"+
+			"如需让节点离开 %s，把它平移到别的集群（nodeferry move --node %s --to <另一个集群>），"+
+			"或在节点上执行 kubeadm reset", job.ID, job.To, job.NodeIP)
 	}
 	if job.Snapshot == "" {
 		return nil, fmt.Errorf("作业 %s 没有快照，无法回滚（快照步骤未成功）", job.ID)
@@ -507,8 +519,8 @@ func Status(jobDir, jobID string) (*Job, error) { return OpenJob(jobDir, jobID) 
 func (s *Session) label() string { return fmt.Sprintf("%s(%s)", s.NodeName, s.NodeIP) }
 
 // doneVerb 让日志用词与实际动作一致（接入 vs 平移）。
-func doneVerb(kind string) string {
-	if kind == KindJoin {
+func doneVerb(noSource bool) string {
+	if noSource {
 		return "接入"
 	}
 	return "平移"

@@ -20,11 +20,24 @@
 
 ## [Unreleased]
 
+### Changed
+- **只保留 `move` 一个编排命令：移除 `join` 子命令。** 用户只需说清“把哪台机器搬到哪个
+  集群”；节点当前属于哪套集群由工具自己判定（读节点 `/etc/kubernetes/ssl/ca.crt` 指纹与注册表
+  比对），有源走原 8 步（可 rollback），无源（新节点上线 / 孤儿节点）走 6 步——由事实决定，
+  不由用户选命令。移除理由：k8s 语境里 `join` 容易被读成“从裸机开始装机”（kubespray 的
+  add-node 就是那个意思），而本工具只换身份，这个边界不该由用户承担。
+- `move --from` 从必填降级为**可选断言**：不写则自动判定（写进台账 `from` 字段）；
+  写了就强校验，与节点实际身份不符时直接拒绝并指名它属于哪套集群（防复制粘贴/续跑敲错）。
+  `--from` 与 `--to` 仍然不能相同。
+- 无源作业的台账不再用 `kind: join` 区分，改看 `from` 是否为空；旧台账（0.2 及更早）的
+  `kind: join` 继续兼容，旧 job 仍可 `resume`/`status`/`rollback`。作业 ID 里未声明源集群时写成
+  `-none2<to>`（判定结果以 `from` 字段为准）。
+
 ### Added
 - preflight 接入**环境类硬门禁**：cgroup v2、内核 ≥ 5.13、swap 已关闭、`nft` 可用、10 项内核参数、
   containerd 运行中/`SystemdCgroup`/镜像加速、runc 可执行、CNI 插件与 `/etc/cni/net.d`、
   nginx-proxy 静态 Pod 与 upstream、kubelet 配置可读且 `cgroupDriver: systemd`。不满足即拒绝执行，
-  `move` 与 `join` 共用同一份判据。
+  `move` 的两条路径共用同一份判据。
 - 偏离“已声明支持形态”的差异（证书目录、`kubelet.env`、`protectKernelDefaults`、
   `serverTLSBootstrap`、containerd 开机自启、`config_path`、upstream 是否含注册表控制面）
   只警告并记台账，不阻断。

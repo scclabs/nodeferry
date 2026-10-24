@@ -57,7 +57,9 @@
 - `.goenv`：把 `GOPATH`/`GOCACHE`/`GOMODCACHE` 指到工作区内，不污染共享模块缓存。
 - `.gitignore`、`.github/workflows/ci.yml`。
 - `VERSION`（当前 0.2.0）与 `make version` / `make tag` 两个目标：后者打 `v<x.y.z>` 注释标签，
-  已存在同名标签时拒绝并保持零改动（不自动推送）。
+  已存在同名标签时拒绝并保持零改动（不自动推送）；只允许给"发版提交"打标签——CHANGELOG 里
+  必须先出现 `[x.y.z]` 发布标题，否则拒绝并说明要先做什么（防止 tag 指向一个还写着
+  `[Unreleased]` 的提交，导致二进制报的版本号与 tag 对不上）。
 - 单测锁定版本号的不变量：格式为 `x.y.z`、`Version` 只有两个合法来源（构建注入或 `0.0.0-dev` 默认值）、
   `VERSION` 不得落后于 CHANGELOG 最新已发布版本（可相等：发版提交上就等于刚发布的号），
   且 `[Unreleased]` 段必须存在。

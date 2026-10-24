@@ -46,6 +46,13 @@ version: verify-version ## 打印当前版本号（x.y.z）
 tag: verify-version ## 给当前提交打注释标签 v$(VERSION)（发版用，不自动推送）
 	@if git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null; then \
 		echo "标签 v$(VERSION) 已存在，未做任何改动" >&2; exit 1; fi
+	@# 只允许给"发版提交"打标签：CHANGELOG 顶部必须已经出现 [$(VERSION)] 发布标题。
+	@# 否则标签指向的提交里还写着 [Unreleased]，而且从它构建出的二进制报的版本号
+	@# 会与 tag 对不上——那正是这套版本规则要防的事。
+	@if ! grep -Eq '^## \[$(VERSION)\]' CHANGELOG.md; then \
+		echo "CHANGELOG 里没有 [$(VERSION)] 发布标题，不能打标签 v$(VERSION)" >&2; \
+		echo "请先做发版提交：把 [Unreleased] 改名为 [$(VERSION)] - <日期>，并新开一个空的 [Unreleased] 段" >&2; \
+		exit 1; fi
 	git tag -a "v$(VERSION)" -m "nodeferry v$(VERSION)"
 	@echo "已打标签 v$(VERSION)；推送：git push origin v$(VERSION)"
 

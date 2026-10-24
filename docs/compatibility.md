@@ -1,6 +1,7 @@
 # 兼容性
 
-本文回答"nodeferry 支持什么"。前提条件的判据命令见 `docs/requirements.md`，证据与逐条 URL 见 `docs/research/`。
+本文回答"nodeferry 支持什么"。前提条件的判据命令见 `docs/requirements.md`，
+证据与逐条 URL 见 `docs/research/`（先看那里的 `README.md`，它是证据层入口，不是规范）。
 
 ## 唯一的支持形态
 

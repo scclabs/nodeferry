@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-10-24
+
 ### Fixed
 - `join` 失败不再把明文 bootstrap token 留在目标控制面：`join-env`（控制面 + 节点两份）的
   删除改为 `defer` + `context.WithoutCancel`，成功/失败/中断三条路径都会清理。

@@ -11,6 +11,7 @@ import (
 
 	"github.com/scclabs/nodeferry/internal/audit"
 	"github.com/scclabs/nodeferry/internal/cluster"
+	"github.com/scclabs/nodeferry/internal/move"
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
 
@@ -25,6 +26,8 @@ func (a *App) newVersionCmd() *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 			fmt.Fprintf(a.Out, "nodeferry %s (commit %s, built %s, %s/%s)\n",
 				Version, Commit, Date, runtime.GOOS, runtime.GOARCH)
+			fmt.Fprintf(a.Out, "支持形态: %s，K8s %s（其他组合未验证，见 docs/compatibility.md）\n",
+				move.SupportedFormText, move.SupportedK8sRangeText())
 			return nil
 		},
 	}

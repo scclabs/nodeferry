@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -144,6 +145,46 @@ func (c *Client) ReadyZ(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("readyz 请求失败: %w", err)
 	}
 	return string(body), nil
+}
+
+// ServerVersion 返回目标集群 apiserver 的版本（如 v1.36.4）。
+// 用 apiserver 自己的版本而不是控制面节点的 kubelet 版本：
+// skew 规则约束的是 kubelet ↔ apiserver。
+func (c *Client) ServerVersion() (string, error) {
+	info, err := c.typed.Discovery().ServerVersion()
+	if err != nil {
+		return "", fmt.Errorf("读取 apiserver 版本失败: %w", err)
+	}
+	return info.GitVersion, nil
+}
+
+// GPUProviderDaemonSets 返回目标集群里可能提供 GPU 资源的 DaemonSet 名字
+// （GPU Operator 的 device plugin、裸 nvidia-device-plugin、DCGM 等）。
+// 只读探测：它决定“平移后 nvidia.com/gpu 会不会回来”。
+func (c *Client) GPUProviderDaemonSets(ctx context.Context) ([]string, error) {
+	list, err := c.typed.AppsV1().DaemonSets("kube-system").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("列出 kube-system 的 DaemonSet 失败: %w", err)
+	}
+	var out []string
+	for _, ds := range list.Items {
+		if nameMatchesGPU(ds.Name) {
+			out = append(out, ds.Name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// nameMatchesGPU 判断 DaemonSet 名字是否与 GPU 相关。
+func nameMatchesGPU(name string) bool {
+	lower := strings.ToLower(name)
+	for _, kw := range []string{"nvidia", "gpu", "dcgm"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // Nodes 返回全部节点。

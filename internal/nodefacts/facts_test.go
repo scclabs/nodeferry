@@ -164,6 +164,7 @@ func TestCollectScriptIsReadOnly(t *testing.T) {
 	// 门禁判据必须真的被采集，否则上层只能靠默认值判断（假绿灯）。
 	for _, key := range []string{"cgroup_version", "kernel_release", "swap_on", "sysctl", "containerd_active",
 		"containerd_systemd_cgroup", "runc_ok", "registry_mirror", "cni_bins", "proxy_manifest", "kubelet_config",
+		"gpu_devices", "gpu_smi", "gpu_driver", "device_plugins", "cdi_dirs",
 		"kubelet_client_ca", "kubelet_protect_kernel", "kubelet_server_tls_bootstrap", "pki_layout"} {
 		if !strings.Contains(collectScript, "kv "+key+" ") {
 			t.Errorf("采集脚本缺少字段 %q", key)
@@ -203,5 +204,49 @@ func TestKubeadmJoinTokenHashEqualsPubkeyFingerprint(t *testing.T) {
 	derSum := sha256.Sum256(cert.Raw)
 	if hash == "sha256:"+hex.EncodeToString(derSum[:]) {
 		t.Fatal("join hash 不应该是证书 DER 的 sha256")
+	}
+}
+
+// TestParseGPUFacts 固定 GPU 事实的解析：nvidia-smi 是否存在是
+// “目标集群 operator 会不会重装宿主驱动”的分水岭，不能解析错。
+func TestParseGPUFacts(t *testing.T) {
+	g := parseGPUFacts(map[string]string{
+		"gpu_devices":         "2",
+		"gpu_pci":             "2",
+		"gpu_smi":             "/usr/bin/nvidia-smi",
+		"gpu_driver":          "550.90.07",
+		"gpu_mig":             "1",
+		"gpu_driver_state":    "0",
+		"gpu_refcnt":          "3",
+		"device_plugins":      "nvidia-gpu.sock,",
+		"nvidia_dropin":       "1",
+		"nvidia_runtime_toml": "1",
+		"cdi_dirs":            "/etc/cdi,/var/run/cdi,",
+	})
+	if g.Devices != 2 || g.PCIDevices != 2 || g.MIGInstances != 1 {
+		t.Fatalf("计数解析错误: %#v", g)
+	}
+	if g.NvidiaSMI != "/usr/bin/nvidia-smi" || g.DriverVersion != "550.90.07" {
+		t.Fatalf("驱动字段解析错误: %#v", g)
+	}
+	if g.DriverState || g.DriverRefcnt != "3" {
+		t.Fatalf("驱动状态解析错误: %#v", g)
+	}
+	if len(g.DeviceSockets) != 1 || g.DeviceSockets[0] != "nvidia-gpu.sock" {
+		t.Fatalf("device plugin socket 解析错误: %#v", g.DeviceSockets)
+	}
+	if !g.NvidiaDropin || !g.NvidiaRuntimeTOML || len(g.CDIDirs) != 2 {
+		t.Fatalf("运行时残留解析错误: %#v", g)
+	}
+}
+
+// TestParseGPUFactsOnPlainNode：普通节点上这些取值全部缺失，不能解析成“有 GPU”。
+func TestParseGPUFactsOnPlainNode(t *testing.T) {
+	g := parseGPUFacts(map[string]string{})
+	if g.Devices != -1 || g.PCIDevices != -1 {
+		t.Fatalf("缺失应记为未知(-1)，而不是 0：%#v", g)
+	}
+	if g.NvidiaSMI != "" || len(g.DeviceSockets) != 0 {
+		t.Fatalf("普通节点不应有 GPU 痕迹: %#v", g)
 	}
 }

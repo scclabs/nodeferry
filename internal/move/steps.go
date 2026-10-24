@@ -158,15 +158,39 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 		fail("采集目标控制面 %s 的事实失败: %v", s.To.APIServer, err)
 		return
 	}
-	nodeVers := facts.KubeletVersion + " " + facts.ContainerdVersion + " " + facts.RuncVersion
-	masterVers := masterFacts.KubeletVersion + " " + masterFacts.ContainerdVersion + " " + masterFacts.RuncVersion
-	switch {
-	case nodeVers == masterVers:
-		ok("kubelet/containerd/runc 与目标集群一致：%s", nodeVers)
-	case s.Opts.AllowSkew:
-		s.Log.Warn("版本不一致（--allow-skew 放行）", "node", nodeVers, "target", masterVers)
-	default:
-		fail("版本不一致：节点=%s 目标=%s（确认可互换后加 --allow-skew）", nodeVers, masterVers)
+	// 版本门禁：受支持区间 + 上游 skew 规则（见 docs/compatibility.md）。
+	// 原先用“kubelet+containerd+runc 字符串全等”，会把同 minor 不同 patch 误判为失败。
+	vf := versionFacts{
+		NodeKubelet:      facts.KubeletVersion,
+		NodeKubeadm:      facts.Env.KubeadmVersion,
+		NodeContainerd:   facts.ContainerdVersion,
+		NodeRunc:         facts.RuncVersion,
+		APIServer:        masterFacts.KubeletVersion,
+		APIServerSource:  "目标控制面 kubelet",
+		TargetKubeadm:    masterFacts.Env.KubeadmVersion,
+		TargetContainerd: masterFacts.ContainerdVersion,
+		TargetRunc:       masterFacts.RuncVersion,
+	}
+	if sv, err := s.toClient.ServerVersion(); err != nil {
+		s.Log.Warn("读不到目标集群 apiserver 版本，退化为控制面 kubelet 版本判定", "err", err)
+	} else {
+		vf.APIServer = sv
+		vf.APIServerSource = "apiserver"
+	}
+	problems, notes := vf.evaluate()
+	for _, n := range notes {
+		s.Log.Warn("版本提示: " + n)
+	}
+	for _, p := range problems {
+		if s.Opts.AllowSkew {
+			s.Log.Warn("版本不合规（--allow-skew 放行）: " + p)
+			continue
+		}
+		fail("%s", p)
+	}
+	if len(problems) == 0 {
+		ok("版本：kubelet %s、apiserver %s（%s），落在支持区间 %s 且 skew 合规",
+			facts.KubeletVersion, vf.APIServer, vf.APIServerSource, supportedRangeText())
 	}
 
 	drift, skipped := checkRuntimeDrift(ctx, s)
@@ -183,6 +207,11 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 			"files", strings.Join(skipped, ", "))
 		ok("运行时文件核对完成（%d 项两侧均缺失，已跳过）", len(skipped))
 	}
+
+	// GPU 栈：只探测并告知，不阻断（见 docs/requirements.md §H）。
+	// 节点当前还没有加入目标集群，但“这台机器上有没有 nvidia-smi”已经是
+	// 目标集群 operator 会不会重装驱动的分水岭。
+	checkGPUStack(ctx, s, facts, ok)
 }
 
 // ---------------- 2. 快照 ----------------

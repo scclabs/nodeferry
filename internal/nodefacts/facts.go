@@ -59,6 +59,9 @@ type Facts struct {
 	// Env 是环境类事实：与集群身份无关，只回答"这台机器是否满足前提条件"。
 	// 判据与分级见 docs/requirements.md A/B/C/D。
 	Env EnvFacts `json:"env"`
+
+	// GPU 是 GPU 相关事实：普通节点上全为空/零，属正常。
+	GPU GPUFacts `json:"gpu"`
 }
 
 // EnvFacts 是节点的环境类事实，全部来自只读命令。
@@ -94,6 +97,28 @@ type EnvFacts struct {
 	ServerTLSBootstrap    bool   `json:"serverTlsBootstrap"`
 	// PkiLayout 是 readlink -f /etc/kubernetes/pki 的结果：kubespray 下应是 /etc/kubernetes/ssl。
 	PkiLayout string `json:"pkiLayout"`
+}
+
+// GPUFacts 是节点的 GPU 相关事实，全部只读。
+// 它们回答的是“目标集群的 GPU Operator 会不会动这台机器的驱动”。
+type GPUFacts struct {
+	Devices    int `json:"devices"`    // /dev/nvidia* 的个数
+	PCIDevices int `json:"pciDevices"` // lspci 里 NVIDIA(10de) 设备的个数
+	// NvidiaSMI 是 nvidia-smi 的路径；为空表示宿主上没有它。
+	// 这是分水岭：目标集群 operator 会在宿主上跑 nvidia-smi，成功就判 pre-installed 不碰驱动，
+	// 失败则会 cordon/drain 后 rmmod 并重装驱动。
+	NvidiaSMI     string `json:"nvidiaSmi"`
+	DriverVersion string `json:"driverVersion"`
+	MIGInstances  int    `json:"migInstances"`
+	// DriverState 表示存在 /run/nvidia/nvidia-driver.state：驱动由容器安装（/run 是 tmpfs，重启会丢）。
+	DriverState  bool   `json:"driverState"`
+	DriverRefcnt string `json:"driverRefcnt"`
+	// DeviceSockets 是 /var/lib/kubelet/device-plugins/ 下的 socket 名：新 kubelet 会把它们清掉并重新注册。
+	DeviceSockets []string `json:"deviceSockets"`
+	// NvidiaDropin / NvidiaRuntimeTOML / CDIDirs 是宿主上的运行时残留。
+	NvidiaDropin      bool     `json:"nvidiaDropin"`
+	NvidiaRuntimeTOML bool     `json:"nvidiaRuntimeToml"`
+	CDIDirs           []string `json:"cdiDirs"`
 }
 
 // collectScript 是唯一在节点上执行的脚本：只读、幂等、不依赖 openssl。
@@ -144,6 +169,19 @@ kv kubelet_cgroup_driver "$(awk '/^[[:space:]]*cgroupDriver:/{print $2; exit}' "
 kv kubelet_protect_kernel "$(grep -Eq '^[[:space:]]*protectKernelDefaults:[[:space:]]*true' "$kc" 2>/dev/null && echo 1 || echo 0)"
 kv kubelet_server_tls_bootstrap "$(grep -Eq '^[[:space:]]*serverTLSBootstrap:[[:space:]]*true' "$kc" 2>/dev/null && echo 1 || echo 0)"
 kv pki_layout "$(readlink -f /etc/kubernetes/pki 2>/dev/null)"
+# ---- GPU 事实：只回答“有没有 GPU、宿主驱动是什么形态”----
+# 它们决定目标集群的 GPU Operator 会不会 rmmod 重装宿主驱动（见 docs/compatibility.md）。
+kv gpu_devices "$(ls /dev/nvidia[0-9]* 2>/dev/null | wc -l | tr -d ' ')"
+kv gpu_pci "$(lspci -nn 2>/dev/null | grep -c '\[10de:')"
+kv gpu_smi "$(command -v nvidia-smi 2>/dev/null)"
+kv gpu_driver "$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1)"
+kv gpu_mig "$(nvidia-smi -L 2>/dev/null | grep -c 'MIG')"
+kv gpu_driver_state "$([ -f /run/nvidia/nvidia-driver.state ] && echo 1 || echo 0)"
+kv gpu_refcnt "$(cat /sys/module/nvidia/refcnt 2>/dev/null)"
+kv device_plugins "$(ls /var/lib/kubelet/device-plugins/ 2>/dev/null | tr '\n' ',')"
+kv nvidia_dropin "$([ -f /etc/containerd/conf.d/99-nvidia.toml ] && echo 1 || echo 0)"
+kv nvidia_runtime_toml "$([ -f /etc/nvidia-container-runtime/config.toml ] && echo 1 || echo 0)"
+kv cdi_dirs "$([ -d /etc/cdi ] && printf '%s,' /etc/cdi; [ -d /var/run/cdi ] && printf '%s,' /var/run/cdi)"
 exit 0
 `
 
@@ -172,6 +210,7 @@ func Collect(ctx context.Context, ex Executor, host string) (Facts, error) {
 		RuncVersion:       kv["runc_version"],
 	}
 	f.Env = parseEnvFacts(kv)
+	f.GPU = parseGPUFacts(kv)
 
 	// CA 指纹：节点上没有 ca.crt 时留空，由上层给出明确 FAIL（而不是静默通过）。
 	if b64 := kv["ca_b64"]; b64 != "" {
@@ -310,6 +349,23 @@ func parseEnvFacts(kv map[string]string) EnvFacts {
 		ProtectKernelDefaults:   flag(kv, "kubelet_protect_kernel"),
 		ServerTLSBootstrap:      flag(kv, "kubelet_server_tls_bootstrap"),
 		PkiLayout:               kv["pki_layout"],
+	}
+}
+
+// parseGPUFacts 组装 GPU 事实。普通节点上这些字段全为空/零，属正常。
+func parseGPUFacts(kv map[string]string) GPUFacts {
+	return GPUFacts{
+		Devices:           atoiOrUnknown(kv["gpu_devices"]),
+		PCIDevices:        atoiOrUnknown(kv["gpu_pci"]),
+		NvidiaSMI:         strings.TrimSpace(kv["gpu_smi"]),
+		DriverVersion:     strings.TrimSpace(kv["gpu_driver"]),
+		MIGInstances:      atoiOrUnknown(kv["gpu_mig"]),
+		DriverState:       flag(kv, "gpu_driver_state"),
+		DriverRefcnt:      strings.TrimSpace(kv["gpu_refcnt"]),
+		DeviceSockets:     splitCSV(kv["device_plugins"]),
+		NvidiaDropin:      flag(kv, "nvidia_dropin"),
+		NvidiaRuntimeTOML: flag(kv, "nvidia_runtime_toml"),
+		CDIDirs:           splitCSV(kv["cdi_dirs"]),
 	}
 }
 

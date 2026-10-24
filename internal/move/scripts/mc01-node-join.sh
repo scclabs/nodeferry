@@ -55,6 +55,9 @@ CNI_CONF_DIR="${CNI_CONF_DIR:-/etc/cni/net.d}"
 STAGING_DIR="${STAGING_DIR:-${TOOLS_DIR}/staging}"
 BACKUP_ROOT="${BACKUP_ROOT:-${TOOLS_DIR}/backup}"
 LOG_DIR="${LOG_DIR:-${TOOLS_DIR}/logs}"
+# 这四条是“我们主动造成的、预期内的”报错（预铺 manifests / kubelet.conf / pki-ca.crt，
+# 以及旧 kubelet 仍占着 10250）。错误名由路径拼出来、不是版本化 API：
+# 改动这里会被 Go 侧 TestIgnorePreflightErrorsAreLocked 拦住，请先读那段注释再改。
 IGNORE_PREFLIGHT="${IGNORE_PREFLIGHT:-DirAvailable--etc-kubernetes-manifests,FileAvailable--etc-kubernetes-kubelet.conf,FileAvailable--etc-kubernetes-pki-ca.crt,Port-10250}"
 SERVER_OVERRIDE="${SERVER_OVERRIDE:-}"                 # join 后把 kubelet.conf 的 server 改写为该值（kubespray worker 约定：localhost:6443）
 CLUSTER_TAG="${CLUSTER_TAG:-}"                         # 快照标签（默认取 MASTER）

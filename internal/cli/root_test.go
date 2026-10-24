@@ -1,9 +1,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/scclabs/nodeferry/internal/move"
 )
 
 // TestIsUsageErr 锁定"用法错误 → 退出码 2"的判定：这直接决定 CI/定时任务怎么读退出码。
@@ -57,5 +61,27 @@ func TestArgValidators(t *testing.T) {
 func TestExecuteUsageExitCode(t *testing.T) {
 	if code := Execute(context.Background()); code != 0 {
 		t.Fatalf("无参数调用应当打印帮助并返回 0，实际 %d", code)
+	}
+}
+
+// TestVersionCmdDeclaresSupportedScope 锁定“版本声明”与“preflight 门禁”同源：
+// nodeferry version 打出的支持区间必须就是门禁判定的那个区间，
+// 否则用户看到的承诺与实际拦截的行为会不一致。
+func TestVersionCmdDeclaresSupportedScope(t *testing.T) {
+	app := NewApp()
+	var out bytes.Buffer
+	app.Out = &out
+	cmd := app.NewRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"version"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("version 命令失败: %v", err)
+	}
+	got := out.String()
+	if !strings.Contains(got, move.SupportedK8sRangeText()) {
+		t.Fatalf("版本声明里应含支持区间 %q，实际输出:\n%s", move.SupportedK8sRangeText(), got)
+	}
+	if !strings.Contains(got, move.SupportedFormText) {
+		t.Fatalf("版本声明里应含支持形态 %q，实际输出:\n%s", move.SupportedFormText, got)
 	}
 }

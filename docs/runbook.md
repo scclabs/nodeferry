@@ -50,7 +50,8 @@ nodeferry move --node <ip|name> --from A --to B --plan
 | --- | --- |
 | 节点 CA 既不属于 A 也不属于 B | 节点位置不明，先人工确认它到底在哪套集群 |
 | 源集群里有非 DaemonSet 负载 | 与业务确认可中断，或先驱逐；确认后加 `--force` |
-| 目标集群有同名残留对象 | 加 `--clean-target`（推荐）或 `--force` 明确接受沿用旧 podCIDR |
+| 目标集群有同名对象，且是**这台机器的死记录** | 无需操作：工具自动清理后按全新节点加入（日志会写明清理了什么） |
+| 目标集群有同名节点，且是**活的成员或归属不明** | 工具拒绝执行并说明原因：先人工弄清这个名字到底属于哪个集群，处理后再跑 |
 | 版本不一致 | 对齐版本，或确认可互换后加 `--allow-skew` |
 | 运行时文件（containerd 配置/runc）不一致 | 确认可接受后加 `--allow-runtime-drift`，并人工核对 staging 里的差异文件 |
 | 运行时文件在节点与目标控制面上都不存在 | 不算通过（工具会 WARN 说明"未参与核对"）：先确认该组件是否本来就没有这个文件 |
@@ -59,7 +60,7 @@ nodeferry move --node <ip|name> --from A --to B --plan
 ## 2. 执行
 
 ```bash
-nodeferry move --node <ip|name> --from A --to B [--clean-target]
+nodeferry move --node <ip|name> --from A --to B
 ```
 
 - 正常耗时 **30–40 秒**（含 Ready 等待）；步骤耗时写在台账里。
@@ -85,10 +86,10 @@ nodeferry move list            # 历史作业
 
 - `join` 失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
   节点时间不同步、代理未生效。修好后 `resume`（会重新生成 token 并把 join 再跑一遍）。
-- `verify` 失败：看具体门禁。地址块那条比的是"`CiliumNode` 分配的块是否落在目标集群 IPAM 池内、
-  掩码是否与 `cluster-pool-ipv4-mask-size` 一致"。不满足说明节点带着源集群的旧块 join 了
-  （跨集群残留），按提示删除目标集群里的 Node/CiliumNode 再 `resume`（`--clean-target` 自动做）。
-  注意：`Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不相等**本身不是故障**，见下一节说明。
+- `verify` 失败：看具体门禁。地址块那条比的是"目标集群里同名对象的 `CiliumNode` 地址块是否落在
+  目标集群 IPAM 池内、掩码是否与 `cluster-pool-ipv4-mask-size` 一致"。不满足说明节点带着源集群
+  的旧块 join 了：先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），
+  处理后再 `resume`。注意：`Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不相等**本身不是故障**。
 
 回滚语义：`rollback` 用快照把身份文件恢复回去并重新加入源集群；它**不**恢复目标集群里
 被删掉的 Node 对象——这不是问题，节点重新 join 后会新建，但 podCIDR 会重新分配。

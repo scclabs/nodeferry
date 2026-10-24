@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-
-	"github.com/scclabs/nodeferry/internal/config"
 )
 
 // TestParseDigest 锁定"取不到值 = 失败"：远端 sha256 输出不可信时必须报错。
@@ -94,49 +92,6 @@ func TestFirstUnfinishedStartsAtFirstHole(t *testing.T) {
 		t.Fatalf("indexOf(%v, %q) = %d，期望 1", order, from, idx)
 	}
 }
-
-// TestReconcileOptionsKeepsJournalDangerousFlags 锁定"续跑不因忘加参数而改变行为"。
-//
-// 真实场景：原作业带 --clean-target，失败在 source-cleanup；续跑时忘了加，
-// 旧实现就会不清目标侧残留直接 join，节点带着旧 podCIDR 进入目标集群。
-func TestReconcileOptionsKeepsJournalDangerousFlags(t *testing.T) {
-	dir := t.TempDir()
-	job, err := NewJob(dir, KindMove, "mlops", "maas", "192.168.3.54")
-	if err != nil {
-		t.Fatal(err)
-	}
-	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
-
-	// 1) 首次执行：命令行给了 --clean-target，必须落台账
-	first := &Session{Cfg: config.Config{}, Log: discard, Job: job, Opts: Options{Kind: KindMove, CleanTarget: true}}
-	first.reconcileOptions()
-	if !job.CleanTarget {
-		t.Fatal("首次执行应把 cleanTarget 写进台账")
-	}
-
-	// 2) 续跑：命令行什么都没给，必须以台账为准
-	reopened, err := OpenJob(dir, job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resumed := &Session{Cfg: config.Config{}, Log: discard, Job: reopened, Opts: Options{Kind: KindMove, Resume: true}}
-	resumed.reconcileOptions()
-	if !resumed.Opts.CleanTarget {
-		t.Fatal("续跑时必须沿用台账里的 cleanTarget（否则会带着旧 podCIDR join）")
-	}
-
-	// 3) 显式重新指定（值为 false）则覆盖台账
-	override := &Session{Cfg: config.Config{}, Log: discard, Job: reopened,
-		Opts: Options{Kind: KindMove, Resume: true, CleanTargetSet: true}}
-	override.reconcileOptions()
-	if override.Opts.CleanTarget {
-		t.Fatal("显式未指定 clean-target 时应覆盖为 false")
-	}
-	if reopened.CleanTarget {
-		t.Fatal("覆盖后应同步回台账")
-	}
-}
-
 func TestRenderNginxConfListsAllControlPlanes(t *testing.T) {
 	conf := renderNginxConf([]string{"192.168.3.23", "192.168.3.21", "192.168.3.22"}, 6443)
 	for _, ip := range []string{"192.168.3.21", "192.168.3.22", "192.168.3.23"} {

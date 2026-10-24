@@ -19,7 +19,6 @@ func (a *App) newMoveCmd() *cobra.Command {
 		force             bool
 		allowSkew         bool
 		allowRuntimeDrift bool
-		cleanTarget       bool
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
 		jobID             string
@@ -29,15 +28,13 @@ func (a *App) newMoveCmd() *cobra.Command {
 		return move.Options{
 			Node: node, From: from, To: to,
 			JobID: jobID, Plan: plan, Force: force,
-			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift, CleanTarget: cleanTarget,
+			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift,
 			ReadyTimeout: readyTimeout, TokenTTL: tokenTTL,
 		}
 	}
 	run := func(cmd *cobra.Command, o move.Options) error {
 		a.applyJobDir(jobDir)
-		// 记录"命令行是否显式指定过"：续跑时未指定的项以台账为准（见 move.reconcileOptions）。
-		o.CleanTargetSet = cmd.Flags().Changed("clean-target")
-		o.ForceSet = cmd.Flags().Changed("force")
+		// 风险类开关不做任何记忆：只在对应门禁真的要跑的那次生效。
 		reg, err := a.Registry()
 		if err != nil {
 			return err
@@ -82,12 +79,12 @@ func (a *App) newMoveCmd() *cobra.Command {
 	pf.StringVar(&from, "from", "", "源集群名（注册表里的 name；续跑以台账为准）")
 	pf.StringVar(&to, "to", "", "目标集群名（续跑以台账为准）")
 	f.BoolVar(&plan, "plan", false, "只做预检并打印计划（零副作用）")
-	// 风险类开关挂在持久标志上：resume 子命令也要能用（例如原作业因目标侧残留失败，
-	// 续跑时补上 --clean-target）。durations 等只影响单次执行的仍留在本地标志。
-	pf.BoolVar(&force, "force", false, "放行风险项（节点上有非 DaemonSet 负载、沿用目标侧残留对象）")
+	// 风险确认开关挂在持久标志上：resume 子命令也要能用（例如预检因版本不一致失败，
+	// 确认可互换后续跑时补上 --allow-skew）。它们只在对应门禁真的要跑的那次生效，
+	// 不做任何记忆；忘掉其中任何一个的后果都是"拒绝执行并指名该加哪个"。
+	pf.BoolVar(&force, "force", false, "放行源集群上的非 DaemonSet 负载（会让这些 Pod 中断）")
 	pf.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
 	pf.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
-	pf.BoolVar(&cleanTarget, "clean-target", false, "删除目标集群里的同名残留 Node/CiliumNode（推荐）")
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期")
 	f.StringVar(&jobID, "job", "", "指定作业 ID（配合 resume/rollback/status）")

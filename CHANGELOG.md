@@ -9,25 +9,34 @@
   删除改为 `defer` + `context.WithoutCancel`，成功/失败/中断三条路径都会清理。
 - 节点级排它锁改在解析节点身份**之后**、按解析出的节点名获取（`rollback` 同步修正）：
   此前同一台机器用 IP 与用名字会拿到两把不同的锁。
-- 续跑时 `--clean-target` / `--force` / `--reset` 以台账为准，显式重新指定才覆盖，
-  避免"原作业带了 `--clean-target`、续跑忘了加"而带着旧 podCIDR 加入目标集群。
+- `--clean-target` 开关**删除**：目标集群里的同名对象改为**按集群事实判定**——Ready 的
+  活成员、IP 不属于本机、或读不到事实，一律拒绝执行；确认是本机的死记录才自动清理。
+  授权式开关忘掉时属于失败开放（继续执行、带着旧 podCIDR 静默加入），按事实判定是幂等的，
+  不需要记忆，也就不存在"上次允许过、这次忘了"的窗口。
+- `join` 模式的 `--clean-target` 此前只授权不执行（删除逻辑只存在于 move 的 source-cleanup
+  步骤里，而 join 没有该步骤），属于失败开放；现在两种流程共用同一实现，join 在 target-prep 真正执行。
 - 运行时文件核对改为显式三态（相同 / 一侧缺失 / 两侧都缺失）：不再把远端命令非 0 退出
   当成"文件不存在"，杜绝两侧都空时的"空 == 空 判一致"。
 - `PoolContains` 掩码取不到（≤0）时报错，不再静默跳过；`CiliumPool` 在
   `cluster-pool-ipv4-mask-size` 缺失/非法时报错。
 - `audit` 读不到任何节点的 kubelet/运行时版本时给出明确 WARN，不再输出空的"版本分叉: "。
 - `detach` / `node-reset` / `rollback` 显式传 `MASTER=`，不再依赖节点脚本里写死的真机 IP 默认值。
+- `join` 的 `node-reset` 验收不再因未启用 `--reset` 而整个跳过：无论本步有没有做清理，终态判据
+  都是"kubelet 未运行 + 无残留 kubelet.conf"，避免"跳过"与"通过"在日志里无法区分。
 
 ### Changed
 - 模块路径改为 `github.com/scclabs/nodeferry`，与远端仓库一致。
 - `move.snapshotDir` / `move.stepTimeout` / `move.allowSkew` 接上消费者（此前只在文档里）；
   `stepTimeout` 默认改为 0（不限制），并新增 `NODEFERRY_STEP_TIMEOUT`。
-- 危险开关改为持久标志，`resume` 子命令可显式覆盖台账（例如补上 `--clean-target`）。
+- 台账只记**事实**（作业身份/快照/步骤结果），不再记**授权**：风险确认类开关
+  （`--force`/`--allow-skew`/`--allow-runtime-drift`/`--reset`）一律失败关闭，忘掉任何一个的
+  后果都是"拒绝执行并指名该加哪个"，因此不需要优先级规则、`*Set` 三态标志或回写逻辑。
+  相应删除 `Options.*Set`、`reconcileOptions()`、`Job.CleanTarget/Force/Reset` 与 `--clean-target` 标志。
 - 巡检 JSON 增加 `collectMs`（整轮采集耗时）；移除从未赋值的 `ClusterState.CollectElapsed`。
 
 ### Added
-- 回归测试：sha256 输出三态解析、`PoolContains` 掩码缺失、空版本发现项、台账危险选项优先级、
-  续跑起点（中间空洞）、`stepTimeout` 语义与配置接线。
+- 回归测试：sha256 输出三态解析、目标集群同名对象的判定（含幂等性）、`PoolContains` 掩码缺失、
+  空版本发现项、续跑起点（中间空洞）、`stepTimeout` 语义与配置接线。
 - `.goenv`：把 `GOPATH`/`GOCACHE`/`GOMODCACHE` 指到工作区内，不污染共享模块缓存。
 - `.gitignore`、`.github/workflows/ci.yml`。
 

@@ -305,7 +305,7 @@ func (DualMembershipCheck) Run(st *State) []Finding {
 		if len(owners) > 1 {
 			sort.Strings(owners)
 			out = append(out, finding(id, LevelFail, name,
-				"同名节点同时存在于集群 %s：清理不彻底，迁移前必须 --clean-target", strings.Join(owners, "/")))
+				"同名节点同时存在于集群 %s：节点双归属，迁移前必须先弄清它到底属于哪个集群（工具只会自动清理“已死且确属本机”的旧记录，活的成员一律拒绝执行）", strings.Join(owners, "/")))
 		}
 	}
 	if len(out) == 0 {

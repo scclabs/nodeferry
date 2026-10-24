@@ -37,24 +37,18 @@ const (
 
 // Job 是一次作业的台账。
 type Job struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"`
-	Node      string    `json:"node"`
-	NodeName  string    `json:"nodeName"`
-	NodeIP    string    `json:"nodeIP"`
-	From      string    `json:"from"`
-	To        string    `json:"to"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-	Snapshot  string    `json:"snapshot,omitempty"`
-	CAHash    string    `json:"caHash,omitempty"` // 只记 CA hash，绝不记 token 明文
-
-	// 破坏性/风险选项随台账落盘：续跑时以台账为准，
-	// 避免"原作业带了 --clean-target、续跑忘了加"而静默改变行为。
-	CleanTarget bool         `json:"cleanTarget,omitempty"`
-	Force       bool         `json:"force,omitempty"`
-	Reset       bool         `json:"reset,omitempty"`
-	Steps       []StepRecord `json:"steps"`
+	ID        string       `json:"id"`
+	Kind      string       `json:"kind"`
+	Node      string       `json:"node"`
+	NodeName  string       `json:"nodeName"`
+	NodeIP    string       `json:"nodeIP"`
+	From      string       `json:"from"`
+	To        string       `json:"to"`
+	CreatedAt time.Time    `json:"createdAt"`
+	UpdatedAt time.Time    `json:"updatedAt"`
+	Snapshot  string       `json:"snapshot,omitempty"`
+	CAHash    string       `json:"caHash,omitempty"` // 只记 CA hash，绝不记 token 明文
+	Steps     []StepRecord `json:"steps"`
 
 	path string
 }

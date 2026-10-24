@@ -100,22 +100,17 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		}
 	}
 
-	// 4) 目标集群残留对象门禁
-	resid, err := targetResidue(ctx, s)
-	if err != nil {
+	// 4) 目标集群同名对象：按集群事实判定，不需要操作者预先授权（见 residue.go）
+	d, err := assessResidue(ctx, s)
+	switch {
+	case err != nil:
 		fail("检查目标集群残留对象失败: %v", err)
-	} else if resid != "" {
-		s.Log.Warn("目标集群存在同名残留对象：" + resid)
-		switch {
-		case s.Opts.CleanTarget:
-			ok("--clean-target：将在 source-cleanup 之后删除目标侧残留对象")
-		case s.Opts.Force:
-			s.Log.Warn("--force：沿用旧对象继续（podCIDR/标签/污点会保留旧值）")
-		default:
-			fail("目标集群 %s 已有该节点的残留对象，必须加 --clean-target 清干净（推荐）或 --force 明确接受沿用", s.To.Name)
-		}
-	} else {
+	case d.Action == ResidueNone:
 		ok("目标集群无同名残留对象（将全新分配 podCIDR）")
+	case d.Action == ResidueClean:
+		ok("目标集群有这台机器的旧记录（%s）：将在 source-cleanup 自动清理，按全新节点加入", d.Detail)
+	default:
+		fail("%s", d.Reason)
 	}
 
 	// 5) 目标集群：CA 一致 + apiserver 就绪 + 版本/运行时可比
@@ -221,6 +216,13 @@ func verifySnapshot(ctx context.Context, s *Session) error {
 // ---------------- 3. 目标集群准备（staging + token） ----------------
 
 func stepTargetPrep(ctx context.Context, s *Session) error {
+	// 3-0) 目标集群里这台节点的旧记录：先按事实判定并清理（活成员/归属不明会在此拒绝），
+	// 然后才准备 token 等东西——不要"先发了 token 才发现对象冲突"。
+	// join 流程没有 source-cleanup 步骤，这里是它真正执行清理的地方。
+	if err := cleanTargetResidue(ctx, s); err != nil {
+		return err
+	}
+
 	// 3a) 运行时配置对照：只推送小体积配置到 staging，不静默覆盖节点现网文件。
 	driftErr, skipped := checkRuntimeDrift(ctx, s)
 	if len(skipped) > 0 {
@@ -294,14 +296,9 @@ func stepSourceCleanup(ctx context.Context, s *Session) error {
 	} else if n > 0 {
 		s.Log.Info("已清理源集群 CSR", "count", n)
 	}
-	if s.Opts.CleanTarget {
-		if err := s.toClient.DeleteNode(ctx, s.NodeName); err != nil {
-			return err
-		}
-		if err := s.toClient.DeleteCiliumNode(ctx, s.NodeName); err != nil {
-			s.Log.Warn("删除目标集群 CiliumNode 失败（不阻塞）", "err", err)
-		}
-		s.Log.Info("--clean-target：已删除目标集群里的同名残留对象")
+	// 目标集群里这台机器的旧记录：按事实判定后自动清理（判定为活成员/归属不明时会在此拒绝）。
+	if err := cleanTargetResidue(ctx, s); err != nil {
+		return err
 	}
 	return nil
 }
@@ -913,26 +910,6 @@ func nonDaemonSetWorkloads(ctx context.Context, s *Session, nodeName string) ([]
 	sort.Strings(out)
 	return out, nil
 }
-
-func targetResidue(ctx context.Context, s *Session) (string, error) {
-	var parts []string
-	n, err := s.toClient.Node(ctx, s.NodeName)
-	if err != nil {
-		return "", err
-	}
-	if n != nil {
-		parts = append(parts, fmt.Sprintf("Node(podCIDR=%s, 创建于 %s)", n.Spec.PodCIDR, n.CreationTimestamp.Format("2006-01-02 15:04")))
-	}
-	cn, err := s.toClient.CiliumNode(ctx, s.NodeName)
-	if err != nil {
-		return "", err
-	}
-	if cn.Exists {
-		parts = append(parts, fmt.Sprintf("CiliumNode(IPAM=%s)", strings.Join(cn.IPAMPodCIDRs, ",")))
-	}
-	return strings.Join(parts, " "), nil
-}
-
 func deleteNodeCSRs(ctx context.Context, s *Session) (int, error) {
 	csrs, err := s.fromClient.CSRs(ctx)
 	if err != nil {

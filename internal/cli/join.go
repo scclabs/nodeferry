@@ -19,10 +19,8 @@ func (a *App) newJoinCmd() *cobra.Command {
 		to                string
 		plan              bool
 		reset             bool
-		force             bool
 		allowSkew         bool
 		allowRuntimeDrift bool
-		cleanTarget       bool
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
 		jobID             string
@@ -30,17 +28,14 @@ func (a *App) newJoinCmd() *cobra.Command {
 	)
 	opts := func() move.Options {
 		return move.Options{
-			Kind: move.KindJoin, Node: node, To: to, Plan: plan, Reset: reset, Force: force,
-			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift, CleanTarget: cleanTarget,
+			Kind: move.KindJoin, Node: node, To: to, Plan: plan, Reset: reset,
+			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift,
 			JobID: jobID, ReadyTimeout: readyTimeout, TokenTTL: tokenTTL,
 		}
 	}
 	run := func(cmd *cobra.Command, o move.Options) error {
 		a.applyJobDir(jobDir)
-		// 记录"命令行是否显式指定过"：续跑时未指定的项以台账为准（见 move.reconcileOptions）。
-		o.CleanTargetSet = cmd.Flags().Changed("clean-target")
-		o.ForceSet = cmd.Flags().Changed("force")
-		o.ResetSet = cmd.Flags().Changed("reset")
+		// 风险类开关不做任何记忆：只在对应门禁真的要跑的那次生效。
 		reg, err := a.Registry()
 		if err != nil {
 			return err
@@ -81,10 +76,9 @@ func (a *App) newJoinCmd() *cobra.Command {
 
 	f := cmd.Flags()
 	f.BoolVar(&plan, "plan", false, "只做预检并打印计划（零副作用）")
-	// 风险类开关挂在持久标志上：resume 子命令也要能用。
+	// 风险确认开关挂在持久标志上：resume 子命令也要能用（例如节点上确实有旧身份，
+	// 确认要归档清理后续跑时补上 --reset）。它们只在对应门禁真的要跑的那次生效。
 	pf.BoolVar(&reset, "reset", false, "节点上有旧身份时，先归档并清理（默认拒绝带旧身份的节点）")
-	pf.BoolVar(&cleanTarget, "clean-target", false, "删除目标集群里的同名残留 Node/CiliumNode（推荐）")
-	pf.BoolVar(&force, "force", false, "沿用目标侧残留对象（不推荐）")
 	pf.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
 	pf.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")

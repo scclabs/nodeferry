@@ -37,16 +37,9 @@ type Options struct {
 	Force             bool   // 放行"节点上有非 DaemonSet 负载"等风险
 	AllowSkew         bool   // 放行 kubelet/运行时版本不一致
 	AllowRuntimeDrift bool   // 放行 CNI/runc/containerd 配置差异
-	CleanTarget       bool   // 删除目标集群里的同名残留对象
 	Reset             bool   // 接入模式：先归档并清掉节点上的旧身份/运行时残留
 	ReadyTimeout      time.Duration
 	TokenTTL          time.Duration
-
-	// CleanTargetSet / ForceSet / ResetSet 表示"命令行显式指定过"，由 cli 用
-	// cmd.Flags().Changed 填充。续跑时未显式指定的项以台账为准（见 reconcileOptions）。
-	CleanTargetSet bool
-	ForceSet       bool
-	ResetSet       bool
 }
 
 // JoinOnly 表示这是单集群接入（没有源集群）。
@@ -215,8 +208,8 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 		steps = StepsFor(s.Opts.Kind)
 	}
 
-	// 续跑时"危险选项"以台账为准，避免忘了重复指定而改变行为。
-	s.reconcileOptions()
+	// 台账只记事实（作业身份/快照/步骤结果），不记授权：风险类开关只在"对应门禁真的要跑"
+	// 的那次生效，忘掉它的后果是拒绝执行并指名该加哪个开关，因此不需要任何记忆机制。
 
 	// 关键：会话初始化不放在 preflight 步骤里。续跑时 preflight 已经 ok 会被跳过，
 	// 若把初始化塞在步骤内，后续所有步骤都会拿着空的集群客户端跑（真实踩过）。
@@ -287,35 +280,6 @@ func indexOf(list []string, v string) int {
 		}
 	}
 	return 0
-}
-
-// reconcileOptions 让"危险选项"在续跑时以台账为准。
-//
-// 场景：原作业带了 --clean-target，失败在 source-cleanup；续跑时操作者忘了再加，
-// 旧实现就会在"不清目标侧残留"的前提下继续，节点会带着旧 podCIDR 加入目标集群。
-// 显式重新指定则覆盖台账（*Set 标志由 cli 用 cmd.Flags().Changed 填充）。
-func (s *Session) reconcileOptions() {
-	if s.Job == nil {
-		return
-	}
-	resuming := s.Opts.Resume || s.Opts.JobID != ""
-	if resuming {
-		if !s.Opts.CleanTargetSet {
-			s.Opts.CleanTarget = s.Job.CleanTarget
-		}
-		if !s.Opts.ForceSet {
-			s.Opts.Force = s.Job.Force
-		}
-		if !s.Opts.ResetSet {
-			s.Opts.Reset = s.Job.Reset
-		}
-	}
-	s.Job.CleanTarget = s.Opts.CleanTarget
-	s.Job.Force = s.Opts.Force
-	s.Job.Reset = s.Opts.Reset
-	if err := s.Job.Save(); err != nil {
-		s.Log.Warn("把危险选项写回台账失败（续跑将以命令行为准）", "err", err)
-	}
 }
 
 // runStepLimited 按配置的单步超时执行。stepTimeout <= 0 表示不限制。

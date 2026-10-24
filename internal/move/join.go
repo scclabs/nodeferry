@@ -85,22 +85,17 @@ func stepJoinPreflight(ctx context.Context, s *Session) error {
 	// 3) 目标集群是否可接入（与 move 共用判据）
 	checkTargetReady(ctx, s, ok, fail)
 
-	// 4) 目标集群残留对象门禁：旧对象会带来旧 podCIDR/标签/污点
-	resid, err := targetResidue(ctx, s)
-	if err != nil {
+	// 4) 目标集群同名对象：按集群事实判定，不需要操作者预先授权（见 residue.go）
+	d, err := assessResidue(ctx, s)
+	switch {
+	case err != nil:
 		fail("检查目标集群残留对象失败: %v", err)
-	} else if resid != "" {
-		s.Log.Warn("目标集群存在同名残留对象：" + resid)
-		switch {
-		case s.Opts.CleanTarget:
-			ok("--clean-target：将在 target-prep 之后删除目标侧残留对象")
-		case s.Opts.Force:
-			s.Log.Warn("--force：沿用旧对象继续（podCIDR/标签/污点会保留旧值）")
-		default:
-			fail("目标集群 %s 已有该节点的残留对象，必须加 --clean-target 清干净（推荐）或 --force 明确接受沿用", s.To.Name)
-		}
-	} else {
+	case d.Action == ResidueNone:
 		ok("目标集群无同名残留对象（将全新分配 podCIDR）")
+	case d.Action == ResidueClean:
+		ok("目标集群有这台节点的旧记录（%s）：将在 target-prep 自动清理，按全新节点加入", d.Detail)
+	default:
+		fail("%s", d.Reason)
 	}
 
 	if len(problems) > 0 {
@@ -156,10 +151,9 @@ func stepNodeReset(ctx context.Context, s *Session) error {
 
 // verifyNodeReset 确认节点确实干净了：kubelet 停止、旧身份消失。
 func verifyNodeReset(ctx context.Context, s *Session) error {
-	if !s.Opts.Reset {
-		s.Log.Info("门禁：未启用 --reset，跳过清理验收")
-		return nil
-	}
+	// 无论有没有 --reset，这一步的终态要求都一样：kubelet 不在跑、没有残留 kubelet.conf。
+	// 没有 --reset 时 Do 已确认节点本来就干净，这里再验一次是刻意的重复：
+	// 风险门禁不做"未启用就跳过"的软路径，否则"跳过"和"通过"在日志里长得一样。
 	if res, err := s.SSH.Run(ctx, s.NodeIP, "systemctl", "is-active", "kubelet"); err == nil {
 		if strings.TrimSpace(res.Stdout) == "active" {
 			return fmt.Errorf("kubelet 仍在运行，节点未清理干净")
@@ -168,6 +162,10 @@ func verifyNodeReset(ctx context.Context, s *Session) error {
 	if _, err := s.SSH.Run(ctx, s.NodeIP, "test", "!", "-f", "/etc/kubernetes/kubelet.conf"); err != nil {
 		return fmt.Errorf("旧身份 /etc/kubernetes/kubelet.conf 仍在")
 	}
-	s.Log.Info("门禁：kubelet 已停止，旧身份已归档")
+	if s.Opts.Reset {
+		s.Log.Info("门禁：kubelet 已停止，旧身份已归档")
+	} else {
+		s.Log.Info("门禁：kubelet 未运行、无残留 kubelet.conf（未启用 --reset，本步未做任何清理）")
+	}
 	return nil
 }

@@ -20,6 +20,21 @@
 
 ## [Unreleased]
 
+### Added
+- preflight 接入**环境类硬门禁**：cgroup v2、内核 ≥ 5.13、swap 已关闭、`nft` 可用、10 项内核参数、
+  containerd 运行中/`SystemdCgroup`/镜像加速、runc 可执行、CNI 插件与 `/etc/cni/net.d`、
+  nginx-proxy 静态 Pod 与 upstream、kubelet 配置可读且 `cgroupDriver: systemd`。不满足即拒绝执行，
+  `move` 与 `join` 共用同一份判据。
+- 偏离“已声明支持形态”的差异（证书目录、`kubelet.env`、`protectKernelDefaults`、
+  `serverTLSBootstrap`、containerd 开机自启、`config_path`、upstream 是否含注册表控制面）
+  只警告并记台账，不阻断。
+- 文档：`docs/requirements.md`（使用前提与判据命令）、`docs/compatibility.md`
+  （支持形态、基线组件版本、支持区间、GPU 栈兼容矩阵与驱动生命周期）。
+
+### Fixed
+- 内核判据按 5.13 正确比较：此前只比 major（`>= 5`），内核 5.4 会被误判通过，与提示文案不符。
+- swap 状态读不到时不再当成“已关闭”（用 -1 表示未知），避免“空值即通过”的假绿灯。
+
 ## [0.2.0] - 2026-10-24
 
 ### Fixed

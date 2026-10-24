@@ -123,7 +123,8 @@ make help      # 查看全部目标
 `git push origin v<x.y.z>`；推送标签后 `release` 工作流会校验"标签 == `VERSION`"、构建
 linux/amd64（附 sha256）并自动创建 Release。规则与不变量见 [CHANGELOG.md](CHANGELOG.md)。
 
-分层、目录结构与后续阶段计划见 [docs/design.md](docs/design.md)。
+分层、目录结构与后续阶段计划见 [docs/design.md](docs/design.md)。使用前提与判据命令见
+[docs/requirements.md](docs/requirements.md)；支持的集群形态与组件版本见 [docs/compatibility.md](docs/compatibility.md)。
 
 ## 真机验证
 

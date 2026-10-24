@@ -26,6 +26,10 @@ make build-linux    # 交叉编译 linux/amd64 与 arm64（部署到控制面）
 make install        # 安装到 /usr/local/bin
 ```
 
+也可以直接取现成的二进制：在 [Releases](../../releases) 里下载 `nodeferry-linux-amd64` 与
+`nodeferry-linux-amd64.sha256`，`sha256sum -c nodeferry-linux-amd64.sha256` 校验后再用。
+Release 只由推送 `vX.Y.Z` 标签触发（见下），分支提交不会产生发布。
+
 工具链版本以 `go.mod` 为准（当前 `go1.27.3`），无需改动系统 Go。
 若在受限环境（无法写全局 GOPATH），先 `source ./.goenv` 把缓存放到项目内。
 
@@ -121,8 +125,10 @@ make help      # 查看全部目标
 时间只走 `Commit`/`Date` 字段。它表示**当前代码对应的版本号**，不得落后于 CHANGELOG 里最新的
 已发布版本（可相等：发版提交上就等于刚发布的号；单测会强制）。发版：开新周期先把 `VERSION`
 提到要发的号 → 把 `[Unreleased]` 改成 `[x.y.z] - 日期` 并新开空的 `[Unreleased]`，提交 →
-`make tag`（打 `v<x.y.z>` 标签，不自动推送）。这样从 tag 构建出的二进制报的版本号与 tag 一致。
-标签自 `v0.2.0` 起，0.1.0 未打标签。
+`make tag`（打 `v<x.y.z>` 标签，不自动推送）→ 推送标签 `git push origin v<x.y.z>`。
+推送标签后 GitHub Actions 的 `release` 工作流会校验"标签 == `VERSION`"、跑 `make ci`、构建
+`linux/amd64`（附 sha256）并自动创建 Release（说明取自 CHANGELOG 对应版本段）；带标签的提交
+因此天然满足"从 tag 构建出的二进制报的版本号 == tag"。标签自 `v0.2.0` 起，0.1.0 未打标签。
 
 目录结构：
 

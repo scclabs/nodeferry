@@ -11,7 +11,12 @@ nodeferry.yml
 
 # 本地试跑产生的作业台账（--job-dir ./.jobs）
 /.jobs/
+# 发布工作流在仓库根产出的临时文件（发布说明与校验和；二进制本身在 /bin 下）
+/release-notes.md
+/release-body.md
+/nodeferry-linux-amd64.sha256
 
+# 临时与编辑器文件
 # 临时与编辑器文件
 *.tmp
 *.swp

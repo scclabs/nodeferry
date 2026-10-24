@@ -26,7 +26,7 @@ GOFMT ?= gofmt
 
 .PHONY: help
 help:
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 # 版本号校验：放在构建之前，格式不对直接失败。
 # 失败关闭是故意的——曾经这里注入的是 `git describe` 的结果，于是 `nodeferry version`
@@ -43,7 +43,7 @@ version: verify-version ## 打印当前版本号（x.y.z）
 	@echo "$(VERSION)"
 
 .PHONY: tag
-tag: verify-version ## 给当前提交打注释标签 v$(VERSION)（发版用，不自动推送）
+tag: verify-version ## 给当前提交打注释标签（发版用，不自动推送）
 	@if git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null; then \
 		echo "标签 v$(VERSION) 已存在，未做任何改动" >&2; exit 1; fi
 	@# 只允许给"发版提交"打标签：CHANGELOG 顶部必须已经出现 [$(VERSION)] 发布标题。
@@ -60,8 +60,14 @@ tag: verify-version ## 给当前提交打注释标签 v$(VERSION)（发版用，
 build: verify-version ## 构建本机二进制
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/nodeferry
 .PHONY: build-linux
-build-linux: verify-version ## 交叉编译 linux/amd64 与 arm64
+build-linux: build-linux-amd64 build-linux-arm64 ## 交叉编译 linux/amd64 与 arm64
+
+.PHONY: build-linux-amd64
+build-linux-amd64: verify-version ## 交叉编译 linux/amd64（发布产物，release 工作流用它）
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-amd64 ./cmd/nodeferry
+
+.PHONY: build-linux-arm64
+build-linux-arm64: verify-version ## 交叉编译 linux/arm64
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-arm64 ./cmd/nodeferry
 
 .PHONY: test

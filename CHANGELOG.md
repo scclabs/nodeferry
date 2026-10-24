@@ -11,8 +11,11 @@
 1. 开新开发周期时先把 `VERSION` 提到这次要发的号（例如 `0.2.1`）；
 2. 发版提交：把 `[Unreleased]` 改名为 `[x.y.z] - 日期`，并新开一个空的 `[Unreleased]` 段；
    此时 `VERSION` 已经等于 `x.y.z`，提交；
-3. `make tag`：给该提交打 `v<x.y.z>` 注释标签（不自动推送）。
+3. `make tag`：给该提交打 `v<x.y.z>` 注释标签（本地打，不自动推送）；
+4. `git push origin v<x.y.z>`：GitHub Actions 的 `release` 工作流接管——校验"标签 == `VERSION`"、
+   跑一遍 `make ci`、构建 `linux/amd64`（附 sha256）、并用本文件对应版本段作为说明自动创建 Release。
 
+分支上的提交永远不会产生 Release：发布只由标签推送触发。
 标签自 `v0.2.0` 起：0.1.0 是收拢 bash 脚本的首个版本，当时未打标签（有意为之，不补打）。
 
 ## [Unreleased]
@@ -63,6 +66,12 @@
 - 单测锁定版本号的不变量：格式为 `x.y.z`、`Version` 只有两个合法来源（构建注入或 `0.0.0-dev` 默认值）、
   `VERSION` 不得落后于 CHANGELOG 最新已发布版本（可相等：发版提交上就等于刚发布的号），
   且 `[Unreleased]` 段必须存在。
+- `.github/workflows/release.yml`：**只由标签推送触发**的发布工作流（分支提交永不发布）。发布前
+  三道失败关闭的门禁：标签必须是 `vX.Y.Z` 且等于仓库里的 `VERSION`；被打标签的提交必须过 `make ci`；
+  产物跑起来自报的版本号必须等于标签。然后构建 `linux/amd64`（`CGO_ENABLED=0` 静态链接）、
+  生成 sha256，并用 `gh release create --verify-tag` 创建 Release（说明取自 CHANGELOG 对应版本段）。
+  只用官方 action 与预装的 `gh`，不引入第三方发布 action。
+- `make build-linux-amd64` / `build-linux-arm64`（`build-linux` 仍是两者之和）。
 
 ## [0.1.0] - 2026-10-24
 

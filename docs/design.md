@@ -69,7 +69,7 @@ bash 版的三个真实故障：
 步骤表见 [README 的“只有一条编排命令”](../README.md#只有一条编排命令move)。
 
 **有没有源集群是判出来的，不是选出来的**：`resolve` 阶段读节点 `/etc/kubernetes/ssl/ca.crt`
-的指纹与注册表比对（`locate.go`，纯函数 + 穷举单测），得出有源（8 步）/ 无源（6 步）两条路径。
+的指纹与注册表比对（`locate.go`，纯函数 + 穷举单测），得出有源（7 步）/ 无源（6 步）两条路径。
 因此用户不需要先选命令、也不需要先声明源集群；`--from` 降级为可选断言，写了就强校验。
 
 `target-prep` / `render-proxy` / `join` / `verify` 四个步骤是**同一份代码**，因此两条路径的
@@ -80,11 +80,12 @@ token 处理、代理渲染、join 命令与验收判据不会漂移；差异只
 
 不变量（违反即事故）：
 
-- **I1 顺序**：非破坏性步骤（preflight/snapshot/target-prep）永远在破坏性步骤之前；
-- **I2 可回滚**：进入破坏性阶段前必须已有快照，且台账已落盘；
+- **I1 顺序**：非破坏性步骤（preflight/target-prep）永远在破坏性步骤之前；
+- **I2 可回头**：进入破坏性阶段前，续跑所需的一切（bootstrap token、目标侧配置）必须已就绪
+  且台账已落盘；掉头不依赖快照，而是“反向再 move 一次”（无身份时自动走无源路径）；
 - **I3 身份唯一**：任一步之后，节点 CA 只能等于源 CA、目标 CA 之一，出现第三种即停止；
 - **I4 门禁非空**：门禁读取的每个值都必须存在且合法，否则失败；
-- **I5 幂等**：`snapshot`/`target-prep` 可重复执行；已 `ok` 的步骤在 `resume` 时跳过。
+- **I5 幂等**：`target-prep` 可重复执行；已 `ok` 的步骤在 `resume` 时跳过。
 
 具体门禁（违反即串集群或错分配 IP）：
 
@@ -98,13 +99,13 @@ token 处理、代理渲染、join 命令与验收判据不会漂移；差异只
 
 | 失败步 | 节点状态 | 恢复 |
 | --- | --- | --- |
-| preflight / snapshot / target-prep | 完全未动 | 修问题后重跑 |
+| preflight / target-prep | 完全未动 | 修问题后重跑 |
 | source-cleanup | 源集群对象已删，节点身份未动 | `resume` 继续（节点仍能自己拉回来） |
-| detach / render-proxy | limbo（无身份，代理已指向目标） | `resume`；或 `rollback` 回源集群 |
-| join / verify | 多半已加入目标 | `resume` 重跑 verify；有源作业必要时 `rollback` |
+| detach / render-proxy | limbo（无身份，代理已指向目标） | `resume`；或反向 `move --to <源集群>` |
+| join / verify | 多半已加入目标 | `resume` 重跑 verify；或反向搬回源集群 |
 
-无源作业（新节点上线 / 孤儿节点）没有 `snapshot` 与 `source-cleanup`，也没有 `rollback`：
-失败后用 `resume`，要放弃就让节点留在目标集群或人工 `kubeadm reset`。
+无源作业（新节点上线 / 孤儿节点）没有 `source-cleanup` 与 `detach`：失败后用 `resume`；
+不搬了就把节点搬到别的集群，或人工 `kubeadm reset`。
 
 > `legacy/README.md` 里“`mc01-node-join.sh join` → `nodeferry join`”的对照已过时（legacy 目录冻结不改）：
 > 现在对应 `nodeferry move --node <ip> --to <集群>`（不写 `--from` 即无源路径）。
@@ -116,7 +117,6 @@ token 处理、代理渲染、join 命令与验收判据不会漂移；差异只
 {
   "id": "20261024-004512-mlops2maas",
   "from": "mlops", "to": "maas", "nodeName": "cn-192-168-3-54", "nodeIP": "192.168.3.54",
-  "snapshot": "/root/tools/backup/rollback-pre-move-20261024-004512",
   "caHash": "sha256:…",
   "steps": [{"id": "preflight", "status": "ok", "elapsedMs": 1700}]
 }

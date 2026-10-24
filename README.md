@@ -12,8 +12,7 @@
 | 命令 | 作用 |
 | --- | --- |
 | `audit` | 只读巡检：注册表漂移、CA 轮换、证书到期、代理指错集群、节点双归属、控制面凭据残留、磁盘堆积 |
-| `join` | 把节点接入一套集群（单集群接入：token → 代理 → kubeadm join → 验收） |
-| `move` | 把节点从 A 集群平移到 B 集群（8 步状态机，可续跑、可回滚） |
+| `move` | 把节点搬到指定集群（源集群自动判定；7 步状态机，可续跑） |
 | `registry list\|validate` | 查看 / 校验集群注册表（集群身份的唯一来源） |
 | `ssh scan` | 记录主机密钥（严格校验模型下的首次信任），`--clusters` 可一次覆盖全集群 |
 
@@ -48,7 +47,7 @@ nodeferry move --node 192.168.3.54 --from mlops --to maas --plan     # 显式锁
 nodeferry move --node 192.168.3.54 --from mlops --to maas            # 真实执行
 nodeferry move status                          # 查看最近作业台账
 nodeferry move resume                          # 失败后从第一个未成功步骤继续
-nodeferry move rollback                        # 用快照把节点恢复回源集群
+nodeferry move --node 192.168.3.54 --to mlops              # 撤销：反向再搬一次
 ```
 
 ## 只有一条编排命令：`move`
@@ -59,8 +58,8 @@ nodeferry move rollback                        # 用快照把节点恢复回源�
 
 | 判定结果 | 路径 | 步骤 |
 | --- | --- | --- |
-| 节点属于某套已注册集群 | **有源**（可回滚回原集群） | `preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify` |
-| 节点不属于任何集群（新机/孤儿） | **无源**（无快照、无 rollback） | `preflight → target-prep → node-reset(仅 --reset) → render-proxy → join → verify` |
+| 节点属于某套已注册集群 | **有源** | `preflight → target-prep → source-cleanup → detach → render-proxy → join → verify` |
+| 节点不属于任何集群（新机/孤儿） | **无源** | `preflight → target-prep → node-reset(仅 --reset) → render-proxy → join → verify` |
 
 - 两条路径共用同一套 token 准备、代理渲染、`kubeadm join` 与验收实现，门禁与台账语义一致；
 - 节点上存在“不属于源集群”的旧身份时默认**拒绝**（那正是会串集群的情形），确认要复用加 `--reset`；
@@ -68,18 +67,20 @@ nodeferry move rollback                        # 用快照把节点恢复回源�
 
 无源路径覆盖的场景：新节点上线或重装后接入（不跑 ansible、不用 kubespray 的 scale.yml）；
 节点被别人从源集群摘了、或源集群已下线/不可达；`move` 中途失败且台账丢了（节点已 detach 成孤儿）。
-代价要说清楚：无源作业**没有 `rollback`**（没有源集群可回去）——要让节点离开目标集群，
-再 `move` 到别的集群，或在节点上 `kubeadm reset`。裸机（只有 OS + IP）的先决准备见
+**撤销一次搬迁就是反向再搬一次**（不需要先判断自己卡在哪一步）：节点上还有旧身份就正常
+摘除后接入，已 detach 成孤儿就走无源路径——两种都能回到原集群。旧身份由 `detach` 自己归档在
+节点的 backup 目录（日志会打印 `restore.sh` 路径），目标集群整个不可用时可直接在节点上人工恢复。
+裸机（只有 OS + IP）的先决准备见
 `docs/runbook.md` §3.6。
-## 平移的 8 个步骤
+## 平移的 7 个步骤（有源路径）
 
-![工作原理：身份平移的 8 个步骤](docs/how-it-works.svg)
+![工作原理：身份平移的 7 个步骤](docs/how-it-works.svg)
 
-`preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify`
+`preflight → target-prep → source-cleanup → detach → render-proxy → join → verify`
 
-**顺序即安全**：快照与 token 等"稍后必需的东西"全部在破坏性动作之前准备好，因此中途失败不会
-把节点留在"既回不去也进不来"的状态：`resume` 继续，或用快照 `rollback`。每一步都是
-**Pre（门禁）→ Do（动作）→ Ver（验收）**，任一步不过就停下并写台账。
+**顺序即安全**：token 与按需推送的配置等"稍后必需的东西"全部在破坏性动作之前准备好，
+因此中途失败不会把节点留在"既回不去也进不来"的状态：`resume` 继续，或反向再搬一次。
+每一步都是 **Pre（门禁）→ Do（动作）→ Ver（验收）**，任一步不过就停下并写台账。
 
 ## 配置
 

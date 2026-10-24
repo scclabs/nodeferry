@@ -5,7 +5,7 @@
 //     破坏性动作之前就准备好，否则一旦失败节点会停在 limbo；
 //   - **每步三段式**：Pre（前置门禁）→ Do（动作）→ Ver（验收）；任一环节失败即停止并落盘；
 //   - **台账驱动**：每一步的结果/耗时写进 jobs/<id>/job.json，失败后 `resume` 从第一个
-//     未成功的步骤继续，`rollback` 用快照回到原集群；
+//     未成功的步骤继续；想掉头就反向 move 一次（没有独立的 rollback 机制）；
 //   - **门禁宁可误报**：所有"取不到值"都当失败处理，绝不出现"空值比较通过"。
 package move
 
@@ -77,7 +77,7 @@ type Session struct {
 	nginxImage string
 
 	// noSource 表示这次作业没有源集群（节点不属于任何已注册集群）：
-	// 步骤表因此没有 snapshot / source-cleanup / detach，也没有 rollback。
+	// 步骤表因此没有 source-cleanup / detach 两步（也就没有可回去的源集群）。
 	// 由 resolve 阶段的归属判定得出，不靠用户指定命令。
 	noSource bool
 
@@ -93,7 +93,6 @@ type Session struct {
 func DefaultSteps() []Step {
 	return []Step{
 		{ID: "preflight", Title: "预检（只读）", Pre: nil, Do: stepPreflight, Ver: nil},
-		{ID: "snapshot", Title: "身份快照（回滚锚点）", Do: stepSnapshot, Ver: verifySnapshot},
 		{ID: "target-prep", Title: "目标集群准备（staging + token）", Do: stepTargetPrep, Ver: verifyTargetPrep},
 		{ID: "source-cleanup", Title: "源集群摘除 Node/CiliumNode/CSR", Destructive: true, Do: stepSourceCleanup, Ver: verifySourceCleanup},
 		{ID: "detach", Title: "节点脱离旧身份（停 kubelet + 归档身份 + 清运行时残留）", Destructive: true, Do: stepDetach, Ver: verifyDetach},
@@ -104,7 +103,7 @@ func DefaultSteps() []Step {
 }
 
 // NoSourceSteps 返回"无源接入"的步骤表：节点不属于任何已注册集群，因此没有
-// snapshot / source-cleanup / detach 这三步；其余步骤与平移共用同一套实现。
+// source-cleanup / detach 两步；其余步骤与平移共用同一套实现。
 //
 // node-reset 只在节点上存在旧身份/运行时残留且显式 --reset 时才有意义，默认干净节点上
 // 这一步是空操作（步骤自身会先探测再决定做什么）。
@@ -129,7 +128,7 @@ func stepsFor(noSource bool) []Step {
 }
 
 // jobNoSource 判定一份台账是不是无源作业：新台账看 from 是否为空；
-// 0.2 及更早是 kind=join（该值已不再由 CLI 产生，仅为旧作业续跑/回滚兼容而保留）。
+// 0.2 及更早是 kind=join（该值已不再由 CLI 产生，仅为旧作业续跑兼容而保留）。
 func jobNoSource(j *Job) bool {
 	if j == nil {
 		return false
@@ -333,7 +332,7 @@ func (s *Session) resolve(ctx context.Context) error {
 	if s.resolved {
 		return nil
 	}
-	// 续跑/回滚时，节点与两侧集群都以台账为准：不需要（也不应该）让操作者再敲一遍，
+	// 续跑时，节点与两侧集群都以台账为准：不需要（也不应该）让操作者再敲一遍，
 	// 否则"续跑时敲错集群"会变成新的故障源。
 	if s.Job != nil {
 		if s.Opts.From == "" {
@@ -453,63 +452,6 @@ func (s *Session) resolveNode(ctx context.Context) error {
 		_ = s.Job.Save()
 	}
 	return nil
-}
-
-// Rollback 用最近作业的快照把节点还原回源集群。
-func Rollback(ctx context.Context, jobID string, cfg config.Config, reg *registry.Registry, ssh *sshx.Client, log *slog.Logger) (*Job, error) {
-	job, err := OpenJob(cfg.Move.JobDir, jobID)
-	if err != nil {
-		return nil, err
-	}
-	if jobNoSource(job) {
-		return nil, fmt.Errorf("作业 %s 是无源作业（接入时节点不属于任何集群），没有可回滚的源集群；"+
-			"如需让节点离开 %s，把它平移到别的集群（nodeferry move --node %s --to <另一个集群>），"+
-			"或在节点上执行 kubeadm reset", job.ID, job.To, job.NodeIP)
-	}
-	if job.Snapshot == "" {
-		return nil, fmt.Errorf("作业 %s 没有快照，无法回滚（快照步骤未成功）", job.ID)
-	}
-	s := &Session{Cfg: cfg, Reg: reg, SSH: ssh, Log: log, Job: job, NodeName: job.NodeName, NodeIP: job.NodeIP}
-	// 与 Run 用同一把锁（按解析出的节点名）：否则同一台机器用 IP / 用名字会拿到两把锁。
-	lockKey := job.NodeName
-	if lockKey == "" {
-		lockKey = job.Node
-	}
-	release, err := AcquireLock(cfg.Move.JobDir, lockKey, job.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	from, err := reg.Get(job.From)
-	if err != nil {
-		return nil, err
-	}
-	s.From = from
-	script, err := EnsureNodeScript(ctx, ssh, job.NodeIP, cfg.ToolsDir)
-	if err != nil {
-		return nil, err
-	}
-	log.Warn("执行回滚（把节点恢复到快照身份）", "job", job.ID, "snapshot", job.Snapshot)
-	cmd := fmt.Sprintf("MASTER=%s ASSUME_YES=1%s %s rollback %s",
-		sshx.ShellQuote(from.APIServer), s.backupRootEnv(), sshx.ShellQuote(script), sshx.ShellQuote(job.Snapshot))
-	res, err := ssh.RunScript(ctx, job.NodeIP, cmd)
-	if res.Stdout != "" {
-		log.Info("回滚输出", "stdout", res.Stdout)
-	}
-	if err != nil {
-		return job, fmt.Errorf("回滚失败: %w", err)
-	}
-
-	// 作业可能停在 join 之前：目标控制面上的 join-env（含明文 bootstrap token）也要一并清掉。
-	if to, err := reg.Get(job.To); err == nil {
-		envPath := fmt.Sprintf("%s/join-env-%s.sh", strings.TrimRight(cfg.ToolsDir, "/"), job.ID)
-		if _, err := ssh.Run(ctx, to.APIServer, "rm", "-f", envPath); err != nil {
-			log.Warn("清理目标控制面的 join-env 失败，请手工删除（含明文 bootstrap token）", "path", envPath)
-		}
-	}
-
-	return job, nil
 }
 
 // Status 返回最近（或指定）作业的台账。

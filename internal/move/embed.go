@@ -11,7 +11,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
 
-// 节点侧的 kubeadm 相关动作（snapshot/detach/join/verify）由这份脚本承担：
+// 节点侧的 kubeadm 相关动作（detach/join/verify 等）由这份脚本承担：
 // 它是经过真机验证的实现。脚本**内嵌在二进制里**，运行时按 sha256 下发/校验，
 // 因此节点上不再需要人工铺脚本，也不会出现"版本对不上"的漂移。
 //

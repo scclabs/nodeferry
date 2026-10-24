@@ -15,8 +15,8 @@ import (
 // 与集群注册表比对后只有三种结果，对应两条路径：
 //
 //	节点身份 == 目标集群        → 拒绝（已经在目标里，没什么可做）
-//	节点身份 == 某个注册集群 S  → 有源路径（8 步：有快照、可 rollback 回 S）
-//	节点身份 == 未注册 / 无身份 → 无源路径（6 步：没有快照与源集群摘除，也没有 rollback）
+//	节点身份 == 某个注册集群 S  → 有源路径（7 步：含源集群摘除与身份归档）
+//	节点身份 == 未注册 / 无身份 → 无源路径（6 步：没有源集群摘除与 detach）
 //
 // 于是 `--from` 从"必填"降级为"断言"：写了就要求与节点实际身份一致，不一致直接拒绝——
 // 这恰好防住"复制粘贴/续跑时敲错源集群"这类真实故障，而不再是用户的负担。
@@ -141,7 +141,7 @@ func (s *Session) detectLocation(ctx context.Context) error {
 	if res.NoSource {
 		s.noSource = true
 		s.Opts.From = ""
-		s.Log.Warn("节点当前不属于任何已注册集群：按“无源接入”执行（没有身份快照与源集群摘除，也没有 rollback）",
+		s.Log.Warn("节点当前不属于任何已注册集群：按“无源接入”执行（没有源集群摘除与旧身份归档）",
 			"node", s.label(), "ca", dashIfEmpty(short(f.CAFingerprint)))
 		return nil
 	}

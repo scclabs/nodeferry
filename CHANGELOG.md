@@ -23,15 +23,24 @@
 ### Changed
 - **只保留 `move` 一个编排命令：移除 `join` 子命令。** 用户只需说清“把哪台机器搬到哪个
   集群”；节点当前属于哪套集群由工具自己判定（读节点 `/etc/kubernetes/ssl/ca.crt` 指纹与注册表
-  比对），有源走原 8 步（可 rollback），无源（新节点上线 / 孤儿节点）走 6 步——由事实决定，
+  比对），有源走 7 步，无源（新节点上线 / 孤儿节点）走 6 步——由事实决定，
   不由用户选命令。移除理由：k8s 语境里 `join` 容易被读成“从裸机开始装机”（kubespray 的
   add-node 就是那个意思），而本工具只换身份，这个边界不该由用户承担。
 - `move --from` 从必填降级为**可选断言**：不写则自动判定（写进台账 `from` 字段）；
   写了就强校验，与节点实际身份不符时直接拒绝并指名它属于哪套集群（防复制粘贴/续跑敲错）。
   `--from` 与 `--to` 仍然不能相同。
 - 无源作业的台账不再用 `kind: join` 区分，改看 `from` 是否为空；旧台账（0.2 及更早）的
-  `kind: join` 继续兼容，旧 job 仍可 `resume`/`status`/`rollback`。作业 ID 里未声明源集群时写成
+  `kind: join` 继续兼容，旧 job 仍可 `resume`/`status`。作业 ID 里未声明源集群时写成
   `-none2<to>`（判定结果以 `from` 字段为准）。
+- **不再有 `snapshot` 步骤与 `rollback` 子命令：撤销一次搬迁就是反向再搬一次。**
+  原来的 `snapshot` 是把“回滚锚点”当成一套独立机制来维护，而 `detach` 本来就会先打快照
+  （`rollback-<tag>-<ts>/`，带 `restore.sh`）再归档旧身份，因此那份 Go 侧快照是冗余的第二份；
+  失败后的动作也统一了：`resume` 继续，或者 `move --node <ip> --to <原集群>` 搬回去
+  （节点还有旧身份就正常摘除后接入，已 detach 成孤儿就走无源路径）。有源路径由 8 步降为 7 步：
+  preflight → target-prep → source-cleanup → detach → render-proxy → join → verify。
+  失败提示里会直接给出那条反向 move 命令；目标集群整个不可用时，仍可在节点上执行
+  `backup/rollback-*/restore.sh` 人工恢复（脚本能力，不是 CLI 子命令）。
+  台账不再写 `snapshot` 字段（旧台账里多出的字段会被忽略）。
 
 ### Added
 - preflight 接入**环境类硬门禁**：cgroup v2、内核 ≥ 5.13、swap 已关闭、`nft` 可用、10 项内核参数、

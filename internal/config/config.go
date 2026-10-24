@@ -63,6 +63,8 @@ func (s SSH) Strict() bool { return s.StrictHostKeyChecking == nil || *s.StrictH
 
 // Move 是跨集群平移的默认参数。
 type Move struct {
+	// SnapshotDir 是节点上的备份根目录（脚本的 BACKUP_ROOT）：detach 在这里归档旧身份、
+	// 并在归档前留一份带 restore.sh 的快照。键名是历史遗留，含义就是“备份”。
 	SnapshotDir  string   `yaml:"snapshotDir"`
 	JobDir       string   `yaml:"jobDir"`
 	ReadyTimeout Duration `yaml:"readyTimeout"`

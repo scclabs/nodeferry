@@ -120,3 +120,43 @@ func TestMoveHelpStatesAutoDetection(t *testing.T) {
 		}
 	}
 }
+
+// TestNoRollbackCommand 锁住“撤销 = 反向 move”这个决定：
+//
+// 没有独立的 rollback 子命令，也没有单独的 snapshot 步骤——detach 自己就在归档旧身份。
+// 一旦有人把 rollback 加回来，就意味着又出现了“第二套机制”，那就违背了这次简化的目的。
+func TestNoRollbackCommand(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	var mv *cobra.Command
+	for _, c := range root.Commands() {
+		if c.Name() == "move" {
+			mv = c
+		}
+	}
+	if mv == nil {
+		t.Fatal("找不到 move 子命令")
+	}
+	for _, c := range mv.Commands() {
+		if c.Name() == "rollback" {
+			t.Fatal("不应存在 rollback 子命令：撤销就是反向再 move 一次")
+		}
+	}
+	if !strings.Contains(mv.Long, "反向再搬一次") {
+		t.Errorf("move --help 应说清撤销方式是反向 move，实际:\n%s", mv.Long)
+	}
+}
+
+// TestReverseMoveHint 锁定失败提示里的“掉头”命令：
+// 有源作业给出反向 move（用 IP，因为节点可能已无身份/名字解析不了），无源作业不给。
+func TestReverseMoveHint(t *testing.T) {
+	src := reverseMoveHint(&move.Job{From: "mlops", To: "maas", Node: "192.168.3.54", NodeIP: "192.168.3.54"})
+	if !strings.Contains(src, "--to mlops") || !strings.Contains(src, "--node 192.168.3.54") {
+		t.Fatalf("有源作业应给出反向 move，实际 %q", src)
+	}
+	if got := reverseMoveHint(&move.Job{From: "", To: "mlops", NodeIP: "192.168.3.54"}); got != "" {
+		t.Fatalf("无源作业没有可回去的源集群，不应给提示，实际 %q", got)
+	}
+	if got := reverseMoveHint(nil); got != "" {
+		t.Fatalf("nil 作业不应给提示，实际 %q", got)
+	}
+}

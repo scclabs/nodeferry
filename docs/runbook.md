@@ -72,23 +72,25 @@ nodeferry move list            # 历史作业
 
 按失败步骤处理（"哪一步失败 → 节点处于什么状态"见 [design.md §5](design.md#5-状态机与不变量)）：
 
-- 非破坏性三步（`preflight`/`snapshot`/`target-prep`）失败：节点未动，修问题后重跑；
-- 无源路径没有 `snapshot`/`source-cleanup`/`detach` 三步，失败恢复方式与有源路径一致（`resume`）；
-- `source-cleanup`/`detach`/`render-proxy` 失败：`resume` 继续；决定放弃则
-  `nodeferry move rollback`（用快照恢复身份并回到源集群）；
+- 非破坏性两步（`preflight`/`target-prep`）失败：节点未动，修问题后重跑；
+- 无源路径没有 `source-cleanup`/`detach` 两步，失败恢复方式与有源路径一致（`resume`）；
+- `source-cleanup`/`detach`/`render-proxy` 失败：`resume` 继续；决定不搬了就“掉头”——
+  `nodeferry move --node <ip> --to <原集群>`（反向再搬一次）；
 - `join` **步骤**（两条路径共用）失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
   节点时间不同步、代理未生效。修好后 `resume`（会重新生成 token 并把 join 再跑一遍）；
 - `verify` 失败：看具体门禁。地址块那条判的是"`CiliumNode` 的地址块落在目标集群 IPAM 池内、
   掩码与 `cluster-pool-ipv4-mask-size` 一致"；不满足说明节点带着源集群的旧块 join 了——
   先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再 `resume`。
 
-回滚语义：`rollback` 用快照把身份文件恢复回去并重新加入源集群；它**不**恢复目标集群里
-被删掉的 Node 对象：节点重新 join 后会新建，但 podCIDR 会重新分配。
+撤销语义：**撤销一次搬迁就是反向再搬一次**，没有单独的 `rollback` 子命令。无论节点处于哪个
+中间态，`move --to <原集群>` 都能把它搬回去：还持有旧身份就正常摘除后接入，已 detach 成孤儿
+（无身份）就走无源路径，无需先判断自己卡在哪一步。搬回去是重新接入（新客户端证书、新 Node 对象），
+不恢复目标集群里被删掉的 Node 对象：重新 join 后会新建，但 podCIDR 会重新分配。
 
 ## 3.5 无源路径（新节点上线 / 孤儿节点）
 
 **没有单独的命令**：仍然用 `move`，只是不写 `--from`——工具读节点上的 CA 指纹发现它不属于
-任何已注册集群，就走无源路径（少 snapshot / source-cleanup / detach 三步）。
+任何已注册集群，就走无源路径（少 source-cleanup / detach 两步）。
 适用：一台**已就绪**的计算节点（已装 kubelet/containerd+runc/CNI/本地 API 代理）要接进某套集群；
 “接入”指的是**换身份 + kubeadm join**，不是装机：只有 OS + IP 的裸机见 §3.6。
 
@@ -102,8 +104,7 @@ nodeferry move status / resume                         # 台账 / 续跑
 `/etc/kubernetes/kubelet.conf`。确认要复用这台机器时加 `--reset`：工具会把旧身份
 归档到节点 backup 目录（可人工恢复）并清理运行时残留；干净节点上这一步是空操作。
 
-无源作业**没有** `rollback`（没有源集群可回去）：要让节点离开目标集群，再 `move` 到
-别的集群，或在节点上执行 `kubeadm reset`。
+撤销同样不靠单独的机制：`move --node <ip> --to <原集群>` 反向再搬一次。
 
 ## 3.6 新节点上线前的准备（nodeferry 不做这一步）
 
@@ -146,7 +147,8 @@ Cilium 分配的地址块落在目标集群 IPAM 池内、cilium-agent 就绪、
 > 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；验收会轮询等待。
 
 清理建议：节点 `/root/tools/staging` 与 `/root/tools/backup` 会随作业累积，
-`audit` 会在超过阈值时给出 WARN；确认无需回滚后删除旧快照。
+`audit` 会在超过阈值时给出 WARN；`backup/` 里是 `detach-*`（旧身份归档）与 `rollback-*`
+（detach 内建快照，含 `restore.sh`）——确认不再需要人工恢复后再删。
 
 ## 5. 定时巡检接入
 

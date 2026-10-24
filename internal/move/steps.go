@@ -271,39 +271,6 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 	checkGPUStack(ctx, s, facts, ok)
 }
 
-// ---------------- 2. 快照 ----------------
-
-func stepSnapshot(ctx context.Context, s *Session) error {
-	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, s.Cfg.ToolsDir)
-	if err != nil {
-		return err
-	}
-	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s%s %s snapshot pre-move",
-		sshx.ShellQuote(s.From.APIServer), s.backupRootEnv(), sshx.ShellQuote(script)))
-	if err != nil {
-		return fmt.Errorf("节点快照失败: %w", err)
-	}
-	snap := parseSnapshotDir(res.Stdout)
-	if snap == "" {
-		return fmt.Errorf("未能从快照输出中解析目录（输出: %s）", strings.TrimSpace(res.Stdout))
-	}
-	s.Job.Snapshot = snap
-	if err := s.Job.Save(); err != nil {
-		return err
-	}
-	s.Log.Info("回滚锚点已就绪", "snapshot", snap)
-	return nil
-}
-
-func verifySnapshot(ctx context.Context, s *Session) error {
-	res, err := s.SSH.Run(ctx, s.NodeIP, "test", "-d", s.Job.Snapshot)
-	if err != nil {
-		return fmt.Errorf("快照目录不存在或不可读: %s", s.Job.Snapshot)
-	}
-	_ = res
-	return nil
-}
-
 // ---------------- 3. 目标集群准备（staging + token） ----------------
 
 func stepTargetPrep(ctx context.Context, s *Session) error {
@@ -1056,7 +1023,9 @@ func isReady(n *corev1.Node) bool {
 	return false
 }
 
-// snapshotDirRe 精确匹配快照目录：/…/rollback-<tag>-YYYYMMDD-HHMMSS。
+// snapshotDirRe 精确匹配身份归档目录：/…/rollback-<tag>-YYYYMMDD-HHMMSS。
+// 这是 detach 内建的那份归档（脚本自己先 snapshot 再归档），CLI 不再单独打快照，
+// 这里只用来把目录回显给操作者（人工恢复的入口）。
 // 不能简单地"取最后一个含 rollback- 的字段"——脚本最后一行是
 // "回滚: <dir>/restore.sh"，那样会把 /restore.sh 也吞进路径（单测已覆盖）。
 var snapshotDirRe = regexp.MustCompile(`/[^\s]*/rollback-[^\s/]*-[0-9]{8}-[0-9]{6}`)

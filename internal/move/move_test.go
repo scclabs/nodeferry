@@ -156,7 +156,7 @@ func TestJournalLifecycle(t *testing.T) {
 	if err := job.Record(StepRecord{ID: "preflight", Title: "预检", Status: StatusOK, ElapsedMS: 1700}); err != nil {
 		t.Fatal(err)
 	}
-	if err := job.Record(StepRecord{ID: "snapshot", Title: "快照", Status: StatusFailed, Err: "boom"}); err != nil {
+	if err := job.Record(StepRecord{ID: "target-prep", Title: "目标准备", Status: StatusFailed, Err: "boom"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -168,7 +168,7 @@ func TestJournalLifecycle(t *testing.T) {
 		t.Fatalf("preflight 状态 = %q ok=%v", st, ok)
 	}
 	first, ok := reopened.FirstUnfinished(StepOrder())
-	if !ok || first != "snapshot" {
+	if !ok || first != "target-prep" {
 		t.Fatalf("resume 应从第一个未成功步骤开始，得到 %q", first)
 	}
 	if !strings.Contains(reopened.Summary(), "✓preflight") {
@@ -230,7 +230,7 @@ func TestJobIDIsFilesystemSafe(t *testing.T) {
 }
 
 func TestStepOrderIsFixedAndComplete(t *testing.T) {
-	want := []string{"preflight", "snapshot", "target-prep", "source-cleanup", "detach", "render-proxy", "join", "verify"}
+	want := []string{"preflight", "target-prep", "source-cleanup", "detach", "render-proxy", "join", "verify"}
 	got := StepOrder()
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("步骤顺序变化会影响安全性，得到 %v", got)
@@ -255,7 +255,7 @@ func TestIsIP(t *testing.T) {
 	}
 }
 
-// TestNoSourceStepsShape 锁定无源路径的步骤表：没有源集群相关的三步，
+// TestNoSourceStepsShape 锁定无源路径的步骤表：没有源集群相关的两步，
 // 且 node-reset 必须排在 render-proxy/join 之前（清理先于改代理与 join）。
 func TestNoSourceStepsShape(t *testing.T) {
 	got := StepOrderFor(true)
@@ -263,7 +263,7 @@ func TestNoSourceStepsShape(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("无源步骤顺序 = %v，期望 %v", got, want)
 	}
-	for _, forbidden := range []string{"snapshot", "source-cleanup", "detach"} {
+	for _, forbidden := range []string{"source-cleanup", "detach"} {
 		if contains(got, forbidden) {
 			t.Fatalf("无源路径不应包含 %s（没有源集群）", forbidden)
 		}
@@ -325,8 +325,8 @@ func TestLegacyJoinJobStillResumes(t *testing.T) {
 	if !jobNoSource(job) {
 		t.Fatal("kind=join 的旧台账必须被认成无源作业")
 	}
-	if order := StepOrderFor(jobNoSource(job)); contains(order, "snapshot") {
-		t.Fatalf("旧 join 作业续跑不应出现 snapshot: %v", order)
+	if order := StepOrderFor(jobNoSource(job)); contains(order, "source-cleanup") || contains(order, "detach") {
+		t.Fatalf("旧 join 作业续跑不应出现源集群相关步骤: %v", order)
 	}
 }
 
@@ -366,10 +366,10 @@ func TestResolveNodeRequiresNode(t *testing.T) {
 }
 
 // TestNoSourceStepsNeverTouchSourceCluster 结构性约束：无源步骤表里的每一步都不应依赖源集群。
-// 通过检查步骤函数指针是否为 nil 之外，还断言步骤表里不含 move 专属的三步
+// 通过检查步骤函数指针是否为 nil 之外，还断言步骤表里不含 move 专属的两步
 // （它们内部会访问 fromClient）。
 func TestNoSourceStepsNeverTouchSourceCluster(t *testing.T) {
-	moveOnly := map[string]bool{"snapshot": true, "source-cleanup": true, "detach": true}
+	moveOnly := map[string]bool{"source-cleanup": true, "detach": true}
 	for _, st := range NoSourceSteps() {
 		if moveOnly[st.ID] {
 			t.Fatalf("无源步骤表不应包含 %s", st.ID)

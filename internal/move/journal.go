@@ -33,8 +33,8 @@ type StepRecord struct {
 // 记在台账的 from 字段里（为空 = 无源接入）。
 const (
 	KindMove = "move"
-	// KindJoin 是 0.2 及更早的台账值，已不再由 CLI 产生；保留仅为让旧作业能
-	// 继续 resume / status / rollback（步骤表按 jobNoSource 判定）。
+	// KindJoin 是 0.2 及更早的台账值，已不再由 CLI 产生；保留仅为让旧作业能继续 resume / status。
+	// （步骤表按 jobNoSource 判定）。
 	KindJoin = "join"
 )
 
@@ -49,7 +49,6 @@ type Job struct {
 	To        string       `json:"to"`
 	CreatedAt time.Time    `json:"createdAt"`
 	UpdatedAt time.Time    `json:"updatedAt"`
-	Snapshot  string       `json:"snapshot,omitempty"`
 	CAHash    string       `json:"caHash,omitempty"` // 只记 CA hash，绝不记 token 明文
 	Steps     []StepRecord `json:"steps"`
 

@@ -57,7 +57,7 @@ func stepNodeReset(ctx context.Context, s *Session) error {
 		}
 	}
 	if ds := parseSnapshotDir(res.Stdout); ds != "" {
-		s.Log.Info("旧身份已归档（如需人工恢复请用该目录）", "archive", ds)
+		s.Log.Info("旧身份已归档到节点（人工恢复入口）", "restore", ds+"/restore.sh")
 	}
 	return nil
 }

@@ -150,36 +150,59 @@ func TestSupportedRangeText(t *testing.T) {
 	}
 }
 
-// TestSupportedRangeMatchesDoc 锁住不变量：代码里的支持区间必须与文档声明的一致。
-// 支持范围是对外承诺，不许代码与文档各说各话。
+// TestSupportedRangeMatchesDoc 锁住不变量：代码接受/拒绝的 k8s minor 必须与
+// docs/compatibility.md 支持矩阵一致。支持范围是对外承诺，不许代码与文档各说各话。
+//
+// 判据（而不是简单比对一行文案，因为文档还要区分“声明支持”与“能跑但不承诺”）：
+//   - 代码接受的每一个 minor，文档里必须有被接受的行；
+//   - 区间两端的下一个 minor（1.33 / 1.37）在文档里必须是“拒绝”；
+//   - 文档明确拒绝的 minor 不能被代码接受。
 func TestSupportedRangeMatchesDoc(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "compatibility.md"))
 	if err != nil {
 		t.Fatalf("读不到 docs/compatibility.md: %v", err)
 	}
-	re := regexp.MustCompile(`1\.(\d+)`)
-	var declared []int
+	reMinor := regexp.MustCompile(`1\.(\d+)`)
+	accepted := map[int]bool{}
+	rejected := map[int]bool{}
 	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.Contains(line, "声明支持（与 kubespray") {
+		if !strings.HasPrefix(line, "| 0.2.x |") {
 			continue
 		}
-		for _, m := range re.FindAllStringSubmatch(line, -1) {
+		cells := strings.Split(line, "|")
+		if len(cells) < 8 {
+			t.Fatalf("支持矩阵行格式不合预期: %s", line)
+		}
+		k8sCell := cells[2]
+		statusCell := cells[7]
+		isReject := strings.Contains(statusCell, "拒绝")
+		for _, m := range reMinor.FindAllStringSubmatch(k8sCell, -1) {
 			n, err := strconv.Atoi(m[1])
 			if err != nil {
 				t.Fatalf("解析文档里的 minor 失败: %v", err)
 			}
-			declared = append(declared, n)
+			if isReject {
+				rejected[n] = true
+			} else {
+				accepted[n] = true
+			}
 		}
 	}
-	if len(declared) == 0 {
-		t.Fatal("docs/compatibility.md 的支持矩阵里找不到声明支持的 k8s minor")
+	if len(accepted) == 0 {
+		t.Fatal("docs/compatibility.md 的支持矩阵里找不到任何被接受的 k8s minor")
 	}
-	if len(declared) != len(supportedK8sMinors) {
-		t.Fatalf("文档声明 %v，代码声明 %v", declared, supportedK8sMinors)
+	for _, m := range supportedK8sMinors {
+		if !accepted[m] {
+			t.Errorf("代码接受 1.%d，但文档没有对应的支持行", m)
+		}
+		if rejected[m] {
+			t.Errorf("代码接受 1.%d，但文档把它列为拒绝", m)
+		}
 	}
-	for i := range declared {
-		if declared[i] != supportedK8sMinors[i] {
-			t.Fatalf("文档声明 %v，代码声明 %v", declared, supportedK8sMinors)
+	// 区间的两端之外必须被文档拒绝；代码一旦放宽区间，这里就会失败。
+	for _, m := range []int{supportedK8sMinors[0] - 1, supportedK8sMinors[len(supportedK8sMinors)-1] + 1} {
+		if !rejected[m] {
+			t.Errorf("文档应把 1.%d 列为拒绝（代码当前区间 %s）", m, supportedRangeText())
 		}
 	}
 }

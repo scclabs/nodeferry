@@ -2,6 +2,10 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+版本号的唯一事实源是仓库根的 `VERSION` 文件，格式固定 `x.y.z`（`v` 前缀只属于 git tag）。
+它表示**下一个要发布的版本**，因此必须大于本文件里最新的已发布版本；发版时把 `[Unreleased]`
+改名为 `[x.y.z] - 日期`、把 `VERSION` 升到再下一个号，然后 `make tag`（打 `v<x.y.z>` 标签）。
+
 ## [Unreleased]
 
 ### Fixed
@@ -32,6 +36,10 @@
   （`--force`/`--allow-skew`/`--allow-runtime-drift`/`--reset`）一律失败关闭，忘掉任何一个的
   后果都是"拒绝执行并指名该加哪个"，因此不需要优先级规则、`*Set` 三态标志或回写逻辑。
   相应删除 `Options.*Set`、`reconcileOptions()`、`Job.CleanTarget/Force/Reset` 与 `--clean-target` 标志。
+- 版本号改为 `x.y.z` 规范：新增仓库根 `VERSION` 文件作为唯一事实源（当前 0.2.0），
+  Makefile 读它注入 `Version` 并在构建前校验格式（不合规直接失败）。`git describe` 不再参与
+  版本号——此前 `nodeferry version` 打印的是 `a972f75-dirty` 这类提交串，既不是版本号，
+  也已经由 `Commit` 字段表达过了；现在 SHA 与构建时间只走 `Commit`/`Date`。
 - 巡检 JSON 增加 `collectMs`（整轮采集耗时）；移除从未赋值的 `ClusterState.CollectElapsed`。
 
 ### Added
@@ -39,6 +47,10 @@
   空版本发现项、续跑起点（中间空洞）、`stepTimeout` 语义与配置接线。
 - `.goenv`：把 `GOPATH`/`GOCACHE`/`GOMODCACHE` 指到工作区内，不污染共享模块缓存。
 - `.gitignore`、`.github/workflows/ci.yml`。
+- `VERSION`（当前 0.2.0）与 `make version` / `make tag` 两个目标：后者打 `v<x.y.z>` 注释标签，
+  已存在同名标签时拒绝并保持零改动（不自动推送）。
+- 单测锁定版本号的不变量：格式为 `x.y.z`、`Version` 只有两个合法来源（构建注入或 `0.0.0-dev` 默认值）、
+  `VERSION` 必须严格领先于 CHANGELOG 最新已发布版本且 `[Unreleased]` 段必须存在。
 
 ## [0.1.0] - 2026-10-24
 

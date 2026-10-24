@@ -37,6 +37,12 @@ jobs:
       - name: 冒烟测试（--help 与配置校验失败路径）
         run: |
           ./bin/nodeferry version
+          # 版本号必须是 x.y.z：注入的串一旦跑偏（例如又变成 git SHA），CI 必须红。
+          ver=$(./bin/nodeferry version | awk '{print $2}')
+          if ! printf '%s' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "version 输出的版本号不是 x.y.z：$ver" >&2
+            exit 1
+          fi
           ./bin/nodeferry --help >/dev/null
           # 没有任何配置时 registry validate 必须失败（退出码非 0），
           # 而不是静默通过：这正是本项目"取不到值 = 失败"的底线。

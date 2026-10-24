@@ -116,6 +116,12 @@ make ci        # 格式检查 + go vet + go test -race + 构建（与 CI 完全�
 make help      # 查看全部目标
 ```
 
+版本号：唯一事实源是仓库根的 `VERSION` 文件，格式固定 `x.y.z`（`v` 前缀只属于 git tag）。
+`make build` 读它、校验格式后注入二进制，`nodeferry version` 打印的就是它；git 的 SHA 与构建
+时间只走 `Commit`/`Date` 字段。它表示**下一个要发布的版本**，必须大于 CHANGELOG 里最新的已
+发布版本（单测会强制）。发版三步：把 `[Unreleased]` 改成 `[x.y.z] - 日期` → 把 `VERSION` 升到
+再下一个号 → `make tag`（打 `v<x.y.z>` 标签，不自动推送）。
+
 目录结构：
 
 ```

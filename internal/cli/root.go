@@ -21,9 +21,11 @@ import (
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
 
-// Version 由构建时注入（Makefile 的 -ldflags）。
+// Version 由构建时注入（Makefile 从仓库根的 VERSION 文件读取，格式固定 x.y.z）。
+// 默认值 0.0.0-dev 表示"未经 Makefile 构建"：它是语义化版本允许的预发布形式，
+// 而 0.0.0 永远不会是真实发布号，因此一眼就能认出这是本地 go build 的产物。
 var (
-	Version = "dev"
+	Version = "0.0.0-dev"
 	Commit  = "none"
 	Date    = "unknown"
 )

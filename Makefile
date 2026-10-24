@@ -5,11 +5,15 @@
 #   make build-linux    交叉编译 linux/amd64 与 arm64（部署到控制面）
 #   make ci             格式检查 + vet + 单测(-race) + 构建（CI 与本地同一套）
 #   make install        安装到 /usr/local/bin
+#   make version        打印当前版本号（来源于仓库根的 VERSION 文件）
+#   make tag            发版：给当前提交打 v<版本号> 标签（不自动推送）
 SHELL := /bin/bash
 BIN   := bin/nodeferry
 PKG   := github.com/scclabs/nodeferry
 
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+# 版本号规范：只允许 x.y.z（三段数字），唯一事实源是仓库根的 VERSION 文件。
+# v 前缀只属于 git tag（v0.2.0），不属于版本号本身；git 的 SHA / 构建时间走 Commit / Date 字段。
+VERSION := $(shell cat VERSION 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w \
@@ -24,12 +28,32 @@ GOFMT ?= gofmt
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-.PHONY: build
-build: ## 构建本机二进制
-	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/nodeferry
+# 版本号校验：放在构建之前，格式不对直接失败。
+# 失败关闭是故意的——曾经这里注入的是 `git describe` 的结果，于是 `nodeferry version`
+# 会打印出 `a972f75-dirty`；那种串既不是版本号，也已经由 Commit 字段表达过了。
+.PHONY: verify-version
+verify-version:
+	@if [ -z "$(VERSION)" ]; then \
+		echo "读不到版本号：仓库根应有 VERSION 文件，内容为 x.y.z（例如 0.2.0）" >&2; exit 1; fi
+	@if ! printf '%s' "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$'; then \
+		echo "版本号必须是 x.y.z 三段数字（不带 v 前缀），当前为 \"$(VERSION)\"" >&2; exit 1; fi
 
+.PHONY: version
+version: verify-version ## 打印当前版本号（x.y.z）
+	@echo "$(VERSION)"
+
+.PHONY: tag
+tag: verify-version ## 给当前提交打注释标签 v$(VERSION)（发版用，不自动推送）
+	@if git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null; then \
+		echo "标签 v$(VERSION) 已存在，未做任何改动" >&2; exit 1; fi
+	git tag -a "v$(VERSION)" -m "nodeferry v$(VERSION)"
+	@echo "已打标签 v$(VERSION)；推送：git push origin v$(VERSION)"
+
+.PHONY: build
+build: verify-version ## 构建本机二进制
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/nodeferry
 .PHONY: build-linux
-build-linux: ## 交叉编译 linux/amd64 与 arm64
+build-linux: verify-version ## 交叉编译 linux/amd64 与 arm64
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-amd64 ./cmd/nodeferry
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-arm64 ./cmd/nodeferry
 
@@ -54,7 +78,7 @@ fmt-check: ## 检查格式（有差异即失败）
 	@out=$$($(GOFMT) -l cmd internal); if [ -n "$$out" ]; then echo "以下文件未格式化:"; echo "$$out"; exit 1; fi
 
 .PHONY: ci
-ci: fmt-check vet test-race build ## 本地即 CI
+ci: verify-version fmt-check vet test-race build ## 本地即 CI
 	@echo "CI 通过：$(VERSION) ($(COMMIT))"
 
 .PHONY: install

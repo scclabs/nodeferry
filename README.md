@@ -118,9 +118,11 @@ make help      # 查看全部目标
 
 版本号：唯一事实源是仓库根的 `VERSION` 文件，格式固定 `x.y.z`（`v` 前缀只属于 git tag）。
 `make build` 读它、校验格式后注入二进制，`nodeferry version` 打印的就是它；git 的 SHA 与构建
-时间只走 `Commit`/`Date` 字段。它表示**下一个要发布的版本**，必须大于 CHANGELOG 里最新的已
-发布版本（单测会强制）。发版三步：把 `[Unreleased]` 改成 `[x.y.z] - 日期` → 把 `VERSION` 升到
-再下一个号 → `make tag`（打 `v<x.y.z>` 标签，不自动推送）。
+时间只走 `Commit`/`Date` 字段。它表示**当前代码对应的版本号**，不得落后于 CHANGELOG 里最新的
+已发布版本（可相等：发版提交上就等于刚发布的号；单测会强制）。发版：开新周期先把 `VERSION`
+提到要发的号 → 把 `[Unreleased]` 改成 `[x.y.z] - 日期` 并新开空的 `[Unreleased]`，提交 →
+`make tag`（打 `v<x.y.z>` 标签，不自动推送）。这样从 tag 构建出的二进制报的版本号与 tag 一致。
+标签自 `v0.2.0` 起，0.1.0 未打标签。
 
 目录结构：
 

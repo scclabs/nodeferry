@@ -77,10 +77,13 @@ func TestInjectedVersionComesFromVersionFile(t *testing.T) {
 	}
 }
 
-// TestVersionIsAheadOfChangelog 锁定"VERSION 表示下一个要发布的版本"：
-// 它必须严格大于 CHANGELOG 里最新的已发布版本，并要求 CHANGELOG 保留 [Unreleased] 段。
-// 发版漏升 VERSION（或升了号却忘了新开 [Unreleased]）都会在这里失败。
-func TestVersionIsAheadOfChangelog(t *testing.T) {
+// TestVersionNotBehindChangelog 锁定"VERSION 与变更日志不能脱节"：
+// VERSION 要么大于最新已发布版本（开发中），要么等于它（这次提交就是该版本的发布提交，
+// 此时它也是将要被 tag 的那个提交）；它绝不能更小，并要求 CHANGELOG 保留 [Unreleased] 段。
+//
+// 为什么允许相等：打成 tag 的提交必须满足"从它构建出来的二进制报的版本号 == tag"，
+// 所以发版提交的 VERSION 正好等于刚发布的号；若要求严格大于，发布提交自己就会失败。
+func TestVersionNotBehindChangelog(t *testing.T) {
 	ver := parseSemver(t, strings.TrimSpace(repoFile(t, "VERSION")))
 	changelog := repoFile(t, "CHANGELOG.md")
 
@@ -99,8 +102,8 @@ func TestVersionIsAheadOfChangelog(t *testing.T) {
 		}
 	}
 
-	if !less(newest, ver) {
-		t.Fatalf("VERSION=%d.%d.%d 必须大于 CHANGELOG 里最新的已发布版本 %d.%d.%d："+
-			"发版后请把 VERSION 升到下一个号，并新开 [Unreleased] 段", ver[0], ver[1], ver[2], newest[0], newest[1], newest[2])
+	if less(ver, newest) {
+		t.Fatalf("VERSION=%d.%d.%d 落后于 CHANGELOG 里最新的已发布版本 %d.%d.%d："+
+			"版本号与变更日志脱节了，请把 VERSION 提到不小于该版本号", ver[0], ver[1], ver[2], newest[0], newest[1], newest[2])
 	}
 }

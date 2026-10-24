@@ -61,7 +61,14 @@ func (a *App) newJoinCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "join",
 		Short: "把计算节点接入一套集群（单集群接入，无源集群）",
-		Long: `步骤：preflight → target-prep → node-reset（仅 --reset）→ render-proxy → join → verify
+		Long: `把一台**已就绪**的计算节点接进一套集群（没有源集群）。
+
+前提：节点上已经有 kubelet / containerd+runc / CNI 插件 / 本地 API 代理。
+本命令只换“身份”再跑 kubeadm join，**不安装任何集群组件**（与 kubeadm 自己的定位一致：
+它只管 bootstrap，不管 provision）。只有操作系统 + IP 的裸机请先按 docs/runbook.md
+「新节点上线前的准备」铺好，或直接用 kubespray 部署。
+
+步骤：preflight → target-prep → node-reset（仅 --reset）→ render-proxy → join → verify
 
 节点上若已有别的集群身份，直接接入会串集群，因此默认拒绝；确认要复用这台机器时加 --reset，
 工具会先把旧身份归档到节点的 backup 目录（可人工恢复）再清理运行时残留。`,

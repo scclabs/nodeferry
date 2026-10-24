@@ -55,7 +55,7 @@ nodeferry move rollback                        # 用快照把节点恢复回源�
 
 | 命令 | 步骤 | 适用 |
 | --- | --- | --- |
-| `join` | `preflight → target-prep → node-reset(仅 --reset) → render-proxy → join → verify` | 节点接入一套集群（没有源集群） |
+| `join` | `preflight → target-prep → node-reset(仅 --reset) → render-proxy → join → verify` | 把一台**已就绪**节点接入一套集群（没有源集群；裸机见 `docs/runbook.md` §3.6） |
 | `move` | `preflight → snapshot → target-prep → source-cleanup → detach → render-proxy → join → verify` | 节点在两套集群之间平移 |
 
 两者共用同一套 token 准备、代理渲染、`kubeadm join` 与验收实现，因此门禁与台账语义一致。

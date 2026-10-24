@@ -86,7 +86,8 @@ nodeferry move list            # 历史作业
 
 ## 3.5 单集群接入（join）
 
-适用：一台已装好 kubelet/containerd 的计算节点要接进某套集群（节点上没有旧集群身份）。
+适用：一台**已就绪**的计算节点（已装 kubelet/containerd+runc/CNI/本地 API 代理）要接进某套集群。
+“接入”指的是**换身份 + kubeadm join**，不是装机：只有 OS + IP 的裸机见 §3.6。
 
 ```bash
 nodeferry join --node <ip|name> --to <集群> --plan     # 只读预检

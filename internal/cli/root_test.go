@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/spf13/cobra"
 	"strings"
 	"testing"
 
@@ -83,5 +84,26 @@ func TestVersionCmdDeclaresSupportedScope(t *testing.T) {
 	}
 	if !strings.Contains(got, move.SupportedFormText) {
 		t.Fatalf("版本声明里应含支持形态 %q，实际输出:\n%s", move.SupportedFormText, got)
+	}
+}
+
+// TestJoinHelpStatesPrerequisite 锁住 join 的 help 里那句前提。
+// 在 k8s 语境里 join 常被读成“从裸机开始装机”（kubespray 的 add-node 就是那个意思），
+// 而本命令只换身份；前提必须出现在用户真正会读的地方（--help 第一段），不能只躺在文档里。
+func TestJoinHelpStatesPrerequisite(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	var join *cobra.Command
+	for _, c := range root.Commands() {
+		if c.Name() == "join" {
+			join = c
+		}
+	}
+	if join == nil {
+		t.Fatal("找不到 join 子命令")
+	}
+	for _, want := range []string{"已就绪", "不安装任何集群组件", "runbook.md"} {
+		if !strings.Contains(join.Long, want) {
+			t.Errorf("join --help 里应含 %q，实际:\n%s", want, join.Long)
+		}
 	}
 }

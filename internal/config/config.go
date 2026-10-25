@@ -6,6 +6,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -140,7 +141,11 @@ func Load(opts Options) (Config, error) {
 		case err != nil && explicit:
 			return cfg, fmt.Errorf("读取配置文件 %s: %w", path, err)
 		case err == nil:
-			if err := yaml.Unmarshal(data, &cfg); err != nil {
+			// 严格解析：写错的键（loglevel、已删除的 audit.*）必须当场报错，而不是被静默忽略
+			// 后按默认值继续跑——"取不到值 = 失败"这条纪律同样适用于配置。
+			dec := yaml.NewDecoder(bytes.NewReader(data))
+			dec.KnownFields(true)
+			if err := dec.Decode(&cfg); err != nil {
 				return cfg, fmt.Errorf("解析配置文件 %s: %w", path, err)
 			}
 			cfg.mark("config", path)

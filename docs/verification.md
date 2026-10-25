@@ -2,10 +2,10 @@
 
 本文件只记录**在真实集群上跑出来的数字与结论**，不写设计意图（设计见 [design.md](design.md)）。
 
-> 历史性说明：本文件是**当时的验证快照**，内容不随后续重构回写。文中出现的 `join --plan`
-> 等命令后来已合并进 `move`（不写 `--from` 即无源路径）；当时由工具管理的 SSH 主机密钥信任
-> （`ssh scan`）后来一并移除，改为直接复用执行机已有的 SSH 互信；`audit` 与 `registry` 子命令
-> 也已移除，只剩 `move` 与 `version`。见 [CHANGELOG](../CHANGELOG.md)。
+> 这是**当时那一版实现**的快照，对应 0.2.x 时期：命令面还是 `move` / `join` / `audit` / `registry` /
+> `ssh`，平移带一步快照。此后工具收敛为 `move` + `version`、节点上不再留任何副本、SSH 传输改为
+> 调用系统 `ssh`，因此文中的命令名与步骤数不再等于当前版本；数字仍可作量级参考，但传输层与
+> 节点侧行为变了，下次上真机时应整体重测。
 
 ## 环境
 
@@ -23,60 +23,46 @@ k8s v1.36.4｜containerd 2.3.5｜runc 1.4.3｜Pod CIDR 与 Cilium 池 `172.24.0.
 | 交叉编译 | `CGO_ENABLED=0 GOOS=linux GOARCH=amd64`（另含 arm64） |
 | 产物 | 静态链接 ELF（`file` 判定 statically linked），45 MB |
 | 部署位置 | `192.168.3.21:/usr/local/bin/nodeferry`、`192.168.3.31:/usr/local/bin/nodeferry`（sha256 `3ba91b04dfe74014…`） |
-| 就地运行 | 两台控制面上 `nodeferry version` 正常；巡检、`move --plan`、`join --plan` 均就地执行成功 |
+| 就地运行 | 两台控制面上 `nodeferry version` 正常，`move --plan` 就地执行成功 |
 
-## 2. 只读巡检对拍（nodeferry vs legacy bash，同一台控制面各跑一遍）
+## 2. 发现的控制面信任问题
 
-| 控制面 | nodeferry | legacy bash | 结论 |
-| --- | --- | --- | --- |
-| 192.168.3.21 | OK=36 WARN=0 FAIL=0（exit 0） | PASS=35 WARN=0 FAIL=0（exit 0） | 一致 |
-| 192.168.3.31（修复信任库前） | **FAIL=4**（exit 1） | PASS=35 WARN=0 FAIL=0（exit 0） | **nodeferry 多抓到 4 个信任问题** |
-| 192.168.3.31（修复后） | OK=36 WARN=0 FAIL=0（exit 0） | PASS=35 WARN=0 FAIL=0（exit 0） | 一致 |
+从 192.168.3.31 出发采集节点时，工具报出 4 项 FAIL：它的 `known_hosts` 对 `.50/.51` 是过期密钥、
+对 `.52/.53` 完全没有条目；旧的 bash 工具链用 `StrictHostKeyChecking=no` 连接，因此**从未校验对端
+是谁**。按提示核对指纹并更新 `known_hosts` 后，全部采集在严格校验下通过（清掉的过期条目：`.21`
+自身 1 条，`.31` 共 15 条）。
 
-逐节点数字两边完全相同：客户端证书剩余 352/352/363/363/364 天（.50 → .54），CA 归属与代理
-upstream 均指向 maas。
-
-**那 4 个 FAIL 是本次最有价值的发现**：从 .31 出发时，它的 known_hosts 对 `.50/.51` 是过期密钥、对
-`.52/.53` 完全没有条目。legacy bash 用 `StrictHostKeyChecking=no` 连接，因此**从未校验对端是谁**；
-nodeferry 默认严格校验，把它们暴露成 FAIL 并给出修复命令：
-
-```
-[FAIL] maas/192.168.3.50 采集失败: 主机密钥与 known_hosts 不一致（主机可能重装过）。
-       核对新指纹后用 `nodeferry ssh scan 192.168.3.50 --yes --replace` 更新
-[FAIL] maas/192.168.3.52 采集失败: 主机密钥未受信任。确认无误后执行 `nodeferry ssh scan 192.168.3.52`
-```
-
-执行修复后清掉的过期条目：`.21` 自身 1 条；`.31` 共 15 条（`.21` 3 条、`.22` 1 条、`.23` 1 条、
-`.31` 3 条、`.32` 3 条、`.33` 3 条，另有 2 台节点为新增）。修复后自连与全节点采集在严格校验下全部通过。
+结论与实现无关，今天仍然成立：**执行机的 `known_hosts` 必须真实可信**。当前版本把这件事完全交给
+系统 `ssh`——工具既不代管也不放宽校验，用错信任库会立刻连接失败（见 [runbook.md](runbook.md) §0）。
 
 ## 3. 真实跨集群平移（往返各一次，同一台节点 192.168.3.54）
 
 | 步骤 | maas→mlops | 说明 |
 | --- | --- | --- |
 | preflight | 4.3 s | 只读门禁 |
-| snapshot | 0.4 s | 回滚锚点 `/root/tools/backup/rollback-pre-move-20261023-170524` |
+| snapshot | 0.4 s | 当时的回滚锚点（该步骤与 `rollback` 后来一起删除） |
 | target-prep | 1.4 s | token + 按需推送 |
 | source-cleanup | 0.5 s | 源集群 Node/CiliumNode 摘除（事后确认两对象均 NotFound） |
-| detach | 7.6 s | 停 kubelet、归档身份、清运行时残留 |
+| detach | 7.6 s | 停 kubelet、清理身份与运行时残留 |
 | render-proxy | 0.8 s | upstream 指向目标集群三台控制面 |
 | join | 8.1 s | `kubeadm join` |
 | verify | 3.1 s | Ready + 地址块 + 代理 + 证书 |
-| **合计** | **26.1 s**（含会话初始化全程 29 s） | 与 bash 版 30–40 s 同量级 |
+| **合计** | **26.1 s**（含会话初始化全程 29 s） | 与机器重装（几十分钟）不是一个量级 |
 
-反方向 mlops→maas 同样 8 步全部完成。结束后节点状态：在 **maas**、Ready、kubelet `v1.36.4`、
+反方向 mlops→maas 同样跑完全部步骤。结束后节点状态：在 **maas**、Ready、kubelet `v1.36.4`、
 Cilium IPAM `172.24.11.0/24`（属 maas 池）、代理 upstream = maas 三台控制面、客户端证书 364 天；
 节点自检 `PASS=10 WARN=1 FAIL=0`（WARN 是 mlops 没有 nfs-csi、节点上残留的插件 socket，无害）。
-kubelet / containerd / runc 未重装、未改动。
+**kubelet / containerd / runc 未重装、未改动**——这正是这套机制要证明的事。
 
-## 4. 接入（join）命令的就地预检验证
+## 4. 接入路径的就地预检（当时叫 `join`）
 
-真实 `join`（把一台干净节点接进集群）未执行——没有空闲机器，且会改动生产状态。预检（零副作用）
-在控制面上验证了两个方向的判定：
+真实接入（把一台干净节点接进集群）没有执行——当时没有空闲机器，且会改动生产状态。预检（零副作用）
+在控制面上验证了两个方向：
 
 | 场景 | 结论 |
 | --- | --- |
-| `join --node .54 --to maas` | 正确拒绝：节点已在 maas、kubelet 在跑、存在 kubelet.conf、目标侧有同名残留对象 |
-| `join --node .54 --to mlops` | 正确拒绝：节点上已有其它集群身份（CA `cfb35f3c9c19…`）→ 直接接入会串集群 |
+| 对已在 maas 的 .54 接入 maas | 正确拒绝：kubelet 在跑、存在 `kubelet.conf`、目标侧有同名残留对象 |
+| 对已在 maas 的 .54 接入 mlops | 正确拒绝：节点上已有其它集群身份（CA `cfb35f3c9c19…`）→ 直接接入会串集群 |
 
 ## 5. 真机跑出来的问题清单（都已修 + 用例锁定）
 
@@ -84,15 +70,17 @@ kubelet / containerd / runc 未重装、未改动。
 | --- | --- | --- | --- |
 | 1 | kubeadm 的 join hash 是**公钥 SPKI** sha256，实现误用证书 DER | 误判"token 取错集群" | target-prep 门禁 |
 | 2 | 地址块判据误用 `Node.spec.podCIDR == CiliumNode.IPAM` | 会把所有健康节点判故障（现网 7/7 台不相等） | 真机对照 kubectl |
-| 3 | `cilium-agent` 就绪单次采样 | 刚 join 4 s 的 Running 被误报为故障 | 第 2 段平移 |
-| 4 | `resume` 依赖被跳过的 preflight 初始化会话 | 续跑时集群客户端为空 | 真机 resume |
-| 5 | `latest` 软链写成 `jobDir/<id>` | `resume` 找不到作业 | 真机 resume |
-| 6 | 接入模式 `resolveNode` 无条件访问 `fromClient`（nil） | **`join` 一执行就 panic** | 控制面就地 `join --plan` |
-| 7 | 控制面遗留含明文 token 的 `join-env` 文件 | 凭据长期留在磁盘（实测两套集群各 1 处） | 新增 `cp-hygiene` 规则 |
-| 8 | 节点脚本第二跳用 `StrictHostKeyChecking=no` | 中间人面（旧 bash 同款问题） | 代码审计 |
+| 3 | `cilium-agent` 就绪单次采样 | 刚 join 4 s 的 Running 被误报为故障 | 第二段平移 |
+| 4 | 接入路径的无源分支无条件访问源集群客户端（nil） | 接入一执行就 panic | 控制面就地预检 |
+| 5 | 控制面遗留含明文 token 的 `join-env` 文件 | 凭据长期留在磁盘（实测两套集群各 1 处） | 现改为 `defer` + `context.WithoutCancel` 清理 |
+| 6 | 节点脚本第二跳曾用 `StrictHostKeyChecking=no` | 中间人面（旧 bash 同款问题） | 代码审计 |
 
 ## 6. 结论
 
-巡检结论与 legacy 一致，且能发现 legacy 因关闭校验而看不到的信任问题；跨集群平移真机往返 8 步全绿、
-可续跑、有回滚锚点；单二进制部署到控制面即可就地运行。唯一未做的真机动作是"接入一台干净节点"
-（需要空闲机器），其预检逻辑已在真机验证。
+跨集群平移在真机上往返全绿（26.1 s，含会话初始化 29 s），节点上的 kubelet / containerd / runc
+一个字节没动；单二进制部署到控制面即可就地运行。唯一没做的真机动作是"把一台干净节点接进集群"
+（需要空闲机器），它的预检逻辑已在真机验证。
+
+**注意时效**：这份记录之后，SSH 传输层换成了系统 `ssh`、节点侧不再留归档、命令面收敛为
+`move` + `version`。这些改动都跑过单元测试，但**没有重上真机**——下一次动作应按
+[runbook.md](runbook.md) 先做 `move status` 与 `move --plan`，再走一次完整往返。

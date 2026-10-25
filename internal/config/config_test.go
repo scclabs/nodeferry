@@ -14,11 +14,8 @@ toolsDir: /srv/nodeferry
 ssh:
   user: ops
   port: 2222
-  knownHostsFile: /keys/known_hosts   # 已删除的键：必须被忽略，不报错
   connectTimeout: 3s
   concurrency: 2
-audit:                    # 已删除的配置段：同样必须被忽略，不报错
-  certWarnDays: 20
 clusters:
   - name: maas
     apiServer: 192.168.3.21
@@ -108,8 +105,8 @@ func TestSearchPathsAreDocumented(t *testing.T) {
 	}
 }
 
-// TestSSHTrustFieldsAreGone：SSH 互信由执行机自己的 ssh 配置承担，
-// 因此配置面里不再有私钥/known_hosts/校验开关；老配置里的键必须被忽略而不是报错。
+// TestSSHTrustFieldsAreGone：SSH 互信由执行机自己的 ssh 配置承担，因此配置面里只剩
+// user/port/超时/并发，没有私钥、known_hosts 与校验开关（写进配置会因未知键直接报错）。
 func TestSSHTrustFieldsAreGone(t *testing.T) {
 	cfg, err := Load(Options{Path: write(t, "logLevel: info\n")})
 	if err != nil {
@@ -144,11 +141,36 @@ func TestStepTimeoutSemantics(t *testing.T) {
 	}
 }
 
+// TestLoadRejectsUnknownKeys 锁定严格解析：写错的键名必须当场报错，不能静默按默认值跑。
+// 这条与"取不到值 = 失败"是同一个纪律——配置里写了一个不存在的键，等于这个设置从未生效。
+func TestLoadRejectsUnknownKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+		want string // 报错里必须出现这个键名，便于人一眼定位
+	}{
+		{"键名拼错", "loglevel: debug\n", "loglevel"},
+		{"已删除的配置段", "audit:\n  certWarnDays: 20\n", "audit"},
+		{"已删除的键", "ssh: {knownHostsFile: /keys/known_hosts}\n", "knownHostsFile"},
+		{"段名拼错", "moves: {allowSkew: true}\n", "moves"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := Load(Options{Path: write(t, c.yaml)})
+			if err == nil {
+				t.Fatalf("未知键 %q 必须报错，实际通过了", c.want)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("报错应点名问题键 %q，实际: %v", c.want, err)
+			}
+		})
+	}
+}
+
 // TestMoveKnobsAreWired 保证配置项真的有消费者：
 // move 段的关键字（stepTimeout / allowSkew）必须真的被消费。
 func TestMoveKnobsAreWired(t *testing.T) {
-	// 已删除的键（如 snapshotDir）必须被**忽略**而不是报错：升级工具不该把人挡在门外。
-	cfg, err := Load(Options{Path: write(t, "move: {snapshotDir: /data/nf, stepTimeout: 30s, allowSkew: true}\n")})
+	cfg, err := Load(Options{Path: write(t, "move: {stepTimeout: 30s, allowSkew: true}\n")})
 	if err != nil {
 		t.Fatal(err)
 	}

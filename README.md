@@ -84,7 +84,8 @@ apiserver `/readyz`），一侧不健康就直接拒绝执行——先修集群�
 
 ## 配置
 
-优先级：**命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**。
+优先级：**命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**。配置**严格解析**：
+未知键（拼错的键名、旧版本删掉的配置段）会直接报错并点名，不会静默按默认值继续跑。
 配置文件搜索顺序：`--config` > `$NODEFERRY_CONFIG` > `./nodeferry.yaml` > `./nodeferry.yml` >
 `/etc/nodeferry/config.yaml` > `~/.config/nodeferry/config.yaml`（`--config` 指定的文件必须存在，
 其余按顺序取第一个存在的）。

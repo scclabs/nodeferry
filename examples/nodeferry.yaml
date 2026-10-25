@@ -4,6 +4,7 @@
 # 搜索顺序：--config > $NODEFERRY_CONFIG > ./nodeferry.yaml > ./nodeferry.yml
 #           > /etc/nodeferry/config.yaml > ~/.config/nodeferry/config.yaml
 # 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
+# 严格解析：未知键（拼错的键名、旧版本删掉的配置段）会直接报错并点名，不会被静默忽略
 #
 # 注意：本文件与 docs/ 中的 IP、CA 指纹均为内网真实值，保留是为了能直接对照生产环境；
 # 对外分享前请先脱敏（例如换成 192.0.2.x 文档地址段与随机指纹）。

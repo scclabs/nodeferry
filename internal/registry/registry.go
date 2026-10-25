@@ -1,8 +1,8 @@
 // Package registry 定义"集群身份"的唯一真相来源。
 //
 // 设计要点：
-//   - 一份 YAML 配置里声明所有集群（名字、控制面、CA 指纹），move/join/audit 全部从
-//     这里取事实，禁止在代码里硬编码集群名或 IP（bash 版最大的漂移来源）。
+//   - 一份 YAML 配置里声明所有集群（名字、控制面、CA 指纹），所有命令都从这里取事实，
+//     禁止在代码里硬编码集群名或 IP。
 //   - 任何一次破坏性动作前都必须先用 CA 指纹核对"我是不是目标集群"，指纹格式在这里
 //     就校验死（64 位十六进制），避免"取不到指纹 → 空值比较 → 误通过"。
 package registry
@@ -40,6 +40,8 @@ type Registry struct {
 // New 校验并构造 Registry；一次性返回所有错误，便于配置修复。
 func New(clusters []Cluster) (*Registry, error) {
 	r := &Registry{clusters: make(map[string]Cluster, len(clusters))}
+	caOwner := make(map[string]string, len(clusters)) // CA 指纹 → 集群名
+	cpOwner := make(map[string]string, len(clusters)) // 控制面 IP → 集群名
 	var errs []error
 	for i, c := range clusters {
 		if err := c.validate(); err != nil {
@@ -50,8 +52,22 @@ func New(clusters []Cluster) (*Registry, error) {
 			errs = append(errs, fmt.Errorf("clusters[%d]: 集群名重复: %s", i, c.Name))
 			continue
 		}
+		// 跨集群自洽：CA 指纹重复意味着"这台节点属于谁"无法判定；控制面 IP 被两套集群共用
+		// 则意味着这台机器同时是两边的控制面。两者都会让身份判定失去意义，必须在加载阶段拦住。
+		if prev, dup := caOwner[c.CAFingerprint]; dup {
+			errs = append(errs, fmt.Errorf("clusters[%d] (%s): caFingerprint 与集群 %s 相同（两套集群不能共用 CA）", i, c.Name, prev))
+			continue
+		}
+		if prev, dup := cpOwner[c.APIServer]; dup {
+			errs = append(errs, fmt.Errorf("clusters[%d] (%s): apiServer %s 已属于集群 %s", i, c.Name, c.APIServer, prev))
+			continue
+		}
 		r.clusters[c.Name] = c
 		r.order = append(r.order, c.Name)
+		caOwner[c.CAFingerprint] = c.Name
+		for _, ip := range c.ControlPlanes {
+			cpOwner[ip] = c.Name
+		}
 	}
 	if len(errs) > 0 {
 		return nil, errors.Join(errs...)

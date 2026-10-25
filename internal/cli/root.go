@@ -1,7 +1,7 @@
 // Package cli 组装命令行界面：解析参数 → 加载配置 → 构造依赖 → 调用业务包。
 //
 // 分层约定：
-//   - 业务包（move/audit/registry/...）不感知 cobra、不打印、不决定退出码；
+//   - 业务包（move/registry/config/...）不感知 cobra、不打印、不决定退出码；
 //   - 本包负责"最后一公里"：日志、输出格式、退出码。
 package cli
 
@@ -12,11 +12,13 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/config"
+	"github.com/scclabs/nodeferry/internal/move"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
@@ -57,6 +59,22 @@ func NewApp() *App {
 	return &App{Out: os.Stdout, ErrOut: os.Stderr}
 }
 
+// newVersionCmd 打印版本与支持形态（构建时注入；见 Makefile）。
+func (a *App) newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "打印版本信息",
+		Args:  noArgs,
+		RunE: func(*cobra.Command, []string) error {
+			fmt.Fprintf(a.Out, "nodeferry %s (commit %s, built %s, %s/%s)\n",
+				Version, Commit, Date, runtime.GOOS, runtime.GOARCH)
+			fmt.Fprintf(a.Out, "支持形态: %s，K8s %s（其他组合未验证，见 docs/compatibility.md）\n",
+				move.SupportedFormText, move.SupportedK8sRangeText())
+			return nil
+		},
+	}
+}
+
 // NewRootCmd 构造根命令。
 func (a *App) NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
@@ -68,9 +86,7 @@ func (a *App) NewRootCmd() *cobra.Command {
 nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按正确顺序替换身份并重新 join。
 
 命令：
-  audit     只读巡检（注册表漂移、CA 轮换、证书到期、代理指错集群、节点双归属…）
   move      把节点搬到指定集群（自动判定它当前在哪；也可只读验收既有成员）
-  registry  查看并校验集群注册表
   version   版本信息
 
 节点当前属于哪套集群由工具自动判定（依据节点上的 CA 指纹与身份文件），不需要先选命令、
@@ -80,7 +96,7 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
 known_hosts 或校验策略。
 
 工具不落任何状态：每一步都可安全重做，中断后重跑同一条命令即可；
-观察现状用 move status，整体巡检用 audit。`,
+观察现状用 move status（只读，现算现报）。`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
@@ -95,14 +111,12 @@ known_hosts 或校验策略。
 	pf.StringVar(&a.Flags.configPath, "config", "", "配置文件路径（默认搜索 ./nodeferry.yaml、/etc/nodeferry/config.yaml）")
 	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖配置文件）")
 	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖配置文件）")
-	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出问题（WARN/FAIL）")
+	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上日志")
 	pf.StringVar(&a.Flags.sshUser, "ssh-user", "", "SSH 用户（覆盖配置；密钥与主机密钥信任走执行机自己的 ssh 配置）")
 	pf.IntVar(&a.Flags.concurrency, "concurrency", 0, "并发采集/执行数（覆盖配置）")
 
 	root.AddCommand(
 		a.newVersionCmd(),
-		a.newRegistryCmd(),
-		a.newAuditCmd(),
 		a.newMoveCmd(),
 	)
 	return root
@@ -121,9 +135,6 @@ func Execute(ctx context.Context) int {
 		case isUsageErr(err):
 			fmt.Fprintf(app.ErrOut, "参数错误: %v（更多用法见 --help）\n", err)
 			return 2
-		case errors.Is(err, errFindings):
-			// 结论已经打印过，这里只表达退出码（便于定时任务/CI 判失败）。
-			return 1
 		default:
 			fmt.Fprintf(app.ErrOut, "错误: %v\n", err)
 			return 1
@@ -147,22 +158,13 @@ func isUsageErr(err error) bool {
 	return false
 }
 
-// noArgs / minArgs 替代 cobra 自带的参数校验器：cobra 的默认错误会被当成普通失败（退出码 1），
-// 而"多给了参数/少给了参数"属于用法错误，应当是 2。
+// noArgs 替代 cobra 自带的参数校验器：cobra 的默认错误会被当成普通失败（退出码 1），
+// 而"多给了参数"属于用法错误，应当是 2。
 func noArgs(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
 		return usagef("%s 不接受位置参数（收到 %q）", cmd.CommandPath(), args)
 	}
 	return nil
-}
-
-func minArgs(n int) cobra.PositionalArgs {
-	return func(cmd *cobra.Command, args []string) error {
-		if len(args) < n {
-			return usagef("%s 至少需要 %d 个参数（用法见 %s --help）", cmd.CommandPath(), n, cmd.CommandPath())
-		}
-		return nil
-	}
 }
 
 // usageError 表示命令行用法错误（退出码 2，区别于业务失败）。

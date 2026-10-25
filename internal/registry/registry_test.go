@@ -54,6 +54,26 @@ func TestNewRejectsBadInput(t *testing.T) {
 	}
 }
 
+// TestNewRejectsSharedIdentity：两套集群不能共用 CA 指纹，也不能共用控制面 IP——
+// 前者让"这台节点属于谁"无法判定，后者意味着同一台机器同时是两边控制面。
+func TestNewRejectsSharedIdentity(t *testing.T) {
+	_, err := New([]Cluster{
+		{Name: "a", APIServer: "10.0.0.1", ControlPlanes: []string{"10.0.0.1"}, CAFingerprint: fpA},
+		{Name: "b", APIServer: "10.0.0.2", ControlPlanes: []string{"10.0.0.2"}, CAFingerprint: fpA},
+	})
+	if err == nil || !strings.Contains(err.Error(), "不能共用 CA") {
+		t.Fatalf("共用 CA 指纹必须被拒绝，实际: %v", err)
+	}
+
+	_, err = New([]Cluster{
+		{Name: "a", APIServer: "10.0.0.1", ControlPlanes: []string{"10.0.0.1"}, CAFingerprint: fpA},
+		{Name: "b", APIServer: "10.0.0.1", ControlPlanes: []string{"10.0.0.1"}, CAFingerprint: fpB},
+	})
+	if err == nil || !strings.Contains(err.Error(), "已属于集群") {
+		t.Fatalf("控制面 IP 被两套集群共用必须被拒绝，实际: %v", err)
+	}
+}
+
 func TestNewReportsAllErrors(t *testing.T) {
 	_, err := New([]Cluster{
 		{Name: "bad1", APIServer: "x", ControlPlanes: []string{"x"}, CAFingerprint: "1"},

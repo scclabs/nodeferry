@@ -17,9 +17,8 @@ ssh:
   knownHostsFile: /keys/known_hosts   # 已删除的键：必须被忽略，不报错
   connectTimeout: 3s
   concurrency: 2
-audit:
+audit:                    # 已删除的配置段：同样必须被忽略，不报错
   certWarnDays: 20
-  certFailDays: 5
 clusters:
   - name: maas
     apiServer: 192.168.3.21
@@ -63,6 +62,11 @@ func TestLoadFileThenEnvThenFlag(t *testing.T) {
 	}
 }
 
+const (
+	fp64  = "cfb35f3c9c19a5570cd0da1a0ee619ad2403ba47341621f92daa73257da36675"
+	fp64b = "9b36ca8000000000000000000000000000000000000000000000000000000069eb9"
+)
+
 func TestLoadMissingExplicitConfigFails(t *testing.T) {
 	_, err := Load(Options{Path: "/nonexistent/nodeferry.yaml"})
 	if err == nil || !strings.Contains(err.Error(), "读取配置文件") {
@@ -72,12 +76,13 @@ func TestLoadMissingExplicitConfigFails(t *testing.T) {
 
 func TestLoadRejectsBadValues(t *testing.T) {
 	cases := map[string]string{
-		"非法日志级别": "logLevel: verbose\n",
-		"非法端口":   "ssh: {port: 70000}\n",
-		"并发为 0":  "ssh: {concurrency: 0}\n",
-		"阈值倒挂":   "audit: {certWarnDays: 5, certFailDays: 30}\n",
-		"时长非法":   "ssh: {connectTimeout: 3x}\n",
-		"集群指纹非法": "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: zz}]\n",
+		"非法日志级别":     "logLevel: verbose\n",
+		"非法端口":       "ssh: {port: 70000}\n",
+		"并发为 0":      "ssh: {concurrency: 0}\n",
+		"时长非法":       "ssh: {connectTimeout: 3x}\n",
+		"集群指纹非法":     "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: zz}]\n",
+		"两套集群共用 CA":  "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.5, controlPlanes: [1.2.3.5], caFingerprint: " + fp64 + "}]\n",
+		"控制面被两套集群共用": "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64b + "}]\n",
 	}
 	for name, y := range cases {
 		if _, err := Load(Options{Path: write(t, y)}); err == nil {

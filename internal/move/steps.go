@@ -19,7 +19,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
 
-// minNodeDiskMB 是节点根分区余量下限（与巡检阈值一致）。
+// minNodeDiskMB 是节点根分区余量下限（join 前必须够用，否则中途写满会留下半成品）。
 const minNodeDiskMB = 2048
 
 // ---------------- 1. 预检（只读，无副作用） ----------------
@@ -428,9 +428,9 @@ func verifyRenderProxy(ctx context.Context, s *Session) error {
 // ---------------- 7. join ----------------
 
 func stepJoin(ctx context.Context, s *Session) error {
-	// 目标控制面与节点上的 join-env 都含**明文 bootstrap token**，无论 join 成败都必须删除。
-	// 早期实现只在成功路径删，于是一次失败的 join 就把 token 长期留在控制面磁盘上
-	// （这正是 cp-hygiene 巡检会报的残留）。用 defer + WithoutCancel 保证取消/超时也清理。
+	// 目标控制面与节点上的 join-env 都含**明文 bootstrap token**，无论 join 成败都必须删除；
+	// 只删成功路径会让一次失败的 join 把 token 长期留在控制面磁盘上。用 defer + WithoutCancel
+	// 保证取消/超时也清理。
 	var nodeEnvFile string
 	defer func() { s.dropJoinEnv(ctx, nodeEnvFile) }()
 

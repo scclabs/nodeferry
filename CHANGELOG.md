@@ -33,6 +33,15 @@
   `BACKUP_ROOT` 从节点脚本移除，配置项 `move.snapshotDir` 与 `NODEFERRY_SNAPSHOT_DIR` 删除。
   join 会重新签发客户端证书，因此没有代价；不可逆的只有误操作，防护前置为 `--plan` 预检、
   `--from` 方向断言、完整外来身份必须显式 `--reset`。
+- **移除 `audit` 与 `registry` 子命令：只剩 `move` 与 `version`**。`audit` 的判据基本都在 `move`
+  路径上就地强制执行（preflight 查两侧控制面的 CA 与 `/readyz`、版本与 skew 门禁、目标侧残留归属、
+  磁盘余量），它不是搬迁的安全前提，而是巡检/告警的便利入口；集群健康、证书到期、磁盘水位在
+  集群自己的监控与 `kubeadm` 工具里已有归宿，工具不再重复实现。随之删除 `audit.*` 配置段
+  （`certWarnDays`/`certFailDays`/`minDiskMB`/`backupWarnMB`/`stagingWarnMB`/`skipNodeSSH`）、
+  `--json`/`--format`/`--no-node-ssh`/`--check` 标志与 `internal/audit` 包（约 1.2k 行）。
+  `registry list|validate` 一并删除：注册表是配置而非功能，任何需要集群的命令启动时都会加载并
+  校验它，查看直接看 YAML 即可。注册表的跨集群自洽判据（**两套集群不得共用 CA 指纹、控制面 IP
+  不得重叠**）从巡检挪进加载校验，所有命令都会在第一时间拒绝自相矛盾的注册表。
 - **移除 `ssh` 子命令与整套 SSH 信任管理**：删除 `ssh scan` / `ssh check`、`--ssh-identity` /
   `--known-hosts` / `--insecure-host-key` 标志，以及配置项 `ssh.identityFile`、`ssh.knownHostsFile`、
   `ssh.strictHostKeyChecking` 与 `NODEFERRY_SSH_IDENTITY` / `NODEFERRY_SSH_KNOWN_HOSTS` /

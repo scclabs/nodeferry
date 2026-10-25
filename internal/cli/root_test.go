@@ -50,12 +50,6 @@ func TestArgValidators(t *testing.T) {
 	if err := noArgs(cmd, nil); err != nil {
 		t.Errorf("noArgs 无参数不应报错，实际 %v", err)
 	}
-	if err := minArgs(2)(cmd, []string{"a"}); !errors.As(err, &ue) {
-		t.Errorf("minArgs 参数不足应返回 usageError，实际 %v", err)
-	}
-	if err := minArgs(1)(cmd, []string{"a"}); err != nil {
-		t.Errorf("minArgs 参数足够不应报错，实际 %v", err)
-	}
 }
 
 // TestExecuteUsageExitCode 端到端确认进程退出码（用法错误 2、成功 0）。
@@ -119,7 +113,7 @@ func TestMoveHelpStatesAutoDetection(t *testing.T) {
 }
 
 // TestNoSecondMechanism 锁住"只有一套机制"：撤销是反向 move，续跑是重跑同一条命令，
-// 观察现状用 status / audit——不再有 rollback、resume、list 或 --job 这类第二套入口。
+// 观察现状用 status——不再有 rollback、resume、list 或 --job 这类第二套入口。
 func TestNoSecondMechanism(t *testing.T) {
 	root := NewApp().NewRootCmd()
 	var mv *cobra.Command
@@ -138,7 +132,15 @@ func TestNoSecondMechanism(t *testing.T) {
 		case "resume":
 			t.Fatal("不应存在 resume 子命令：幂等重跑就是续跑")
 		case "list":
-			t.Fatal("不应存在 list 子命令：工具不存状态，巡检用 audit")
+			t.Fatal("不应存在 list 子命令：工具不存状态")
+		}
+	}
+	// 顶层只留 move 与 version：巡检（audit）、注册表浏览（registry）、SSH 信任管理（ssh）
+	// 都不该再是独立命令——判据在 move 的门禁里，信任是执行机的事。
+	for _, c := range root.Commands() {
+		switch c.Name() {
+		case "audit", "registry", "ssh", "join":
+			t.Fatalf("不应存在 %s 子命令：nodeferry 只做搬节点这一件事", c.Name())
 		}
 	}
 	for _, flag := range []string{"job", "job-dir"} {

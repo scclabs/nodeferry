@@ -11,9 +11,7 @@
 
 | 命令 | 作用 |
 | --- | --- |
-| `audit` | 只读巡检：注册表漂移、CA 轮换、证书到期、代理指错集群、节点双归属、控制面凭据残留、磁盘堆积 |
 | `move` | 把节点搬到指定集群（源集群自动判定；三条路径共用一套步骤，可续跑） |
-| `registry list\|validate` | 查看 / 校验集群注册表（集群身份的唯一来源） |
 
 ## 安装
 
@@ -35,8 +33,6 @@ make install        # 安装到 /usr/local/bin
 cp examples/nodeferry.yaml nodeferry.yaml     # 按实际环境修改集群与路径
 $EDITOR nodeferry.yaml
 
-nodeferry registry validate                    # 配置与注册表校验
-nodeferry audit                                # 只读巡检（存在 FAIL 时退出码 1）
 
 nodeferry move --node 192.168.3.54 --to maas --plan                  # 零副作用预检（源集群自动判定）
 nodeferry move --node 192.168.3.54 --from mlops --to maas --plan     # 显式锁定源集群（可选断言）
@@ -87,8 +83,8 @@ apiserver `/readyz`），一侧不健康就直接拒绝执行——先修集群�
 **重跑同一条命令就是续跑**；要撤销就反向再搬一次。每一步都是 **Pre（门禁）→ Do（动作）→ Ver（验收）**，
 任一步不过就停下并打印可以直接照抄的下一步命令。
 
-观察入口只有两个，都不写状态：`move status --node <ip>` 报告**一台**节点的现状，
-`audit` 做**整个注册表**的规则化巡检。
+观察入口只有一个且不写状态：`move status --node <ip>` 现算现报，回答"这台机器现在属于谁、
+落脚是否完好"。集群自身的健康、证书到期、磁盘水位属于集群自己的监控，本工具不重复实现。
 
 ## 配置
 
@@ -125,10 +121,10 @@ clusters:
 | 码 | 含义 |
 | --- | --- |
 | 0 | 成功 |
-| 1 | 业务失败：巡检有 FAIL、门禁未通过、`move` 任一步失败、`move status` 发现异常 |
+| 1 | 业务失败：门禁未通过、`move` 任一步失败、`move status` 发现异常 |
 | 2 | 用法错误：参数/标志写错、配置文件非法 |
 
-日志走 stderr，报告走 stdout：`audit --format json --quiet` 可以直接喂给告警系统。
+日志走 stderr，报告走 stdout：`--log-format json` 便于接日志系统；脚本判成败看退出码。
 
 ## 开发
 
@@ -148,7 +144,7 @@ linux/amd64（附 sha256）并自动创建 Release。规则与不变量见 [CHAN
 
 ## 真机验证
 
-在 maas / mlops 两套真实集群上做过：只读巡检对拍、跨集群平移往返、二进制就地部署、接入预检。
+在 maas / mlops 两套真实集群上做过：跨集群平移往返、二进制就地部署、接入预检。
 数字与结论见 [`docs/verification.md`](docs/verification.md)。
 
 ## 许可证

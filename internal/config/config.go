@@ -61,16 +61,6 @@ type Move struct {
 	AllowSkew    bool     `yaml:"allowSkew"`
 }
 
-// Audit 是巡检阈值。
-type Audit struct {
-	CertWarnDays  int  `yaml:"certWarnDays"`
-	CertFailDays  int  `yaml:"certFailDays"`
-	MinDiskMB     int  `yaml:"minDiskMB"`
-	BackupWarnMB  int  `yaml:"backupWarnMB"`
-	StagingWarnMB int  `yaml:"stagingWarnMB"`
-	SkipNodeSSH   bool `yaml:"skipNodeSSH"`
-}
-
 // Config 是完整配置。
 type Config struct {
 	LogLevel  string             `yaml:"logLevel"`
@@ -78,7 +68,6 @@ type Config struct {
 	ToolsDir  string             `yaml:"toolsDir"`
 	SSH       SSH                `yaml:"ssh"`
 	Move      Move               `yaml:"move"`
-	Audit     Audit              `yaml:"audit"`
 	Clusters  []registry.Cluster `yaml:"clusters"`
 
 	// source 记录每个配置项的来源，供 --explain 与错误提示使用。
@@ -103,13 +92,6 @@ func Default() Config {
 			// 0 = 不限制：verify 要等节点 Ready + cilium-agent 收敛，可能超过 readyTimeout，
 			// 因此默认不施加单步超时；需要硬上限时在配置里显式指定。
 			StepTimeout: 0,
-		},
-		Audit: Audit{
-			CertWarnDays:  30,
-			CertFailDays:  7,
-			MinDiskMB:     2048,
-			BackupWarnMB:  5120,
-			StagingWarnMB: 2048,
 		},
 		source: map[string]string{},
 	}
@@ -255,9 +237,6 @@ func (c Config) Validate() error {
 	}
 	if c.SSH.ConnectTimeout.Std() <= 0 || c.SSH.CommandTimeout.Std() <= 0 {
 		errs = append(errs, errors.New("ssh 超时必须为正时长"))
-	}
-	if c.Audit.CertFailDays >= c.Audit.CertWarnDays {
-		errs = append(errs, fmt.Errorf("audit.certFailDays(%d) 必须小于 certWarnDays(%d)", c.Audit.CertFailDays, c.Audit.CertWarnDays))
 	}
 	if c.Move.ReadyTimeout.Std() <= 0 {
 		errs = append(errs, errors.New("move.readyTimeout 必须为正时长"))

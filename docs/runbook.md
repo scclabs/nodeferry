@@ -18,13 +18,6 @@
    ```bash
    ssh -o BatchMode=yes root@192.168.3.21 true   # 无输出、退出码 0 即就绪
    ```
-4. 设定期巡检（可选，systemd timer 或 cron）：
-
-   ```
-   10 6 * * * /usr/local/bin/nodeferry audit --format json --quiet >> /var/log/nodeferry-audit.log 2>&1
-   ```
-   退出码：0 = 无 FAIL，1 = 有 FAIL（可接告警）。
-
 ### SSH 报错怎么办
 
 工具只做解释，修法都在执行机自己的 ssh 配置上：
@@ -38,8 +31,7 @@
 ## 1. 平移前
 
 ```bash
-nodeferry audit                                   # 全局体检，先清掉所有 FAIL
-nodeferry move --node <ip|name> --from A --to B --plan
+nodeferry move --node <ip|name> --from A --to B --plan    # 零副作用预检
 ```
 
 `--plan` 是**零副作用**的完整预检，逐条打印门禁结论。必须处理的情况：
@@ -144,8 +136,7 @@ nodeferry move status --node <ip|name>                 # 执行后看现状
 ## 4. 平移后
 
 ```bash
-nodeferry move status --node <ip>    # 单台：属于谁 / 落脚是否完好
-nodeferry audit                     # 全局：注册表与所有节点的规则化巡检
+nodeferry move status --node <ip>    # 属于谁 / 落脚是否完好（只读，现算现报）
 ```
 
 确认：节点在目标集群 Ready、CA 属于目标集群、代理 upstream 等于目标控制面清单、
@@ -156,19 +147,7 @@ Cilium 分配的地址块落在目标集群 IPAM 池内、cilium-agent 就绪、
 >
 > 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；验收会轮询等待。
 
-清理建议：节点 `/root/tools/staging` 会随作业累积，`audit` 会在超过阈值时给出 WARN。
+清理建议：节点 `/root/tools/staging` 会随作业累积，可定期清理。
 `/root/tools/backup` 与 `/root/tools/jobs` 是旧版本留下的归档/台账残留（当前版本不再写入），
 可以直接删除。
 
-## 5. 定时巡检接入
-
-`audit --format json` 输出结构：
-
-```json
-{"meta": {"collectedAt": "...", "host": "cp1", "clusters": ["maas","mlops"], "nodes": 5},
- "report": {"findings": [{"check":"cluster-ca","level":"OK","target":"maas","message":"..."}],
-            "summary": {"ok": 34, "warn": 0, "fail": 0}},
- "failed": false, "hasWarnings": false}
-```
-
-`failed=true` 与进程退出码 1 等价，可直接作为告警条件。

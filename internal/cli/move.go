@@ -108,7 +108,7 @@ A→B 与 B→A 走的是同一条命令。`,
 
 // addStatusCmd 挂上唯一的作业侧子命令：只读的现状剖面。
 //
-// 不提供列表类命令：工具不存状态；要巡检用 audit。
+// 不提供列表类命令：工具不存状态，现状用 status 现算现报。
 func (a *App) addStatusCmd(cmd *cobra.Command, node, from *string) {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
@@ -116,7 +116,7 @@ func (a *App) addStatusCmd(cmd *cobra.Command, node, from *string) {
 		Long: `现算现报：读节点的 CA 指纹、身份文件、代理 upstream 与运行状态，
 与集群注册表比对后回答两个问题——这台机器现在属于谁、它落脚是否完好。
 
-退出码：0 = 未发现问题；1 = 有异常（与 audit 一致，便于放进脚本/告警）。`,
+退出码：0 = 未发现问题；1 = 有异常（便于放进脚本/告警）。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			reg, err := a.Registry()

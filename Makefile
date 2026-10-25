@@ -103,5 +103,6 @@ clean: ## 清理构建产物
 	$(RM) -r -- bin dist
 
 .PHONY: probe
-probe: ## 用真实集群做只读巡检（需先 ssh scan 记录主机密钥）
-	$(BIN) audit --config examples/nodeferry.yaml
+probe: ## 对单台节点做只读巡检（NODE=<ip|name>，需执行机已与该节点 SSH 互信）
+	@test -n "$(NODE)" || { echo "用法: make probe NODE=<ip|name>"; exit 2; }
+	$(BIN) move status --config examples/nodeferry.yaml --node $(NODE)

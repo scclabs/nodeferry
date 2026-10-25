@@ -26,14 +26,6 @@ move:
   stepTimeout: 0
   allowSkew: false                  # 允许 kubelet/运行时版本与目标集群不一致
 
-audit:
-  certWarnDays: 30      # 客户端证书剩余天数预警线
-  certFailDays: 7       # 低于此天数判 FAIL
-  minDiskMB: 2048       # 执行机可用磁盘下限
-  backupWarnMB: 5120    # 旧备份目录堆积预警
-  stagingWarnMB: 2048   # 节点 staging 目录堆积预警
-  skipNodeSSH: false
-
 # 集群注册表：所有集群身份的唯一来源，禁止在代码/脚本里硬编码集群名与 IP。
 # caFingerprint 是 /etc/kubernetes/ssl/ca.crt 公钥 DER 的 sha256（小写十六进制）：
 #   openssl x509 -in /etc/kubernetes/ssl/ca.crt -pubkey -noout \

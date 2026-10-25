@@ -4,7 +4,8 @@
 
 > 历史性说明：本文件是**当时的验证快照**，内容不随后续重构回写。文中出现的 `join --plan`
 > 等命令在 0.3 已合并为 `move`（不写 `--from` 即无源路径）；当时由工具管理的 SSH 主机密钥信任
-> （`ssh scan`）后来一并移除，改为直接复用执行机已有的 SSH 互信。见 [CHANGELOG](../CHANGELOG.md)。
+> （`ssh scan`）后来一并移除，改为直接复用执行机已有的 SSH 互信；`audit` 与 `registry` 子命令
+> 也已移除，只剩 `move` 与 `version`。见 [CHANGELOG](../CHANGELOG.md)。
 
 ## 环境
 

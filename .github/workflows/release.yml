@@ -64,7 +64,9 @@ jobs:
         run: |
           # runner 本身是 linux/amd64，产物是 CGO_ENABLED=0 的静态二进制，可以直接跑起来问它。
           ./bin/nodeferry-linux-amd64 version
-          got="$(./bin/nodeferry-linux-amd64 version | awk '{print $2}')"
+          # version 的第一行是机器可读的（nodeferry <x.y.z> …），第二行是给人看的支持形态；
+          # 不限定 NR==1 的话，第二行的第二个字段（kubespray）会被拼进来，发布会被自己的守卫拦下。
+          got="$(./bin/nodeferry-linux-amd64 version | awk 'NR==1 {print $2}')"
           want="${GITHUB_REF_NAME#v}"
           if [ "$got" != "$want" ]; then
             echo "产物自报版本号 $got 与标签 $GITHUB_REF_NAME 不一致：拒绝发布" >&2

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"regexp"
 	"strconv"
@@ -105,5 +106,38 @@ func TestVersionNotBehindChangelog(t *testing.T) {
 	if less(ver, newest) {
 		t.Fatalf("VERSION=%d.%d.%d 落后于 CHANGELOG 里最新的已发布版本 %d.%d.%d："+
 			"版本号与变更日志脱节了，请把 VERSION 提到不小于该版本号", ver[0], ver[1], ver[2], newest[0], newest[1], newest[2])
+	}
+}
+
+// TestVersionOutputFirstLineIsMachineReadable 钉住发布工作流依赖的那个接口：
+// `nodeferry version` 的**第一行**是机器可读的（`nodeferry <x.y.z> (commit …, built …)`），
+// 因此工作流用 `version | awk 'NR==1 {print $2}'` 就能拿到与标签比对的版本号；第二行是给人看的
+// 支持形态。这条约束不是形式主义：曾漏掉 NR==1，第二行的第二个字段（kubespray）被拼进版本号，
+// 发布在自己"校验产物自报版本号"的守卫上被拦下——单测把第一行的形状锁住，避免再来一次。
+func TestVersionOutputFirstLineIsMachineReadable(t *testing.T) {
+	app := NewApp()
+	var out bytes.Buffer
+	app.Out = &out
+	cmd := app.NewRootCmd()
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"version"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("version 命令失败: %v", err)
+	}
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
+		t.Fatalf("version 至少要有一行输出，实际:\n%s", out.String())
+	}
+	fields := strings.Fields(lines[0])
+	if len(fields) < 2 || fields[0] != "nodeferry" {
+		t.Fatalf("第一行应当是 `nodeferry <版本> (commit …)`，实际 %q", lines[0])
+	}
+	if fields[1] != Version {
+		t.Fatalf("第一行的第二个字段应当是注入进来的版本号 %q，实际 %q", Version, fields[1])
+	}
+	// 测试二进制没有经过 Makefile 注入，此时是文档化的 0.0.0-dev；发布工作流跑的是注入后的构建，
+	// 那个场合必须是 x.y.z（TestInjectedVersionComesFromVersionFile 守着"只有两个合法来源"）。
+	if fields[1] != "0.0.0-dev" && !semverRe.MatchString(fields[1]) {
+		t.Fatalf("第一行的第二个字段必须是 x.y.z（发布工作流就取它），实际 %q", fields[1])
 	}
 }

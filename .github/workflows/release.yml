@@ -109,6 +109,15 @@ jobs:
             echo '```'
             echo
             echo "校验：\`sha256sum -c nodeferry-linux-amd64.sha256\`"
+            echo
+            echo "**用法**：GitHub 的资产不带权限位，下载后先给可执行位再自检："
+            echo
+            echo '```'
+            echo "chmod +x nodeferry-linux-amd64"
+            echo "./nodeferry-linux-amd64 version"
+            echo '```'
+            echo
+            echo "部署到控制面见 \`docs/runbook.md\` §0（\`scp\` 到 \`/usr/local/bin/nodeferry\` 并 \`chmod +x\`）。"
           } > release-body.md
           # --verify-tag：标签在远端不存在就中止（不会顺手用默认分支造一个新标签）。
           # 同一标签重复发布时 gh 会报错退出，保持"一个标签一个 Release"。

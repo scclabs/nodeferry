@@ -91,6 +91,23 @@ func TestLoadRejectsBadValues(t *testing.T) {
 	}
 }
 
+// TestSearchPathsAreDocumented：配置文件搜索顺序是"用户找不到配置"这类问题的唯一答案，
+// 代码里的 searchPaths 必须逐条出现在 README 与示例配置里，不许各说各话。
+func TestSearchPathsAreDocumented(t *testing.T) {
+	for _, doc := range []string{"../../README.md", "../../examples/nodeferry.yaml"} {
+		data, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatalf("读不到 %s: %v", doc, err)
+		}
+		text := string(data)
+		for _, p := range searchPaths {
+			if !strings.Contains(text, p) {
+				t.Errorf("%s 里缺少配置搜索路径 %q（与 config.searchPaths 不一致）", doc, p)
+			}
+		}
+	}
+}
+
 // TestSSHTrustFieldsAreGone：SSH 互信由执行机自己的 ssh 配置承担，
 // 因此配置面里不再有私钥/known_hosts/校验开关；老配置里的键必须被忽略而不是报错。
 func TestSSHTrustFieldsAreGone(t *testing.T) {

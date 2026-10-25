@@ -19,7 +19,7 @@
 | containerd | **2.3.5** | 实际要求 ≥ 2.0.0：1.34 起 `KubeletCgroupDriverFromCRI` 转正，需要 CRI 的 `RuntimeConfig` RPC |
 | runc | 1.4.3 | |
 | crictl | 1.36.0 | |
-| CNI plugins | 1.9.1 | nodeferry 自己也向节点下发 `cilium-cni/portmap/host-local/loopback/bridge` |
+| CNI plugins | 1.9.1 | 由 kubespray（`cni_bin_dir`）或节点镜像预置；本工具**不安装也不下发**（见 `docs/requirements.md` §C） |
 | etcd | 3.6.14（1.35/1.36）；3.5.33（1.34） | |
 | Cilium | 1.20.2 | kubespray 里的可选项，需显式开启 |
 | 内核 | ≥ 5.13 | nftables 模式 kube-proxy 的下限（kubespray preinstall 有断言） |
@@ -29,8 +29,9 @@ v1beta3 已在 1.37 移除，v1beta2 在 1.27 移除——所以 1.34–1.36 区
 
 ## 支持矩阵
 
-**第一维是 nodeferry 自己的版本**：只有 `0.2.x` 起才有这套判据（`0.3.0` 起补齐幂等与
-`move status`，机制判据未变）；`0.1.0`（收拢 bash 脚本的首版）没有 preflight 门禁，不承诺任何支持范围。
+**第一维是 nodeferry 自己的版本**：判据自 `0.2.0` 起存在；当前开发版（`[Unreleased]`）在它之上
+补齐了无状态幂等、只读 `move status` 与"节点不留副本"，机制判据未变。`0.1.0`（收拢 bash 脚本的
+首版）没有 preflight 门禁，不承诺任何支持范围。
 
 | nodeferry | k8s minor | kubespray | containerd | Cilium | GPU 栈 | 状态 |
 |---|---|---|---|---|---|---|

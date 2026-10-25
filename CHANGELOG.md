@@ -57,8 +57,8 @@
   不存在陈旧锁；`join-env` 临时文件按节点命名，同一节点反复执行覆盖同一份。
 
 ### Added
-- `move status --node <ip|name>`：只读报告**一台**节点的现状（属于谁、落脚是否完好），现算现报、
-  不读任何台账，异常时退出码 1；落脚判据与验收共用 `verifyFinal`。`audit` 仍做**整个注册表**的巡检。
+- `move status --node <ip|name>`：只读报告**一台**节点的现状（属于谁、落脚是否完好），
+  现算现报、不落状态，异常时退出码 1；落脚判据与验收共用 `verifyFinal`。
 - preflight 环境类硬门禁：cgroup v2、内核 ≥ 5.13、swap 已关闭、`nft` 可用、10 项内核参数、
   containerd 运行中/`SystemdCgroup`/镜像加速、runc 可执行、CNI 插件、nginx-proxy 与 upstream、
   kubelet 配置可读且 `cgroupDriver: systemd`；不满足即拒绝执行。
@@ -68,10 +68,13 @@
 - `docs/requirements.md`、`docs/compatibility.md`；`nodeferry version` 增加支持范围声明。
 
 ### Fixed
+- 漏写 `--to` 现在与漏写 `--node` 一样在加载配置之前就被拦成用法错误（退出码 2）：此前 `--to` 的
+  "必填"标注因标错了标志集而**静默失效**，实际报错发生在连集群之后，退出码是 1。
 - **无源路径的预检缺陷**：kubelet 状态检查被写了两处，其中一处对**所有**路径生效，于是干净新节点
   （kubelet 本来就没在运行）在接入路径上必然预检失败。门禁收敛为一个纯函数
   （`internal/move/gates.go`）并按路径取值，`internal/move/gates_test.go` 穷举锁死。
-- 内核判据按 5.13 比较（此前只比 major，5.4 会被误判通过）；swap 状态读不到不再当成“已关闭”。
+- 内核判据按 5.13 比较（此前只比 major，5.4 会被误判通过；节点侧脚本那一处仍未回写，
+  见 `docs/requirements.md` §I）；swap 状态读不到不再当成“已关闭”。
 - 版本门禁改为“支持区间 + skew 规则”（1.34–1.36、kubelet 不得高于 apiserver、最多落后 3 个 minor、
   kubeadm 不得旧于目标、containerd ≥ 2.0.0），不再用三元组字符串全等（同 minor 不同 patch 会被误拒）。
 

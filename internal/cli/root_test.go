@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/spf13/cobra"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/move"
 )
@@ -49,6 +52,34 @@ func TestArgValidators(t *testing.T) {
 	}
 	if err := noArgs(cmd, nil); err != nil {
 		t.Errorf("noArgs 无参数不应报错，实际 %v", err)
+	}
+}
+
+// TestMoveRequiresTo 锁住两件事：漏写 --to 必须是**用法错误**（走 isUsageErr，退出码 2），
+// 而不是加载配置、连上集群之后才回报的业务失败；同时 status 不该被 --to 连累（它只回答现状）。
+func TestMoveRequiresTo(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "nodeferry.yaml")
+	if err := os.WriteFile(cfg, []byte("logLevel: info\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewApp().NewRootCmd()
+	root.SetArgs([]string{"--config", cfg, "move", "--node", "1.2.3.4"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("漏写 --to 应当报错")
+	}
+	var ue *usageError
+	if !errors.As(err, &ue) && !isUsageErr(err) {
+		t.Fatalf("漏写 --to 应当是用法错误（退出码 2），实际 %v", err)
+	}
+
+	status, _, err := NewApp().NewRootCmd().Find([]string{"move", "status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Flags().Lookup("to") != nil || status.InheritedFlags().Lookup("to") != nil {
+		t.Error("status 不应要求 --to")
 	}
 }
 

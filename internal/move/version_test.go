@@ -163,11 +163,20 @@ func TestSupportedRangeMatchesDoc(t *testing.T) {
 		t.Fatalf("读不到 docs/compatibility.md: %v", err)
 	}
 	reMinor := regexp.MustCompile(`1\.(\d+)`)
+	// 只看"支持矩阵"这一节：文档后面还有 GPU Operator 的兼容表，行格式不同。
+	inMatrix := false
 	accepted := map[int]bool{}
 	rejected := map[int]bool{}
 	for _, line := range strings.Split(string(data), "\n") {
-		if !strings.HasPrefix(line, "| 0.2.x |") {
+		switch {
+		case strings.HasPrefix(line, "## "):
+			inMatrix = strings.HasPrefix(line, "## 支持矩阵")
 			continue
+		case !inMatrix:
+			continue
+		}
+		if !strings.HasPrefix(line, "|") {
+			continue // 标题、说明段落、空行
 		}
 		cells := strings.Split(line, "|")
 		if len(cells) < 8 {

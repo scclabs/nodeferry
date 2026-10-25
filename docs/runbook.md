@@ -18,6 +18,7 @@
    ```bash
    ssh -o BatchMode=yes root@192.168.3.21 true   # 无输出、退出码 0 即就绪
    ```
+
 ### SSH 报错怎么办
 
 工具只做解释，修法都在执行机自己的 ssh 配置上：
@@ -54,7 +55,7 @@ nodeferry move --node <ip|name> --from A --to B --plan    # 零副作用预检
 nodeferry move --node <ip|name> --from A --to B
 ```
 
-- 正常耗时 **30–40 秒**（含 Ready 等待）；每一步的耗时都打在日志里。
+- 正常耗时**约 30 秒**（含 Ready 等待）；每一步的耗时都打在日志里。
 - 中断（Ctrl-C）是安全的：工具不落状态，**重跑同一条命令就是续跑**（按节点现状重新选路）。
 - 同一节点并发执行会被锁拒绝（执行机上的 `flock` 锁文件，进程一死自动释放，不会留下陈旧锁）。
 
@@ -78,8 +79,6 @@ nodeferry move status --node <ip>          # 只读现状：属于谁 / 落脚�
 - `verify` 失败：看具体门禁。地址块那条判的是"`CiliumNode` 的地址块落在目标集群 IPAM 池内、
   掩码与 `cluster-pool-ipv4-mask-size` 一致"；不满足说明节点带着源集群的旧块 join 了——
   先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再**重跑**。
-
-> 每一步都能安全重做，**重跑本身就是续跑**，而且永远基于节点现状。
 
 撤销语义：**撤销一次搬迁就是反向再搬一次**，没有单独的 `rollback` 子命令。无论节点处于哪个
 中间态，`move --to <原集群>` 都能把它搬回去：还持有旧身份就正常摘除后接入，已 detach 成孤儿
@@ -125,9 +124,9 @@ nodeferry move status --node <ip|name>                 # 执行后看现状
 两条准备途径：
 
 1. **用 kubespray 把这台机器部署成节点**（项目基线就是 kubespray v2.32.0 的产物）；
-2. **从一台已就绪的同型节点拷运行时资产**：实测 `/root/tools/staging` 约 123M
-   （containerd 配置 + certs.d 镜像加速 + `/opt/cni/bin` + runc），拷过去后跑内嵌脚本的
-   `prepare` 子命令铺好内核参数与目录。
+2. **搬一份运行时资产过去**：把 `containerd` 配置、`certs.d` 镜像加速、`/opt/cni/bin` 与
+   `runc`（实测约 123M）放到该节点的 `/root/tools/staging`，再执行内嵌脚本的 `prepare`
+   子命令——它铺内核参数与目录、同步这些资产；节点上没有暂存目录时它会改为直接去控制面拉取。
 
 注意：`prepare`/`check` 这两个子命令 **Go 流程从不调用**（见 `docs/requirements.md` §I）——
 当前 `move`（各条路径）只支持“已就绪节点”。要自动化纳管裸机，得先把 `prepare` 纳入流程或

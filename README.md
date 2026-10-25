@@ -1,17 +1,14 @@
 # nodeferry
 
 在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡同一批物理 GPU 计算节点：
-只替换节点上的集群身份，**不重装** kubelet / containerd / CNI，也不重建镜像缓存，实测一台 **30–40 秒**。
+只替换节点上的集群身份，**不重装** kubelet / containerd / CNI，也不重建镜像缓存，实测一台**约 30 秒**。
 
 重装一台机器要几十分钟并丢失本地镜像；而节点上的"集群身份"只有几处（`kubelet.conf`、
 `ssl/ca.crt`、kubelet 客户端证书、nginx-proxy 的 upstream），按正确顺序换掉再 `kubeadm join`
 即可。身份清单、判据与设计依据见 [docs/design.md](docs/design.md)。
 
-## 它做了什么
-
-| 命令 | 作用 |
-| --- | --- |
-| `move` | 把节点搬到指定集群（源集群自动判定；三条路径共用一套步骤，可续跑） |
+业务命令只有两个：`move`（搬节点）与 `version`（版本与支持范围）。`move` 会自动判定节点现状并选择
+路径，因此不需要用户先判断"这算平移还是接入"。
 
 ## 安装
 
@@ -32,7 +29,6 @@ make install        # 安装到 /usr/local/bin
 ```bash
 cp examples/nodeferry.yaml nodeferry.yaml     # 按实际环境修改集群与路径
 $EDITOR nodeferry.yaml
-
 
 nodeferry move --node 192.168.3.54 --to maas --plan                  # 零副作用预检（源集群自动判定）
 nodeferry move --node 192.168.3.54 --from mlops --to maas --plan     # 显式锁定源集群（可选断言）
@@ -67,9 +63,9 @@ nodeferry move --node 192.168.3.54 --to mlops              # 撤销：反向再�
 **前提条件**：`move` 要求**两个集群的控制面都健康**（源侧与目标侧各查一次 CA 指纹与
 apiserver `/readyz`），一侧不健康就直接拒绝执行——先修集群，而不是指望在节点上回滚。
 因此节点上**不留任何副本**：摘除就是删除旧身份文件（没有快照、没有归档）。A→B 与 B→A 是
-同一种操作，撤销就是把命令反向再跑一次。
-裸机（只有 OS + IP）的先决准备见
-`docs/runbook.md` §3.6。
+同一种操作，撤销就是把命令反向再跑一次。裸机（只有 OS + IP）走无源路径前需要的先决准备见
+[`docs/runbook.md` §3.6](docs/runbook.md)。
+
 ## 平移的 7 个步骤（有源路径）
 
 ![工作原理：身份平移的 7 个步骤](docs/how-it-works.svg)
@@ -89,7 +85,9 @@ apiserver `/readyz`），一侧不健康就直接拒绝执行——先修集群�
 ## 配置
 
 优先级：**命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**。
-配置文件搜索顺序：`--config` > `$NODEFERRY_CONFIG` > `./nodeferry.yaml` > `/etc/nodeferry/config.yaml`。
+配置文件搜索顺序：`--config` > `$NODEFERRY_CONFIG` > `./nodeferry.yaml` > `./nodeferry.yml` >
+`/etc/nodeferry/config.yaml` > `~/.config/nodeferry/config.yaml`（`--config` 指定的文件必须存在，
+其余按顺序取第一个存在的）。
 
 完整示例见 [`examples/nodeferry.yaml`](examples/nodeferry.yaml)。集群注册表是所有集群身份的唯一来源，
 禁止在代码或脚本里硬编码集群名与 IP：
@@ -121,8 +119,8 @@ clusters:
 | 码 | 含义 |
 | --- | --- |
 | 0 | 成功 |
-| 1 | 业务失败：门禁未通过、`move` 任一步失败、`move status` 发现异常 |
-| 2 | 用法错误：参数/标志写错、配置文件非法 |
+| 1 | 业务失败：配置/注册表非法或缺失、门禁未通过、`move` 任一步失败、`move status` 发现异常 |
+| 2 | 用法错误：参数或标志写错（未知标志、缺少必填标志、多余位置参数） |
 
 日志走 stderr，报告走 stdout：`--log-format json` 便于接日志系统；脚本判成败看退出码。
 

@@ -1,7 +1,8 @@
 # nodeferry 配置示例
 #
 # 用法：cp examples/nodeferry.yaml nodeferry.yaml 后按实际环境修改。
-# 搜索顺序：$NODEFERRY_CONFIG > ./nodeferry.yaml > /etc/nodeferry/config.yaml > ~/.config/nodeferry/config.yaml
+# 搜索顺序：--config > $NODEFERRY_CONFIG > ./nodeferry.yaml > ./nodeferry.yml
+#           > /etc/nodeferry/config.yaml > ~/.config/nodeferry/config.yaml
 # 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
 #
 # 注意：本文件与 docs/ 中的 IP、CA 指纹均为内网真实值，保留是为了能直接对照生产环境；
@@ -9,7 +10,7 @@
 
 logLevel: info          # debug | info | warn | error
 logFormat: text         # text | json
-toolsDir: /root/tools   # 日志所在目录，以及下发节点脚本的位置（本地卫生检查用）
+toolsDir: /root/tools   # 远端路径：日志目录，也是下发节点脚本的位置
 
 ssh:
   # 工具只调用系统 ssh：密钥、agent、known_hosts、~/.ssh/config 都沿用执行机现有的互信

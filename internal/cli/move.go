@@ -85,7 +85,9 @@ A→B 与 B→A 走的是同一条命令。`,
 	pf := cmd.PersistentFlags()
 	pf.StringVar(&node, "node", "", "节点 IP 或 node 名（必填）")
 	pf.StringVar(&from, "from", "", "源集群名（可选断言：不写则按节点身份自动判定）")
-	pf.StringVar(&to, "to", "", "目标集群名（必填）")
+	// --to 是本命令的本地标志：status 不需要它，若挂成持久标志就只能"持久必填"，
+	// 那会连 status 一起要求 --to。挂本地标志后 MarkFlagRequired 才真正生效。
+	f.StringVar(&to, "to", "", "目标集群名（必填）")
 	f.BoolVar(&plan, "plan", false, "只做预检并打印计划（零副作用）")
 	// 风险确认开关挂在持久标志上：status 也用得到（例如按名字定位时限定集群）。
 	// 它们只在对应门禁真的要跑的那次生效，不做任何记忆；忘掉其中任何一个的后果都是
@@ -99,8 +101,12 @@ A→B 与 B→A 走的是同一条命令。`,
 
 	// 必填标志交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
 	// 并且被 isUsageErr 认成用法错误（退出码 2），不会伪装成业务失败。
-	_ = cmd.MarkPersistentFlagRequired("node")
-	_ = cmd.MarkFlagRequired("to")
+	if err := cmd.MarkPersistentFlagRequired("node"); err != nil {
+		panic(err) // 标志注册错名字属于编码错误，构建命令时就该炸
+	}
+	if err := cmd.MarkFlagRequired("to"); err != nil {
+		panic(err)
+	}
 
 	a.addStatusCmd(cmd, &node, &from)
 	return cmd

@@ -103,6 +103,6 @@ clean: ## 清理构建产物
 	$(RM) -r -- bin dist
 
 .PHONY: probe
-probe: ## 对单台节点做只读巡检（NODE=<ip|name>，需执行机已与该节点 SSH 互信）
+probe: ## 只读查看单台节点现状（NODE=<ip|name>，需执行机已与该节点 SSH 互信）
 	@test -n "$(NODE)" || { echo "用法: make probe NODE=<ip|name>"; exit 2; }
 	$(BIN) move status --config examples/nodeferry.yaml --node $(NODE)

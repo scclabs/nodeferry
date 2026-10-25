@@ -17,11 +17,10 @@ nodeferry 只承诺**一种已声明支持的部署形态**：`kubespray v2.32.0
 | **风险告知** | GPU 栈：后果由目标集群那一侧决定 | 只警告，不阻断 |
 | **边界** | 偏离了已声明支持形态 | 只警告，不阻断 |
 
-边界的判据为什么只警告：它们不影响机制成立（例如证书目录换了位置、containerd 没设开机自启），
-硬失败会把"本来能用的机器"挡在门外。是否收紧是策略问题，改一处 `internal/move/preconditions.go` 即可。
-
-判据不是在这里拍的：**硬门禁与边界的分级与节点侧脚本 `check` 的 `bad`/`warn` 严格对齐**，
-它是现场验证过的那一份。
+分级只回答一个问题："这条不满足时，搬运机制本身还成立吗"：机制上不成立（缺组件、身份对不上）
+是硬门禁；取决于现场取舍（版本）是需确认；后果发生在目标集群那一侧（GPU 栈）是风险告知；
+偏离已声明形态但是能跑（证书目录换了位置等）是边界，只警告——硬失败会把本来能用的机器挡在门外。
+是否收紧是策略问题，改一处 `internal/move/preconditions.go` 即可。
 
 ## A 主机与内核（硬门禁）
 
@@ -132,8 +131,8 @@ vm.panic_on_oom                        0
 | 同 minor、patch 不同 | 提示 |
 | containerd / runc 的 minor 与控制面不同 | 提示 |
 
-以前的判据是“节点 `kubelet+containerd+runc` 与目标控制面同名三元组**字符串全等**”——
-同 minor 不同 patch 会被误拒，已修正（回归测试 `TestVersionGateAllowsSameMinorDifferentPatch`）。
+同 minor 不同 patch、控制面与 worker 的正常差异都不该被判成失败
+（`TestVersionGateAllowsSameMinorDifferentPatch` 锁住）。
 “支持区间”只有一处定义，CLI 的 `nodeferry version` 直接复用它，
 `TestSupportedRangeMatchesDoc` 还会拿本文与 `docs/compatibility.md` 对账。
 
@@ -159,16 +158,16 @@ vm.panic_on_oom                        0
 这些探测全部在 `nodefacts` 的只读采集脚本里一次拿完（`gpu_*` / `device_plugins` / `cdi_dirs`），
 目标集群那一侧的供给方在 `cluster.GPUProviderDaemonSets()` 里查。
 
-## I 与当前实现的差距
+## I 已知缺口（不影响机制成立）
 
 A/B/C/D 的环境类判据在 Go preflight 里（`internal/move/preconditions.go`，由 `stepPreflight`
 统一承担，三条路径共用），§G 的版本门禁与 §H 的 GPU 探测同样在 Go 内。节点侧脚本只用于
 `detach`/`join`/`verify`。
 剩下的是两类“知道了但还没动”的事：
 
-1. **节点侧脚本自己的 `check` 仍未调用**：它比 Go 侧多两件事——`modprobe` 内核模块、
-   真的拉一次镜像（`PULL_IMAGES=1`）。前者会改动内核状态，后者要联网，都不适合放进只读采集；
-   当前靠文档要求操作者单独跑一次 `check`（脚本子命令，不经 Go 流程）。
+1. **节点侧脚本自己的 `check` 从不被 Go 流程调用**：它比 Go 侧多两件事——`modprobe` 内核模块、
+   拉一次镜像（`PULL_IMAGES=1`）。前者改动内核状态，后者要联网，都不适合放进只读采集，
+   因此这两条判据只在脚本里可用；需要时人工在节点上执行该脚本的 `check`。
 2. **内核判据未回写脚本**：Go 侧已按 5.13 判定，但脚本那一处仍是 `uname -r | cut -d. -f1 >= 5`，
    会把 5.4 误判通过，与自己的提示文案不符。改它不影响机制，但需要重跑一遍真机验证。
 

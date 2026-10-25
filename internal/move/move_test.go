@@ -140,10 +140,9 @@ func TestResolveRequiresTo(t *testing.T) {
 	}
 }
 
-// TestResolveNodeWithoutFromClient 是一条回归用例：
-// 还没判定出源集群时（fromClient == nil），resolveNode 曾经无条件调用
-// s.fromClient.Nodes() 而直接 nil panic——真实后果是接入路径一执行就崩。
-// 这里按名字解析会在触达 SSH 之前返回可操作的错误，因此不需要任何真实主机。
+// TestResolveNodeWithoutFromClient 是回归用例：接入路径没有源集群（fromClient == nil），
+// resolveNode 必须判空而不是直接调用它。这里按名字解析会在触达 SSH 之前返回可操作的错误，
+// 因此不需要任何真实主机。
 func TestResolveNodeWithoutFromClient(t *testing.T) {
 	s := &Session{
 		Opts: Options{Node: "cn-192-168-3-54"},

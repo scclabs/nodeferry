@@ -126,10 +126,9 @@ func TestStepTimeoutSemantics(t *testing.T) {
 }
 
 // TestMoveKnobsAreWired 保证配置项真的有消费者：
-// snapshotDir / stepTimeout / allowSkew 曾经是"文档里有、代码里没人读"。
+// move 段的关键字（stepTimeout / allowSkew）必须真的被消费。
 func TestMoveKnobsAreWired(t *testing.T) {
-	// snapshotDir 已随"节点不留归档"一起删除：老配置里的键必须被**忽略**而不是报错，
-	// 否则升级工具会把人挡在门外（配置解析本来就不严格，这里把这条承诺写死）。
+	// 已删除的键（如 snapshotDir）必须被**忽略**而不是报错：升级工具不该把人挡在门外。
 	cfg, err := Load(Options{Path: write(t, "move: {snapshotDir: /data/nf, stepTimeout: 30s, allowSkew: true}\n")})
 	if err != nil {
 		t.Fatal(err)

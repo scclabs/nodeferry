@@ -216,7 +216,7 @@
   <g class="cp anim d5"><text class="caps" x="430" y="368">⑥ join：节点用 token 向 B 申领新身份</text></g>
   <g class="cp anim d6"><text class="caps" x="430" y="368">⑦ verify：Ready + CA 属于 B + 地址块落在 B 的 IPAM 池内</text></g>
 
-  <!-- ══ 为什么中途失败不会两头不靠 ══ -->
+  <!-- ══ 中途失败不会两头不靠 ══ -->
   <rect class="box" x="18" y="398" width="824" height="122" rx="10"/>
   <text class="note" x="430" y="424">每步都是 Pre（门禁）→ Do（动作）→ Ver（验收）；前 2 步只读/准备，token 先于破坏性动作就位</text>
   <text class="note" x="430" y="448">任一步失败：重跑同一条命令接着走，或反向 move 回 A —— 不会卡在无身份状态</text>

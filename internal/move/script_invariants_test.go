@@ -63,9 +63,8 @@ func TestIgnorePreflightErrorsArePathDerived(t *testing.T) {
 // 不靠节点本地的快照/归档。因此内嵌脚本里不允许再出现归档机制——没有 BACKUP_ROOT、
 // 没有 snapshot/rollback 子命令、detach 是**删除**而不是把身份文件搬进备份目录。
 //
-// 这条边界是有意与 `legacy/mc01-node-join.sh` 分叉的（legacy 冻结不改）：那边的 detach 会
-// 先打快照再归档，本工具的前提（两个控制面都健康，目标侧有问题就拒绝执行）让这份归档
-// 既没有用武之地，又会让旧集群的 CA 与客户端证书在节点上越积越多。
+// 归档机制会让旧集群的 CA 与客户端证书在节点上越积越多，而撤销本来就靠反向再 move 一次
+// （前提是两个控制面都健康，目标侧有问题就拒绝执行）。
 func TestNodeScriptKeepsNoArchives(t *testing.T) {
 	for _, bad := range []string{"BACKUP_ROOT", "cmd_snapshot", "cmd_rollback", "restore.sh", "rollback-"} {
 		if strings.Contains(nodeJoinScript, bad) {

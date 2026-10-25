@@ -87,16 +87,13 @@ func TestVersionCmdDeclaresSupportedScope(t *testing.T) {
 	}
 }
 
-// TestJoinCommandIsGone 锁住这次简化：不再有 join 子命令。
-//
-// 曾经的困惑是：k8s 语境里 join 常被读成"从裸机开始装机"（kubespray 的 add-node
-// 就是那个意思），而本工具只换身份。与其让用户先选对命令再理解边界，不如由工具
-// 自己判定节点当前归属（有源 / 无源）。这个测试就是阻止它以任何名字回来。
+// TestJoinCommandIsGone：节点归属由工具判定（有源 / 无源），不由用户选命令，
+// 因此不应再有 join 子命令。这个测试阻止它以任何名字回来。
 func TestJoinCommandIsGone(t *testing.T) {
 	root := NewApp().NewRootCmd()
 	for _, c := range root.Commands() {
 		if c.Name() == "join" {
-			t.Fatal("join 子命令应当已被移除：有源/无源由工具按节点身份判定，不由用户选命令")
+			t.Fatal("不应有 join 子命令：有源/无源由工具按节点身份判定，不由用户选命令")
 		}
 	}
 }
@@ -121,12 +118,8 @@ func TestMoveHelpStatesAutoDetection(t *testing.T) {
 	}
 }
 
-// TestNoSecondMechanism 锁住这次简化的三条决定，任何一条被加回来都意味着
-// "又多了一套需要用户理解与维护的机制"：
-//
-//   - 没有 rollback 子命令：撤销 = 反向再 move 一次；
-//   - 没有 resume 子命令、没有 --job：工具不落台账，重跑同一条命令就是续跑；
-//   - 没有 list 子命令：不存状态就没有东西可列，巡检用 audit。
+// TestNoSecondMechanism 锁住"只有一套机制"：撤销是反向 move，续跑是重跑同一条命令，
+// 观察现状用 status / audit——不再有 rollback、resume、list 或 --job 这类第二套入口。
 func TestNoSecondMechanism(t *testing.T) {
 	root := NewApp().NewRootCmd()
 	var mv *cobra.Command
@@ -143,14 +136,14 @@ func TestNoSecondMechanism(t *testing.T) {
 		case "rollback":
 			t.Fatal("不应存在 rollback 子命令：撤销就是反向再 move 一次")
 		case "resume":
-			t.Fatal("不应存在 resume 子命令：幂等重跑就是续跑，不需要读台账")
+			t.Fatal("不应存在 resume 子命令：幂等重跑就是续跑")
 		case "list":
 			t.Fatal("不应存在 list 子命令：工具不存状态，巡检用 audit")
 		}
 	}
 	for _, flag := range []string{"job", "job-dir"} {
 		if mv.Flags().Lookup(flag) != nil || mv.PersistentFlags().Lookup(flag) != nil {
-			t.Fatalf("不应存在 --%s：没有台账可供指定", flag)
+			t.Fatalf("不应存在 --%s：工具不存状态，没有可指定的作业", flag)
 		}
 	}
 	if mv.Flags().Lookup("reset") == nil {
@@ -159,8 +152,8 @@ func TestNoSecondMechanism(t *testing.T) {
 	if !strings.Contains(mv.Long, "反向再搬一次") {
 		t.Errorf("move --help 应说清撤销方式是反向 move，实际:\n%s", mv.Long)
 	}
-	if !strings.Contains(mv.Long, "没有 resume") {
-		t.Errorf("move --help 应说清为什么不需要 resume，实际:\n%s", mv.Long)
+	if !strings.Contains(mv.Long, "无状态、幂等") {
+		t.Errorf("move --help 应说清它无状态、幂等，实际:\n%s", mv.Long)
 	}
 }
 

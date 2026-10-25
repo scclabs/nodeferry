@@ -89,8 +89,8 @@ type versionFacts struct {
 // evaluate 按"受支持区间 + 上游 skew 规则"判定。
 //
 // 返回的 problems 属于"需人工确认"类：默认阻断，操作者确认可互换后可用 --allow-skew 放行；
-// notes 只是提示，不阻断。原先的实现拿"kubelet+containerd+runc 字符串全等"当判据，
-// 会把同 minor 不同 patch、控制面与 worker 的正常差异误判成失败。
+// notes 只是提示，不阻断。判据是语义化的区间与 skew 规则，而不是组件版本字符串全等——
+// 同 minor 不同 patch、控制面与 worker 的正常差异都不该被判成失败。
 func (v versionFacts) evaluate() (problems, notes []string) {
 	node, nodeOK := parseVersion(v.NodeKubelet)
 	api, apiOK := parseVersion(v.APIServer)

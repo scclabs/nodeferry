@@ -164,7 +164,6 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 		return
 	}
 	// 版本门禁：受支持区间 + 上游 skew 规则（见 docs/compatibility.md）。
-	// 原先用“kubelet+containerd+runc 字符串全等”，会把同 minor 不同 patch 误判为失败。
 	vf := versionFacts{
 		NodeKubelet:      facts.KubeletVersion,
 		NodeKubeadm:      facts.Env.KubeadmVersion,

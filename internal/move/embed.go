@@ -11,12 +11,9 @@ import (
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
 
-// 节点侧的 kubeadm 相关动作（detach/join/verify 等）由这份脚本承担：
-// 它是经过真机验证的实现。脚本**内嵌在二进制里**，运行时按 sha256 下发/校验，
-// 因此节点上不再需要人工铺脚本，也不会出现"版本对不上"的漂移。
-//
-// 后续版本（V0.2）会把这份脚本的逻辑原生移植进 Go（见 docs/design.md 的分阶段计划），
-// 届时节点侧不再依赖 shell 脚本；在当前阶段"复用已验证实现 + 消除部署漂移"优先。
+// 节点侧的 kubeadm 相关动作（detach/join/verify 等）由这份经过真机验证的脚本承担。
+// 它**内嵌在二进制里**，运行时按 sha256 下发/校验：节点上不必人工铺脚本，也不会版本漂移。
+// 后续会把这段逻辑原生移植进 Go（见 docs/design.md 的后续方向）。
 //
 //go:embed scripts/mc01-node-join.sh
 var nodeJoinScript string

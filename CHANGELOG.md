@@ -21,93 +21,42 @@
 ## [Unreleased]
 
 ### Changed
-- **只保留 `move` 一个编排命令：移除 `join` 子命令。** 用户只需说清“把哪台机器搬到哪个
-  集群”；节点当前属于哪套集群由工具自己判定（读节点 `/etc/kubernetes/ssl/ca.crt` 指纹与注册表
-  比对），有源走 7 步，无源（新节点上线 / 孤儿节点）走 6 步——由事实决定，
-  不由用户选命令。移除理由：k8s 语境里 `join` 容易被读成“从裸机开始装机”（kubespray 的
-  add-node 就是那个意思），而本工具只换身份，这个边界不该由用户承担。
-- `move --from` 从必填降级为**可选断言**：不写则由工具自动判定；写了就强校验，与节点实际
-  身份不符时直接拒绝并指名它属于哪套集群（防复制粘贴敲错）。`--from` 与 `--to` 仍然不能相同。
-- **不再有 `snapshot` 步骤与 `rollback` 子命令：撤销一次搬迁就是反向再搬一次。**
-  原来的 `snapshot` 是把“回滚锚点”当成一套独立机制来维护，而 `detach` 本来就会先打快照
-  （`rollback-<tag>-<ts>/`，带 `restore.sh`）再归档旧身份，因此那份 Go 侧快照是冗余的第二份；
-  失败后的动作也统一了：重跑同一条命令（幂等），或者 `move --node <ip> --to <原集群>` 搬回去
-  （节点还有旧身份就正常摘除后接入，已 detach 成孤儿就走无源路径）。有源路径由 8 步降为 7 步：
-  preflight → target-prep → source-cleanup → detach → render-proxy → join → verify。
-  失败提示里会直接给出那条反向 move 命令；目标集群整个不可用时，仍可在节点上执行
-  `backup/rollback-*/restore.sh` 人工恢复（脚本能力，不是 CLI 子命令）。
-- **移除作业台账，以及依赖它的 `resume` / `list` 子命令与 `--job` / `--job-dir`：工具改为
-  无状态、幂等。** 台账存在的唯一理由是让 `resume` 知道"上次跑到哪一步"，而它恰恰是最不可靠
-  的来源：本地文件会被误删、换台执行机就看不见、还会与节点现状不一致——照着过期记录走比不照着
-  走更危险。现在每一步都能安全重做，判定每次都按**节点实况**（CA 指纹、`kubelet.conf` 是否存在、
-  kubelet 状态）重新选路：中断后**重跑同一条命令就是续跑**，任何中断都不需要人造状态来恢复。
-  随之收紧/放宽的门禁也一并落地：`node-reset` **自动**归档清理"上一次没做完"的残留（只有 CA、
-  只剩 `bootstrap-kubelet.conf`、kubelet 空转），只有**完整的**外来身份（CA + `kubelet.conf`，
-  即它正活在另一套集群里）才要求 `--reset`；节点级排它锁改用 `flock(2)`（进程一死内核就释放，
-  陈旧锁在物理上不可能存在）；`join-env` 临时文件名按节点而非作业命名（同一节点反复执行覆盖同一份）。
-  配置项 `move.jobDir` 与 `NODEFERRY_JOB_DIR` 一并删除（旧配置里残留的键会被忽略，不报错）。
-- **节点上不再留任何旧身份副本：撤销只靠反向 move，归档/快照机制从 Go 侧移除。**
-  前提条件明确写下来：`move` 要求**源与目标两个集群的控制面都健康**——preflight 对两侧各查
-  一次 CA 指纹与 apiserver `/readyz`（源侧这次是新加的），目标 side 有问题就拒绝执行。
-  既然如此，"在节点上留一份回滚锚点"就是多余且有害的：每个副本都是一份旧集群的 CA 与客户端
-  证书，会随迁移次数越积越多。于是删除配置项 `move.snapshotDir` 与 `NODEFERRY_SNAPSHOT_DIR`、
-  删除"人工恢复入口"的提示与 `status` 里读归档的那部分（`status` 现在只回答"属于谁、落脚
-  是否完好"）。
-  **落地到节点侧脚本**：`detach`/`purge` 改为**直接删除**旧身份文件（`kubelet.conf`、
-  `ca.crt*`、`/var/lib/kubelet/pki/*`、`config.yaml`、`kubeadm-flags.env`），并把 `snapshot` /
-  `rollback` 子命令与 `BACKUP_ROOT` 一并从内嵌脚本移除——节点上不再有任何归档落点，因此也
-  不会随迁移次数累积旧集群的 CA 与客户端证书。这一步是**有意与 `legacy/mc01-node-join.sh`
-  分叉**的（legacy 冻结不改，保留全套快照/回滚作为历史参考），design.md 的"一致性锚点"
-  已从"两处收紧"更新为"三处"，并由新增的 `TestNodeScriptKeepsNoArchives` 锁住：谁把归档
-  机制加回来，测试就会红。
-  为什么可以删而不心疼：join 会重新签发客户端证书，旧证书除了"回到原集群"别无用处，而
-  "回去"本身就是一次普通的 `move`——**A→B 与 B→A 是同一种操作**。唯一不可逆的是误操作，
-  所以防护放在前面：`--plan` 零副作用预检、`--from` 方向断言、已有完整外来身份时必须显式
-  `--reset`。
-  **代价说清楚**：不再有本地审计流水（哪一步、何时、以哪个 CA hash 失败）。它没有等价替代——
-  只有日志（每步耗时与结论）与只读的 `move status` / `audit`（两者都是现算，不存历史）。
+- **只保留 `move` 一个编排命令：移除 `join` 子命令。** 节点属于哪套集群由工具判定（节点 CA 指纹
+  与注册表比对）：有源 7 步、无源 6 步、已是目标集群的完整成员则只做验收 1 步。
+- **`--from` 从必填降级为可选断言**：不写由工具判定，写了就强校验（与节点实际归属不符即拒绝并指名）。
+- **撤销一次搬迁 = 反向再 move 一次**：移除 `snapshot` 步骤与 `rollback` 子命令，有源路径由 8 步降为 7 步。
+- **无状态、幂等：移除作业台账与 `resume` / `list` 子命令、`--job` / `--job-dir` 标志，
+  删除配置项 `move.jobDir` 与 `NODEFERRY_JOB_DIR`**（旧配置里残留的键被忽略，不报错）。
+  判定每次按节点现状重新选路，**重跑同一条命令就是续跑**。
+- **节点上不留任何副本**：`detach` / `purge` 直接删除旧身份文件（`kubelet.conf`、`ca.crt*`、
+  `/var/lib/kubelet/pki/*`、`config.yaml`、`kubeadm-flags.env`），`snapshot` / `rollback` 子命令与
+  `BACKUP_ROOT` 从节点脚本移除，配置项 `move.snapshotDir` 与 `NODEFERRY_SNAPSHOT_DIR` 删除。
+  join 会重新签发客户端证书，因此没有代价；不可逆的只有误操作，防护前置为 `--plan` 预检、
+  `--from` 方向断言、完整外来身份必须显式 `--reset`。
+- `move` 的前提条件写入门禁：源与目标两侧各查一次 CA 指纹与 apiserver `/readyz`，一侧不健康即拒绝执行。
+- `node-reset` 自动清理“上一次没做完”的残留（只有 CA、只剩 `bootstrap-kubelet.conf`、kubelet 空转），
+  只有完整的**外来**身份（CA + `kubelet.conf`）才要求 `--reset`。
+- 节点级排它锁改用 `flock(2)`（执行机 `<user cache>/nodeferry/locks/<node>.lock`）：进程一死内核即释放，
+  不存在陈旧锁；`join-env` 临时文件按节点命名，同一节点反复执行覆盖同一份。
 
 ### Added
-- `move status --node <ip|name>`：**只读**的节点现状剖面，回答"它现在属于谁、落地是否完好、
-  从哪来"，异常时退出码 1。它不读任何台账（现算现报），落地判据与验收的 `verifyFinal` **共用同一
-  份实现**，因此"status 说健康"与"验收通过"不会各说各话；"从哪来"读节点 `backup/` 里最近一次
-  归档的 `meta.env`（脚本 `detach` 自己写的），换执行机、换操作者都不会丢。
-  分工：`move status` 看**一台**节点，`audit` 做**整个注册表**的规则化巡检。
-- preflight 接入**环境类硬门禁**：cgroup v2、内核 ≥ 5.13、swap 已关闭、`nft` 可用、10 项内核参数、
-  containerd 运行中/`SystemdCgroup`/镜像加速、runc 可执行、CNI 插件与 `/etc/cni/net.d`、
-  nginx-proxy 静态 Pod 与 upstream、kubelet 配置可读且 `cgroupDriver: systemd`。不满足即拒绝执行，
-  `move` 的各条路径共用同一份判据。
-- `move` 的**第三条路径**：节点已是目标集群的**完整**成员时只做验收（1 步、纯只读）。
-  判定要求"CA 相等**且** `kubelet.conf` 存在"——只有 CA 而没有 `kubelet.conf` 是 `kubeadm`
-  先落 PKI 后写配置的半成品，必须走无源路径清理重做，不能当"已经搬完"（否则会卡在验收上）。
-  于是"重复执行同一条命令"从错误变成体检，重跑永远有意义。
-- 偏离“已声明支持形态”的差异（证书目录、`kubelet.env`、`protectKernelDefaults`、
-  `serverTLSBootstrap`、containerd 开机自启、`config_path`、upstream 是否含注册表控制面）
-  只警告，不阻断。
-- 预检失败信息里明确说出**本工具不安装任何集群组件**，并指向新节点上线前的准备清单
-  （`docs/runbook.md` §3.6）：裸机能不能直接用是个必被问到的问题，答案不能只躺在文档里。
-- `TestBareOSNodeIsRejectedWithFullList` 把“裸机 = 什么都不满足”写死为可执行清单
-  （实测 16 条），它就是 §3.6 那份文档的对照物。
-- 文档：`docs/requirements.md`（使用前提与判据命令）、`docs/compatibility.md`
-  （支持形态、基线组件版本、支持区间、GPU 栈兼容矩阵与驱动生命周期）。
-- **GPU 栈探测与风险告知**（不阻断）：宿主有没有 `nvidia-smi`（目标集群 GPU Operator 会不会
-  `rmmod` 重装驱动的分水岭）、`/run/nvidia/nvidia-driver.state`、MIG 实例、旧 device plugin
-  socket 与运行时残留，以及目标集群有没有 GPU 供给方（没有则 `nvidia.com/gpu` 不会回来，
-  节点会静默降级）。
-- `nodeferry version` 增加一行**支持范围声明**（支持形态 + K8s 区间），与 preflight 门禁同源。
+- `move status --node <ip|name>`：只读报告**一台**节点的现状（属于谁、落脚是否完好），现算现报、
+  不读任何台账，异常时退出码 1；落脚判据与验收共用 `verifyFinal`。`audit` 仍做**整个注册表**的巡检。
+- preflight 环境类硬门禁：cgroup v2、内核 ≥ 5.13、swap 已关闭、`nft` 可用、10 项内核参数、
+  containerd 运行中/`SystemdCgroup`/镜像加速、runc 可执行、CNI 插件、nginx-proxy 与 upstream、
+  kubelet 配置可读且 `cgroupDriver: systemd`；不满足即拒绝执行。
+- `move` 的第三条路径：节点已是目标集群**完整**成员时只做验收（1 步、纯只读）。
+- 偏离“已声明支持形态”的差异只警告不阻断；GPU 栈探测与风险告知（`nvidia-smi`、驱动状态、MIG、
+  旧 device plugin、目标集群供给方）。
+- `docs/requirements.md`、`docs/compatibility.md`；`nodeferry version` 增加支持范围声明。
 
 ### Fixed
-- **无源路径的预检门禁缺陷**：`kubelet` 状态检查被写了两处，其中一处对**所有**路径生效，
-  于是"干净新节点（kubelet 本来就没在运行）"在接入路径上必然预检失败——一条真实可复现的死路。
-  现在门禁收敛成一个纯函数（`internal/move/gates.go`）并按路径取值：有源路径要求"活成员"
-  （但容忍 `detach` 中断后的半摘除状态，否则一次中断就会被自己的门禁永久挡住），无源路径把
-  "kubelet 未运行"当作**正常状态**。`internal/move/gates_test.go` 把这张判定表穷举锁死。
-- 内核判据按 5.13 正确比较：此前只比 major（`>= 5`），内核 5.4 会被误判通过，与提示文案不符。
-- swap 状态读不到时不再当成“已关闭”（用 -1 表示未知），避免“空值即通过”的假绿灯。
-- **版本门禁换成“支持区间 + skew 规则”**：此前拿节点的 `kubelet+containerd+runc` 与目标
-  控制面节点的同名三元组做**字符串全等**比较，同 minor 不同 patch 会被误拒；现在按
-  1.34–1.36 + 上游 skew（kubelet 不得高于 apiserver、最多落后 3 个 minor、kubeadm 不得旧于
-  目标集群、containerd ≥ 2.0.0）判定，越界的提示与阻断各自说清楚原因。
+- **无源路径的预检缺陷**：kubelet 状态检查被写了两处，其中一处对**所有**路径生效，于是干净新节点
+  （kubelet 本来就没在运行）在接入路径上必然预检失败。门禁收敛为一个纯函数
+  （`internal/move/gates.go`）并按路径取值，`internal/move/gates_test.go` 穷举锁死。
+- 内核判据按 5.13 比较（此前只比 major，5.4 会被误判通过）；swap 状态读不到不再当成“已关闭”。
+- 版本门禁改为“支持区间 + skew 规则”（1.34–1.36、kubelet 不得高于 apiserver、最多落后 3 个 minor、
+  kubeadm 不得旧于目标、containerd ≥ 2.0.0），不再用三元组字符串全等（同 minor 不同 patch 会被误拒）。
 
 ## [0.2.0] - 2026-10-24
 

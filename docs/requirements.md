@@ -161,11 +161,9 @@ vm.panic_on_oom                        0
 
 ## I 与当前实现的差距
 
-前提条件原本只活在节点侧那份内嵌 bash 的 `check`/`prepare` 里（7 节体检），而 Go 流程只调用
-它的 `detach`/`join`/`verify`/`hygiene`，**`check` 与 `prepare` 从未被调用**（`snapshot` 现由
-`detach` 内部自己调用，不再是独立步骤）。
-A/B/C/D 的环境类判据现已接入 Go preflight（`internal/move/preconditions.go`，
-由 `stepPreflight` 统一承担，三条路径共用）；§G 的版本门禁与 §H 的 GPU 探测也已改完。
+A/B/C/D 的环境类判据在 Go preflight 里（`internal/move/preconditions.go`，由 `stepPreflight`
+统一承担，三条路径共用），§G 的版本门禁与 §H 的 GPU 探测同样在 Go 内。节点侧脚本只用于
+`detach`/`join`/`verify`。
 剩下的是两类“知道了但还没动”的事：
 
 1. **节点侧脚本自己的 `check` 仍未调用**：它比 Go 侧多两件事——`modprobe` 内核模块、

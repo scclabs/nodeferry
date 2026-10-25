@@ -4,8 +4,8 @@
 //   - **顺序即安全**：非破坏性动作在前，破坏性动作在后；token 等"稍后必需的东西"必须在
 //     破坏性动作之前就准备好，否则一旦失败节点会停在 limbo；
 //   - **每步三段式**：Pre（前置门禁）→ Do（动作）→ Ver（验收）；任一环节失败即停止；
-//   - **无状态、幂等**：工具不落任何台账。节点的真实状态（CA 指纹 + 身份文件 + kubelet）
-//     就是唯一状态，重跑同一条命令即可：工具按节点现状重新选路，已是目标成员就只做验收；
+//   - **无状态、幂等**：不落任何本地状态。节点的真实状态（CA 指纹 + 身份文件 + kubelet）
+//     就是唯一状态，重跑同一条命令即可：按节点现状重新选路，已是目标成员就只做验收；
 //   - **门禁宁可误报**：所有"取不到值"都当失败处理，绝不出现"空值比较通过"。
 package move
 
@@ -329,8 +329,8 @@ func (s *Session) resolve(ctx context.Context) error {
 // resolveNode 支持 IP 或 node 名两种输入。
 //
 // 还没判定出源集群时 `fromClient` 可能为 nil：此时只能靠"IP + 节点主机名"定位，
-// 目标集群里也可能还没有该节点对象。**绝不能无条件调用 fromClient**——曾经这样写，
-// 导致接入路径一执行就 nil panic（平移不受影响，因为声明了 --from 就一定有 fromClient）。
+// 目标集群里也可能还没有该节点对象。**调用 fromClient 前必须先判空**：接入路径没有源
+// 集群（fromClient 为 nil），无条件调用会直接 panic。
 func (s *Session) resolveNode(ctx context.Context) error {
 	arg := strings.TrimSpace(s.Opts.Node)
 	if arg == "" {
@@ -383,7 +383,7 @@ func (s *Session) resolveNode(ctx context.Context) error {
 			return fmt.Errorf("源集群 %s 里找不到节点 %s（它可能已经被摘除：改用 IP 更可靠）", s.From.Name, arg)
 		}
 	}
-	// 取不到值 = 失败：不允许用空值继续（曾经的空值比较假通过就是这类问题）。
+	// 取不到值 = 失败：不允许用空值继续。
 	if s.NodeName == "" || s.NodeIP == "" {
 		return fmt.Errorf("无法解析节点 %q 的名字与 IP", arg)
 	}

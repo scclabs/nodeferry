@@ -335,7 +335,7 @@ func (LocalHygieneCheck) Run(st *State) []Finding {
 		out = append(out, finding(id, LevelOK, l.Hostname, "磁盘可用 %dMB", l.DiskFreeMB))
 	}
 	if st.Thresholds.BackupWarnMB > 0 && l.BackupMB > st.Thresholds.BackupWarnMB {
-		out = append(out, finding(id, LevelWarn, l.Hostname, "旧备份目录 %dMB 超过 %dMB（≤0.2 的归档残留，当前版本不再写入），建议清理", l.BackupMB, st.Thresholds.BackupWarnMB))
+		out = append(out, finding(id, LevelWarn, l.Hostname, "旧备份目录 %dMB 超过 %dMB（历史版本残留，本版本不再写入），建议清理", l.BackupMB, st.Thresholds.BackupWarnMB))
 	}
 	out = append(out, finding(id, LevelOK, l.Hostname,
 		"备份 %dMB / 日志 %dMB / staging %dMB / 旧作业目录 %d 个（≤0.2 的台账残留，可删）", l.BackupMB, l.LogsMB, l.StagingMB, l.JobsCount))

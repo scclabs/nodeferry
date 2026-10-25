@@ -68,7 +68,7 @@ nodeferry move --node <ip|name> --from A --to B
 
 ```bash
 nodeferry move --node <ip> --to <集群>     # 修好问题后：重跑同一条命令（幂等续跑）
-nodeferry move status --node <ip>          # 只读现状：属于谁 / 落地是否完好 / 从哪来
+nodeferry move status --node <ip>          # 只读现状：属于谁 / 落脚是否完好
 ```
 
 失败输出最后会直接给出"重跑 / 掉头 / 看现状"三行可照抄的命令，通常照着执行即可。
@@ -85,8 +85,7 @@ nodeferry move status --node <ip>          # 只读现状：属于谁 / 落地�
   掩码与 `cluster-pool-ipv4-mask-size` 一致"；不满足说明节点带着源集群的旧块 join 了——
   先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再**重跑**。
 
-> 为什么没有 `resume`：工具不写台账，"接着上次跑到哪"没有可靠来源；而每一步都能安全重做，
-> 因此**重跑本身就是续跑**，并且永远基于节点现状（不会照着过期记录走）。
+> 每一步都能安全重做，**重跑本身就是续跑**，而且永远基于节点现状。
 
 撤销语义：**撤销一次搬迁就是反向再搬一次**，没有单独的 `rollback` 子命令。无论节点处于哪个
 中间态，`move --to <原集群>` 都能把它搬回去：还持有旧身份就正常摘除后接入，已 detach 成孤儿
@@ -156,8 +155,8 @@ Cilium 分配的地址块落在目标集群 IPAM 池内、cilium-agent 就绪、
 > 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；验收会轮询等待。
 
 清理建议：节点 `/root/tools/staging` 会随作业累积，`audit` 会在超过阈值时给出 WARN。
-`/root/tools/backup` 与 `/root/tools/jobs` 是 **≤0.2** 留下的归档/台账残留（当前版本不再写入，
-摘除直接删除旧身份）——确认不再需要后可直接删除。
+`/root/tools/backup` 与 `/root/tools/jobs` 是旧版本留下的归档/台账残留（当前版本不再写入），
+可以直接删除。
 
 ## 5. 定时巡检接入
 

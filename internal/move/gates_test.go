@@ -31,8 +31,7 @@ type gateCase struct {
 func TestNodeStateGate(t *testing.T) {
 	cases := []gateCase{
 		{
-			// 这是最要紧的一条：干净新节点的 kubelet 本来就不该在跑。
-			// 曾经这里被"必须 active"的检查误判为硬失败，导致无源路径永远走不通。
+			// 最要紧的一条：干净新节点的 kubelet 本来就不该在跑，必须放行。
 			name:        "无源-干净节点(kubelet 未运行)必须放行",
 			facts:       nodefacts.Facts{Hostname: "cn-1", KubeletState: "inactive"},
 			path:        PathNoSource,

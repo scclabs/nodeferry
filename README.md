@@ -12,7 +12,7 @@
 | 命令 | 作用 |
 | --- | --- |
 | `audit` | 只读巡检：注册表漂移、CA 轮换、证书到期、代理指错集群、节点双归属、控制面凭据残留、磁盘堆积 |
-| `move` | 把节点搬到指定集群（源集群自动判定；7 步状态机，可续跑） |
+| `move` | 把节点搬到指定集群（源集群自动判定；三条路径共用一套步骤，可续跑） |
 | `registry list\|validate` | 查看 / 校验集群注册表（集群身份的唯一来源） |
 | `ssh scan` | 记录主机密钥（严格校验模型下的首次信任），`--clusters` 可一次覆盖全集群 |
 
@@ -45,7 +45,7 @@ nodeferry audit                                # 只读巡检（存在 FAIL 时�
 nodeferry move --node 192.168.3.54 --to maas --plan                  # 零副作用预检（源集群自动判定）
 nodeferry move --node 192.168.3.54 --from mlops --to maas --plan     # 显式锁定源集群（可选断言）
 nodeferry move --node 192.168.3.54 --from mlops --to maas            # 真实执行
-nodeferry move status --node 192.168.3.54      # 只读现状：属于谁 / 落地是否完好 / 从哪来
+nodeferry move status --node 192.168.3.54      # 只读现状：属于谁 / 落脚是否完好
 nodeferry move --node 192.168.3.54 --to maas   # 中断后：重跑同一条命令就是续跑（幂等）
 nodeferry move --node 192.168.3.54 --to mlops              # 撤销：反向再搬一次
 ```
@@ -73,9 +73,9 @@ nodeferry move --node 192.168.3.54 --to mlops              # 撤销：反向再�
 摘除后接入，已 detach 成孤儿就走无源路径——两种都能回到原集群。
 
 **前提条件**：`move` 要求**两个集群的控制面都健康**（源侧与目标侧各查一次 CA 指纹与
-apiserver `/readyz`），目标侧有问题就直接拒绝执行——先修集群，不要抱"反正能在节点上回滚"的
-侥幸去动一台机器。因此节点上**不留任何副本**：摘除就是删除旧身份文件（没有快照、没有归档，
-也不需要 `snapshotDir` 之类的配置）。A→B 与 B→A 是同一种操作——撤销就是把命令反向再跑一次。
+apiserver `/readyz`），一侧不健康就直接拒绝执行——先修集群，而不是指望在节点上回滚。
+因此节点上**不留任何副本**：摘除就是删除旧身份文件（没有快照、没有归档）。A→B 与 B→A 是
+同一种操作，撤销就是把命令反向再跑一次。
 裸机（只有 OS + IP）的先决准备见
 `docs/runbook.md` §3.6。
 ## 平移的 7 个步骤（有源路径）
@@ -87,12 +87,11 @@ apiserver `/readyz`），目标侧有问题就直接拒绝执行——先修集�
 **顺序即安全**：token 与按需推送的配置等"稍后必需的东西"全部在破坏性动作之前准备好，
 因此中途失败不会把节点留在"既回不去也进不来"的状态。
 
-**无状态、幂等**：工具不写任何台账，`resume` 这类"读状态接着跑"的机制因此也不存在——
-判定每次都按节点现状重新选路，已经做完的步骤不会被重复破坏。中断在任何一步，
+**无状态、幂等**：判定每次都按节点现状重新选路，已经做完的步骤不会被重复破坏。中断在任何一步，
 **重跑同一条命令就是续跑**；要撤销就反向再搬一次。每一步都是 **Pre（门禁）→ Do（动作）→ Ver（验收）**，
 任一步不过就停下并打印可以直接照抄的下一步命令。
 
-保留的观察入口只有两个，都不写状态：`move status --node <ip>` 报告**一台**节点的现状，
+观察入口只有两个，都不写状态：`move status --node <ip>` 报告**一台**节点的现状，
 `audit` 做**整个注册表**的规则化巡检。
 
 ## 配置
@@ -147,7 +146,7 @@ make help      # 查看全部目标
 `git push origin v<x.y.z>`；推送标签后 `release` 工作流会校验"标签 == `VERSION`"、构建
 linux/amd64（附 sha256）并自动创建 Release。规则与不变量见 [CHANGELOG.md](CHANGELOG.md)。
 
-分层、目录结构与后续阶段计划见 [docs/design.md](docs/design.md)。使用前提与判据命令见
+分层、目录结构与后续方向见 [docs/design.md](docs/design.md)。使用前提与判据命令见
 [docs/requirements.md](docs/requirements.md)；支持的集群形态与组件版本见 [docs/compatibility.md](docs/compatibility.md)。
 
 ## 真机验证

@@ -33,7 +33,7 @@ audit:
   certWarnDays: 30      # 客户端证书剩余天数预警线
   certFailDays: 7       # 低于此天数判 FAIL
   minDiskMB: 2048       # 执行机可用磁盘下限
-  backupWarnMB: 5120    # 旧备份目录（≤0.2 的归档残留）堆积预警
+  backupWarnMB: 5120    # 旧备份目录堆积预警
   stagingWarnMB: 2048   # 节点 staging 目录堆积预警
   skipNodeSSH: false
 

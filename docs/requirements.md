@@ -101,10 +101,11 @@ vm.panic_on_oom                        0
 
 | 前提 | 判据 | 等级 |
 |---|---|---|
+| **源集群与目标集群的控制面都健康** | 两侧各查 CA 指纹 + apiserver `/readyz` | 硬门禁（`move` 的前提条件：目标侧有问题先修集群，不冒险搬） |
 | 节点当前属于源集群 | 比 CA 指纹（`openssl x509 -pubkey \| pkey -pubin -outform der \| sha256sum`） | 硬门禁（位置不明直接拒绝；有源路径额外要求"CA + `kubelet.conf`"齐全，半摘除状态允许继续） |
-| 根分区余量 ≥ 2048MB | `df -Pm /` | 硬门禁（快照与归档写不下） |
+| 根分区余量 ≥ 2048MB | `df -Pm /` | 硬门禁（日志与 staging 写不下） |
 | `/etc/kubernetes-identities` 为空 | `ls /etc/kubernetes-identities` | 提示：历史双身份库，两套集群凭据常驻 |
-| `/var/lib/kubelet/pki` 无旧客户端证书 | `ls /var/lib/kubelet/pki` | 由工具自身保证：detach 会归档并清理 |
+| `/var/lib/kubelet/pki` 无旧客户端证书 | `ls /var/lib/kubelet/pki` | 由工具自身保证：detach 会移出并销毁 |
 
 ## F 访问与凭据（硬门禁）
 

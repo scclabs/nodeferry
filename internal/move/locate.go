@@ -15,7 +15,7 @@ import (
 // 可信事实，与集群注册表比对后只有三种结果，对应三条路径：
 //
 //	身份 == 目标集群，且身份文件完整 → 只做验收（1 步：重跑即体检）
-//	身份 == 某个注册集群 S        → 有源路径（7 步：含源集群摘除与身份归档）
+//	身份 == 某个注册集群 S        → 有源路径（7 步：含源集群摘除与旧身份销毁）
 //	无身份 / 未注册 / 只有半成品   → 无源路径（6 步：没有源集群摘除）
 //
 // 其中"半成品"（有目标集群的 CA 但没有 kubelet.conf，即 join 只做了一半）必须走无源
@@ -50,7 +50,7 @@ func (n nodeIdentity) completeMember(ca string) bool {
 
 // detectSource 是归属判定的全部逻辑（无 IO，便于穷举单测）。
 //
-// reset 表示操作者显式要求"不管现在是什么身份都归档重做"。它只影响一种情况：
+// reset 表示操作者显式要求"不管现在是什么身份都清掉重做"。它只影响一种情况：
 // 节点已是目标集群的完整成员时说"去重置"——那是"接错了想重来"，走无源路径。
 func detectSource(id nodeIdentity, declared *registry.Cluster, to registry.Cluster, all []registry.Cluster, reset bool) (locateResult, error) {
 	nodeCA := id.CAFingerprint
@@ -73,7 +73,7 @@ func detectSource(id nodeIdentity, declared *registry.Cluster, to registry.Clust
 			// 上一次接入目标集群只做了一半（kubeadm 先落 PKI 后写 kubelet.conf），
 			// 而操作者又照抄了带 --from 的旧命令。给出唯一的正确动作，而不是"位置不明"。
 			return locateResult{}, fmt.Errorf("节点上已经有目标集群 %s 的 CA，但没有 kubelet.conf（上一次 join 半途而废）："+
-				"去掉 --from 重跑同一条命令即可，工具会归档清理残留后重做", to.Name)
+				"去掉 --from 重跑同一条命令即可，工具会清理残留后重做", to.Name)
 		}
 		// 身份与声明的源集群不符：这是"敲错源集群"，必须拒绝而不是猜。
 		switch others := clustersByCA(all, nodeCA, to.Name); len(others) {
@@ -82,7 +82,7 @@ func detectSource(id nodeIdentity, declared *registry.Cluster, to registry.Clust
 				others[0].Name, declared.Name, others[0].Name)
 		case 0:
 			return locateResult{}, fmt.Errorf("节点的 CA 指纹（%s）不在集群注册表里：位置不明。"+
-				"去掉 --from 按无源接入处理（节点上有完整旧身份时还需 --reset 归档清理）", short(nodeCA))
+				"去掉 --from 按无源接入处理（节点上有完整旧身份时还需 --reset 清理）", short(nodeCA))
 		default:
 			return locateResult{}, fmt.Errorf("注册表里有 %d 个集群的 CA 与节点一致（%s）：无法判定，请显式指定 --from",
 				len(others), short(nodeCA))
@@ -175,7 +175,7 @@ func (s *Session) detectLocation(ctx context.Context) error {
 	if res.NoSource {
 		s.path = PathNoSource
 		s.Opts.From = ""
-		s.Log.Warn("节点当前没有完整集群身份：按“无源接入”执行（没有源集群摘除与旧身份归档）",
+		s.Log.Warn("节点当前没有完整集群身份：按“无源接入”执行（没有源集群摘除，也不留存旧身份）",
 			"node", s.label(), "ca", dashIfEmpty(short(f.CAFingerprint)))
 		return nil
 	}

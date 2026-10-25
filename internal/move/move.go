@@ -35,7 +35,7 @@ type Options struct {
 	Force             bool   // 放行"节点上有非 DaemonSet 负载"等风险
 	AllowSkew         bool   // 放行 kubelet/运行时版本不一致
 	AllowRuntimeDrift bool   // 放行 CNI/runc/containerd 配置差异
-	Reset             bool   // 节点上有完整旧身份时：先归档并清掉它们
+	Reset             bool   // 节点上有完整旧身份时：确认清掉它们（移出并销毁，不留副本）
 	ReadyTimeout      time.Duration
 	TokenTTL          time.Duration
 }
@@ -101,7 +101,7 @@ func DefaultSteps() []Step {
 		{ID: "preflight", Title: "预检（只读）", Pre: nil, Do: stepPreflight, Ver: nil},
 		{ID: "target-prep", Title: "目标集群准备（staging + token）", Do: stepTargetPrep, Ver: verifyTargetPrep},
 		{ID: "source-cleanup", Title: "源集群摘除 Node/CiliumNode/CSR", Destructive: true, Do: stepSourceCleanup, Ver: verifySourceCleanup},
-		{ID: "detach", Title: "节点脱离旧身份（停 kubelet + 归档身份 + 清运行时残留）", Destructive: true, Do: stepDetach, Ver: verifyDetach},
+		{ID: "detach", Title: "节点脱离旧身份（停 kubelet + 销毁旧身份 + 清运行时残留）", Destructive: true, Do: stepDetach, Ver: verifyDetach},
 		{ID: "render-proxy", Title: "渲染 kube-proxy 上游指向目标控制面", Destructive: true, Do: stepRenderProxy, Ver: verifyRenderProxy},
 		{ID: "join", Title: "kubeadm join 到目标集群", Destructive: true, Do: stepJoin, Ver: verifyJoin},
 		{ID: "verify", Title: "验收（Ready + podCIDR/IPAM + 代理 + 证书）", Do: stepVerify, Ver: verifyFinal},

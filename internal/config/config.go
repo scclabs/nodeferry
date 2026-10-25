@@ -63,9 +63,6 @@ func (s SSH) Strict() bool { return s.StrictHostKeyChecking == nil || *s.StrictH
 
 // Move 是跨集群平移的默认参数。
 type Move struct {
-	// SnapshotDir 是节点上的备份根目录（脚本的 BACKUP_ROOT）：detach 在这里归档旧身份、
-	// 并在归档前留一份带 restore.sh 的快照。键名是历史遗留，含义就是“备份”。
-	SnapshotDir  string   `yaml:"snapshotDir"`
 	ReadyTimeout Duration `yaml:"readyTimeout"`
 	StepTimeout  Duration `yaml:"stepTimeout"`
 	AllowSkew    bool     `yaml:"allowSkew"`
@@ -111,7 +108,6 @@ func Default() Config {
 			Concurrency:    4,
 		},
 		Move: Move{
-			SnapshotDir:  "/root/tools/backup",
 			ReadyTimeout: Duration(300 * time.Second),
 			// 0 = 不限制：verify 要等节点 Ready + cilium-agent 收敛，可能超过 readyTimeout，
 			// 因此默认不施加单步超时；需要硬上限时在配置里显式指定。
@@ -235,7 +231,6 @@ func applyEnv(c *Config, env func(string) string) {
 			c.SSH.CommandTimeout = Duration(d)
 		}
 	})
-	set("NODEFERRY_SNAPSHOT_DIR", func(v string) { c.Move.SnapshotDir = v })
 	set("NODEFERRY_STEP_TIMEOUT", func(v string) {
 		if d, err := time.ParseDuration(v); err == nil {
 			c.Move.StepTimeout = Duration(d)

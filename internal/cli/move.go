@@ -62,7 +62,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 指纹与 kubelet.conf），因此不需要先选命令、也不需要先声明源集群：
 
   已是目标集群的成员  → 只做验收 1 步（纯只读：重跑一遍就是一次体检）
-  属于集群 A          → 有源 7 步（含源集群摘除与旧身份归档）：
+  属于集群 A          → 有源 7 步（含源集群摘除与旧身份销毁）：
                         preflight → target-prep → source-cleanup → detach → render-proxy → join → verify
   不属于任何集群      → 无源 6 步（新节点上线 / 孤儿节点 / 上一次 join 没做完）：
                         preflight → target-prep → node-reset（需要时才动作）→ render-proxy → join → verify
@@ -71,12 +71,13 @@ func (a *App) newMoveCmd() *cobra.Command {
 
 无状态、幂等：工具不写台账、没有 resume。每一步都能安全重做，重跑命令就是续跑——
 中断在任何一步，直接再执行一次同样的命令即可；已经做完的步骤不会被重复破坏（判定按
-节点现状重新选路），需要清理的半成品残留会被自动归档清理。
+节点现状重新选路），需要清理的半成品残留会被自动清理。
 
 顺序即安全：target-prep（token、按需推送配置）等非破坏性动作全部在破坏性动作之前完成，
 因此中途失败不会把节点留在"既回不去也进不来"的状态。
 想撤销一次搬迁就反向再搬一次（撤销不是另一套机制，而是一次普通的 move）——
-节点上的旧身份由 detach 自己归档在 backup 目录，必要时可人工恢复（move status 会告诉你路径）。`,
+撤销的前提是**两个集群的控制面都健康**（目标侧有问题就拒绝执行），因此节点上不留旧身份副本：
+detach 会把旧身份移出配置目录并在本步结束前销毁，不需要、也不提供本地回滚锚点。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return run(cmd, opts()) },
 	}
@@ -92,7 +93,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 	pf.BoolVar(&force, "force", false, "放行源集群上的非 DaemonSet 负载（会让这些 Pod 中断）")
 	pf.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
 	pf.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
-	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：归档清理后重做（不清则拒绝执行）")
+	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：清除后重做（移出并销毁，不留副本；不清则拒绝执行）")
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期")
 
@@ -111,9 +112,9 @@ func (a *App) newMoveCmd() *cobra.Command {
 func (a *App) addStatusCmd(cmd *cobra.Command, node, from *string) {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
-		Short: "只读报告一台节点的现状（属于谁 / 落地是否完好 / 从哪来）",
-		Long: `现算现报，不读任何台账：读节点的 CA 指纹、身份文件、代理 upstream 与 backup 归档，
-与集群注册表比对后回答三个问题——这台机器现在属于谁、它落地是否完好、它从哪来。
+		Short: "只读报告一台节点的现状（属于谁 / 落脚是否完好）",
+		Long: `现算现报，不读任何台账：读节点的 CA 指纹、身份文件、代理 upstream 与运行状态，
+与集群注册表比对后回答两个问题——这台机器现在属于谁、它落脚是否完好。
 
 退出码：0 = 未发现问题；1 = 有异常（与 audit 一致，便于放进脚本/告警）。`,
 		Args: noArgs,
@@ -146,9 +147,6 @@ func (a *App) printNodeStatus(st *move.NodeStatus) {
 		st.NodeName, st.NodeIP, st.CollectedAt.Format("2006-01-02 15:04:05"))
 	for _, n := range st.Notes {
 		fmt.Fprintf(a.Out, "  · %s\n", n)
-	}
-	if st.Archive != nil && st.Archive.MetaNote != "" {
-		fmt.Fprintf(a.Out, "  · %s\n", st.Archive.MetaNote)
 	}
 	if len(st.Health) > 0 {
 		fmt.Fprintf(a.Out, "\n异常（%d）:\n", len(st.Health))

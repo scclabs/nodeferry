@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -58,7 +57,7 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	if s.path != PathSource {
 		s.Log.Info("无源接入：跳过源集群相关判据（控制面可达性 / 源节点对象 / 节点负载）")
 	} else {
-		// 源集群控制面可达且 CA 与注册表一致
+		// 前提一：源集群控制面可达且 CA 与注册表一致
 		if fp, err := controlPlaneCA(ctx, s, s.From.APIServer); err != nil {
 			fail("控制面 %s(%s) 不可达或读不到 CA: %v", s.From.Name, s.From.APIServer, err)
 		} else if fp != s.From.CAFingerprint {
@@ -66,6 +65,20 @@ func stepPreflight(ctx context.Context, s *Session) error {
 				s.From.Name, s.From.APIServer, short(fp), short(s.From.CAFingerprint))
 		} else {
 			ok("控制面 %s(%s) 可达，CA 与注册表一致", s.From.Name, s.From.APIServer)
+		}
+
+		// 前提二：源集群 apiserver 就绪。
+		//
+		// 这是本工具的前提条件而不是可选项：搬运要求**两个控制面都健康**——目标侧有问题时
+		// 应当先修好再搬，而不是抱着"反正能在节点上回滚"的侥幸去动一台机器。
+		// 无源路径不查源集群（它本来就没有源集群）；节点已属于源集群却联系不上它时，
+		// 上面读节点对象那一步也会失败。
+		if z, err := s.fromClient.ReadyZ(ctx); err != nil {
+			fail("源集群 %s apiserver /readyz 失败: %v", s.From.Name, err)
+		} else if z != "ok" {
+			fail("源集群 %s apiserver /readyz 返回 %q", s.From.Name, z)
+		} else {
+			ok("源集群 %s apiserver /readyz=ok", s.From.Name)
 		}
 
 		// 源集群对象与负载
@@ -326,9 +339,14 @@ func stepDetach(ctx context.Context, s *Session) error {
 	if err != nil {
 		return err
 	}
-	// MASTER 必须显式传：脚本内置的默认值是某台真机 IP，不能让它决定归档/快照的位置。
+	// 摘除前先清掉上一次被强杀留下的残骸：重跑必须自愈，不需要人工介入。
+	s.purgeArchive(ctx)
+	// 无论成功、失败还是被中断，本次写下的旧身份副本都不留在节点上（见 archiveRoot）。
+	defer s.purgeArchive(ctx)
+
+	// MASTER 必须显式传：脚本内置的默认值是某台真机 IP，不能让它决定中转目录位置。
 	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s%s %s detach",
-		sshx.ShellQuote(s.From.APIServer), s.backupRootEnv(), sshx.ShellQuote(script)))
+		sshx.ShellQuote(s.From.APIServer), s.archiveEnv(), sshx.ShellQuote(script)))
 	if err != nil {
 		if res.Stdout != "" {
 			s.Log.Error("detach 输出", "stdout", strings.TrimSpace(res.Stdout))
@@ -340,6 +358,7 @@ func stepDetach(ctx context.Context, s *Session) error {
 			s.Log.Info("detach: " + strings.TrimSpace(line))
 		}
 	}
+	s.Log.Info("旧身份已移出并销毁（节点上不留旧集群凭据；撤销靠反向 move，不靠本地回滚锚点）")
 	return nil
 }
 
@@ -355,7 +374,7 @@ func verifyDetach(ctx context.Context, s *Session) error {
 	if n, err := containerCount(ctx, s); err == nil && n > 0 {
 		s.Log.Warn("节点上仍有容器未清理", "count", n)
 	}
-	s.Log.Info("门禁：kubelet 已停止，旧身份已归档")
+	s.Log.Info("门禁：kubelet 已停止，旧身份已从配置目录移走")
 	_ = err
 	return nil
 }
@@ -670,14 +689,35 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-// backupRootEnv 让节点脚本把快照/归档写到配置的快照目录（脚本默认 ${TOOLS_DIR}/backup）。
-// 返回带前导空格的前缀，便于拼进 `MASTER=... BACKUP_ROOT=... <script>` 形式。
-func (s *Session) backupRootEnv() string {
-	root := strings.TrimSpace(s.Cfg.Move.SnapshotDir)
-	if root == "" {
-		return ""
+// archiveRoot 是节点上本次运行专用的旧身份“中转目录”。
+//
+// 为什么必须有这么一个目录：**冻结的节点脚本里 detach 的硬约束是“快照失败就不摘除”**
+// （cmd_detach → cmd_snapshot pre-detach → 失败即 die），所以不能不给它一个位置；
+// 而脚本 detach 的动作本身就是把身份文件 `mv` 出 /etc/kubernetes，也需要一个落点。
+//
+// 为什么用完就删：本工具的前提是**两个集群的控制面都健康**（目标侧有问题就拒绝迁移），
+// 撤销靠反向再搬一次，而不是靠节点本地回滚。因此这份归档没有任何留存价值，
+// 留着只会让旧集群的 CA/客户端证书在节点上越积越多——固定路径 + 每步前后各清一次，
+// 节点上最终不留任何旧凭据。
+func (s *Session) archiveRoot() string {
+	return strings.TrimRight(s.Cfg.ToolsDir, "/") + "/.nf-archive-" + sanitize(s.NodeName)
+}
+
+// archiveEnv 把中转目录传给脚本（脚本默认写 ${TOOLS_DIR}/backup，会无限累积）。
+func (s *Session) archiveEnv() string {
+	return " BACKUP_ROOT=" + sshx.ShellQuote(s.archiveRoot())
+}
+
+// purgeArchive 删除中转目录（幂等）。
+//
+//   - 摘除**之前**清一次：上一次被强杀留下的残骸由重跑自愈，不需要人工介入；
+//   - 摘除**之后**清一次：这一次的旧身份副本必须消失（含失败与中断路径）。
+//
+// 收尾用 context.WithoutCancel：中断/超时也必须把凭据删掉——与 join-env 的清理同源。
+func (s *Session) purgeArchive(ctx context.Context) {
+	if _, err := s.SSH.Run(context.WithoutCancel(ctx), s.NodeIP, "rm", "-rf", s.archiveRoot()); err != nil {
+		s.Log.Warn("清理节点上的临时中转目录失败（下次执行会重试）", "dir", s.archiveRoot(), "err", err)
 	}
-	return " BACKUP_ROOT=" + sshx.ShellQuote(root)
 }
 
 // fileDigest 描述某一侧文件的存在性与内容哈希。
@@ -954,22 +994,6 @@ func isReady(n *corev1.Node) bool {
 		}
 	}
 	return false
-}
-
-// snapshotDirRe 精确匹配身份归档目录：/…/rollback-<tag>-YYYYMMDD-HHMMSS。
-// 这是 detach 内建的那份归档（脚本自己先 snapshot 再归档），CLI 不再单独打快照，
-// 这里只用来把目录回显给操作者（人工恢复的入口）。
-// 不能简单地"取最后一个含 rollback- 的字段"——脚本最后一行是
-// "回滚: <dir>/restore.sh"，那样会把 /restore.sh 也吞进路径（单测已覆盖）。
-var snapshotDirRe = regexp.MustCompile(`/[^\s]*/rollback-[^\s/]*-[0-9]{8}-[0-9]{6}`)
-
-// parseSnapshotDir 从脚本输出里解析出快照目录；无匹配返回空串。
-func parseSnapshotDir(out string) string {
-	matches := snapshotDirRe.FindAllString(out, -1)
-	if len(matches) == 0 {
-		return ""
-	}
-	return matches[len(matches)-1]
 }
 
 func indent(s, prefix string) string {

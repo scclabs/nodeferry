@@ -72,7 +72,7 @@ func TestNodeStateGate(t *testing.T) {
 				CAFingerprint: gateFrom.CAFingerprint, KubeletConf: true},
 			path:        PathNoSource,
 			reset:       true,
-			wantWarnSub: "归档清理",
+			wantWarnSub: "移出并销毁",
 		},
 		{
 			name: "无源-未注册的 CA 且带 kubelet.conf 也要求 --reset",

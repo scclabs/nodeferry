@@ -17,9 +17,10 @@ import (
 
 // status 是工具唯一保留的观察入口，也是"没有台账"之后唯一需要的那个：
 //
-//   - **它不读任何台账**：现算现报，答案永远和现实一致；
-//   - **它读完就能回答三个问题**：这台机器现在属于谁、落地是否完好、它从哪来（上一次
-//     身份归档在节点上，是脚本 detach 自己留下的，不是工具的状态）。
+//   - **它不读任何台账**：现算现报（读节点事实 + 集群注册表），答案永远和现实一致；
+//   - **它回答两个问题**：这台机器现在属于谁、落脚是否完好。
+//
+// 不问"它从哪来"：节点上不留旧身份副本（见 archiveRoot 的理由），历史只在日志里。
 //
 // 与 audit 的分工：audit 是"整个注册表 + 所有节点的规则化巡检"（能当定时任务跑），
 // status 是"一台节点的现状剖面"（人在现场问它）。两者判据共用同一份实现。
@@ -47,25 +48,10 @@ type NodeStatus struct {
 	//   unregistered  CA 不在注册表里
 	ClusterKind string
 
-	// Archive 是节点 backup 目录里最近的一次身份归档（它从哪来）。
-	Archive *ArchiveInfo
-
 	// Health 是"若它属于某集群"的落地健康问题；空表示healthy。
 	Health []string
 	// Notes 是供人阅读的事实（每条一行）。
 	Notes []string
-}
-
-// ArchiveInfo 描述节点上最近一次身份归档。
-type ArchiveInfo struct {
-	Dir      string // 归档目录
-	Tag      string // CLUSTER_TAG：归档时它属于哪个集群
-	Master   string // MASTER_AT_SNAPSHOT
-	Time     string // SNAPSHOT_TIME
-	CAFP     string // CA_FP
-	Restore  string // restore.sh 路径（人工恢复入口）
-	HasMeta  bool
-	MetaNote string
 }
 
 // OK 表示这台节点现在没有发现任何问题（供 CLI 决定退出码）。
@@ -108,18 +94,6 @@ func RunStatus(ctx context.Context, opts StatusOptions, cfg config.Config, reg *
 		st.Notes = append(st.Notes, "身份：无（干净节点，或已被摘除）")
 	default:
 		st.Notes = append(st.Notes, fmt.Sprintf("身份：CA %s 不属于注册表里任何集群（可能是已下线/未登记的集群）", short(facts.CAFingerprint)))
-	}
-
-	// 来处：节点自己的归档目录（脚本 detach 写的），不是工具的台账。
-	if a, err := s.readArchive(ctx); err != nil {
-		st.Health = append(st.Health, fmt.Sprintf("读取节点归档目录失败: %v", err))
-	} else if a != nil {
-		st.Archive = a
-		from := dashIfEmpty(a.Tag)
-		st.Notes = append(st.Notes, fmt.Sprintf("最近归档：%s（集群=%s master=%s time=%s）", a.Dir, from, dashIfEmpty(a.Master), dashIfEmpty(a.Time)))
-		if a.Restore != "" {
-			st.Notes = append(st.Notes, fmt.Sprintf("人工恢复入口：%s", a.Restore))
-		}
 	}
 
 	// 落地健康：若它自称是某个注册集群的成员，就用搬运的验收判据核对一遍。
@@ -231,70 +205,6 @@ func (s *Session) resolveNodeOnly(ctx context.Context) error {
 		return fmt.Errorf("无法确定 %s 的节点名", arg)
 	}
 	return nil
-}
-
-// readArchive 读节点上最近一次身份归档（只读命令，不经脚本）。
-//
-// 归档是脚本 detach 自己写的、留在节点上的东西：工具不落状态，但"它从哪来"这个问题的
-// 答案本来就该由节点自己保管——换一台执行机、换一个操作者，答案都不会丢。
-func (s *Session) readArchive(ctx context.Context) (*ArchiveInfo, error) {
-	root := strings.TrimSpace(s.Cfg.Move.SnapshotDir)
-	if root == "" {
-		root = strings.TrimRight(s.Cfg.ToolsDir, "/") + "/backup"
-	}
-	probe := fmt.Sprintf(`set -u
-b=%s
-[ -d "$b" ] || exit 0
-d="$(ls -1dt "$b"/detach-* "$b"/rollback-* 2>/dev/null | head -1)"
-[ -n "$d" ] || exit 0
-printf 'dir\t%%s\n' "$d"
-m="$(ls -1dt "$b"/rollback-*/meta.env 2>/dev/null | head -1)"
-if [ -n "$m" ]; then
-  printf 'meta\t%%s\n' "$m"
-  sed -n 's/^\([A-Z_]*\)=\(.*\)$/kv\t\1\t\2/p' "$m"
-fi
-[ -r "$d/restore.sh" ] && printf 'restore\t%%s\n' "$d/restore.sh"
-exit 0`, sshx.ShellQuote(root))
-	res, err := s.SSH.RunScript(ctx, s.NodeIP, probe)
-	if err != nil {
-		return nil, err
-	}
-	a := &ArchiveInfo{}
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-		parts := strings.Split(strings.TrimSpace(line), "\t")
-		if len(parts) < 2 {
-			continue
-		}
-		switch parts[0] {
-		case "dir":
-			a.Dir = parts[1]
-		case "restore":
-			a.Restore = parts[1]
-		case "meta":
-			a.HasMeta = true
-		case "kv":
-			if len(parts) < 3 {
-				continue
-			}
-			switch parts[1] {
-			case "CLUSTER_TAG":
-				a.Tag = parts[2]
-			case "MASTER_AT_SNAPSHOT":
-				a.Master = parts[2]
-			case "SNAPSHOT_TIME":
-				a.Time = parts[2]
-			case "CA_FP":
-				a.CAFP = parts[2]
-			}
-		}
-	}
-	if a.Dir == "" {
-		return nil, nil
-	}
-	if !a.HasMeta {
-		a.MetaNote = "该归档目录没有 meta.env（是身份文件归档而非快照）：文件仍可用于人工恢复"
-	}
-	return a, nil
 }
 
 func yesNo(b bool) string {

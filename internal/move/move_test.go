@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/scclabs/nodeferry/internal/config"
 )
 
 // TestParseDigest 锁定"取不到值 = 失败"：远端 sha256 输出不可信时必须报错。
@@ -38,21 +40,32 @@ func TestParseDigest(t *testing.T) {
 	}
 }
 
-// TestBackupRootEnv 锁定 move.snapshotDir 真的传给了节点脚本。
-// 此前这个配置项无人消费，快照永远落在 ${TOOLS_DIR}/backup，运维以为配了而备份库其实没变。
-func TestBackupRootEnv(t *testing.T) {
-	s := &Session{}
-	if got := s.backupRootEnv(); got != "" {
-		t.Fatalf("未配置 snapshotDir 时不应传 BACKUP_ROOT，得到 %q", got)
+// TestArchiveRoot 锁定节点上“旧身份中转目录”的三个性质：
+//
+//   - 落在工具自己的目录下、**按节点区分**：同一节点重跑覆盖同一份（不会越积越多），
+//     不同节点也不会互相删对方的归档；
+//   - 传给脚本时做 shell 引用（路径可能含空格）；
+//   - 用完即删：它只是脚本 detach 的落点，工具不留任何回滚锚点（撤销靠反向 move）。
+func TestArchiveRoot(t *testing.T) {
+	s := &Session{Cfg: config.Config{ToolsDir: "/data/nf"}}
+	s.NodeName = "cn-192-168-3-54"
+	if got, want := s.archiveRoot(), "/data/nf/.nf-archive-cn-192-168-3-54"; got != want {
+		t.Fatalf("archiveRoot = %q，期望 %q", got, want)
 	}
-	s.Cfg.Move.SnapshotDir = "/data/nf/backup"
-	if got, want := s.backupRootEnv(), " BACKUP_ROOT=/data/nf/backup"; got != want {
-		t.Fatalf("得到 %q，期望 %q", got, want)
+	if got, want := s.archiveEnv(), " BACKUP_ROOT=/data/nf/.nf-archive-cn-192-168-3-54"; got != want {
+		t.Fatalf("archiveEnv = %q，期望 %q", got, want)
 	}
-	// 带空格的路径必须被安全引用（脚本侧按单词切分环境变量）
-	s.Cfg.Move.SnapshotDir = "/data/nf backup"
-	if got, want := s.backupRootEnv(), " BACKUP_ROOT='/data/nf backup'"; got != want {
-		t.Fatalf("得到 %q，期望 %q", got, want)
+
+	other := &Session{Cfg: s.Cfg}
+	other.NodeName = "cn-192-168-3-55"
+	if other.archiveRoot() == s.archiveRoot() {
+		t.Fatal("中转目录必须按节点区分：否则两台机器会互相删对方的归档")
+	}
+
+	sp := &Session{Cfg: config.Config{ToolsDir: "/data/nf tools"}}
+	sp.NodeName = "cn-1"
+	if got, want := sp.archiveEnv(), " BACKUP_ROOT='/data/nf tools/.nf-archive-cn-1'"; got != want {
+		t.Fatalf("含空格的路径必须被引用: %q", got)
 	}
 }
 
@@ -89,25 +102,6 @@ func TestRenderNginxPod(t *testing.T) {
 	}
 	if !strings.Contains(pod, "hostNetwork: true") {
 		t.Fatal("必须是 hostNetwork 静态 Pod")
-	}
-}
-
-func TestParseSnapshotDir(t *testing.T) {
-	out := `[INFO] 停 kubelet
-[INFO] 快照目录: /root/tools/backup/rollback-pre-move-20261024-003945
-[INFO] 含: cluster-files.tar.gz meta.env restore.sh
-[INFO] 回滚: /root/tools/backup/rollback-pre-move-20261024-003945/restore.sh
-`
-	got := parseSnapshotDir(out)
-	if got != "/root/tools/backup/rollback-pre-move-20261024-003945" {
-		t.Fatalf("解析到 %q（不得包含 /restore.sh）", got)
-	}
-	if parseSnapshotDir("nothing here") != "" {
-		t.Fatal("无匹配时应返回空串")
-	}
-	if parseSnapshotDir("[INFO] 快照目录: /root/tools/backup/rollback-maas-20261024-003945") !=
-		"/root/tools/backup/rollback-maas-20261024-003945" {
-		t.Fatal("带集群标签的快照目录应能解析")
 	}
 }
 

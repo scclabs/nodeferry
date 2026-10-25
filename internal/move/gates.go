@@ -40,7 +40,7 @@ func hasResidue(f nodefacts.Facts) bool {
 
 // nodeStateGate 按路径判定节点现状。
 //
-// 有源路径：节点应当还是源集群的活成员。**半摘除状态（kubelet 已停、身份文件已被归档）
+// 有源路径：节点应当还是源集群的活成员。**半摘除状态（kubelet 已停、身份文件已被移走）
 // 不算失败**——那说明上一次 detach 中断过，本次从现状继续即可，否则一次中断就会让重跑
 // 永远被自己的门禁挡住。
 //
@@ -80,13 +80,20 @@ func nodeStateGate(f nodefacts.Facts, p Path, from, to registry.Cluster, reset b
 		note("节点 %s 已经是目标集群 %s 的完整成员", f.Hostname, to.Name)
 	case f.CAFingerprint == "" && !f.KubeletConf && !f.BootstrapKubeletConf:
 		note("节点 %s 上没有集群身份（干净节点）", f.Hostname)
-	case needsExplicitReset(f, to, reset):
-		bad("节点 %s 上已有其它集群的完整身份（CA %s）：直接接入会串集群，确认后加 --reset（工具会归档旧身份并清运行时残留）",
-			f.Hostname, short(f.CAFingerprint))
+	case f.KubeletConf && f.CAFingerprint != "" && f.CAFingerprint != to.CAFingerprint:
+		// 完整的、不属于目标集群的身份：这台机器正活在另一套集群里。
+		// 确认（--reset）之后就把旧身份移出并销毁——节点上不留副本，撤销靠反向 move。
+		if reset {
+			warn("节点 %s 上已有其它集群的完整身份（CA %s）：--reset 已确认，node-reset 会把它移出并销毁（节点上不留副本）",
+				f.Hostname, short(f.CAFingerprint))
+		} else {
+			bad("节点 %s 上已有其它集群的完整身份（CA %s）：直接接入会串集群，确认后加 --reset（工具会把旧身份移出并销毁、清运行时残留）",
+				f.Hostname, short(f.CAFingerprint))
+		}
 	default:
 		// 半成品：有目标集群的 CA 但没有 kubelet.conf（join 半途而废）、只剩
 		// bootstrap-kubelet.conf、或 kubelet 空转。都不是"另一套集群的身份"，清理即恢复。
-		warn("节点 %s 上有上一次尝试的残留（CA %s，kubelet %s）：node-reset 会归档清理后重做",
+		warn("节点 %s 上有上一次尝试的残留（CA %s，kubelet %s）：node-reset 会清理后重做",
 			f.Hostname, dashIfEmpty(short(f.CAFingerprint)), f.KubeletState)
 	}
 	if p == PathNoSource && f.KubeletState == "active" && !needsExplicitReset(f, to, reset) {

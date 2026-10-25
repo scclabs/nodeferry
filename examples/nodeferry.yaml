@@ -9,7 +9,7 @@
 
 logLevel: info          # debug | info | warn | error
 logFormat: text         # text | json
-toolsDir: /root/tools   # 日志/备份/身份归档所在目录（本地卫生检查用）
+toolsDir: /root/tools   # 日志与节点侧临时目录所在（本地卫生检查用）
 
 ssh:
   user: root
@@ -23,9 +23,6 @@ ssh:
   concurrency: 4        # 并发采集/执行数
 
 move:
-  # 节点上的备份根目录（下发给脚本作 BACKUP_ROOT，留存 detach 的身份归档与快照；
-  # 留空则用 <toolsDir>/backup）。键名是历史遗留，含义就是“备份”，不是“回滚锚点”。
-  snapshotDir: /root/tools/backup
   readyTimeout: 300s                # 等待目标集群 Ready 的上限
   # 单步执行超时；0 = 不限制（默认）。verify 要等节点 Ready + cilium-agent 收敛，
   # 配得太小会把健康但收敛慢的集群判成超时失败。
@@ -36,7 +33,7 @@ audit:
   certWarnDays: 30      # 客户端证书剩余天数预警线
   certFailDays: 7       # 低于此天数判 FAIL
   minDiskMB: 2048       # 执行机可用磁盘下限
-  backupWarnMB: 5120    # 备份目录堆积预警
+  backupWarnMB: 5120    # 旧备份目录（≤0.2 的归档残留）堆积预警
   stagingWarnMB: 2048   # 节点 staging 目录堆积预警
   skipNodeSSH: false
 

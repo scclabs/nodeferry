@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="540" viewBox="0 0 860 540" role="img"
-     aria-label="nodeferry 工作原理：一台 GPU 节点的集群身份沿 7 个步骤从 mlops 平移到 maas。前两步 preflight、target-prep 是非破坏性的：只读扫描，并把 bootstrap token 下发到节点。后五步 source-cleanup、detach、render-proxy、join、verify 是破坏性的：先删源集群的同名对象，再让节点脱离旧身份进入无身份的 limbo 状态（旧身份由 detach 自己归档到节点 backup 目录），然后把代理 upstream 指向目标集群并用 token 重新加入，最后验收 Ready 与地址块。任一步失败都可重跑同一条命令继续（幂等），或反向再 move 一次搬回源集群。">
+     aria-label="nodeferry 工作原理：一台 GPU 节点的集群身份沿 7 个步骤从 mlops 平移到 maas。前两步 preflight、target-prep 是非破坏性的：只读扫描，并把 bootstrap token 下发到节点。后五步 source-cleanup、detach、render-proxy、join、verify 是破坏性的：先删源集群的同名对象，再让节点脱离旧身份进入无身份的 limbo 状态（旧身份被移出配置目录并在本步内销毁，节点上不留副本），然后把代理 upstream 指向目标集群并用 token 重新加入，最后验收 Ready 与地址块。任一步失败都可重跑同一条命令继续（幂等），或反向再 move 一次搬回源集群。">
   <title>nodeferry 工作原理：身份平移的 7 个步骤</title>
 
   <style>
@@ -189,7 +189,7 @@
   <g class="lit anim d2"><rect class="pill" x="260" y="252" width="96" height="58" rx="8"/>
     <text class="step" x="308" y="277">source-cleanup</text><text class="glossW" x="308" y="294">删源侧对象</text></g>
   <g class="lit anim d3"><rect class="pill" x="381" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="429" y="277">detach</text><text class="glossW" x="429" y="294">归档旧身份</text></g>
+    <text class="step" x="429" y="277">detach</text><text class="glossW" x="429" y="294">销毁旧身份</text></g>
   <g class="lit anim d4"><rect class="pill" x="502" y="252" width="96" height="58" rx="8"/>
     <text class="step" x="550" y="277">render-proxy</text><text class="glossW" x="550" y="294">改 upstream</text></g>
   <g class="lit anim d5"><rect class="pill" x="623" y="252" width="96" height="58" rx="8"/>
@@ -211,7 +211,7 @@
   <g class="cp anim d0"><text class="caps" x="430" y="368">① preflight：只读扫描集群与节点，不改任何东西</text></g>
   <g class="cp anim d1"><text class="caps" x="430" y="368">② target-prep：从 B 取 bootstrap token 并下发到节点</text></g>
   <g class="cp anim d2"><text class="caps" x="430" y="368">③ source-cleanup：删掉 A 上的同名对象（此时节点身份仍是 A）</text></g>
-  <g class="cp anim d3"><text class="caps" x="430" y="368">④ detach：归档旧身份、停 kubelet —— 节点进入 limbo</text></g>
+  <g class="cp anim d3"><text class="caps" x="430" y="368">④ detach：销毁旧身份、停 kubelet —— 节点进入 limbo</text></g>
   <g class="cp anim d4"><text class="caps" x="430" y="368">⑤ render-proxy：upstream 从 A 的控制面切到 B 的控制面</text></g>
   <g class="cp anim d5"><text class="caps" x="430" y="368">⑥ join：节点用 token 向 B 申领新身份</text></g>
   <g class="cp anim d6"><text class="caps" x="430" y="368">⑦ verify：Ready + CA 属于 B + 地址块落在 B 的 IPAM 池内</text></g>

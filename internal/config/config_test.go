@@ -15,12 +15,20 @@ ssh:
   user: ops
   port: 2222
   connectTimeout: 3s
-  concurrency: 2
 clusters:
-  - name: maas
-    apiServer: 192.168.3.21
-    controlPlanes: [192.168.3.21, 192.168.3.22]
-    caFingerprint: cfb35f3c9c19a5570cd0da1a0ee619ad2403ba47341621f92daa73257da36675
+  - name: cluster-b
+    apiServer: 192.0.2.21
+    controlPlanes: [192.0.2.21, 192.0.2.22]
+    caFingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+`
+
+// anyCluster 是"最简合法集群"：0.3.0 起 clusters 为空是**错误**（那等于还没配置，
+// 报错会直接告诉你先跑 config init），因此只测解析/合并的用例也要带上一套。
+const anyCluster = `
+clusters:
+  - name: cluster-a
+    controlPlanes: [192.0.2.31]
+    caFingerprint: 1111111111111111111111111111111111111111111111111111111111111111
 `
 
 func write(t *testing.T, content string) string {
@@ -30,6 +38,118 @@ func write(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// TestConfigPathIsTheOnlyLocation：配置只有一个位置，没有搜索顺序、没有环境变量、没有 --config。
+// 这个测试阻止"再顺手加一个搜索路径"——每多一个位置，就多一类"我改的那份为什么没生效"。
+func TestConfigPathIsTheOnlyLocation(t *testing.T) {
+	if len(searchPaths) != 1 || searchPaths[0] != "~/.config/nodeferry/config.yaml" {
+		t.Fatalf("配置位置应当唯一且为 ~/.config/nodeferry/config.yaml，实际 %v", searchPaths)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	got, err := ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(home, ".config", "nodeferry", "config.yaml"); got != want {
+		t.Fatalf("ConfigPath() = %q，期望 %q", got, want)
+	}
+}
+
+// TestMissingConfigSaysWhatToDo：还没有配置文件时，报错要把"位置"和"下一步命令"一起说清楚。
+func TestMissingConfigSaysWhatToDo(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // 干净的 HOME：默认位置没有文件
+	_, err := Load(Options{})
+	if err == nil {
+		t.Fatal("没有集群应当报错")
+	}
+	for _, want := range []string{"config init", "~/.config/nodeferry/config.yaml"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("报错里应当出现 %q：%v", want, err)
+		}
+	}
+}
+
+// TestOnlyCanonicalConfigIsRead：NODEFERRY_CONFIG 这类"第二个位置"已经删除，
+// 放在别处的文件不会被读到（避免"环境变量指向的配置其实没生效"的错觉）。
+func TestOnlyCanonicalConfigIsRead(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".config", "nodeferry")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 唯一位置放一份 logLevel: warn 的合法配置
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("logLevel: warn\n"+anyCluster), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 别处再放一份 logLevel: error，并通过历史环境变量指向它
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere.yaml")
+	if err := os.WriteFile(elsewhere, []byte("logLevel: error\n"+anyCluster), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(Options{Env: func(k string) string {
+		if k == "NODEFERRY_CONFIG" {
+			return elsewhere
+		}
+		return ""
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogLevel != "warn" {
+		t.Fatalf("应当只读 ~/.config/nodeferry/config.yaml，得到 logLevel=%q", cfg.LogLevel)
+	}
+}
+
+// TestMinimalConfigIsOnlyClusters 锁定"必须写的只有 clusters"：其余项都有可用的默认值。
+func TestMinimalConfigIsOnlyClusters(t *testing.T) {
+	minimal := `
+clusters:
+  - name: cluster-a
+    controlPlanes: [192.0.2.31, 192.0.2.32]
+    caFingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  - name: cluster-b
+    controlPlanes: [192.0.2.21]
+    caFingerprint: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+`
+	cfg, err := Load(Options{Path: write(t, minimal), Env: func(string) string { return "" }})
+	if err != nil {
+		t.Fatalf("最小配置应当能直接加载: %v", err)
+	}
+	if cfg.SSH.User != "root" || cfg.SSH.Port != 22 {
+		t.Errorf("ssh 默认值应可用（root/22），得到 %q/%d", cfg.SSH.User, cfg.SSH.Port)
+	}
+	if cfg.ToolsDir == "" || cfg.Move.ReadyTimeout.Std() <= 0 {
+		t.Errorf("默认值缺失: toolsDir=%q readyTimeout=%v", cfg.ToolsDir, cfg.Move.ReadyTimeout.Std())
+	}
+	// apiServer 没写：应取该集群控制面列表的第一个
+	a, err := cfg.Registry()
+	if err != nil {
+		t.Fatalf("Registry: %v", err)
+	}
+	if c, err := a.Get("cluster-a"); err != nil || c.APIServer != "192.0.2.31" {
+		t.Errorf("apiServer 缺省应取 controlPlanes[0]，得到 %#v (%v)", c, err)
+	}
+}
+
+// TestSSHUserAndPortCanDeferToSSHConfig：user 留空 / port=0 = 不传 -l/-p，交给执行机的 ~/.ssh/config。
+func TestSSHUserAndPortCanDeferToSSHConfig(t *testing.T) {
+	yaml := `
+ssh: {user: "", port: 0}
+clusters:
+  - name: cluster-a
+    controlPlanes: [192.0.2.31]
+    caFingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+`
+	cfg, err := Load(Options{Path: write(t, yaml), Env: func(string) string { return "" }})
+	if err != nil {
+		t.Fatalf("留空 user / port=0 应当合法: %v", err)
+	}
+	if cfg.SSH.User != "" || cfg.SSH.Port != 0 {
+		t.Errorf("应保持「交给 ssh 配置」的取值，得到 %q/%d", cfg.SSH.User, cfg.SSH.Port)
+	}
 }
 
 func TestLoadFileThenEnvThenFlag(t *testing.T) {
@@ -48,8 +168,8 @@ func TestLoadFileThenEnvThenFlag(t *testing.T) {
 	if cfg.SSH.CommandTimeout.Std() != 60*time.Second {
 		t.Errorf("未配置项应取默认值，得到 %v", cfg.SSH.CommandTimeout.Std())
 	}
-	if cfg.SSH.Port != 2222 || cfg.SSH.Concurrency != 2 {
-		t.Errorf("文件里的数值未生效: port=%d concurrency=%d", cfg.SSH.Port, cfg.SSH.Concurrency)
+	if cfg.SSH.Port != 2222 {
+		t.Errorf("文件里的数值未生效: port=%d", cfg.SSH.Port)
 	}
 	if cfg.SSH.ConnectTimeout.Std() != 3*time.Second {
 		t.Errorf("Duration 解析失败: %v", cfg.SSH.ConnectTimeout.Std())
@@ -60,8 +180,8 @@ func TestLoadFileThenEnvThenFlag(t *testing.T) {
 }
 
 const (
-	fp64  = "cfb35f3c9c19a5570cd0da1a0ee619ad2403ba47341621f92daa73257da36675"
-	fp64b = "9b36ca8000000000000000000000000000000000000000000000000000000069eb9"
+	fp64  = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	fp64b = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 )
 
 func TestLoadMissingExplicitConfigFails(t *testing.T) {
@@ -73,9 +193,9 @@ func TestLoadMissingExplicitConfigFails(t *testing.T) {
 
 func TestLoadRejectsBadValues(t *testing.T) {
 	cases := map[string]string{
-		"非法日志级别":     "logLevel: verbose\n",
-		"非法端口":       "ssh: {port: 70000}\n",
-		"并发为 0":      "ssh: {concurrency: 0}\n",
+		"非法日志级别": "logLevel: verbose\n",
+		"非法端口":   "ssh: {port: 70000}\n",
+
 		"时长非法":       "ssh: {connectTimeout: 3x}\n",
 		"集群指纹非法":     "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: zz}]\n",
 		"两套集群共用 CA":  "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.5, controlPlanes: [1.2.3.5], caFingerprint: " + fp64 + "}]\n",
@@ -88,7 +208,7 @@ func TestLoadRejectsBadValues(t *testing.T) {
 	}
 }
 
-// TestSearchPathsAreDocumented：配置文件搜索顺序是"用户找不到配置"这类问题的唯一答案，
+// TestSearchPathsAreDocumented：配置位置是"用户找不到配置"这类问题的唯一答案，
 // 代码里的 searchPaths 必须逐条出现在 README 与示例配置里，不许各说各话。
 func TestSearchPathsAreDocumented(t *testing.T) {
 	for _, doc := range []string{"../../README.md", "../../examples/nodeferry.yaml"} {
@@ -108,7 +228,7 @@ func TestSearchPathsAreDocumented(t *testing.T) {
 // TestSSHTrustFieldsAreGone：SSH 互信由执行机自己的 ssh 配置承担，因此配置面里只剩
 // user/port/超时/并发，没有私钥、known_hosts 与校验开关（写进配置会因未知键直接报错）。
 func TestSSHTrustFieldsAreGone(t *testing.T) {
-	cfg, err := Load(Options{Path: write(t, "logLevel: info\n")})
+	cfg, err := Load(Options{Path: write(t, "logLevel: info\n"+anyCluster)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,14 +245,14 @@ func TestStepTimeoutSemantics(t *testing.T) {
 	if got := Default().Move.StepTimeout.Std(); got != 0 {
 		t.Fatalf("默认 stepTimeout 应为 0（不限制），得到 %s", got)
 	}
-	cfg, err := Load(Options{Path: write(t, "move: {stepTimeout: 0}\n")})
+	cfg, err := Load(Options{Path: write(t, "move: {stepTimeout: 0}\n"+anyCluster)})
 	if err != nil {
 		t.Fatalf("stepTimeout: 0 应被接受: %v", err)
 	}
 	if got := cfg.Move.StepTimeout.Std(); got != 0 {
 		t.Fatalf("stepTimeout 未被解析，得到 %s", got)
 	}
-	cfg, err = Load(Options{Path: write(t, "move: {stepTimeout: 90s}\n")})
+	cfg, err = Load(Options{Path: write(t, "move: {stepTimeout: 90s}\n"+anyCluster)})
 	if err != nil || cfg.Move.StepTimeout.Std() != 90*time.Second {
 		t.Fatalf("stepTimeout: 90s 应解析为 90s，得到 %v (err=%v)", cfg.Move.StepTimeout.Std(), err)
 	}
@@ -170,7 +290,7 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 // TestMoveKnobsAreWired 保证配置项真的有消费者：
 // move 段的关键字（stepTimeout / allowSkew）必须真的被消费。
 func TestMoveKnobsAreWired(t *testing.T) {
-	cfg, err := Load(Options{Path: write(t, "move: {stepTimeout: 30s, allowSkew: true}\n")})
+	cfg, err := Load(Options{Path: write(t, "move: {stepTimeout: 30s, allowSkew: true}\n"+anyCluster)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +302,7 @@ func TestMoveKnobsAreWired(t *testing.T) {
 	}
 
 	env := map[string]string{"NODEFERRY_STEP_TIMEOUT": "45s"}
-	cfg, err = Load(Options{Path: write(t, "logLevel: info\n"), Env: func(k string) string { return env[k] }})
+	cfg, err = Load(Options{Path: write(t, "logLevel: info\n"+anyCluster), Env: func(k string) string { return env[k] }})
 	if err != nil {
 		t.Fatal(err)
 	}

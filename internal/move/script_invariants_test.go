@@ -1,6 +1,7 @@
 package move
 
 import (
+	"path"
 	"regexp"
 	"strings"
 	"testing"
@@ -79,5 +80,64 @@ func TestNodeScriptKeepsNoArchives(t *testing.T) {
 	}
 	if strings.Contains(detach, "mv -f") {
 		t.Error("detach 不应再把身份文件搬到别处（那等于在节点上留归档）")
+	}
+}
+
+// TestNodeScriptCommandsUsedByToolExist 锁定工具真正调用的脚本子命令都还在。
+//
+// 为什么用测试锁：cutover 一步内部按"停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标"
+// 的顺序组合了脚本的 hygiene / purge 两个子命令——顺序本身就是那条不变量（删源集群记录必须
+// 发生在 kubelet 已停之后、销毁身份之前）。脚本里少一个子命令，工具要到运行时才发现。
+func TestNodeScriptCommandsUsedByToolExist(t *testing.T) {
+	for _, cmd := range []string{"detach", "hygiene", "purge", "join", "verify"} {
+		if !regexp.MustCompile(`(?m)^\s+` + cmd + `\)\s`).MatchString(nodeJoinScript) {
+			t.Fatalf("脚本里找不到子命令 %s（工具运行时会用到它）", cmd)
+		}
+	}
+}
+
+// TestNodeScriptCmdAlwaysCarriesScriptPath 是回归用例：命令行必须是
+// "<env 赋值...> <脚本路径> <子命令>"——脚本路径在 env 之后、子命令之前。
+//
+// 为什么值得单测：曾经的写法由调用方把整条命令行拼好传进来，`hygiene` 那一处漏了路径，
+// 于是命令变成"去 PATH 里找一个叫 hygiene 的程序"。单元测试碰不到真机，这类错误只会在
+// cutover 的第一步炸掉；把拼接收进一个纯函数后，这里就能钉住它。
+func TestNodeScriptCmdAlwaysCarriesScriptPath(t *testing.T) {
+	const script = "/opt/nodeferry/" + NodeJoinScriptName
+	cases := []struct {
+		name string
+		env  []string
+		sub  string
+		want string
+	}{
+		{"无环境变量", nil, "hygiene", script + " hygiene"},
+		{"带环境变量", []string{"FORCE=1", "MASTER=10.0.0.1"}, "purge", "FORCE=1 MASTER=10.0.0.1 " + script + " purge"},
+		{"清理旧身份", []string{"MASTER=10.0.0.1"}, "detach", "MASTER=10.0.0.1 " + script + " detach"},
+	}
+	for _, c := range cases {
+		if got := nodeScriptCmd(script, c.sub, c.env...); got != c.want {
+			t.Fatalf("%s：命令行 = %q，期望 %q", c.name, got, c.want)
+		}
+	}
+	// 带空格的路径必须被引号包住，否则会被远端 shell 拆成两个词。
+	got := nodeScriptCmd("/tmp/my tools/x.sh", "detach")
+	if !strings.Contains(got, "'/tmp/my tools/x.sh'") {
+		t.Fatalf("含空格的脚本路径没有被引号包住：%q", got)
+	}
+	if !strings.HasSuffix(got, " detach") {
+		t.Fatalf("子命令必须留在最后：%q", got)
+	}
+}
+
+// TestNodeJoinScriptNameStaysInCleanupFamily 锁住"改名也要留在清理家族里"这条约束：
+// EnsureNodeScript 用 nodeJoinScriptPattern 清掉节点上的历史副本，名字一旦跳出这个家族，
+// 旧文件就永远留在节点上了（节点上不散落脚本是设计承诺之一）。
+func TestNodeJoinScriptNameStaysInCleanupFamily(t *testing.T) {
+	ok, err := path.Match(nodeJoinScriptPattern, NodeJoinScriptName)
+	if err != nil {
+		t.Fatalf("通配符非法 %q: %v", nodeJoinScriptPattern, err)
+	}
+	if !ok {
+		t.Fatalf("下发名 %q 不匹配清理通配符 %q：改名后旧副本不会被清理", NodeJoinScriptName, nodeJoinScriptPattern)
 	}
 }

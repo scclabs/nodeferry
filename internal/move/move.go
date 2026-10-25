@@ -3,7 +3,9 @@
 // 设计基线（每一条都来自真机踩坑）：
 //   - **顺序即安全**：非破坏性动作在前，破坏性动作在后；token 等"稍后必需的东西"必须在
 //     破坏性动作之前就准备好，否则一旦失败节点会停在 limbo；
-//   - **每步三段式**：Pre（前置门禁）→ Do（动作）→ Ver（验收）；任一环节失败即停止；
+//   - **门禁在入口、验收在出口**：全部入口门禁集中在第 1 步 preflight；每步只有 Do（动作）→
+//     Ver（出口验收），任一环节失败即停止。上一步的 Ver 恰好就是下一步的前置条件（例如
+//     cutover 的 Ver 保证 kubelet 已停、旧身份已删、源集群记录已消失，这正是 join 的前提）；
 //   - **无状态、幂等**：不落任何本地状态。节点的真实状态（CA 指纹 + 身份文件 + kubelet）
 //     就是唯一状态，重跑同一条命令即可：按节点现状重新选路，已是目标成员就只做验收；
 //   - **门禁宁可误报**：所有"取不到值"都当失败处理，绝不出现"空值比较通过"。
@@ -54,12 +56,12 @@ const (
 	PathVerifyOnly Path = "verify-only"
 )
 
-// Step 是一个步骤：三段式 + 是否破坏性（破坏性步骤失败后节点已"偏向目标侧"）。
+// Step 是一个步骤：Do（动作）+ Ver（出口验收），以及是否破坏性（破坏性步骤失败后
+// 节点已"偏向目标侧"）。
 type Step struct {
 	ID          string
 	Title       string
 	Destructive bool
-	Pre         func(context.Context, *Session) error
 	Do          func(context.Context, *Session) error
 	Ver         func(context.Context, *Session) error
 }
@@ -96,29 +98,29 @@ type Session struct {
 }
 
 // DefaultSteps 返回固定顺序的步骤表（有源：摘除 + 接入）。
+//
+// **破坏性动作只有两步，而且相邻**：cutover 打开不可逆窗口，join 关上它。窗口打开之前
+// 需要的东西（token）必须在 target-prep 就位——这就是"顺序即安全"的全部内容。
 func DefaultSteps() []Step {
 	return []Step{
-		{ID: "preflight", Title: "预检（只读）", Pre: nil, Do: stepPreflight, Ver: nil},
+		{ID: "preflight", Title: "预检（只读）", Do: stepPreflight},
 		{ID: "target-prep", Title: "目标集群准备（staging + token）", Do: stepTargetPrep, Ver: verifyTargetPrep},
-		{ID: "source-cleanup", Title: "源集群摘除 Node/CiliumNode/CSR", Destructive: true, Do: stepSourceCleanup, Ver: verifySourceCleanup},
-		{ID: "detach", Title: "节点脱离旧身份（停 kubelet + 销毁旧身份 + 清运行时残留）", Destructive: true, Do: stepDetach, Ver: verifyDetach},
-		{ID: "render-proxy", Title: "渲染 kube-proxy 上游指向目标控制面", Destructive: true, Do: stepRenderProxy, Ver: verifyRenderProxy},
+		{ID: "cutover", Title: "切换（停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标）", Destructive: true, Do: stepCutover, Ver: verifyCutover},
 		{ID: "join", Title: "kubeadm join 到目标集群", Destructive: true, Do: stepJoin, Ver: verifyJoin},
 		{ID: "verify", Title: "验收（Ready + podCIDR/IPAM + 代理 + 证书）", Do: stepVerify, Ver: verifyFinal},
 	}
 }
 
-// NoSourceSteps 返回"无源接入"的步骤表：节点不属于任何已注册集群，因此没有
-// source-cleanup / detach 两步；其余步骤与平移共用同一套实现。
+// NoSourceSteps 返回"无源接入"的步骤表：节点不属于任何已注册集群，没有源集群可摘除，
+// 切换那一步退化成"节点准备"（清残留 + 指向目标）；其余步骤与平移共用同一套实现。
 //
-// node-reset 在干净节点上是空操作（步骤自身先探测再决定做什么），在半途失败的节点上
+// node-prep 在干净节点上是空操作（步骤自身先探测再决定做什么），在半途失败的节点上
 // 负责清理引导残留——所以它不需要"续跑"这类记忆，看节点现状就够了。
 func NoSourceSteps() []Step {
 	return []Step{
 		{ID: "preflight", Title: "预检（只读）", Do: stepPreflight},
 		{ID: "target-prep", Title: "目标集群准备（staging + token）", Do: stepTargetPrep, Ver: verifyTargetPrep},
-		{ID: "node-reset", Title: "清理节点旧身份与运行时残留（仅在需要时动作）", Destructive: true, Do: stepNodeReset, Ver: verifyNodeReset},
-		{ID: "render-proxy", Title: "渲染 kube-proxy 上游指向目标控制面", Destructive: true, Do: stepRenderProxy, Ver: verifyRenderProxy},
+		{ID: "node-prep", Title: "节点准备（停 kubelet → 清残留与旧身份 → 代理指向目标）", Destructive: true, Do: stepNodePrep, Ver: verifyNodePrep},
 		{ID: "join", Title: "kubeadm join 到目标集群", Destructive: true, Do: stepJoin, Ver: verifyJoin},
 		{ID: "verify", Title: "验收（Ready + 地址块 + 代理 + 证书）", Do: stepVerify, Ver: verifyFinal},
 	}
@@ -213,8 +215,8 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 		return res, nil
 	}
 
-	// 锁必须在 resolve 之后按"解析出的节点名"加：否则 --node 192.168.3.54 与
-	// --node cn-192-168-3-54 会拿到两把不同的锁，同一台机器就能被两次搬运并发操作——
+	// 锁必须在 resolve 之后按"解析出的节点名"加：否则 --node 192.0.2.54 与
+	// --node cn-192-0-2-54 会拿到两把不同的锁，同一台机器就能被两次搬运并发操作——
 	// 正是这把锁要防的事。
 	release, err := AcquireLock(lockDir(), s.NodeName)
 	if err != nil {
@@ -265,11 +267,6 @@ func (s *Session) runStepLimited(ctx context.Context, st Step) error {
 }
 
 func (s *Session) runStep(ctx context.Context, st Step) error {
-	if st.Pre != nil {
-		if err := st.Pre(ctx, s); err != nil {
-			return fmt.Errorf("前置门禁未通过: %w", err)
-		}
-	}
 	if st.Do != nil {
 		if err := st.Do(ctx, s); err != nil {
 			return err

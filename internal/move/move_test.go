@@ -44,17 +44,17 @@ func TestParseDigest(t *testing.T) {
 // 陈旧锁——这正是"重跑就是续跑"能成立的前提。
 func TestNodeLockPreventsConcurrentRuns(t *testing.T) {
 	dir := t.TempDir()
-	release, err := AcquireLock(dir, "192.168.3.54")
+	release, err := AcquireLock(dir, "192.0.2.54")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AcquireLock(dir, "192.168.3.54"); err == nil {
+	if _, err := AcquireLock(dir, "192.0.2.54"); err == nil {
 		t.Fatal("同一节点并发搬运必须被拒绝")
 	} else if !strings.Contains(err.Error(), "pid=") {
 		t.Fatalf("错误信息应指出持锁进程，实际: %v", err)
 	}
 	release()
-	again, err := AcquireLock(dir, "192.168.3.54")
+	again, err := AcquireLock(dir, "192.0.2.54")
 	if err != nil {
 		t.Fatalf("释放后应能再次加锁: %v", err)
 	}
@@ -64,12 +64,12 @@ func TestNodeLockPreventsConcurrentRuns(t *testing.T) {
 // TestNodeLockIsPerNode 锁定锁的粒度：不同节点互不影响。
 func TestNodeLockIsPerNode(t *testing.T) {
 	dir := t.TempDir()
-	r1, err := AcquireLock(dir, "192.168.3.54")
+	r1, err := AcquireLock(dir, "192.0.2.54")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r1()
-	r2, err := AcquireLock(dir, "192.168.3.55")
+	r2, err := AcquireLock(dir, "192.0.2.55")
 	if err != nil {
 		t.Fatalf("不同节点不应互相阻塞: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestNodeLockIsPerNode(t *testing.T) {
 }
 
 func TestStepOrderIsFixedAndComplete(t *testing.T) {
-	want := []string{"preflight", "target-prep", "source-cleanup", "detach", "render-proxy", "join", "verify"}
+	want := []string{"preflight", "target-prep", "cutover", "join", "verify"}
 	got := StepOrderFor(PathSource)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("步骤顺序变化会影响安全性，得到 %v", got)
@@ -97,20 +97,20 @@ func TestStepOrderIsFixedAndComplete(t *testing.T) {
 }
 
 func TestIsIP(t *testing.T) {
-	if !isIP("192.168.3.54") || isIP("cn-192-168-3-54") || isIP("") {
+	if !isIP("192.0.2.54") || isIP("cn-192-0-2-54") || isIP("") {
 		t.Fatal("isIP 判断有误")
 	}
 }
 
-// TestNoSourceStepsShape 锁定无源路径的步骤表：没有源集群相关的两步，
-// 且 node-reset 必须排在 render-proxy/join 之前（清理先于改代理与 join）。
+// TestNoSourceStepsShape 锁定无源路径的步骤表：没有源集群可摘除（也就没有 cutover），
+// 且 node-prep 必须排在 join 之前（先收拾干净并改好代理，再 join）。
 func TestNoSourceStepsShape(t *testing.T) {
 	got := StepOrderFor(PathNoSource)
-	want := []string{"preflight", "target-prep", "node-reset", "render-proxy", "join", "verify"}
+	want := []string{"preflight", "target-prep", "node-prep", "join", "verify"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("无源步骤顺序 = %v，期望 %v", got, want)
 	}
-	for _, forbidden := range []string{"source-cleanup", "detach"} {
+	for _, forbidden := range []string{"source-cleanup", "detach", "cutover"} {
 		if contains(got, forbidden) {
 			t.Fatalf("无源路径不应包含 %s（没有源集群）", forbidden)
 		}
@@ -145,7 +145,7 @@ func TestResolveRequiresTo(t *testing.T) {
 // 因此不需要任何真实主机。
 func TestResolveNodeWithoutFromClient(t *testing.T) {
 	s := &Session{
-		Opts: Options{Node: "cn-192-168-3-54"},
+		Opts: Options{Node: "cn-192-0-2-54"},
 		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	err := s.resolveNode(context.Background())
@@ -166,10 +166,10 @@ func TestResolveNodeRequiresNode(t *testing.T) {
 }
 
 // TestNoSourceStepsNeverTouchSourceCluster 结构性约束：无源步骤表里的每一步都不应依赖源集群。
-// 通过检查步骤函数指针是否为 nil 之外，还断言步骤表里不含 move 专属的两步
-// （它们内部会访问 fromClient）。
+// 除了断言步骤函数非空，还断言步骤表里不含 move 专属的那一步
+// （cutover 内部会访问 fromClient 删源集群记录）。
 func TestNoSourceStepsNeverTouchSourceCluster(t *testing.T) {
-	moveOnly := map[string]bool{"source-cleanup": true, "detach": true}
+	moveOnly := map[string]bool{"source-cleanup": true, "detach": true, "cutover": true}
 	for _, st := range NoSourceSteps() {
 		if moveOnly[st.ID] {
 			t.Fatalf("无源步骤表不应包含 %s", st.ID)

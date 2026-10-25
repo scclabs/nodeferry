@@ -1,19 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="860" height="540" viewBox="0 0 860 540" role="img"
-     aria-label="nodeferry 工作原理：一台 GPU 节点的集群身份沿 7 个步骤从 mlops 平移到 maas。前两步 preflight、target-prep 是非破坏性的：只读扫描，并把 bootstrap token 下发到节点。后五步 source-cleanup、detach、render-proxy、join、verify 是破坏性的：先删源集群的同名对象，再让节点脱离旧身份进入无身份的 limbo 状态（旧身份被移出配置目录并在本步内销毁，节点上不留副本），然后把代理 upstream 指向目标集群并用 token 重新加入，最后验收 Ready 与地址块。任一步失败都可重跑同一条命令继续（幂等），或反向再 move 一次搬回源集群。">
-  <title>nodeferry 工作原理：身份平移的 7 个步骤</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="500" viewBox="0 0 960 500" role="img"
+     aria-label="nodeferry 工作原理：一台物理节点的集群身份，沿 5 个步骤从集群 A 换到集群 B。前两步不碰节点现状：只读扫描，并在 B 上生成 join token（明文只留在 B）。第 3 步 cutover 是唯一改节点的编排，内部顺序固定为：停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标——先停 kubelet，删源集群记录才是终局（kubelet 还在运行时删掉的记录会被它自己重新注册回来）；销毁旧身份后节点进入无身份的 limbo，随后本机代理改指 B 的控制面。第 4 步用 token 向 B 申领新身份，token 用完即删；第 5 步只读验收 Ready、CA 与地址块。任一步失败都可以重跑同一条命令续跑，或反向再 move 一次搬回 A。">
+  <title>nodeferry 工作原理：身份平移的 5 个步骤</title>
 
   <style>
     /* 默认浅色、跟随系统深色；整张图不带背景，贴在 README 上两种主题都成立。
-       注意：SVG 的"表现属性"（如 fill="var(--x)"）不支持 var()，所有取色一律走这里的类。 */
+       SVG 的"表现属性"（如 fill="var(--x)"）不支持 var()，所有取色一律走这里的类。 */
     :root {
       --t: 0s;
       --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --panel: #ffffff;
       --a: #0969da; --b: #1a7f37; --warn: #9a6700; --limbo: #6e7781;
+      --onid: #ffffff;
+      /* 框色 = 身份归属：A 蓝、B 绿；节点框中性灰——它只是被搬动的东西，不属于任何集群。
+         整张图只有这四个色相，灰专门表示"没有归属 / 没有改动"。边框直接用饱和色，
+         而节点框的灰边比集群的彩边更重，保证"主角"是中间那台机器。 */
+      --aBg: #ddf4ff; --bBg: #dafbe1;
+      --nBg: #f1f3f5; --nBd: #57606a;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --panel: #151b23;
         --a: #4493f8; --b: #3fb950; --warn: #d29922; --limbo: #8b949e;
+        --onid: #0d1117;   /* 深色下白字配这三种饱和色只有 2.5–3.1:1，达不到 AA，改用近黑 */
+        --aBg: #16273d; --bBg: #12291b;
+        --nBg: #1b2129; --nBd: #8b949e;
       }
     }
     text {
@@ -22,70 +31,72 @@
       text-anchor: middle;
     }
     .title { fill: var(--fg); font-size: 16px; font-weight: 700 }
-    .box   { fill: var(--panel); stroke: var(--line); stroke-width: 1.5 }
+    .clusterA { fill: var(--aBg); stroke: var(--a); stroke-width: 1.5 }
+    .clusterB { fill: var(--bBg); stroke: var(--b); stroke-width: 1.5 }
+    .nodeBox  { fill: var(--nBg); stroke: var(--nBd); stroke-width: 2 }
+    .rule     { fill: var(--panel); stroke: var(--line); stroke-width: 1.5 }
     .chip  { fill: var(--panel); stroke: var(--line); stroke-width: 1 }
     .pill  { fill: var(--panel); stroke: var(--line); stroke-width: 1.5 }
     .caps  { fill: var(--fg); font-size: 13.5px }
     .note  { fill: var(--fg); font-size: 12px }
-    .lbl   { fill: var(--muted); font-size: 10.5px }
+    .lbl   { fill: var(--muted); font-size: 11px }
     .tag   { fill: var(--muted); font-size: 11px }
     .step  { fill: var(--fg); font-size: 12.5px; font-weight: 600 }
-    .gloss { fill: var(--muted); font-size: 10.5px }
+    .gloss { fill: var(--muted); font-size: 11px }
     .nameA { fill: var(--a); font-size: 13px; font-weight: 700 }
     .nameB { fill: var(--b); font-size: 13px; font-weight: 700 }
-    .idA, .idL, .idB { fill: #ffffff; font-size: 12.5px; font-weight: 700 }
-    .brkA  { fill: var(--b); font-size: 11px }
+    .idA, .idL, .idB { fill: var(--onid); font-size: 12.5px; font-weight: 700 }
+    .stateTx { text-anchor: start }   /* 三个状态共用前缀，左对齐才不会跳动 */
+    .brk   { fill: var(--muted); font-size: 11px }
     .brkW  { fill: var(--warn); font-size: 11px }
-    .lim   { fill: var(--limbo); font-size: 11.5px }
-    .ok    { fill: var(--b); font-size: 11.5px }
-    .glossW{ fill: var(--warn); font-size: 10.5px }
     .legend{ fill: var(--muted); font-size: 11.5px; text-anchor: start }
 
     /* 取色类（替代无效的表现属性写法） */
     .fillA { fill: var(--a) }   .fillB { fill: var(--b) }
-    .fillW { fill: var(--warn) }.fillL { fill: var(--limbo) }
+    .fillL { fill: var(--limbo) }
     .strokeA { stroke: var(--a) }   .strokeB { stroke: var(--b) }
-    .strokeW { stroke: var(--warn) }.strokeL { stroke: var(--limbo) }
+    .strokeW { stroke: var(--warn) }
     .strokeLine { stroke: var(--line) }
-    .idcard { fill: var(--a) }
+    .strokeMuted { stroke: var(--muted) }
+    .idcard { fill: var(--a) }   /* 静态默认值 = 相位 0；reduced-motion 下就是这一帧 */
     .playhead { fill: none; stroke: var(--fg); stroke-width: 2.5; opacity: .9 }
 
-    /* 一个周期 14s = 7 个相位 × 2s；每个元素用负延时就位到自己的相位。
+    /* 一个周期 10s = 5 个相位 × 2s；每个元素用负延时就位到自己的相位。
        各元素的静态值即"相位 0"（身份属于 A），prefers-reduced-motion 下看到的就是这一帧。
-       2s 在 14s 周期里是 14.2857%：亮度窗口为 0 → 1.28s(9.1%) → 1.76s(12.6%)。 */
+       2s 在 10s 周期里是 20%：亮度窗口为 0 → 0.9s(9%) → 1.76s(17.6%)。 */
     /* 淡出必须在本相位（2s）内完成，否则循环点上一条说明会与下一条叠加成残影 */
-    @keyframes lit { 0%, 9% { opacity: 1 } 12.6%, 100% { opacity: .38 } }
-    @keyframes cap { 0%, 9% { opacity: 1 } 12.6%, 100% { opacity: 0 } }
+    @keyframes lit { 0%, 9% { opacity: 1 } 17.6%, 100% { opacity: .38 } }
+    @keyframes cap { 0%, 9% { opacity: 1 } 17.6%, 100% { opacity: 0 } }
     @keyframes play {
-      0%, 12.5%     { transform: translateX(0px) }
-      14.3%, 26.8%  { transform: translateX(121px) }
-      28.6%, 41.1%  { transform: translateX(242px) }
-      42.9%, 55.4%  { transform: translateX(363px) }
-      57.1%, 69.7%  { transform: translateX(484px) }
-      71.4%, 83.9%  { transform: translateX(605px) }
-      85.7%, 100%   { transform: translateX(726px) }
+      0%, 17.5%    { transform: translateX(0px) }
+      20.1%, 37.5% { transform: translateX(190px) }
+      40.1%, 57.5% { transform: translateX(380px) }
+      60.1%, 77.5% { transform: translateX(570px) }
+      80.1%, 100%  { transform: translateX(760px) }
     }
-    /* 身份卡片：A → limbo → B，末尾回到起点以便无缝循环 */
+    /* 身份卡：属于 A → limbo → 属于 B。切换时刻落在第 3 步（cutover 销毁旧身份，46%）与
+       第 4 步（join 领到新身份，78%）内，且刻意避开相位中点，免得截图正好落在硬切换的窗口上。
+       每个属性都必须显式写出 100% 的值：缺 100% 端点时浏览器会拿静态值补一个端点，
+       于是颜色/透明会一路线性漂到循环点，而不是保持住。 */
     @keyframes idfill {
-      0%, 38.3%  { fill: var(--a) }
-      40.3%, 70.3% { fill: var(--limbo) }
-      72.6%, 93.7% { fill: var(--b) }
-      95%, 100%  { fill: var(--a) }
+      0%, 45.9%    { fill: var(--a) }
+      46%, 77.9%   { fill: var(--limbo) }
+      78%, 100%    { fill: var(--b) }
     }
-    @keyframes tA { 0%, 38.3% { opacity: 1 } 40.3%, 94% { opacity: 0 } 95%, 100% { opacity: 1 } }
-    @keyframes tL { 0%, 38.3% { opacity: 0 } 40.3%, 70.3% { opacity: 1 } 72.6%, 100% { opacity: 0 } }
-    @keyframes tB { 0%, 70.3% { opacity: 0 } 72.6%, 93.7% { opacity: 1 } 95%, 100% { opacity: 0 } }
-    /* 场景元素按相位出现，末尾统一复位 */
-    @keyframes fToken  { 0%, 14.3% { opacity: 0 } 16.6%, 93.7% { opacity: 1 } 95%, 100% { opacity: 0 } }
-    @keyframes flyTok  { 0%, 14.3% { transform: translate(0, 0) } 28.6%, 100% { transform: translate(-260px, -128px) } }
-    @keyframes fSlash  { 0%, 28% { opacity: 0 } 30.3%, 93.7% { opacity: 1 } 95%, 100% { opacity: 0 } }
-    @keyframes fObj    { 0%, 28% { opacity: 1 } 31.4%, 93.7% { opacity: .3 } 95%, 100% { opacity: 1 } }
-    @keyframes fArrowA { 0%, 55.4% { opacity: 1 } 57.7%, 93.7% { opacity: 0 } 95%, 100% { opacity: 1 } }
-    @keyframes fArrowB { 0%, 55.4% { opacity: 0 } 57.7%, 93.7% { opacity: 1 } 95%, 100% { opacity: 0 } }
-    @keyframes fLimbo  { 0%, 42.9% { opacity: 0 } 44%, 70.3% { opacity: 1 } 72.6%, 100% { opacity: 0 } }
-    @keyframes fCheck  { 0%, 85.7% { opacity: 0 } 87.4%, 93.7% { opacity: 1 } 95%, 100% { opacity: 0 } }
+    @keyframes tA { 0%, 45.9% { opacity: 1 } 46%, 100% { opacity: 0 } }
+    @keyframes tL { 0%, 45.9% { opacity: 0 } 46%, 77.9% { opacity: 1 } 78%, 100% { opacity: 0 } }
+    @keyframes tB { 0%, 77.9% { opacity: 0 } 78%, 100% { opacity: 1 } }
+    /* token 只在 join 那一步出现，落到节点上随即消失——与"用完立即删除"一致 */
+    @keyframes fToken  { 0%, 61.5% { opacity: 0 } 63%, 77% { opacity: 1 } 78.5%, 100% { opacity: 0 } }
+    @keyframes flyTok  { 0%, 61.5% { transform: translate(0, 0) } 70%, 100% { transform: translate(-320px, -21px) } }
+    /* A 里那条记录在 cutover 的"删源集群记录"子动作里被划掉，此后一直保持暗淡 */
+    @keyframes fSlash  { 0%, 41.5% { opacity: 0 } 43%, 59% { opacity: 1 } 60.5%, 100% { opacity: 0 } }
+    @keyframes fObj    { 0%, 41.5% { opacity: 1 } 43%, 100% { opacity: .3 } }
+    /* 本机代理的 upstream 在 cutover 的"代理指向目标"子动作里从 A 切到 B */
+    @keyframes fArrowA { 0%, 52.5% { opacity: 1 } 54.5%, 100% { opacity: 0 } }
+    @keyframes fArrowB { 0%, 52.5% { opacity: 0 } 54.5%, 100% { opacity: 1 } }
 
-    .anim { animation-duration: 14s; animation-timing-function: linear; animation-iteration-count: infinite }
+    .anim { animation-duration: 10s; animation-timing-function: linear; animation-iteration-count: infinite }
     .playhead { animation-name: play;   animation-delay: calc(0s - var(--t)) }
     .idcard   { animation-name: idfill; animation-delay: calc(0s - var(--t)) }
     .txtA     { animation-name: tA;     animation-delay: calc(0s - var(--t)) }
@@ -97,18 +108,16 @@
     .obj      { animation-name: fObj;   animation-delay: calc(0s - var(--t)) }
     .arrowA   { animation-name: fArrowA;animation-delay: calc(0s - var(--t)) }
     .arrowB   { animation-name: fArrowB;animation-delay: calc(0s - var(--t)) }
-    .limbo    { animation-name: fLimbo; animation-delay: calc(0s - var(--t)) }
-    .check    { animation-name: fCheck; animation-delay: calc(0s - var(--t)) }
     /* 未开始的场景元素：静态隐藏（也是 reduced-motion 下的正确静态帧） */
-    .txtL, .txtB, .token, .slash, .arrowB, .limbo, .check { opacity: 0 }
+    .txtL, .txtB, .token, .slash, .arrowB { opacity: 0 }
 
-    /* 7 个步骤与 7 条说明：第 k 个的延时是 -(14-2k)s */
+    /* 5 个步骤与 5 条说明：第 k 个的延时是 -(10-2k)s */
     .lit { animation-name: lit }
-    .cp  { animation-name: cap }
-    .d0 { animation-delay: calc(-14s - var(--t)) } .d1 { animation-delay: calc(-12s - var(--t)) }
-    .d2 { animation-delay: calc(-10s - var(--t)) } .d3 { animation-delay: calc(-8s - var(--t)) }
-    .d4 { animation-delay: calc(-6s - var(--t)) }  .d5 { animation-delay: calc(-4s - var(--t)) }
-    .d6 { animation-delay: calc(-2s - var(--t)) }
+    .cp  { animation-name: cap; opacity: 0 }   /* 静态默认：说明行只由动画点亮 */
+    .cp.d0 { opacity: 1 }                       /* reduced-motion 下只留第 1 条，与相位 0 的场景一致 */
+    .d0 { animation-delay: calc(-10s - var(--t)) } .d1 { animation-delay: calc(-8s - var(--t)) }
+    .d2 { animation-delay: calc(-6s - var(--t)) }  .d3 { animation-delay: calc(-4s - var(--t)) }
+    .d4 { animation-delay: calc(-2s - var(--t)) }
 
     @media (prefers-reduced-motion: reduce) { .anim { animation: none } }
   </style>
@@ -124,110 +133,96 @@
     </marker>
   </defs>
 
-  <text class="title" x="430" y="24">工作原理：一台节点的集群身份，沿 7 个步骤从 A 换到 B</text>
+  <text class="title" x="480" y="26">工作原理：一台节点的集群身份，沿 5 个步骤从 A 换到 B</text>
 
-  <!-- ══ 源集群 A ══ -->
-  <rect class="box" x="16" y="72" width="232" height="120" rx="12"/>
-  <text class="nameA" x="132" y="96">源集群 mlops（A）</text>
-  <text class="tag" x="132" y="118">控制面 .21 / .22 / .23</text>
+  <!-- ══ 源集群 A：这台机器在 A 里的记录 ══ -->
+  <rect class="clusterA" x="20" y="64" width="230" height="120" rx="12"/>
+  <text class="nameA" x="135" y="90">源集群 A</text>
   <g class="obj anim">
-    <rect class="chip" x="32" y="138" width="200" height="26" rx="6" stroke-dasharray="4 3"/>
-    <text class="tag" x="132" y="155">同名 Node 对象</text>
+    <rect class="chip" x="36" y="126" width="198" height="28" rx="6" stroke-dasharray="4 3"/>
+    <text class="tag" x="135" y="144">这台机器的旧记录</text>
   </g>
-  <line class="slash anim strokeW" x1="40" y1="166" x2="224" y2="138" stroke-width="2.5"/>
+  <line class="slash anim strokeW" x1="44" y1="150" x2="226" y2="120" stroke-width="2.5"/>
 
-  <!-- ══ 目标集群 B ══ -->
-  <rect class="box" x="612" y="72" width="232" height="120" rx="12"/>
-  <text class="nameB" x="728" y="96">目标集群 maas（B）</text>
-  <text class="tag" x="728" y="118">控制面 .31 / .32 / .33</text>
-  <rect class="chip" x="628" y="138" width="200" height="26" rx="6" stroke-dasharray="4 3"/>
-  <text class="tag" x="728" y="155">签发 bootstrap token</text>
+  <!-- ══ 目标集群 B：只在这里生成 token，不下发到节点 ══ -->
+  <rect class="clusterB" x="710" y="64" width="230" height="120" rx="12"/>
+  <text class="nameB" x="825" y="90">目标集群 B</text>
+  <rect class="chip" x="726" y="126" width="198" height="28" rx="6"/>
+  <text class="tag" x="825" y="144">生成 join token（留在 B）</text>
 
-  <!-- ══ 被摆渡的节点 ══ -->
-  <rect class="box" x="306" y="72" width="248" height="120" rx="12"/>
-  <text class="step" x="430" y="94">物理节点 192.168.3.54</text>
-  <text class="lbl" x="430" y="111">kubelet.conf · ssl/ca.crt</text>
-  <text class="lbl" x="430" y="125">客户端证书 · proxy upstream</text>
-  <rect class="idcard anim" x="330" y="136" width="200" height="32" rx="8"/>
-  <text class="idA txtA anim" x="430" y="157">身份属于 mlops</text>
-  <text class="idL txtL anim" x="430" y="157">无身份（limbo）</text>
-  <text class="idB txtB anim" x="430" y="157">身份属于 maas</text>
+  <!-- ══ 被平移的节点：状态是常驻的，任何静止帧都能读到 ══ -->
+  <rect class="nodeBox" x="320" y="64" width="320" height="120" rx="12"/>
+  <text class="step" x="480" y="88">物理节点</text>
+  <text class="lbl" x="480" y="106">kubelet.conf · ssl/ca.crt</text>
+  <text class="lbl" x="480" y="120">客户端证书 · proxy upstream</text>
+  <rect class="idcard anim" x="336" y="132" width="288" height="32" rx="8"/>
+  <text class="idA txtA anim stateTx" x="348" y="153">此刻状态：属于 A</text>
+  <text class="idL txtL anim stateTx" x="348" y="153">此刻状态：无身份（limbo）</text>
+  <text class="idB txtB anim stateTx" x="348" y="153">此刻状态：属于 B ✓</text>
 
-  <!-- 准备物：都比破坏性动作先就位，这正是"顺序即安全"的证据 -->
+  <!-- ══ token：join 那一步才出现，落到节点后随即消失 ══ -->
   <g class="flying anim">
     <g class="token anim">
-      <rect class="chip strokeB" x="736" y="168" width="64" height="22" rx="6"/>
-      <text class="tag" x="768" y="183">token</text>
+      <rect class="chip strokeB" x="860" y="158" width="60" height="22" rx="6"/>
+      <text class="tag" x="890" y="173">token</text>
     </g>
   </g>
 
-  <!-- 代理 upstream：从 A 切到 B -->
+  <!-- ══ 本机代理的 upstream：从 A 切到 B ══ -->
   <g class="arrowA anim">
-    <line x1="302" y1="112" x2="256" y2="112" class="strokeA" stroke-width="2" marker-end="url(#toA)"/>
-    <text class="tag" x="279" y="104">upstream</text>
+    <line x1="314" y1="124" x2="256" y2="124" class="strokeA" stroke-width="2" marker-end="url(#toA)"/>
+    <text class="tag" x="285" y="116">upstream</text>
   </g>
   <g class="arrowB anim">
-    <line x1="558" y1="112" x2="604" y2="112" class="strokeB" stroke-width="2" marker-end="url(#toB)"/>
-    <text class="tag" x="581" y="104">upstream</text>
+    <line x1="646" y1="124" x2="704" y2="124" class="strokeB" stroke-width="2" marker-end="url(#toB)"/>
+    <text class="tag" x="675" y="116">upstream</text>
   </g>
 
-  <!-- limbo 与验收共用同一块位置：空槽 → 有归属 -->
-  <g class="limbo anim">
-    <rect class="chip strokeL" x="306" y="202" width="248" height="26" rx="6" stroke-dasharray="4 3"/>
-    <text class="lim" x="430" y="219">limbo：此刻它不属于任何集群</text>
-  </g>
-  <g class="check anim">
-    <rect class="chip strokeB" x="306" y="202" width="248" height="26" rx="6"/>
-    <text class="ok" x="430" y="219">✓ 已是 maas 的成员：Ready，CA 属于 B</text>
-  </g>
-
-  <!-- ══ 7 步时间轴 ══ -->
-  <g class="lit anim d0"><rect class="pill" x="18" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="66" y="277">preflight</text><text class="gloss" x="66" y="294">只读门禁</text></g>
-  <g class="lit anim d1"><rect class="pill" x="139" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="187" y="277">target-prep</text><text class="gloss" x="187" y="294">备 token</text></g>
-  <g class="lit anim d2"><rect class="pill" x="260" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="308" y="277">source-cleanup</text><text class="glossW" x="308" y="294">删源侧对象</text></g>
-  <g class="lit anim d3"><rect class="pill" x="381" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="429" y="277">detach</text><text class="glossW" x="429" y="294">销毁旧身份</text></g>
-  <g class="lit anim d4"><rect class="pill" x="502" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="550" y="277">render-proxy</text><text class="glossW" x="550" y="294">改 upstream</text></g>
-  <g class="lit anim d5"><rect class="pill" x="623" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="671" y="277">join</text><text class="glossW" x="671" y="294">kubeadm join</text></g>
-  <g class="lit anim d6"><rect class="pill" x="744" y="252" width="96" height="58" rx="8"/>
-    <text class="step" x="792" y="277">verify</text><text class="glossW" x="792" y="294">验收</text></g>
+  <!-- ══ 5 步时间轴 ══ -->
+  <g class="lit anim d0"><rect class="pill" x="22" y="210" width="156" height="58" rx="8"/>
+    <text class="step" x="100" y="234">preflight</text><text class="gloss" x="100" y="252">只读门禁</text></g>
+  <g class="lit anim d1"><rect class="pill" x="212" y="210" width="156" height="58" rx="8"/>
+    <text class="step" x="290" y="234">target-prep</text><text class="gloss" x="290" y="252">生成 token</text></g>
+  <g class="lit anim d2"><rect class="pill" x="402" y="210" width="156" height="58" rx="8"/>
+    <text class="step" x="480" y="234">cutover</text><text class="gloss" x="480" y="252">摘除 + 转向</text></g>
+  <g class="lit anim d3"><rect class="pill" x="592" y="210" width="156" height="58" rx="8"/>
+    <text class="step" x="670" y="234">join</text><text class="gloss" x="670" y="252">kubeadm join</text></g>
+  <g class="lit anim d4"><rect class="pill" x="782" y="210" width="156" height="58" rx="8"/>
+    <text class="step" x="860" y="234">verify</text><text class="gloss" x="860" y="252">验收</text></g>
 
   <!-- 播放头（最上层，框住当前步骤） -->
-  <rect class="playhead anim" x="15" y="249" width="102" height="64" rx="10"/>
+  <rect class="playhead anim" x="19" y="207" width="162" height="64" rx="10"/>
 
-  <!-- 破坏性边界 -->
-  <line class="strokeLine" x1="256" y1="240" x2="256" y2="344" stroke-width="1.5" stroke-dasharray="5 4"/>
-  <line class="strokeB" x1="18" y1="322" x2="252" y2="322" stroke-width="2"/>
-  <text class="brkA" x="135" y="338">非破坏性：只读 / 备 token</text>
-  <line class="strokeW" x1="260" y1="322" x2="840" y2="322" stroke-width="2"/>
-  <text class="brkW" x="550" y="338">破坏性：会改节点身份，但 token 已就位</text>
+  <!-- ══ 破坏性边界：橙色只覆盖真正会改节点的两步（代码里 Destructive=true）；
+       两侧是"不改动"，用中性灰而不是绿色——绿色已经归给身份 B 了 ══ -->
+  <line class="strokeLine" x1="385" y1="196" x2="385" y2="302" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line class="strokeLine" x1="765" y1="196" x2="765" y2="302" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <line class="strokeMuted" x1="22" y1="282" x2="381" y2="282" stroke-width="2"/>
+  <text class="brk" x="201" y="296">非破坏性：只读 + 准备（不覆盖现网）</text>
+  <line class="strokeW" x1="385" y1="282" x2="765" y2="282" stroke-width="2"/>
+  <text class="brkW" x="575" y="296">破坏性：从这里开始改节点（token 已就位）</text>
+  <line class="strokeMuted" x1="769" y1="282" x2="938" y2="282" stroke-width="2"/>
+  <text class="brk" x="853" y="296">只读验收</text>
 
   <!-- ══ 逐帧说明 ══ -->
-  <g class="cp anim d0"><text class="caps" x="430" y="368">① preflight：只读扫描集群与节点，不改任何东西</text></g>
-  <g class="cp anim d1"><text class="caps" x="430" y="368">② target-prep：从 B 取 bootstrap token 并下发到节点</text></g>
-  <g class="cp anim d2"><text class="caps" x="430" y="368">③ source-cleanup：删掉 A 上的同名对象（此时节点身份仍是 A）</text></g>
-  <g class="cp anim d3"><text class="caps" x="430" y="368">④ detach：销毁旧身份、停 kubelet —— 节点进入 limbo</text></g>
-  <g class="cp anim d4"><text class="caps" x="430" y="368">⑤ render-proxy：upstream 从 A 的控制面切到 B 的控制面</text></g>
-  <g class="cp anim d5"><text class="caps" x="430" y="368">⑥ join：节点用 token 向 B 申领新身份</text></g>
-  <g class="cp anim d6"><text class="caps" x="430" y="368">⑦ verify：Ready + CA 属于 B + 地址块落在 B 的 IPAM 池内</text></g>
+  <g class="cp anim d0"><text class="caps" x="480" y="324">① preflight：只读扫描集群与节点，不改任何东西</text></g>
+  <g class="cp anim d1"><text class="caps" x="480" y="324">② target-prep：在 B 上生成 join token（明文只留在 B）；配置差异只推到节点 staging，不覆盖现网</text></g>
+  <g class="cp anim d2">
+    <text class="caps" x="480" y="324">③ cutover：停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标</text>
+    <text class="gloss" x="480" y="342">顺序固定：删源集群记录必须在 kubelet 已停之后，否则 kubelet 会把它重新注册回来</text>
+  </g>
+  <g class="cp anim d3"><text class="caps" x="480" y="324">④ join：用 token 向 B 申领新身份 —— token 用完立即删除</text></g>
+  <g class="cp anim d4"><text class="caps" x="480" y="324">⑤ verify：Ready、CA 属于 B、地址块在 B 的 IPAM 池内、代理指向 B（纯只读验收）</text></g>
 
-  <!-- ══ 中途失败不会两头不靠 ══ -->
-  <rect class="box" x="18" y="398" width="824" height="122" rx="10"/>
-  <text class="note" x="430" y="424">每步都是 Pre（门禁）→ Do（动作）→ Ver（验收）；前 2 步只读/准备，token 先于破坏性动作就位</text>
-  <text class="note" x="430" y="448">任一步失败：重跑同一条命令接着走，或反向 move 回 A —— 不会卡在无身份状态</text>
-  <rect class="fillB" x="40" y="466" width="14" height="14" rx="3"/>
-  <text class="legend" x="62" y="477">非破坏性</text>
-  <rect class="fillW" x="180" y="466" width="14" height="14" rx="3"/>
-  <text class="legend" x="202" y="477">破坏性</text>
-  <rect class="fillA" x="320" y="466" width="14" height="14" rx="3"/>
-  <text class="legend" x="342" y="477">身份属于 A</text>
-  <rect class="fillL" x="490" y="466" width="14" height="14" rx="3"/>
-  <text class="legend" x="512" y="477">limbo（无身份）</text>
-  <rect class="fillB" x="680" y="466" width="14" height="14" rx="3"/>
-  <text class="legend" x="702" y="477">身份属于 B</text>
+  <!-- ══ 结论 ══ -->
+  <rect class="rule" x="22" y="352" width="918" height="130" rx="10"/>
+  <text class="note" x="480" y="378">每步 = Do（动作）+ Ver（验收）；入口门禁集中在第 1 步 preflight</text>
+  <text class="note" x="480" y="402">破坏性动作只有两步、而且相邻：第 3 步打开不可逆窗口，第 4 步关上它；窗口打开前 token 已就位</text>
+  <text class="note" x="480" y="426">任一步失败：重跑同一条命令就是续跑，或反向再 move 回 A —— 不会卡在无身份状态</text>
+  <rect class="fillA" x="316" y="446" width="14" height="14" rx="3"/>
+  <text class="legend" x="338" y="457">属于 A</text>
+  <rect class="fillL" x="425" y="446" width="14" height="14" rx="3"/>
+  <text class="legend" x="447" y="457">无身份（limbo）</text>
+  <rect class="fillB" x="580" y="446" width="14" height="14" rx="3"/>
+  <text class="legend" x="602" y="457">属于 B</text>
 </svg>

@@ -39,7 +39,7 @@ func TestArgvShape(t *testing.T) {
 	path := fakeSSH(t, `for a in "$@"; do printf '%s\n' "$a"; done`)
 	c := newTestClient(t, path)
 
-	got, err := c.Run(context.Background(), "192.168.3.54", "systemctl", "is-active", "kubelet")
+	got, err := c.Run(context.Background(), "192.0.2.54", "systemctl", "is-active", "kubelet")
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestArgvShape(t *testing.T) {
 		"-p", "22",
 		"-l", "root",
 		"--",
-		"192.168.3.54",
+		"192.0.2.54",
 		"systemctl is-active kubelet",
 	}
 	if got := strings.Split(strings.TrimRight(got.Stdout, "\n"), "\n"); !equal(got, want) {
@@ -97,7 +97,9 @@ func TestRunScriptSendsScriptAsOneArg(t *testing.T) {
 func TestStdinForwarded(t *testing.T) {
 	path := fakeSSH(t, `cat`)
 	c := newTestClient(t, path)
-	res, err := c.RunScriptStdin(context.Background(), "h1", strings.NewReader("PAYLOAD\n"), time.Second, "cat > /tmp/x")
+	// 超时给足：这里验的是"stdin 有没有透传"，不是"多久算超时"——1s 在 -race + 并行测试的
+	// 机器上会偶发地把一次正常的进程启动判成超时（真实的 flaky 来源）。
+	res, err := c.RunScriptStdin(context.Background(), "h1", strings.NewReader("PAYLOAD\n"), 30*time.Second, "cat > /tmp/x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +167,10 @@ func TestNewNeedsSSHBinary(t *testing.T) {
 	if _, err := New(Config{User: "root"}); err == nil || !strings.Contains(err.Error(), "ssh") {
 		t.Fatalf("缺少系统 ssh 应报错，实际 %v", err)
 	}
-	if _, err := New(Config{}); err == nil {
-		t.Fatal("user 为空必须报错")
+	// 空 user 不再是错误：真正的错误是"找不到系统 ssh"（留空 user 的语义见
+	// TestUserAndPortOmittedWhenUnset）
+	if _, err := New(Config{}); err == nil || !strings.Contains(err.Error(), "ssh") {
+		t.Fatalf("缺少系统 ssh 应报错，实际 %v", err)
 	}
 }
 
@@ -179,8 +183,38 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c2.cfg.Port != 22 || c2.CommandTimeout() != 60*time.Second {
-		t.Fatalf("默认值不对: port=%d timeout=%s", c2.cfg.Port, c2.CommandTimeout())
+	if c2.cfg.Port != 0 || c2.cfg.ConnectTimeout != 8*time.Second || c2.CommandTimeout() != 60*time.Second {
+		t.Fatalf("默认值不对: port=%d connect=%s timeout=%s", c2.cfg.Port, c2.cfg.ConnectTimeout, c2.CommandTimeout())
+	}
+}
+
+// TestUserAndPortOmittedWhenUnset：留空 user / port=0 时**不传** -l/-p，把"连谁"交回执行机的
+// ssh 配置——工具只是调用系统 ssh，就不该替它规定用户名与端口。
+func TestUserAndPortOmittedWhenUnset(t *testing.T) {
+	has := func(argv []string, want string) bool {
+		for _, a := range argv {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	path := fakeSSH(t, "true")
+	c, err := New(Config{SSHPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := c.argv("192.0.2.54", command{argv: []string{"true"}})
+	if has(argv, "-l") || has(argv, "-p") {
+		t.Fatalf("未配置 user/port 时不应传 -l/-p: %v", argv)
+	}
+	c2, err := New(Config{User: "ops", Port: 2222, SSHPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv2 := c2.argv("192.0.2.54", command{argv: []string{"true"}})
+	if !has(argv2, "-l") || !has(argv2, "-p") {
+		t.Fatalf("显式配置 user/port 时应传 -l/-p: %v", argv2)
 	}
 }
 

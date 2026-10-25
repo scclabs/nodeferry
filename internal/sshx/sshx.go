@@ -84,14 +84,11 @@ type Client struct {
 	sshPath string
 }
 
-// New 定位系统 ssh 并校验参数。不读取任何密钥或 known_hosts。
+// New 定位系统 ssh 并准备参数。不读取任何密钥或 known_hosts。
+//
+// User 留空、Port 为 0 都是合法输入，含义是"不传 -l/-p"，由执行机自己的 ~/.ssh/config
+// 决定连谁——工具只是调用系统 ssh，就不该替它规定用户名与端口。
 func New(cfg Config) (*Client, error) {
-	if cfg.User == "" {
-		return nil, errors.New("sshx: user 不能为空")
-	}
-	if cfg.Port == 0 {
-		cfg.Port = 22
-	}
 	if cfg.ConnectTimeout <= 0 {
 		cfg.ConnectTimeout = 8 * time.Second
 	}
@@ -145,16 +142,18 @@ func (c *Client) argv(host string, cmd command) []string {
 	if secs < 1 {
 		secs = 1
 	}
-	return []string{
+	args := []string{
 		"-T",
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=" + strconv.Itoa(secs),
-		"-p", strconv.Itoa(c.cfg.Port),
-		"-l", c.cfg.User,
-		"--",
-		host,
-		cmd.remoteCommand(),
 	}
+	if c.cfg.Port != 0 {
+		args = append(args, "-p", strconv.Itoa(c.cfg.Port))
+	}
+	if c.cfg.User != "" {
+		args = append(args, "-l", c.cfg.User)
+	}
+	return append(args, "--", host, cmd.remoteCommand())
 }
 
 // Run 在 host 上执行 argv（逐参安全引用，不经本地 shell）。

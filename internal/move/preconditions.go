@@ -147,6 +147,11 @@ func checkNodePreconditions(f nodefacts.Facts, srcAPIHost string, ok, fail func(
 	if len(f.ProxyUpstreams) == 0 {
 		c.failf("nginx-proxy 的 upstream 为空：节点没有可用的本地 apiserver 入口")
 	}
+	// 镜像必须由节点给出：工具不提供镜像、也不猜镜像。凭空挑一个的后果是 join 那一刻 kubelet
+	// 联网去拉它——正好落在不可逆窗口里，离线环境必然卡死。
+	if env.ProxyManifest && env.ProxyImage == "" {
+		c.failf("nginx-proxy 清单里读不出 image：工具不会替你挑一个镜像（那会变成 join 时联网拉镜像）；请在节点上写明用哪个镜像")
+	}
 	if c.n == 0 {
 		ok("CNI 与本地代理：%d 个 CNI 插件齐备、上游 %d 个控制面", len(requiredCNIPlugins), len(f.ProxyUpstreams))
 	}
@@ -179,7 +184,7 @@ func checkNodePreconditions(f nodefacts.Facts, srcAPIHost string, ok, fail func(
 		notes = append(notes, fmt.Sprintf("containerd 的 config_path 是 %s（期望 %s）：镜像加速可能不生效", dashIfEmpty(env.ContainerdConfigPath), containerdCertsDir))
 	}
 	if env.KubeletClientCAFile == "" {
-		notes = append(notes, "kubelet-config.yaml 里暂时没有 clientCAFile：detach 后到 join 前缺失属正常，join 会补上")
+		notes = append(notes, "kubelet-config.yaml 里暂时没有 clientCAFile：摘除身份后到 join 前缺失属正常，join 会补上")
 	}
 	if p := env.PkiLayout; p != "" && p != kubesprayCertDir {
 		notes = append(notes, fmt.Sprintf("证书目录不是 %s（读到 %s）", kubesprayCertDir, p))
@@ -196,8 +201,10 @@ func checkNodePreconditions(f nodefacts.Facts, srcAPIHost string, ok, fail func(
 	if env.ServerTLSBootstrap {
 		notes = append(notes, "kubelet 开了 serverTLSBootstrap：join 后须在目标集群批准 kube-serving CSR，否则日志与指标接口不可用")
 	}
-	if env.ProxyImage == "" {
-		notes = append(notes, "nginx-proxy manifest 里读不到镜像：离线环境请自行确认本地已有该镜像")
+	// 镜像读不出来已经硬失败，这里只说"本地没有"：能不能拉得到我们判不了，但必须赶在
+	// 不可逆窗口之前把这句话说清楚。
+	if env.ProxyImageLocal == "0" {
+		notes = append(notes, fmt.Sprintf("节点本地没有代理镜像 %s：join 时 kubelet 会联网拉取（离线环境请先导入镜像或修好镜像加速）", env.ProxyImage))
 	}
 	return notes
 }
@@ -211,7 +218,7 @@ func containsString(list []string, want string) bool {
 	return false
 }
 
-// hostOf 从 "https://192.168.3.21:6443"、"192.168.3.21:6443"、"192.168.3.21" 里取出主机部分。
+// hostOf 从 "https://192.0.2.21:6443"、"192.0.2.21:6443"、"192.0.2.21" 里取出主机部分。
 func hostOf(endpoint string) string {
 	s := strings.TrimSpace(endpoint)
 	if s == "" {

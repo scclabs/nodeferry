@@ -1,43 +1,55 @@
 # nodeferry 配置示例
 #
-# 用法：cp examples/nodeferry.yaml nodeferry.yaml 后按实际环境修改。
-# 搜索顺序：--config > $NODEFERRY_CONFIG > ./nodeferry.yaml > ./nodeferry.yml
-#           > /etc/nodeferry/config.yaml > ~/.config/nodeferry/config.yaml
+# 用法：cp examples/nodeferry.yaml ~/.config/nodeferry/config.yaml 后按实际环境修改。
+# 位置：~/.config/nodeferry/config.yaml（默认位置；--config <路径> 可指向别处，但没有搜索顺序）
 # 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
-# 严格解析：未知键（拼错的键名、旧版本删掉的配置段）会直接报错并点名，不会被静默忽略
+# 严格解析：未知键（拼错的键名、已删除的配置段）会直接报错并点名，不会被静默忽略
 #
-# 注意：本文件与 docs/ 中的 IP、CA 指纹均为内网真实值，保留是为了能直接对照生产环境；
-# 对外分享前请先脱敏（例如换成 192.0.2.x 文档地址段与随机指纹）。
+# 本文件里的地址一律用 192.0.2.0/24（RFC 5737 文档地址段）：示例不是任何一套真实环境，
+# 照着改就行，也不存在"忘记脱敏"的问题。
+#
+# 必须写的只有 clusters；下面注释里的项都有可用的默认值，需要时再取消注释。
+#
+# 也可以不用手写：nodeferry config init <A 的 kubeconfig> <B 的 kubeconfig>
+# 会把集群名、CA 指纹与完整控制面列表都推导出来。
 
-logLevel: info          # debug | info | warn | error
-logFormat: text         # text | json
-toolsDir: /root/tools   # 远端路径：日志目录，也是下发节点脚本的位置
+clusters:
+  # 每个集群三件事：名字、全部控制面 IP、CA 指纹。没有任何一项需要"手算"——
+  # 指纹的算法就写在下面注释里，也可以由 kubespray 的 kubeconfig 或控制面上的 ca.crt 得到。
+  - name: cluster-a          # 名字随意起，只用于 --from/--to 与日志
+    controlPlanes: [192.0.2.31, 192.0.2.32, 192.0.2.33]
+    # ↑ 工具 SSH 的目标，也是节点侧 nginx-proxy upstream 的期望值：**必须写全**，
+    #   少写一台就等于少一个 apiserver 入口（verify 会拿这个列表核对节点）。
+    # apiServer: 192.0.2.31   # 可省：默认取 controlPlanes 的第一个
+    caFingerprint: 1f0c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e9a7
+  - name: cluster-b
+    controlPlanes: [192.0.2.21, 192.0.2.22, 192.0.2.23]
+    caFingerprint: 2a1b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809
 
-ssh:
-  # 工具只调用系统 ssh：密钥、agent、known_hosts、~/.ssh/config 都沿用执行机现有的互信
-  user: root
-  port: 22
-  connectTimeout: 8s
-  commandTimeout: 60s
-  concurrency: 4        # 并发采集/执行数
-
-move:
-  readyTimeout: 300s                # 等待目标集群 Ready 的上限
-  # 单步执行超时；0 = 不限制（默认）。verify 要等节点 Ready + cilium-agent 收敛，
-  # 配得太小会把健康但收敛慢的集群判成超时失败。
-  stepTimeout: 0
-  allowSkew: false                  # 允许 kubelet/运行时版本与目标集群不一致
-
-# 集群注册表：所有集群身份的唯一来源，禁止在代码/脚本里硬编码集群名与 IP。
-# caFingerprint 是 /etc/kubernetes/ssl/ca.crt 公钥 DER 的 sha256（小写十六进制）：
+# caFingerprint 是控制面 /etc/kubernetes/ssl/ca.crt 公钥 DER 的 sha256（64 位小写十六进制）：
 #   openssl x509 -in /etc/kubernetes/ssl/ca.crt -pubkey -noout \
 #     | openssl pkey -pubin -outform der | sha256sum
-clusters:
-  - name: maas
-    apiServer: 192.168.3.21
-    controlPlanes: [192.168.3.21, 192.168.3.22, 192.168.3.23]
-    caFingerprint: cfb35f3c9c19a5570cd0da1a0ee619ad2403ba47341621f92daa73257da36675
-  - name: mlops
-    apiServer: 192.168.3.31
-    controlPlanes: [192.168.3.31, 192.168.3.32, 192.168.3.33]
-    caFingerprint: 9b36ca802de5ae95aa6d804c5403f2667ade2ab899b39266b76cb1ae62269eb9
+# 它是"这台节点属于哪套集群"的唯一判据：写错不会报错，只会让节点被判成"位置不明"。
+
+# ——— 以下是可选覆盖项，默认值都能直接用 ———
+#
+# toolsDir: /root/tools     # 远端工作目录：脚本、日志、备份都放这里
+# logLevel: info            # debug | info | warn | error
+# logFormat: text           # text | json
+#
+# ssh:
+#   # 工具只调用系统 ssh：密钥、agent、known_hosts、ProxyJump 都沿用执行机现有的互信。
+#   # 这两项留空即"不传 -l/-p"，完全交给执行机的 ~/.ssh/config 决定连谁。
+#   user: root
+#   port: 22
+#   connectTimeout: 8s      # 单次连接的 ConnectTimeout
+#   commandTimeout: 60s     # 单条远端命令的上限（不是整步的上限）
+#
+# move:
+#   readyTimeout: 300s      # 等待目标集群 Ready 的上限
+#   # 单步执行超时；0 = 不限制（默认）。verify 要等节点 Ready + cilium-agent 收敛，
+#   # 配得太小会把健康但收敛慢的集群判成超时失败。
+#   stepTimeout: 0
+#   allowSkew: false        # 允许 kubelet/运行时版本与目标集群不一致
+#   # 这里刻意没有"代理镜像"之类的配置项：镜像一律取自节点上现成的 nginx-proxy.yml，
+#   # 工具不提供镜像、也不猜镜像（猜的后果是 join 那一刻 kubelet 联网去拉）。

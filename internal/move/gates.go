@@ -33,7 +33,7 @@ func needsExplicitReset(f nodefacts.Facts, to registry.Cluster, reset bool) bool
 	return f.KubeletConf
 }
 
-// hasResidue 表示节点上还留着与身份/引导有关的痕迹（node-reset 需要动作）。
+// hasResidue 表示节点上还留着与身份/引导有关的痕迹（node-prep 需要动作）。
 func hasResidue(f nodefacts.Facts) bool {
 	return f.CAFingerprint != "" || f.KubeletConf || f.BootstrapKubeletConf || f.KubeletState == "active"
 }
@@ -41,7 +41,7 @@ func hasResidue(f nodefacts.Facts) bool {
 // nodeStateGate 按路径判定节点现状。
 //
 // 有源路径：节点应当还是源集群的活成员。**半摘除状态（kubelet 已停、身份文件已被移走）
-// 不算失败**——那说明上一次 detach 中断过，本次从现状继续即可，否则一次中断就会让重跑
+// 不算失败**——那说明上一次搬运中断在摘除之后、join 之前，本次从现状继续即可，否则一次中断就会让重跑
 // 永远被自己的门禁挡住。
 //
 // 无源路径：节点上不该有"活着的完整身份"；完整的外来身份要 --reset，半成品残留自动清理，
@@ -65,7 +65,7 @@ func nodeStateGate(f nodefacts.Facts, p Path, from, to registry.Cluster, reset b
 		case f.KubeletState == "active" && f.KubeletConf:
 			note("节点是 %s 的活成员（kubelet 运行中、身份文件完整）", from.Name)
 		case f.KubeletState != "active" && !f.KubeletConf:
-			warn("节点已处于半摘除状态（kubelet 未运行、没有 kubelet.conf）：上一次搬运在 detach 中途中断过，本次从现状继续")
+			warn("节点已处于半摘除状态（kubelet 未运行、没有 kubelet.conf）：上一次搬运中断在摘除之后、join 之前，本次从现状继续")
 		case !f.KubeletConf:
 			bad("节点 kubelet 在运行却没有 /etc/kubernetes/kubelet.conf：状态自相矛盾，请先人工确认")
 		default:
@@ -84,7 +84,7 @@ func nodeStateGate(f nodefacts.Facts, p Path, from, to registry.Cluster, reset b
 		// 完整的、不属于目标集群的身份：这台机器正活在另一套集群里。
 		// 确认（--reset）之后就直接删除——节点上不留副本，撤销靠反向 move。
 		if reset {
-			warn("节点 %s 上已有其它集群的完整身份（CA %s）：--reset 已确认，node-reset 会直接删除它（节点上不留副本）",
+			warn("节点 %s 上已有其它集群的完整身份（CA %s）：--reset 已确认，node-prep 会直接删除它（节点上不留副本）",
 				f.Hostname, short(f.CAFingerprint))
 		} else {
 			bad("节点 %s 上已有其它集群的完整身份（CA %s）：直接接入会串集群，确认后加 --reset（工具会删除旧身份并清运行时残留）",
@@ -93,11 +93,11 @@ func nodeStateGate(f nodefacts.Facts, p Path, from, to registry.Cluster, reset b
 	default:
 		// 半成品：有目标集群的 CA 但没有 kubelet.conf（join 半途而废）、只剩
 		// bootstrap-kubelet.conf、或 kubelet 空转。都不是"另一套集群的身份"，清理即恢复。
-		warn("节点 %s 上有上一次尝试的残留（CA %s，kubelet %s）：node-reset 会清理后重做",
+		warn("节点 %s 上有上一次尝试的残留（CA %s，kubelet %s）：node-prep 会清理后重做",
 			f.Hostname, dashIfEmpty(short(f.CAFingerprint)), f.KubeletState)
 	}
 	if p == PathNoSource && f.KubeletState == "active" && !needsExplicitReset(f, to, reset) {
-		warn("kubelet 正在运行，node-reset 会先停掉它")
+		warn("kubelet 正在运行，node-prep 会先停掉它")
 	}
 	return g
 }

@@ -64,7 +64,7 @@ type Options struct {
 	Name string
 	// Kubeconfig 是 kubeconfig 文件内容。
 	Kubeconfig []byte
-	// ServerOverride 非空时覆盖 kubeconfig 里的 server（如 https://192.168.3.21:6443）。
+	// ServerOverride 非空时覆盖 kubeconfig 里的 server（如 https://192.0.2.21:6443）。
 	ServerOverride string
 	// Timeout 是单次请求超时。
 	Timeout time.Duration
@@ -296,7 +296,7 @@ func (c *Client) DeleteCSR(ctx context.Context, name string) error {
 // CiliumPool 描述集群的 Cilium IPAM 池（来自 kube-system/cilium-config）。
 type CiliumPool struct {
 	IPAM     string // 例如 cluster-pool
-	CIDR     string // 例如 172.24.0.0/13
+	CIDR     string // 例如 10.244.0.0/13
 	MaskSize int    // 例如 24
 }
 
@@ -328,7 +328,7 @@ func (c *Client) CiliumPool(ctx context.Context) (CiliumPool, error) {
 }
 
 // PoolContains 校验 nodeCIDR 是否是 pool 内、且掩码长度为 maskSize 的合法网段。
-// 纯函数，便于离线单测（真机数据：pool=172.24.0.0/13, mask=24, node=172.24.11.0/24 ✅）。
+// 纯函数，便于离线单测（形态与真机一致：pool /13、每节点掩码 24；示例 10.244.11.0/24 ✅）。
 func PoolContains(pool string, maskSize int, nodeCIDR string) error {
 	p, err := netip.ParsePrefix(strings.TrimSpace(pool))
 	if err != nil {

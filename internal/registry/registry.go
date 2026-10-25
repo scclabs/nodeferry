@@ -21,9 +21,11 @@ var caFingerprintRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Cluster 描述一套独立物理集群的身份。
 type Cluster struct {
-	// Name 是集群短名（如 maas / mlops），用于命令行 --from/--to 与日志。
+	// Name 是集群短名（如 cluster-a / cluster-b），用于命令行 --from/--to 与日志。
 	Name string `yaml:"name" json:"name"`
 	// APIServer 是控制面主节点 IP：拉取 CA、签发 bootstrap token、执行 kubectl 等价操作都走它。
+	// **可以留空**，此时取 ControlPlanes 的第一个（见 New）——多控制面集群里"用哪一台"通常无所谓，
+	// 真要钉住某一台（例如只有它能 SSH）再显式写。
 	APIServer string `yaml:"apiServer" json:"apiServer"`
 	// ControlPlanes 是全部控制面 IP；节点侧 nginx-proxy 的 upstream 必须与它完全一致。
 	ControlPlanes []string `yaml:"controlPlanes" json:"controlPlanes"`
@@ -44,6 +46,10 @@ func New(clusters []Cluster) (*Registry, error) {
 	cpOwner := make(map[string]string, len(clusters)) // 控制面 IP → 集群名
 	var errs []error
 	for i, c := range clusters {
+		// apiServer 缺省 = 控制面列表的第一个：少一个必填项，且不会指向列表外的地址。
+		if c.APIServer == "" && len(c.ControlPlanes) > 0 {
+			c.APIServer = c.ControlPlanes[0]
+		}
 		if err := c.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("clusters[%d] (%s): %w", i, c.Name, err))
 			continue
@@ -82,11 +88,11 @@ func (c Cluster) validate() error {
 	} else if strings.ContainsAny(c.Name, " \t/") {
 		errs = append(errs, fmt.Errorf("name %q 不能包含空格或斜杠", c.Name))
 	}
-	if net.ParseIP(c.APIServer) == nil {
-		errs = append(errs, fmt.Errorf("apiServer %q 不是合法 IP", c.APIServer))
-	}
 	if len(c.ControlPlanes) == 0 {
 		errs = append(errs, errors.New("controlPlanes 不能为空"))
+	} else if net.ParseIP(c.APIServer) == nil {
+		// 走到这里说明 apiServer 是显式写的（缺省会被 New 填成 controlPlanes[0]）。
+		errs = append(errs, fmt.Errorf("apiServer %q 不是合法 IP", c.APIServer))
 	}
 	for _, ip := range c.ControlPlanes {
 		if net.ParseIP(ip) == nil {

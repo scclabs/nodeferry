@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-const fpA = "cfb35f3c9c19a5570cd0da1a0ee619ad2403ba47341621f92daa73257da36675"
-const fpB = "9b36ca802de5ae95aa6d804c5403f2667ade2ab899b39266b76cb1ae62269eb9"
+const fpA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const fpB = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 
 func TestNewValid(t *testing.T) {
 	r, err := New([]Cluster{
-		{Name: "maas", APIServer: "192.168.3.21", ControlPlanes: []string{"192.168.3.21", "192.168.3.22"}, CAFingerprint: fpA},
-		{Name: "mlops", APIServer: "192.168.3.31", ControlPlanes: []string{"192.168.3.31"}, CAFingerprint: fpB},
+		{Name: "cluster-b", APIServer: "192.0.2.21", ControlPlanes: []string{"192.0.2.21", "192.0.2.22"}, CAFingerprint: fpA},
+		{Name: "cluster-a", APIServer: "192.0.2.31", ControlPlanes: []string{"192.0.2.31"}, CAFingerprint: fpB},
 	})
 	if err != nil {
 		t.Fatalf("意外错误: %v", err)
@@ -19,11 +19,11 @@ func TestNewValid(t *testing.T) {
 	if r.Len() != 2 {
 		t.Fatalf("Len = %d，期望 2", r.Len())
 	}
-	if got := r.Names(); strings.Join(got, ",") != "maas,mlops" {
+	if got := r.Names(); strings.Join(got, ",") != "cluster-b,cluster-a" {
 		t.Fatalf("Names = %v，期望保持配置顺序", got)
 	}
-	if _, err := r.Get("mlops"); err != nil {
-		t.Fatalf("Get(mlops) 失败: %v", err)
+	if _, err := r.Get("cluster-a"); err != nil {
+		t.Fatalf("Get(cluster-a) 失败: %v", err)
 	}
 }
 
@@ -88,9 +88,9 @@ func TestNewReportsAllErrors(t *testing.T) {
 }
 
 func TestGetUnknownListsAvailable(t *testing.T) {
-	r, _ := New([]Cluster{{Name: "maas", APIServer: "10.0.0.1", ControlPlanes: []string{"10.0.0.1"}, CAFingerprint: fpA}})
+	r, _ := New([]Cluster{{Name: "cluster-b", APIServer: "10.0.0.1", ControlPlanes: []string{"10.0.0.1"}, CAFingerprint: fpA}})
 	_, err := r.Get("mlps")
-	if err == nil || !strings.Contains(err.Error(), "maas") {
+	if err == nil || !strings.Contains(err.Error(), "cluster-b") {
 		t.Fatalf("未知集群的错误里应列出可用名字，实际: %v", err)
 	}
 }

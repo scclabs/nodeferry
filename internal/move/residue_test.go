@@ -10,11 +10,11 @@ import (
 	"github.com/scclabs/nodeferry/internal/cluster"
 )
 
-const testSelfIP = "192.168.3.54"
+const testSelfIP = "192.0.2.54"
 
 // residueNode 造一个目标集群里的同名节点对象。
 func residueNode(ip string, ready bool) *corev1.Node {
-	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "cn-192-168-3-54"}}
+	n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "cn-192-0-2-54"}}
 	if ip != "" {
 		n.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}}
 	}
@@ -32,7 +32,7 @@ func residueNode(ip string, ready bool) *corev1.Node {
 // 这是把"授权式开关"（--clean-target）换成"按事实判定"之后的核心判据：授权开关忘掉时
 // 是失败开放（继续执行、带着旧 podCIDR 加入），按事实判定则天然幂等且失败关闭。
 func TestClassifyResidue(t *testing.T) {
-	cilium := cluster.CiliumNodeInfo{Exists: true, IPAMPodCIDRs: []string{"172.24.11.0/24"}}
+	cilium := cluster.CiliumNodeInfo{Exists: true, IPAMPodCIDRs: []string{"10.244.11.0/24"}}
 	cases := []struct {
 		name    string
 		node    *corev1.Node
@@ -60,7 +60,7 @@ func TestClassifyResidue(t *testing.T) {
 		{
 			// 名字被另一台机器占用
 			name: "IP 不是本机：拒绝",
-			node: residueNode("192.168.3.99", false), selfIP: testSelfIP,
+			node: residueNode("192.0.2.99", false), selfIP: testSelfIP,
 			want: ResidueRefuse, whyWord: "另一台机器",
 		},
 		{
@@ -85,7 +85,7 @@ func TestClassifyResidue(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			d := classifyResidue("maas", c.node, c.cilium, c.selfIP)
+			d := classifyResidue("cluster-b", c.node, c.cilium, c.selfIP)
 			if d.Action != c.want {
 				t.Fatalf("判定 = %v，期望 %v（detail=%q reason=%q）", d.Action, c.want, d.Detail, d.Reason)
 			}
@@ -100,7 +100,7 @@ func TestClassifyResidue(t *testing.T) {
 					t.Fatalf("拒绝理由应包含 %q，实际 %q", c.whyWord, d.Reason)
 				}
 				// 拒绝理由必须能被操作者直接执行：说清"为什么不动"。
-				if !strings.Contains(d.Reason, "maas") {
+				if !strings.Contains(d.Reason, "cluster-b") {
 					t.Fatalf("拒绝理由应指明是哪个集群，实际 %q", d.Reason)
 				}
 			}
@@ -111,11 +111,11 @@ func TestClassifyResidue(t *testing.T) {
 // TestClassifyResidueIsIdempotent 锁定"判定只看集群事实"：同一份事实判多少次都一样。
 // 这是不需要任何记忆机制的前提（续跑时预检可能被跳过，动作点必须能自己重判）。
 func TestClassifyResidueIsIdempotent(t *testing.T) {
-	node := residueNode("192.168.3.99", false)
+	node := residueNode("192.0.2.99", false)
 	cilium := cluster.CiliumNodeInfo{Exists: true}
-	first := classifyResidue("maas", node, cilium, testSelfIP)
+	first := classifyResidue("cluster-b", node, cilium, testSelfIP)
 	for i := 0; i < 3; i++ {
-		if got := classifyResidue("maas", node, cilium, testSelfIP); got != first {
+		if got := classifyResidue("cluster-b", node, cilium, testSelfIP); got != first {
 			t.Fatalf("第 %d 次判定与第一次不同: %+v vs %+v", i+2, got, first)
 		}
 	}

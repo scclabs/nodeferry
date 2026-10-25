@@ -1,118 +1,118 @@
 # nodeferry
 
-在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡同一批物理 GPU 计算节点：
-只替换节点上的集群身份，**不重装** kubelet / containerd / CNI，也不重建镜像缓存，实测一台**约 30 秒**。
+在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡物理 GPU 计算节点：节点上的
+"集群身份"只有几处（`kubelet.conf`、`ssl/ca.crt`、客户端证书、代理 upstream），换掉再 `kubeadm join`
+即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 30 秒**。清单与依据见
+[docs/design.md](docs/design.md)。
 
-重装一台机器要几十分钟并丢失本地镜像；而节点上的"集群身份"只有几处（`kubelet.conf`、
-`ssl/ca.crt`、kubelet 客户端证书、nginx-proxy 的 upstream），按正确顺序换掉再 `kubeadm join`
-即可。身份清单、判据与设计依据见 [docs/design.md](docs/design.md)。
-
-业务命令只有两个：`move`（搬节点）与 `version`（版本与支持范围）。`move` 会自动判定节点现状并选择
-路径，因此不需要用户先判断"这算平移还是接入"。
+业务命令只有 `move`（搬节点）与 `version`；`config init` 是一次性动作。节点现状由 `move` 自己判定并选路，
+你不需要先判断"这算平移还是接入"。
 
 ## 安装
 
 ```bash
 make build          # 本机 → bin/nodeferry
-make build-linux    # 交叉编译 linux/amd64 与 arm64（部署到控制面）
+make build-linux    # 交叉编译 linux/amd64、arm64
 make install        # 安装到 /usr/local/bin
 ```
 
-也可以直接取现成的二进制：在 [Releases](../../releases) 里下载 `nodeferry-linux-amd64` 与
-`nodeferry-linux-amd64.sha256`，`sha256sum -c nodeferry-linux-amd64.sha256` 校验后再用。
-
-工具链版本以 `go.mod` 为准（当前 `go1.27.3`）。若在受限环境（无法写全局 GOPATH），
-先 `source ./.goenv` 把缓存放到项目内。
+也可以在 [Releases](../../releases) 取 `nodeferry-linux-amd64` 与同名 `.sha256`，校验后再用。
+工具链版本以 `go.mod` 为准；受限环境（不能写全局 GOPATH）先 `source ./.goenv`。
 
 ## 快速开始
 
 ```bash
-cp examples/nodeferry.yaml nodeferry.yaml     # 按实际环境修改集群与路径
-$EDITOR nodeferry.yaml
+nodeferry config init ~/.kube/a.conf ~/.kube/b.conf       # 一次性：登记两套集群
+nodeferry move --node 192.0.2.54 --to cluster-b --plan    # 零副作用预检（源集群自动判定）
+nodeferry move --node 192.0.2.54 --from cluster-a --to cluster-b   # 真实执行
+nodeferry move status --node 192.0.2.54                   # 只读现状：属于谁 / 落脚是否完好
+nodeferry move --node 192.0.2.54 --to cluster-a           # 撤销：反向再搬一次
 
-nodeferry move --node 192.168.3.54 --to maas --plan                  # 零副作用预检（源集群自动判定）
-nodeferry move --node 192.168.3.54 --from mlops --to maas --plan     # 显式锁定源集群（可选断言）
-nodeferry move --node 192.168.3.54 --from mlops --to maas            # 真实执行
-nodeferry move status --node 192.168.3.54      # 只读现状：属于谁 / 落脚是否完好
-nodeferry move --node 192.168.3.54 --to maas   # 中断后：重跑同一条命令就是续跑（幂等）
-nodeferry move --node 192.168.3.54 --to mlops              # 撤销：反向再搬一次
+nodeferry move --nodes nodes.txt --to cluster-b --plan    # 多台：先预检整批
+nodeferry move --nodes nodes.txt --to cluster-b           # 再执行（可中断、可重跑）
 ```
 
-## 只有一条编排命令：`move`
+`move` 是幂等的：中断在任何一步，**重跑同一条命令就是续跑**。
 
-用户只需说清“把哪台机器搬到哪个集群”，**不需要先判断它算平移还是接入**。
-节点当前是什么状态由工具自动判定（读节点上的 CA 指纹、`kubelet.conf` 是否存在，与注册表比对），
-三种结果对应三条路径、同一个命令：
+## 只有一条编排命令
 
-| 判定结果 | 路径 | 步骤 |
+判定读节点上的 CA 指纹与 `kubelet.conf`、与注册表比对，三种结果三条路径、同一个命令：
+
+| 判定 | 路径 | 步骤 |
 | --- | --- | --- |
-| 已是目标集群的成员 | **只做验收** | `verify`（纯只读：重跑一遍就是一次体检） |
-| 节点属于某套已注册集群 | **有源** | `preflight → target-prep → source-cleanup → detach → render-proxy → join → verify` |
-| 节点不属于任何集群 | **无源** | `preflight → target-prep → node-reset(需要时才动作) → render-proxy → join → verify` |
+| 已是目标集群的成员 | 只做验收 | `verify`（纯只读，重跑一次就是一次体检） |
+| 属于某套已注册集群 | 有源 | `preflight → target-prep → cutover → join → verify` |
+| 不属于任何集群 | 无源 | `preflight → target-prep → node-prep → join → verify` |
 
-- 三条路径共用同一套 token 准备、代理渲染、`kubeadm join` 与验收实现；
-- 节点上存在“不属于目标集群”的**完整**旧身份时默认**拒绝**（那正是会串集群的情形），确认要复用加 `--reset`；
-  只有 CA 而没有 `kubelet.conf` 的半成品（上一次 join 没做完）会被自动清理后重做，不需要额外参数；
-- `--from` 是**可选断言**：写了就要求与判定结果一致，不一致直接拒绝（防复制粘贴时敲错源集群）。
+- `--from` 是**可选断言**：写了就必须与判定结果一致，防复制粘贴时敲错源集群；
+- 节点上存在"不属于目标集群"的**完整**旧身份时默认**拒绝**（那正是会串集群的情形），确认复用加 `--reset`；
+- 无源路径覆盖：新节点上线、重装后接入、被从源集群摘除、源集群不可达、上次 `move` 中途失败留下的孤儿。
 
-无源路径覆盖的场景：新节点上线或重装后接入（不跑 ansible、不用 kubespray 的 scale.yml）；
-节点被别人从源集群摘了、或源集群已下线/不可达；`move` 中途失败后节点已 detach 成孤儿。
-**撤销一次搬迁就是反向再搬一次**（不需要先判断自己卡在哪一步）：节点上还有旧身份就正常
-摘除后接入，已 detach 成孤儿就走无源路径——两种都能回到原集群。
+多台用 **`--nodes <列表文件>`**（每行一个 IP 或 node 名，`#` 注释）：**顺序执行**，一台一台进不可逆
+窗口，爆炸半径始终是 1 台；**一台失败不中断其余**，结尾给出结果表与逐台的重跑命令。中断时剩下的
+节点**根本不会开始**（表里标成"未执行"，与"失败"分开）。
 
-**前提条件**：`move` 要求**两个集群的控制面都健康**（源侧与目标侧各查一次 CA 指纹与
-apiserver `/readyz`），一侧不健康就直接拒绝执行——先修集群，而不是指望在节点上回滚。
-因此节点上**不留任何副本**：摘除就是删除旧身份文件（没有快照、没有归档）。A→B 与 B→A 是
-同一种操作，撤销就是把命令反向再跑一次。裸机（只有 OS + IP）走无源路径前需要的先决准备见
-[`docs/runbook.md` §3.6](docs/runbook.md)。
+**前提**：两套集群的控制面都必须健康（各查一次 CA 指纹与 apiserver `/readyz`），一侧不健康直接拒绝执行
+——先修集群，而不是指望在节点上回滚。节点侧的代理清单（含镜像）、运行时资产、CNI 插件必须已经就位：
+工具**只搬运身份，不安装组件、不提供镜像**。因此节点上**不留任何副本**，摘除就是删除旧身份文件
+（没有快照、没有归档）。裸机（只有 OS + IP）的先决准备见 [`docs/runbook.md` §3.6](docs/runbook.md)。
 
-## 平移的 7 个步骤（有源路径）
+## 平移的 5 个步骤
 
-![工作原理：身份平移的 7 个步骤](docs/how-it-works.svg)
+![工作原理：身份平移的 5 个步骤](docs/how-it-works.svg)
 
-`preflight → target-prep → source-cleanup → detach → render-proxy → join → verify`
-
-**顺序即安全**：token 与按需推送的配置等"稍后必需的东西"全部在破坏性动作之前准备好，
-因此中途失败不会把节点留在"既回不去也进不来"的状态。
-
-**无状态、幂等**：判定每次都按节点现状重新选路，已经做完的步骤不会被重复破坏。中断在任何一步，
-**重跑同一条命令就是续跑**；要撤销就反向再搬一次。每一步都是 **Pre（门禁）→ Do（动作）→ Ver（验收）**，
-任一步不过就停下并打印可以直接照抄的下一步命令。
-
-观察入口只有一个且不写状态：`move status --node <ip>` 现算现报，回答"这台机器现在属于谁、
-落脚是否完好"。集群自身的健康、证书到期、磁盘水位属于集群自己的监控，本工具不重复实现。
+**顺序即安全**：破坏性动作只有相邻的两步——`cutover` 打开不可逆窗口，`join` 关上它；token 等"稍后必需的
+东西"全部在窗口打开前备好。`cutover` 内部顺序固定：**停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标**
+（理由见 [docs/design.md](docs/design.md)）。每步都是 **Do → Ver**，门禁集中在 `preflight`：任一步不过就停下，
+并打印可照抄的下一步命令。
 
 ## 配置
 
-优先级：**命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**。配置**严格解析**：
-未知键（拼错的键名、旧版本删掉的配置段）会直接报错并点名，不会静默按默认值继续跑。
-配置文件搜索顺序：`--config` > `$NODEFERRY_CONFIG` > `./nodeferry.yaml` > `./nodeferry.yml` >
-`/etc/nodeferry/config.yaml` > `~/.config/nodeferry/config.yaml`（`--config` 指定的文件必须存在，
-其余按顺序取第一个存在的）。
+优先级 **命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**。配置**严格解析**：未知键
+（拼错的键名、旧版本删掉的配置段）会直接报错并点名。配置**默认只有一个位置**：
+`~/.config/nodeferry/config.yaml`；`--config <路径>` 可以显式指向别处（逃生门），但**没有搜索顺序**、
+没有环境变量——省掉"我改的那份为什么没生效"。
 
-完整示例见 [`examples/nodeferry.yaml`](examples/nodeferry.yaml)。集群注册表是所有集群身份的唯一来源，
-禁止在代码或脚本里硬编码集群名与 IP：
+**不用手写**：`nodeferry config init ~/.kube/a.conf ~/.kube/b.conf`——输入只有 kubeconfig
+（一个文件里有多个集群也行），其余全部推导：
+
+| 推导项 | 来源 |
+| --- | --- |
+| 集群短名 | kubeconfig 里的 cluster 名（重复或过于通用时用文件路径推导） |
+| `caFingerprint` | kubeconfig 的 CA 公钥 DER 的 sha256（离线算出，不碰集群） |
+| `controlPlanes` | API 里带控制面角色的节点 InternalIP——**完整列表**，节点代理 upstream 的期望值 |
+| `apiServer` | 控制面列表的第一个 |
+
+生成的文件只有集群名、控制面 IP 与 CA 指纹，**不含任何密钥**，且走与运行期同一套校验（集群名重复、
+共用 CA、控制面 IP 冲突当场拦住）。kubeconfig 的 `server` 常是 LB VIP 或域名，而工具要 SSH 进控制面节点，
+因此它只用来访问 API。没有 kubeconfig 就先取一份：
+`scp root@<控制面 IP>:/etc/kubernetes/admin.conf ./cluster-b.conf`。
+
+手写也行，**必须写的只有 `clusters`**，其余全有默认值（完整清单见
+[`examples/nodeferry.yaml`](examples/nodeferry.yaml)）：
 
 ```yaml
 clusters:
-  - name: maas
-    apiServer: 192.168.3.21                      # 主控制面：取 CA、签发 token 都走它
-    controlPlanes: [192.168.3.21, 192.168.3.22, 192.168.3.23]   # 节点 nginx-proxy 的 upstream
-    caFingerprint: cfb35f3c…36675                # 公钥 DER 的 sha256（64 位小写十六进制）
+  - name: cluster-b                                       # --from/--to 的取值，名字随你起
+    controlPlanes: [192.0.2.21, 192.0.2.22, 192.0.2.23]   # 必须写全：节点 nginx-proxy 的 upstream 期望值
+    caFingerprint: 1f0c…e9a7                              # 公钥 DER 的 sha256（64 位小写十六进制，此处仅占位）
 ```
 
-常用环境变量：`NODEFERRY_CONFIG`、`NODEFERRY_SSH_USER`、`NODEFERRY_SSH_CONCURRENCY`、
-`NODEFERRY_LOG_LEVEL`、`NODEFERRY_TOOLS_DIR`。
+指纹是"这台节点属于哪套集群"的唯一判据，算法就一行：
+`openssl x509 -in ca.crt -pubkey -noout | openssl pkey -pubin -outform der | sha256sum`。
+`ssh.user`/`ssh.port` 留空即不传 `-l`/`-p`，把"连谁"交给执行机的 `~/.ssh/config`。常用环境变量：
+`NODEFERRY_SSH_USER`、`NODEFERRY_LOG_LEVEL`、`NODEFERRY_TOOLS_DIR`。
+
+**代理镜像不由工具提供**：渲染本机代理时用的镜像一律取自节点上现成的 `nginx-proxy.yml`（读不出来就是
+预检硬失败）——凭空挑一个镜像等于把"联网拉镜像"塞进 join 那一刻。节点本地没有该镜像时预检会明确提示。
 
 ## 安全模型
 
-- **SSH 互信是使用前提**：工具不管理密钥、known_hosts 或校验策略，只调用系统 `ssh`
-  （`BatchMode=yes`，绝不交互）。执行机的 `~/.ssh/config`、agent、known_hosts、ProxyJump
-  直接生效；没配好的机器会立刻失败并说清怎么修。
+- **SSH 互信是使用前提**：工具不管理密钥、known_hosts 或校验策略，只调用系统 `ssh`（`BatchMode=yes`，
+  绝不交互），执行机的 `~/.ssh/config`、agent、ProxyJump 直接生效；
 - **token 不进命令行、不进日志**：以 0600 写在控制面，临时下发到节点 0600，`join` 步骤后立即删除；
-  任何状态都不落盘，日志里只出现 CA hash。
-- **CA 必须对得上**：每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，
-  并校验 `kubeadm` 给出的 `--discovery-token-ca-cert-hash` 属于目标集群 CA。
+- **CA 必须对得上**：每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，并校验 `kubeadm` 给出的
+  `--discovery-token-ca-cert-hash` 属于目标集群 CA；
 - **取不到值 = 失败**：所有比较都要求两侧非空且格式合法，杜绝"空值比较通过"的假绿灯。
 
 ## 退出码
@@ -121,30 +121,20 @@ clusters:
 | --- | --- |
 | 0 | 成功 |
 | 1 | 业务失败：配置/注册表非法或缺失、门禁未通过、`move` 任一步失败、`move status` 发现异常 |
-| 2 | 用法错误：参数或标志写错（未知标志、缺少必填标志、多余位置参数） |
+| 2 | 用法错误：参数或标志写错 |
 
-日志走 stderr，报告走 stdout：`--log-format json` 便于接日志系统；脚本判成败看退出码。
+日志走 stderr，报告走 stdout；`--log-format json` 便于接日志系统，脚本判成败看退出码。
 
-## 开发
+## 开发与文档
 
 ```bash
-make ci        # 格式检查 + go vet + go test -race + 构建（与 CI 完全一致）
-make help      # 查看全部目标
+make ci      # 格式检查 + go vet + go test -race + 构建（与 CI 完全一致）
+make help    # 查看全部目标
 ```
 
-版本号唯一事实源是仓库根的 `VERSION` 文件（格式固定 `x.y.z`，`v` 前缀只属于 git tag），
-`make build` 校验格式后注入二进制。发版：开新周期先把 `VERSION` 提到要发的号 → 把 CHANGELOG 的
-`[Unreleased]` 改成 `[x.y.z] - 日期` 并新开一个空的 `[Unreleased]`，提交 → `make tag` →
-`git push origin v<x.y.z>`；推送标签后 `release` 工作流会校验"标签 == `VERSION`"、构建
-linux/amd64（附 sha256）并自动创建 Release。规则与不变量见 [CHANGELOG.md](CHANGELOG.md)。
-
-分层、目录结构与后续方向见 [docs/design.md](docs/design.md)。使用前提与判据命令见
-[docs/requirements.md](docs/requirements.md)；支持的集群形态与组件版本见 [docs/compatibility.md](docs/compatibility.md)。
-
-## 真机验证
-
-在 maas / mlops 两套真实集群上做过：跨集群平移往返、二进制就地部署、接入预检。
-数字与结论见 [`docs/verification.md`](docs/verification.md)。
+版本号唯一事实源是 `VERSION`（`x.y.z`，`v` 前缀只属于 git tag），发版流程见 [CHANGELOG.md](CHANGELOG.md)。
+其余文档：[设计](docs/design.md) · [使用前提](docs/requirements.md) · [兼容性](docs/compatibility.md) ·
+[真机往返验证](docs/verification.md) · [运行手册](docs/runbook.md)。
 
 ## 许可证
 

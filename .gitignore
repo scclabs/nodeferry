@@ -19,7 +19,6 @@
 /nodeferry-linux-amd64.sha256
 
 # 临时与编辑器文件
-# 临时与编辑器文件
 *.tmp
 *.swp
 .DS_Store

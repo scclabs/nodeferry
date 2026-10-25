@@ -11,15 +11,21 @@ import (
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
 
-// 节点侧的 kubeadm 相关动作（detach/join/verify 等）由这份经过真机验证的脚本承担。
+// 节点侧的 kubeadm 相关动作（摘除/接入/验收等）由这份经过真机验证的脚本承担。
 // 它**内嵌在二进制里**，运行时按 sha256 下发/校验：节点上不必人工铺脚本，也不会版本漂移。
 // 后续会把这段逻辑原生移植进 Go（见 docs/design.md 的后续方向）。
 //
-//go:embed scripts/mc01-node-join.sh
+//go:embed scripts/nodeferry-node-join.sh
 var nodeJoinScript string
 
 // NodeJoinScriptName 是下发到节点的脚本文件名。
-const NodeJoinScriptName = "mc01-node-join.sh"
+//
+// 名字必须留在 nodeJoinScriptPattern 这个家族里：EnsureNodeScript 用家族通配符清掉历史副本
+// （改名前后留下的旧文件），一旦换了家族名，节点上就会永久留下一份没人清理的脚本。
+const (
+	NodeJoinScriptName    = "nodeferry-node-join.sh"
+	nodeJoinScriptPattern = "*-node-join.sh"
+)
 
 // NodeJoinScriptSHA256 返回内嵌脚本的 sha256（小写十六进制）。
 func NodeJoinScriptSHA256() string {
@@ -53,7 +59,19 @@ func EnsureNodeScript(ctx context.Context, ex *sshx.Client, host, toolsDir strin
 	if got != want {
 		return "", fmt.Errorf("下发 %s 到 %s 后哈希不匹配（远端 %s ≠ 本地 %s）", NodeJoinScriptName, host, short(got), short(want))
 	}
+	dropStaleNodeScripts(ctx, ex, host, toolsDir, remote)
 	return remote, nil
+}
+
+// dropStaleNodeScripts 删掉工具目录里同家族（参见 nodeJoinScriptPattern）的其它脚本副本，
+// 免得改名前后在节点上留下永远没人用的旧脚本。
+//
+// 纯清理动作：只动工具自己的目录、只删这个家族的文件，失败只意味着"旧文件还在"，
+// 与搬迁正确性无关，因此吞掉错误、不影响调用方。
+func dropStaleNodeScripts(ctx context.Context, ex *sshx.Client, host, toolsDir, keep string) {
+	cmd := fmt.Sprintf(`for f in %s/%s; do [ -f "$f" ] || continue; [ "$f" = %s ] && continue; rm -f "$f"; done; true`,
+		sshx.ShellQuote(strings.TrimRight(toolsDir, "/")), nodeJoinScriptPattern, sshx.ShellQuote(keep))
+	_, _ = ex.RunScript(ctx, host, cmd)
 }
 
 func remoteSHA256(ctx context.Context, ex *sshx.Client, host, path string) (string, error) {

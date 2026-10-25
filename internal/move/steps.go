@@ -109,11 +109,7 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	case d.Action == ResidueNone:
 		ok("目标集群无同名残留对象（将全新分配 podCIDR）")
 	case d.Action == ResidueClean:
-		cleaner := "source-cleanup"
-		if s.path == PathNoSource {
-			cleaner = "target-prep"
-		}
-		ok("目标集群有这台机器的旧记录（%s）：将在 %s 自动清理，按全新节点加入", d.Detail, cleaner)
+		ok("目标集群有这台机器的旧记录（%s）：将在 target-prep 自动清理，按全新节点加入", d.Detail)
 	default:
 		fail("%s", d.Reason)
 	}
@@ -218,17 +214,17 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 	checkGPUStack(ctx, s, facts, ok)
 }
 
-// ---------------- 3. 目标集群准备（staging + token） ----------------
+// ---------------- 2. 目标集群准备（staging + token） ----------------
 
 func stepTargetPrep(ctx context.Context, s *Session) error {
-	// 3-0) 目标集群里这台节点的旧记录：先按事实判定并清理（活成员/归属不明会在此拒绝），
+	// 2-0) 目标集群里这台节点的旧记录：先按事实判定并清理（活成员/归属不明会在此拒绝），
 	// 然后才准备 token 等东西——不要"先发了 token 才发现对象冲突"。
-	// join 流程没有 source-cleanup 步骤，这里是它真正执行清理的地方。
+	// 无源路径没有源集群可清，这里是两条路径共同的清理点。
 	if err := cleanTargetResidue(ctx, s); err != nil {
 		return err
 	}
 
-	// 3a) 运行时配置对照：只推送小体积配置到 staging，不静默覆盖节点现网文件。
+	// 2a) 运行时配置对照：只推送小体积配置到 staging，不静默覆盖节点现网文件。
 	driftErr, skipped := checkRuntimeDrift(ctx, s)
 	if len(skipped) > 0 {
 		s.Log.Warn("以下运行时文件在节点与目标控制面上都不存在，未参与核对",
@@ -243,7 +239,7 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 		}
 	}
 
-	// 3b) join token（必须在破坏性步骤之前准备好）
+	// 2b) join token（必须在破坏性步骤之前准备好）
 	token, hash, err := createJoinToken(ctx, s)
 	if err != nil {
 		return err
@@ -285,9 +281,45 @@ func verifyTargetPrep(ctx context.Context, s *Session) error {
 	return nil
 }
 
-// ---------------- 4. 源集群摘除 ----------------
+// ---------------- 3. 切换：摘除源集群 + 转向目标控制面 ----------------
+//
+// 这一步（连同紧随其后的 join）就是整条流程的**不可逆窗口**：窗口打开后节点两边都不属于
+// （limbo），只能向前走完，或反向再 move 一次搬回去。内部顺序固定，每条都有理由：
+//
+//	① 停 kubelet + 清运行时残留——让"源集群里不再有这台机器"成为**终局**事实：kubelet
+//	   还在跑（或还会被重启拉起）时删掉的记录，会被它自己重新注册回来。
+//	② 删源集群记录——用工具自己的凭据删，与节点身份无关。排在 ③ 之前是为了留退路：删记录
+//	   失败时旧身份还在，重启 kubelet 就能回到源集群，而不是卡在 limbo。
+//	③ 销毁旧身份（不可逆）——kubeadm 会拒绝带 kubelet.conf 的节点，留着它 join 也会串集群。
+//	④ 代理指向目标控制面——join 走 localhost:6443，代理不先改就 join 会落到源集群；排在 ③
+//	   之后，节点即使重启也不会出现"拿着源集群证书、代理却指向目标"的怪状态。
+func stepCutover(ctx context.Context, s *Session) error {
+	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, s.Cfg.ToolsDir)
+	if err != nil {
+		return err
+	}
+	// ① 停 kubelet + 清运行时残留（脚本里的 hygiene 就是这一件事）。
+	if err := s.runNodeScript(ctx, script, "hygiene", "hygiene"); err != nil {
+		return fmt.Errorf("停 kubelet / 清理运行时残留失败: %w", err)
+	}
+	// ② 源集群里这台机器的登记。
+	if err := deleteSourceRecords(ctx, s); err != nil {
+		return err
+	}
+	// ③ 销毁旧身份。purge 会再停一次 kubelet（此时它已经停着，无副作用）；FORCE=1 表示确认
+	// 已由预检完成，脚本不再交互询问；MASTER 必须显式传——脚本没有内置默认值，
+	// 也就永远不会替我们决定去哪套集群取配置。
+	if err := s.runNodeScript(ctx, script, "purge", "purge",
+		"FORCE=1", "MASTER="+sshx.ShellQuote(s.From.APIServer)); err != nil {
+		return fmt.Errorf("销毁旧身份失败: %w", err)
+	}
+	s.Log.Info("旧身份已删除（节点上不留任何副本；要回去就反向再 move 一次）")
+	// ④ 代理指向目标控制面。
+	return renderProxyToTarget(ctx, s)
+}
 
-func stepSourceCleanup(ctx context.Context, s *Session) error {
+// deleteSourceRecords 删除源集群里这台机器的登记：Node 必须成功，CiliumNode/CSR 只告警。
+func deleteSourceRecords(ctx context.Context, s *Session) error {
 	if err := s.fromClient.DeleteNode(ctx, s.NodeName); err != nil {
 		return err
 	}
@@ -299,14 +331,43 @@ func stepSourceCleanup(ctx context.Context, s *Session) error {
 	} else if n > 0 {
 		s.Log.Info("已清理源集群 CSR", "count", n)
 	}
-	// 目标集群里这台机器的旧记录：按事实判定后自动清理（判定为活成员/归属不明时会在此拒绝）。
-	if err := cleanTargetResidue(ctx, s); err != nil {
-		return err
-	}
 	return nil
 }
 
-func verifySourceCleanup(ctx context.Context, s *Session) error {
+func verifyCutover(ctx context.Context, s *Session) error {
+	// ① 节点侧：kubelet 已停、旧身份已删。这既是本步的出口门禁，也是下面②的前提。
+	if err := verifyNodeDetached(ctx, s); err != nil {
+		return err
+	}
+	// ② 源集群侧：**此刻**才核对"源集群里不再有这台机器"。kubelet 已停、身份已毁，没有东西
+	// 能把它重建回来，所以这个断言是稳定的；若放在删除的那一刻核对，只能证明"删除调用被接受"。
+	if err := verifySourceRecordsGone(ctx, s); err != nil {
+		return err
+	}
+	// ③ 节点只会连到目标控制面（join 走 localhost:6443）。
+	return verifyProxyUpstreams(ctx, s)
+}
+
+// verifyNodeDetached 确认节点侧已经脱离旧集群：kubelet 已停、旧身份文件不存在。
+func verifyNodeDetached(ctx context.Context, s *Session) error {
+	state, err := s.SSH.Run(ctx, s.NodeIP, "systemctl", "is-active", "kubelet")
+	active := strings.TrimSpace(state.Stdout) == "active"
+	if active {
+		return errors.New("kubelet 仍在运行，后续下发代理会串集群")
+	}
+	if _, err := s.SSH.Run(ctx, s.NodeIP, "test", "!", "-f", "/etc/kubernetes/kubelet.conf"); err != nil {
+		return errors.New("旧身份 /etc/kubernetes/kubelet.conf 仍在（join 会命中 preflight）")
+	}
+	if n, err := containerCount(ctx, s); err == nil && n > 0 {
+		s.Log.Warn("节点上仍有容器未清理", "count", n)
+	}
+	s.Log.Info("门禁：kubelet 已停止，kubelet.conf 与旧客户端证书都已删除")
+	_ = err
+	return nil
+}
+
+// verifySourceRecordsGone 确认源集群里不再有这台机器：Node 必须已消失，CiliumNode 只告警。
+func verifySourceRecordsGone(ctx context.Context, s *Session) error {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		n, err := s.fromClient.Node(ctx, s.NodeName)
@@ -331,60 +392,24 @@ func verifySourceCleanup(ctx context.Context, s *Session) error {
 	return nil
 }
 
-// ---------------- 5. 节点脱离旧身份 ----------------
+// ---------------- 4. 渲染代理指向目标控制面 ----------------
 
-func stepDetach(ctx context.Context, s *Session) error {
-	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, s.Cfg.ToolsDir)
+// renderProxyToTarget 渲染并下发本机代理配置，使节点只会连到目标集群控制面。
+//
+// 调用方必须保证 kubelet 已停止（本步内它排在停 kubelet 之后，出口门禁也会再验一次）：
+// 静态 Pod 由 kubelet 拉起，此刻它停着，新配置交由 join 后自动生效。
+func renderProxyToTarget(ctx context.Context, s *Session) error {
+	conf := renderNginxConf(s.To.ControlPlanes, 6443)
+
+	// 镜像取预检读到的那个事实：同一个值既做过门禁、又用来渲染，不会出现"检查的是一个、
+	// 渲染的是另一个"。工具不提供镜像、也不猜镜像——凭空的镜像会变成 join 那一刻的联网拉取。
+	facts, err := s.nodeFacts(ctx)
 	if err != nil {
 		return err
 	}
-	// MASTER 必须显式传：脚本内置的默认值是某台真机 IP，不能让它决定去哪个集群取配置。
-	// detach 直接删除旧身份（脚本里已没有快照/归档一说）：节点上不留任何副本，
-	// 撤销就是把同一条命令反向再执行一次。
-	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s %s detach",
-		sshx.ShellQuote(s.From.APIServer), sshx.ShellQuote(script)))
-	if err != nil {
-		if res.Stdout != "" {
-			s.Log.Error("detach 输出", "stdout", strings.TrimSpace(res.Stdout))
-		}
-		return fmt.Errorf("节点 detach 失败: %w", err)
-	}
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-		if strings.TrimSpace(line) != "" {
-			s.Log.Info("detach: " + strings.TrimSpace(line))
-		}
-	}
-	s.Log.Info("旧身份已删除（节点上不留任何副本；要回去就反向再 move 一次）")
-	return nil
-}
-
-func verifyDetach(ctx context.Context, s *Session) error {
-	state, err := s.SSH.Run(ctx, s.NodeIP, "systemctl", "is-active", "kubelet")
-	active := strings.TrimSpace(state.Stdout) == "active"
-	if active {
-		return errors.New("kubelet 仍在运行，后续下发代理会串集群")
-	}
-	if _, err := s.SSH.Run(ctx, s.NodeIP, "test", "!", "-f", "/etc/kubernetes/kubelet.conf"); err != nil {
-		return errors.New("旧身份 /etc/kubernetes/kubelet.conf 仍在（join 会命中 preflight）")
-	}
-	if n, err := containerCount(ctx, s); err == nil && n > 0 {
-		s.Log.Warn("节点上仍有容器未清理", "count", n)
-	}
-	s.Log.Info("门禁：kubelet 已停止，kubelet.conf 与旧客户端证书都已删除")
-	_ = err
-	return nil
-}
-
-// ---------------- 6. 渲染代理指向目标控制面 ----------------
-
-func stepRenderProxy(ctx context.Context, s *Session) error {
-	conf := renderNginxConf(s.To.ControlPlanes, 6443)
-
-	image := defaultNginxImage
-	if res, err := s.SSH.Run(ctx, s.NodeIP, "awk", "/image:/{print $2; exit}", "/etc/kubernetes/manifests/nginx-proxy.yml"); err == nil {
-		if v := strings.TrimSpace(res.Stdout); v != "" {
-			image = v
-		}
+	image := facts.Env.ProxyImage
+	if image == "" {
+		return errors.New("节点上读不出代理镜像（预检本应拦下）：拒绝凭空挑一个镜像去渲染代理")
 	}
 	sum := sha256.Sum256([]byte(conf))
 	pod := renderNginxPod(image, hex.EncodeToString(sum[:]))
@@ -402,15 +427,11 @@ func stepRenderProxy(ctx context.Context, s *Session) error {
 		return err
 	}
 	s.Log.Info("代理配置已下发", "upstreams", strings.Join(s.To.ControlPlanes, ","), "image", image, "backup", backup)
-
-	// 静态 Pod 由 kubelet 拉起；detach 后 kubelet 是停的，交由 join 后自动生效。
-	if _, err := s.SSH.RunScript(ctx, s.NodeIP, "systemctl is-active --quiet kubelet && { systemctl restart kubelet; echo restarted; } || echo 'kubelet 未运行，join 后自动生效'"); err != nil {
-		return fmt.Errorf("重启 kubelet 失败: %w", err)
-	}
 	return nil
 }
 
-func verifyRenderProxy(ctx context.Context, s *Session) error {
+// verifyProxyUpstreams 确认节点代理的 upstream 恰好等于目标集群控制面清单。
+func verifyProxyUpstreams(ctx context.Context, s *Session) error {
 	got, err := proxyUpstreams(ctx, s, s.NodeIP)
 	if err != nil {
 		return err
@@ -425,7 +446,34 @@ func verifyRenderProxy(ctx context.Context, s *Session) error {
 	return nil
 }
 
-// ---------------- 7. join ----------------
+// nodeScriptCmd 拼出在节点上执行脚本的命令行：env 赋值在前，脚本路径（必要时加引号）与
+// 子命令在后。
+//
+// 单独成函数只为一件事：调用方不可能漏掉脚本路径。曾经的写法是把整条命令行拼好再传进来，
+// 于是 `hygiene` 被当成一个可执行文件名去 PATH 里找——这种错误只有真机运行才会暴露。
+func nodeScriptCmd(script, sub string, env ...string) string {
+	parts := append(append([]string{}, env...), sshx.ShellQuote(script), sub)
+	return strings.Join(parts, " ")
+}
+
+// runNodeScript 在节点上执行内嵌脚本的子命令，并把脚本输出逐行转成工具日志（前缀=子命令名）。
+func (s *Session) runNodeScript(ctx context.Context, script, label, sub string, env ...string) error {
+	res, err := s.SSH.RunScript(ctx, s.NodeIP, nodeScriptCmd(script, sub, env...))
+	if err != nil {
+		if res.Stdout != "" {
+			s.Log.Error("节点脚本输出", "cmd", label, "stdout", strings.TrimSpace(res.Stdout))
+		}
+		return err
+	}
+	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			s.Log.Info(label + ": " + line)
+		}
+	}
+	return nil
+}
+
+// ---------------- 5. join ----------------
 
 func stepJoin(ctx context.Context, s *Session) error {
 	// 目标控制面与节点上的 join-env 都含**明文 bootstrap token**，无论 join 成败都必须删除；
@@ -500,7 +548,7 @@ func verifyJoin(ctx context.Context, s *Session) error {
 	return nil
 }
 
-// ---------------- 8. 验收 ----------------
+// ---------------- 6. 验收 ----------------
 
 func stepVerify(ctx context.Context, s *Session) error {
 	if err := waitNodeReady(ctx, s, s.Opts.ReadyTimeout); err != nil {
@@ -539,8 +587,8 @@ func verifyFinal(ctx context.Context, s *Session) error {
 	//
 	// 注意：不能拿 Node.spec.podCIDR 与 CiliumNode IPAM 做相等比较——真机核对过，
 	// Cilium（cluster-pool 模式）自己分配并写入 CiliumNode，根本不读
-	// kube-controller-manager 写入的 Node.spec.podCIDR；现网两套集群里绝大多数健康节点
-	// 这两个值都不相等（例如 mn-192-168-3-21：Node=172.24.0.0/24，Cilium=172.24.3.0/24）。
+	// kube-controller-manager 写入的 Node.spec.podCIDR；真机集群里绝大多数健康节点这两个
+	// 值都不相等（例如某台控制面：Node=10.244.0.0/24，Cilium=10.244.3.0/24）。
 	// 真正要判定的是：Cilium 给这个节点分的块，是否属于目标集群的池。
 	pool, err := s.toClient.CiliumPool(ctx)
 	if err != nil {
@@ -671,8 +719,6 @@ func ciliumAgentState(ctx context.Context, s *Session) (string, bool, error) {
 }
 
 // ---------------- 辅助 ----------------
-
-const defaultNginxImage = "mir.blsc.cn/docker.io/library/nginx:1.30.1-alpine"
 
 func isIP(s string) bool { return net.ParseIP(strings.TrimSpace(s)) != nil }
 
@@ -971,7 +1017,10 @@ func indent(s, prefix string) string {
 	return strings.Join(lines, "\n")
 }
 
-// nginxConfTemplate 与真机验证过的渲染结果保持逐字节一致（见 k8s/kubespray/tools/mc01-join-admin.sh 的 render_nginx_conf）。
+// nginxConfTemplate 与真机上验证过的渲染结果逐字节一致。
+//
+// 为什么必须是这一份：Cilium 用 k8sServiceHost=127.0.0.1，节点全靠本机这个代理连控制面，
+// 换一个 upstream 写法就等于换了一条连接路径（见 docs/design.md 的代理小节）。
 const nginxConfTemplate = `error_log stderr notice;
 
 worker_processes 2;

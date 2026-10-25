@@ -52,7 +52,6 @@ type SSH struct {
 	Port           int      `yaml:"port"`
 	ConnectTimeout Duration `yaml:"connectTimeout"`
 	CommandTimeout Duration `yaml:"commandTimeout"`
-	Concurrency    int      `yaml:"concurrency"`
 }
 
 // Move 是跨集群平移的默认参数。
@@ -86,7 +85,6 @@ func Default() Config {
 			Port:           22,
 			ConnectTimeout: Duration(8 * time.Second),
 			CommandTimeout: Duration(60 * time.Second),
-			Concurrency:    4,
 		},
 		Move: Move{
 			ReadyTimeout: Duration(300 * time.Second),
@@ -100,18 +98,29 @@ func Default() Config {
 
 // Options 控制加载行为。
 type Options struct {
-	// Path 是显式指定的配置文件（命令行 --config）。
+	// Path 是显式指定的配置文件，只给测试与内部调用用。
+	// 命令行**没有**这个开关：配置只有一个位置，见 ConfigPath。
 	Path string
 	// Env 可注入（测试用），默认 os.Getenv。
 	Env func(string) string
+	// AllowEmptyClusters 允许"还没有任何集群"的配置通过校验。
+	// 只有 config init（从凭据生成配置）用它：那时候集群列表本来就还不存在。
+	AllowEmptyClusters bool
 }
 
-// 配置文件搜索顺序（--config 优先）。
-var searchPaths = []string{
-	"nodeferry.yaml",
-	"nodeferry.yml",
-	"/etc/nodeferry/config.yaml",
-	"~/.config/nodeferry/config.yaml",
+// searchPaths 是**唯一**被读取的配置位置。
+//
+// 只有一个位置，就没有搜索顺序：不用猜"我改的那份为什么没生效"，也不会出现"机器 A 读 /etc、
+// 机器 B 读当前目录"这种同一条命令行为不同的事。要换位置就换用户，或改这里的常量。
+var searchPaths = []string{"~/.config/nodeferry/config.yaml"}
+
+// ConfigPath 返回配置文件的真实路径（展开 ~）。取不到主目录就报错——"取不到值 = 失败"。
+func ConfigPath() (string, error) {
+	p := Expand(searchPaths[0])
+	if p == searchPaths[0] {
+		return "", fmt.Errorf("找不到用户主目录（$HOME），无法定位配置文件 %s", searchPaths[0])
+	}
+	return p, nil
 }
 
 // Load 按 默认值 → 文件 → 环境变量 的顺序合并，并做整体校验。
@@ -122,37 +131,41 @@ func Load(opts Options) (Config, error) {
 	}
 	cfg := Default()
 
+	// 配置文件只有一个位置；opts.Path 只给测试与内部调用用。
 	path := strings.TrimSpace(opts.Path)
-	if path == "" {
-		path = strings.TrimSpace(env("NODEFERRY_CONFIG"))
-	}
 	explicit := path != ""
 	if !explicit {
-		for _, p := range searchPaths {
-			if _, err := os.Stat(Expand(p)); err == nil {
-				path = p
-				break
-			}
+		p, err := ConfigPath()
+		if err != nil {
+			return cfg, err
 		}
+		path = p
 	}
-	if path != "" {
-		data, err := os.ReadFile(Expand(path))
-		switch {
-		case err != nil && explicit:
-			return cfg, fmt.Errorf("读取配置文件 %s: %w", path, err)
-		case err == nil:
-			// 严格解析：写错的键（loglevel、已删除的 audit.*）必须当场报错，而不是被静默忽略
-			// 后按默认值继续跑——"取不到值 = 失败"这条纪律同样适用于配置。
-			dec := yaml.NewDecoder(bytes.NewReader(data))
-			dec.KnownFields(true)
-			if err := dec.Decode(&cfg); err != nil {
-				return cfg, fmt.Errorf("解析配置文件 %s: %w", path, err)
-			}
-			cfg.mark("config", path)
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		// 严格解析：写错的键（loglevel、已删除的 audit.*）必须当场报错，而不是被静默忽略
+		// 后按默认值继续跑——"取不到值 = 失败"这条纪律同样适用于配置。
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil {
+			return cfg, fmt.Errorf("解析配置文件 %s: %w", path, err)
 		}
+		cfg.mark("config", path)
+	case explicit || !os.IsNotExist(err):
+		// 显式给的路径必须存在；默认位置还没有文件是正常的（还没 config init），
+		// 但读不动（权限、目录）不能当成"没有配置"。
+		return cfg, fmt.Errorf("读取配置文件 %s: %w", path, err)
 	}
 
 	applyEnv(&cfg, env)
+	// 生成配置时还不存在集群：这时只校验与集群无关的形态，其余交给运行期（那时集群一定在）。
+	if opts.AllowEmptyClusters {
+		if err := cfg.ValidateShape(); err != nil {
+			return cfg, err
+		}
+		return cfg, nil
+	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}
@@ -208,15 +221,28 @@ func applyEnv(c *Config, env func(string) string) {
 			c.Move.StepTimeout = Duration(d)
 		}
 	})
-	set("NODEFERRY_SSH_CONCURRENCY", func(v string) {
-		if n, err := strconv.Atoi(v); err == nil {
-			c.SSH.Concurrency = n
-		}
-	})
 }
 
-// Validate 一次性收集所有配置错误。
+// Validate 一次性收集所有配置错误（含集群注册表）。
 func (c Config) Validate() error {
+	return errors.Join(c.ValidateShape(), c.validateClusters())
+}
+
+// validateClusters 校验集群注册表：与运行期同源，生成配置时也走同一套判据。
+func (c Config) validateClusters() error {
+	// 空注册表不是"配置合法但没集群"，而是"还没配置"——直接把位置和下一步命令说清楚。
+	if len(c.Clusters) == 0 {
+		return fmt.Errorf("还没有配置任何集群：先跑 `nodeferry config init <kubeconfig>...`（配置写在 %s）",
+			searchPaths[0])
+	}
+	if _, err := registry.New(c.Clusters); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidateShape 校验与集群无关的那部分形态（config init 生成配置时集群还不存在）（logLevel、toolsDir、ssh、move 超时）。
+func (c Config) ValidateShape() error {
 	var errs []error
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -231,14 +257,9 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.ToolsDir) == "" {
 		errs = append(errs, errors.New("toolsDir 不能为空"))
 	}
-	if c.SSH.User == "" {
-		errs = append(errs, errors.New("ssh.user 不能为空"))
-	}
-	if c.SSH.Port < 1 || c.SSH.Port > 65535 {
-		errs = append(errs, fmt.Errorf("ssh.port %d 非法", c.SSH.Port))
-	}
-	if c.SSH.Concurrency < 1 {
-		errs = append(errs, fmt.Errorf("ssh.concurrency %d 必须 ≥1", c.SSH.Concurrency))
+	// user 留空、port 为 0 都表示"不传 -l/-p"，交给执行机的 ~/.ssh/config。
+	if c.SSH.Port < 0 || c.SSH.Port > 65535 {
+		errs = append(errs, fmt.Errorf("ssh.port %d 非法（1-65535；0 表示交给执行机的 ssh 配置）", c.SSH.Port))
 	}
 	if c.SSH.ConnectTimeout.Std() <= 0 || c.SSH.CommandTimeout.Std() <= 0 {
 		errs = append(errs, errors.New("ssh 超时必须为正时长"))
@@ -248,9 +269,6 @@ func (c Config) Validate() error {
 	}
 	if c.Move.StepTimeout.Std() < 0 {
 		errs = append(errs, errors.New("move.stepTimeout 不能为负（0 表示不限制）"))
-	}
-	if _, err := registry.New(c.Clusters); err != nil {
-		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

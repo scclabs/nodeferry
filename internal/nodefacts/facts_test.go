@@ -90,7 +90,8 @@ func TestParseEnvFacts(t *testing.T) {
 		"cni_bins":                     "cilium-cni,portmap,host-local,loopback,bridge,",
 		"cni_conf_dir":                 "1",
 		"proxy_manifest":               "1",
-		"proxy_image":                  "mir.blsc.cn/docker.io/library/nginx:1.30.1-alpine",
+		"proxy_image":                  "mirror.example.com/docker.io/library/nginx:1.30.1-alpine",
+		"proxy_image_local":            "1",
 		"kubeadm_version":              "v1.34.1",
 		"kubelet_unit_bin":             "/usr/local/bin/kubelet",
 		"kubelet_env":                  "1",
@@ -102,6 +103,9 @@ func TestParseEnvFacts(t *testing.T) {
 		"pki_layout":                   "/etc/kubernetes/ssl",
 	}
 	e := parseEnvFacts(kv)
+	if e.ProxyImageLocal != "1" {
+		t.Fatalf("代理镜像本地存在性解析错误: %q", e.ProxyImageLocal)
+	}
 	if e.CgroupVersion != "cgroup2fs" || e.SwapOn != 0 || !e.NftOK || !e.HostResolvable {
 		t.Fatalf("主机类字段解析错误: %#v", e)
 	}
@@ -173,8 +177,8 @@ func TestCollectScriptIsReadOnly(t *testing.T) {
 }
 
 func TestSplitCSV(t *testing.T) {
-	got := splitCSV("192.168.3.21,192.168.3.22,")
-	if len(got) != 2 || got[0] != "192.168.3.21" {
+	got := splitCSV("192.0.2.21,192.0.2.22,")
+	if len(got) != 2 || got[0] != "192.0.2.21" {
 		t.Fatalf("splitCSV = %#v", got)
 	}
 	if splitCSV("") != nil {

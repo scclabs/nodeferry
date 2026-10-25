@@ -14,8 +14,8 @@ import (
 // 判紧了会让重跑永远被自己的门禁挡住（一次中断就要人工介入）。因此这里穷举编排。
 
 var (
-	gateTo   = registry.Cluster{Name: "maas", APIServer: "192.168.3.21", CAFingerprint: "bbbb2222"}
-	gateFrom = registry.Cluster{Name: "mlops", APIServer: "192.168.3.31", CAFingerprint: "aaaa1111"}
+	gateTo   = registry.Cluster{Name: "cluster-b", APIServer: "192.0.2.21", CAFingerprint: "bbbb2222"}
+	gateFrom = registry.Cluster{Name: "cluster-a", APIServer: "192.0.2.31", CAFingerprint: "aaaa1111"}
 )
 
 type gateCase struct {

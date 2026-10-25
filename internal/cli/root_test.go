@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,7 +20,6 @@ func TestIsUsageErr(t *testing.T) {
 		"unknown shorthand flag: 'x' in -x",
 		"required flag(s) \"node\" not set",
 		"flag needs an argument: --node",
-		"invalid argument \"abc\" for \"--concurrency\"",
 		"accepts at most 0 arg(s), received 1",
 		"requires at least 1 arg(s), only received 0",
 	}
@@ -34,7 +31,7 @@ func TestIsUsageErr(t *testing.T) {
 	business := []string{
 		"预检未通过（未做任何改动）",
 		"必须指定 --node <ip|name>",
-		"无法列取 maas 的节点",
+		"无法列取 cluster-b 的节点",
 	}
 	for _, msg := range business {
 		if isUsageErr(errors.New(msg)) {
@@ -58,13 +55,12 @@ func TestArgValidators(t *testing.T) {
 // TestMoveRequiresTo 锁住两件事：漏写 --to 必须是**用法错误**（走 isUsageErr，退出码 2），
 // 而不是加载配置、连上集群之后才回报的业务失败；同时 status 不该被 --to 连累（它只回答现状）。
 func TestMoveRequiresTo(t *testing.T) {
-	cfg := filepath.Join(t.TempDir(), "nodeferry.yaml")
-	if err := os.WriteFile(cfg, []byte("logLevel: info\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// 配置写在唯一位置（$HOME/.config/nodeferry/config.yaml）：这条命令要在"配置完全正常"的
+	// 前提下报用法错误，而不是因为找不到配置才失败。
+	writeHomeConfig(t, "logLevel: info\n"+anyClusterYAML)
 
 	root := NewApp().NewRootCmd()
-	root.SetArgs([]string{"--config", cfg, "move", "--node", "1.2.3.4"})
+	root.SetArgs([]string{"move", "--node", "1.2.3.4"})
 	err := root.Execute()
 	if err == nil {
 		t.Fatal("漏写 --to 应当报错")
@@ -136,7 +132,7 @@ func TestMoveHelpStatesAutoDetection(t *testing.T) {
 	if mv == nil {
 		t.Fatal("找不到 move 子命令")
 	}
-	for _, want := range []string{"自动判定", "无源 6 步", "可选断言", "无状态、幂等", "只做验收"} {
+	for _, want := range []string{"自动判定", "有源 5 步", "无源 5 步", "可选断言", "无状态、幂等", "只做验收"} {
 		if !strings.Contains(mv.Long, want) {
 			t.Errorf("move --help 里应含 %q，实际:\n%s", want, mv.Long)
 		}
@@ -222,25 +218,25 @@ func TestMoveStatusExists(t *testing.T) {
 // 有源时三条都给；无源（没有可回去的源集群）不给掉头。都用 IP——节点处于 limbo 时
 // 按名字可能解析不了。
 func TestFailureHints(t *testing.T) {
-	src := failureHints(&move.Result{From: "mlops", To: "maas", NodeName: "cn-1", NodeIP: "192.168.3.54"})
+	src := failureHints(&move.Result{From: "cluster-a", To: "cluster-b", NodeName: "cn-1", NodeIP: "192.0.2.54"})
 	joined := strings.Join(src, "\n")
-	if !strings.Contains(joined, "重跑: nodeferry move --node 192.168.3.54 --to maas") {
+	if !strings.Contains(joined, "重跑: nodeferry move --node 192.0.2.54 --to cluster-b") {
 		t.Fatalf("应给出重跑命令，实际 %q", joined)
 	}
-	if !strings.Contains(joined, "掉头: nodeferry move --node 192.168.3.54 --to mlops") {
+	if !strings.Contains(joined, "掉头: nodeferry move --node 192.0.2.54 --to cluster-a") {
 		t.Fatalf("有源时应给出反向 move，实际 %q", joined)
 	}
-	if !strings.Contains(joined, "status --node 192.168.3.54") {
+	if !strings.Contains(joined, "status --node 192.0.2.54") {
 		t.Fatalf("应指出看现状的命令，实际 %q", joined)
 	}
 
-	noSrc := strings.Join(failureHints(&move.Result{To: "mlops", NodeName: "cn-1", NodeIP: "10.0.0.9"}), "\n")
+	noSrc := strings.Join(failureHints(&move.Result{To: "cluster-a", NodeName: "cn-1", NodeIP: "10.0.0.9"}), "\n")
 	if strings.Contains(noSrc, "掉头") {
 		t.Fatalf("无源时没有可回去的源集群，不应给掉头提示，实际 %q", noSrc)
 	}
 
 	// 没有 IP 时退回名字，不能给出空节点标识。
-	nameOnly := strings.Join(failureHints(&move.Result{To: "mlops", NodeName: "cn-1"}), "\n")
+	nameOnly := strings.Join(failureHints(&move.Result{To: "cluster-a", NodeName: "cn-1"}), "\n")
 	if !strings.Contains(nameOnly, "--node cn-1") {
 		t.Fatalf("没有 IP 时应退回节点名，实际 %q", nameOnly)
 	}

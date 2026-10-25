@@ -16,7 +16,7 @@ func healthyEnv() nodefacts.Facts {
 	}
 	return nodefacts.Facts{
 		Hostname:       "gpu-node-01",
-		ProxyUpstreams: []string{"192.168.3.21", "192.168.3.22", "192.168.3.23"},
+		ProxyUpstreams: []string{"192.0.2.21", "192.0.2.22", "192.0.2.23"},
 		Env: nodefacts.EnvFacts{
 			CgroupVersion:           "cgroup2fs",
 			KernelRelease:           "5.15.0-119-generic",
@@ -35,6 +35,7 @@ func healthyEnv() nodefacts.Facts {
 			CNIConfDir:              true,
 			ProxyManifest:           true,
 			ProxyImage:              "nginx:1.30.1-alpine",
+			ProxyImageLocal:         "1",
 			KubeletConfig:           true,
 			KubeletClientCAFile:     "/etc/kubernetes/ssl/ca.crt",
 			KubeletCgroupDriver:     "systemd",
@@ -55,7 +56,7 @@ func runGates(f nodefacts.Facts, srcHost string) (problems, notes []string, oks 
 }
 
 func TestPreconditionsHealthyNodePasses(t *testing.T) {
-	problems, notes, oks := runGates(healthyEnv(), "192.168.3.21")
+	problems, notes, oks := runGates(healthyEnv(), "192.0.2.21")
 	if len(problems) != 0 {
 		t.Fatalf("健康节点不应有硬失败，实际: %#v", problems)
 	}
@@ -92,6 +93,7 @@ func TestPreconditionsHardFailures(t *testing.T) {
 		{"缺 CNI 目录", func(f *nodefacts.Facts) { f.Env.CNIConfDir = false }, "/etc/cni/net.d"},
 		{"缺 nginx-proxy", func(f *nodefacts.Facts) { f.Env.ProxyManifest = false }, "nginx-proxy.yml"},
 		{"upstream 为空", func(f *nodefacts.Facts) { f.ProxyUpstreams = nil }, "upstream 为空"},
+		{"代理镜像读不出来", func(f *nodefacts.Facts) { f.Env.ProxyImage = "" }, "读不出 image"},
 		{"缺 kubelet 配置", func(f *nodefacts.Facts) { f.Env.KubeletConfig = false }, kubeletConfigPath},
 		{"kubelet cgroupDriver 不是 systemd", func(f *nodefacts.Facts) { f.Env.KubeletCgroupDriver = "cgroupfs" }, "cgroupDriver"},
 	}
@@ -99,7 +101,7 @@ func TestPreconditionsHardFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := healthyEnv()
 			tc.mutate(&f)
-			problems, _, _ := runGates(f, "192.168.3.21")
+			problems, _, _ := runGates(f, "192.0.2.21")
 			if len(problems) == 0 {
 				t.Fatalf("应被拦下，但没有产生任何硬失败")
 			}
@@ -126,12 +128,13 @@ func TestPreconditionsShapeDeviationsAreNotes(t *testing.T) {
 		{"containerd 未开机自启", func(f *nodefacts.Facts) { f.Env.ContainerdEnabled = false }, "开机自启"},
 		{"config_path 不同", func(f *nodefacts.Facts) { f.Env.ContainerdConfigPath = "/etc/containerd/config.d" }, "config_path"},
 		{"上游不含注册表控制面", func(f *nodefacts.Facts) { f.ProxyUpstreams = []string{"10.0.0.9"} }, "不含注册表里的控制面"},
+		{"代理镜像不在本地", func(f *nodefacts.Facts) { f.Env.ProxyImageLocal = "0" }, "join 时 kubelet 会联网拉取"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := healthyEnv()
 			tc.mutate(&f)
-			problems, notes, _ := runGates(f, "192.168.3.21")
+			problems, notes, _ := runGates(f, "192.0.2.21")
 			if len(problems) != 0 {
 				t.Fatalf("形态偏离不应阻断，实际硬失败: %#v", problems)
 			}
@@ -180,11 +183,11 @@ func TestParseMajorMinor(t *testing.T) {
 
 func TestHostOf(t *testing.T) {
 	cases := map[string]string{
-		"https://192.168.3.21:6443": "192.168.3.21",
-		"192.168.3.21:6443":         "192.168.3.21",
-		"192.168.3.21":              "192.168.3.21",
-		"https://api.example.com":   "api.example.com",
-		"":                          "",
+		"https://192.0.2.21:6443": "192.0.2.21",
+		"192.0.2.21:6443":         "192.0.2.21",
+		"192.0.2.21":              "192.0.2.21",
+		"https://api.example.com": "api.example.com",
+		"":                        "",
 	}
 	for in, want := range cases {
 		if got := hostOf(in); got != want {

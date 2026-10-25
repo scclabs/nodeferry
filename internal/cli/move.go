@@ -1,17 +1,60 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/move"
+	"github.com/scclabs/nodeferry/internal/registry"
+	"github.com/scclabs/nodeferry/internal/sshx"
 )
+
+// nodeInput 是"要处理哪几台"的两种输入：单台 --node，多台 --nodes 文件。
+//
+// 只有这两种，没有第三种；两者互斥且必须给一个——批量是不可逆作业，入口要窄。
+type nodeInput struct {
+	repeated []string // --node（只允许一次；给多次是笔误，直接拦）
+	file     string   // --nodes <列表文件>
+}
+
+// resolve 把输入解析成节点列表。它在 Args 阶段执行，因此"没给节点""给了两种""文件读不了"
+// 都是用法错误（退出码 2），发生在加载配置、连集群之前。
+func (in nodeInput) resolve(cmd *cobra.Command) ([]string, error) {
+	switch {
+	case len(in.repeated) > 1:
+		return nil, usagef("--node 只能给一次（单台）；多台请用 --nodes <列表文件>")
+	case len(in.repeated) == 1 && in.file != "":
+		return nil, usagef("--node 与 --nodes 只能二选一：单台用 --node，多台用 --nodes <列表文件>")
+	case len(in.repeated) == 0 && in.file == "":
+		return nil, usagef("%s 需要节点：单台用 --node <IP|名字>，多台用 --nodes <列表文件>", cmd.CommandPath())
+	case len(in.repeated) == 1:
+		n := strings.TrimSpace(in.repeated[0])
+		if n == "" {
+			return nil, usagef("--node 不能为空")
+		}
+		return []string{n}, nil
+	}
+	data, err := os.ReadFile(in.file)
+	if err != nil {
+		return nil, usagef("读取节点列表 %s: %v", in.file, err)
+	}
+	nodes, err := move.ParseNodeList(data)
+	if err != nil {
+		return nil, usagef("节点列表 %s: %v", in.file, err)
+	}
+	return nodes, nil
+}
 
 func (a *App) newMoveCmd() *cobra.Command {
 	var (
-		node              string
+		in                nodeInput
+		nodes             []string // Args 里解析好，RunE 直接用
 		from              string
 		to                string
 		plan              bool
@@ -22,7 +65,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
 	)
-	opts := func() move.Options {
+	opts := func(node string) move.Options {
 		return move.Options{
 			Node: node, From: from, To: to,
 			Plan: plan, Force: force, Reset: reset,
@@ -30,8 +73,20 @@ func (a *App) newMoveCmd() *cobra.Command {
 			ReadyTimeout: readyTimeout, TokenTTL: tokenTTL,
 		}
 	}
-	run := func(cmd *cobra.Command, o move.Options) error {
-		// 风险类开关不做任何记忆：只在对应门禁真的要跑的那次生效。
+	args := func(cmd *cobra.Command, args []string) error {
+		if err := noArgs(cmd, args); err != nil {
+			return err
+		}
+		list, err := in.resolve(cmd)
+		if err != nil {
+			return err
+		}
+		nodes = list
+		return nil
+	}
+
+	// runOne 是单台路径：与批量共用同一套实现，只是不打印汇总表。
+	runOne := func(cmd *cobra.Command, node string) error {
 		reg, err := a.Registry()
 		if err != nil {
 			return err
@@ -40,7 +95,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		res, err := move.Run(cmd.Context(), o, a.Cfg, reg, client, a.Log)
+		res, err := move.Run(cmd.Context(), opts(node), a.Cfg, reg, client, a.Log)
 		if err != nil {
 			if res != nil {
 				for _, h := range failureHints(res) {
@@ -55,19 +110,57 @@ func (a *App) newMoveCmd() *cobra.Command {
 		return nil
 	}
 
+	runBatch := func(cmd *cobra.Command) error {
+		reg, err := a.Registry()
+		if err != nil {
+			return err
+		}
+		client, err := a.SSH()
+		if err != nil {
+			return err
+		}
+		what := "迁移"
+		if plan {
+			what = "预检"
+		}
+		fmt.Fprintf(a.Out, "批量%s %d 台 → %s（顺序执行，一台一台进不可逆窗口）\n",
+			what, len(nodes), to)
+		items, err := move.RunBatch(cmd.Context(), opts(""), nodes, a.Cfg, reg, client, a.Log)
+		a.printBatchTable(items, to)
+		if err != nil {
+			// 中断：剩下的节点没有被动过（表里已标出），已做的部分重跑同一份列表即可接着走。
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return errors.New("批量已中断：未执行的节点没有被动过；重跑同一份列表即可接着走（幂等）")
+			}
+			return err
+		}
+		if n := countFailed(items); n > 0 {
+			return fmt.Errorf("%d 台未完成：原因见上表与日志，逐台重跑即可（幂等，只处理那一台）", n)
+		}
+		return nil
+	}
+
 	cmd := &cobra.Command{
 		Use:   "move",
 		Short: "把计算节点搬到指定集群（自动判定它当前在哪；可重复执行）",
-		Long: `把一台节点搬到 --to 指定的集群。节点当前是什么状态由工具自动判定（读节点上的 CA
-指纹与 kubelet.conf），因此不需要先选命令、也不需要先声明源集群：
+		Long: `把节点搬到 --to 指定的集群。单台用 --node，多台用 --nodes <列表文件>。
+节点当前是什么状态由工具自动判定（读节点上的 CA 指纹与 kubelet.conf），因此不需要先选命令、
+也不需要先声明源集群：
 
   已是目标集群的成员  → 只做验收 1 步（纯只读：重跑一遍就是一次体检）
-  属于集群 A          → 有源 7 步（含源集群摘除与旧身份销毁）：
-                        preflight → target-prep → source-cleanup → detach → render-proxy → join → verify
-  不属于任何集群      → 无源 6 步（新节点上线 / 孤儿节点 / 上一次 join 没做完）：
-                        preflight → target-prep → node-reset（需要时才动作）→ render-proxy → join → verify
+  属于集群 A          → 有源 5 步（第 3 步 cutover 一次性完成摘除与转向）：
+                        preflight → target-prep → cutover → join → verify
+  不属于任何集群      → 无源 5 步（新节点上线 / 孤儿节点 / 上一次 join 没做完）：
+                        preflight → target-prep → node-prep（需要时才动作）→ join → verify
 
 --from 是可选断言：写了就要求与判定结果一致，不一致直接拒绝（防敲错源集群）；不写则由工具判定。
+节点已经是目标集群成员时，这条断言不再拦人：本次只做验收（纯只读），于是"重跑同一条命令"
+对已完成的节点也成立——批量执行到一半失败、重跑整批是安全的。
+
+批量（--nodes <列表文件>，每行一个 IP 或 node 名，# 注释）：
+  · 顺序执行，一台一台进不可逆窗口，爆炸半径始终是 1 台；
+  · 一台失败不中断其余（每台都有独立门禁与独立窗口），结尾汇总并以非 0 退出；
+  · 先 --plan 预检整批，看一眼每台的判定与门禁结论，再真实执行。
 
 无状态、幂等：工具不落任何本地状态。每一步都能安全重做，重跑命令就是续跑——
 中断在任何一步，直接再执行一次同样的命令即可；已经做完的步骤不会被重复破坏（判定按
@@ -76,14 +169,20 @@ func (a *App) newMoveCmd() *cobra.Command {
 顺序即安全：target-prep（token、按需推送配置）等非破坏性动作全部在破坏性动作之前完成，
 因此中途失败不会把节点留在"既回不去也进不来"的状态。
 想撤销一次搬迁就反向再搬一次（撤销就是一次普通的 move）。前提是**两个集群的控制面都健康**
-（目标侧有问题就拒绝执行），因此节点上不留任何副本：detach 直接删除旧身份文件。
+（目标侧有问题就拒绝执行），因此节点上不留任何副本：cutover 直接删除旧身份文件。
 A→B 与 B→A 走的是同一条命令。`,
-		Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return run(cmd, opts()) },
+		Args: args,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if len(nodes) == 1 {
+				return runOne(cmd, nodes[0])
+			}
+			return runBatch(cmd)
+		},
 	}
 	f := cmd.Flags()
 	pf := cmd.PersistentFlags()
-	pf.StringVar(&node, "node", "", "节点 IP 或 node 名（必填）")
+	pf.StringArrayVar(&in.repeated, "node", nil, "节点 IP 或 node 名（单台；只给一次）")
+	pf.StringVar(&in.file, "nodes", "", "节点列表文件：每行一个 IP 或 node 名（多台批量迁移用它）")
 	pf.StringVar(&from, "from", "", "源集群名（可选断言：不写则按节点身份自动判定）")
 	// --to 是本命令的本地标志：status 不需要它，若挂成持久标志就只能"持久必填"，
 	// 那会连 status 一起要求 --to。挂本地标志后 MarkFlagRequired 才真正生效。
@@ -99,32 +198,42 @@ A→B 与 B→A 走的是同一条命令。`,
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期")
 
-	// 必填标志交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
+	// 目标集群必填交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
 	// 并且被 isUsageErr 认成用法错误（退出码 2），不会伪装成业务失败。
-	if err := cmd.MarkPersistentFlagRequired("node"); err != nil {
-		panic(err) // 标志注册错名字属于编码错误，构建命令时就该炸
-	}
+	// 节点输入（--node / --nodes）由上面的 Args 校验，同样发生在配置加载之前。
 	if err := cmd.MarkFlagRequired("to"); err != nil {
 		panic(err)
 	}
 
-	a.addStatusCmd(cmd, &node, &from)
+	a.addStatusCmd(cmd, &in, &nodes, &from)
 	return cmd
 }
 
 // addStatusCmd 挂上唯一的作业侧子命令：只读的现状剖面。
 //
 // 不提供列表类命令：工具不存状态，现状用 status 现算现报。
-func (a *App) addStatusCmd(cmd *cobra.Command, node, from *string) {
+func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, from *string) {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
-		Short: "只读报告一台节点的现状（属于谁 / 落脚是否完好）",
+		Short: "只读报告节点现状（属于谁 / 落脚是否完好）",
 		Long: `现算现报：读节点的 CA 指纹、身份文件、代理 upstream 与运行状态，
 与集群注册表比对后回答两个问题——这台机器现在属于谁、它落脚是否完好。
 
+单台（--node）打印完整剖面；多台（--nodes <列表文件>）打印一张汇总表——只读，可以放心先跑一遍。
+
 退出码：0 = 未发现问题；1 = 有异常（便于放进脚本/告警）。`,
-		Args: noArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args: func(c *cobra.Command, args []string) error {
+			if err := noArgs(c, args); err != nil {
+				return err
+			}
+			list, err := in.resolve(c)
+			if err != nil {
+				return err
+			}
+			*nodes = list
+			return nil
+		},
+		RunE: func(c *cobra.Command, _ []string) error {
 			reg, err := a.Registry()
 			if err != nil {
 				return err
@@ -133,18 +242,169 @@ func (a *App) addStatusCmd(cmd *cobra.Command, node, from *string) {
 			if err != nil {
 				return err
 			}
-			st, err := move.RunStatus(cmd.Context(), move.StatusOptions{Node: *node, From: *from},
-				a.Cfg, reg, client, a.Log)
-			if err != nil {
-				return err
+			if len(*nodes) == 1 {
+				st, err := move.RunStatus(c.Context(), move.StatusOptions{Node: (*nodes)[0], From: *from},
+					a.Cfg, reg, client, a.Log)
+				if err != nil {
+					return err
+				}
+				a.printNodeStatus(st)
+				if !st.OK() {
+					return fmt.Errorf("节点 %s 有 %d 项异常", st.NodeName, len(st.Health))
+				}
+				return nil
 			}
-			a.printNodeStatus(st)
-			if !st.OK() {
-				return fmt.Errorf("节点 %s 有 %d 项异常", st.NodeName, len(st.Health))
-			}
-			return nil
+			return a.printBatchStatus(c, *nodes, *from, reg, client)
 		},
 	})
+}
+
+// statusRow 是批量 status 的一行。
+type statusRow struct {
+	node string
+	st   *move.NodeStatus
+	err  error
+}
+
+// printBatchStatus 逐台只读收集，再打印汇总表。
+//
+// 一台查不动（SSH 不通）不影响其余：批量看现状本来就是为了先发现"哪几台有问题"。
+func (a *App) printBatchStatus(cmd *cobra.Command, nodes []string, from string,
+	reg *registry.Registry, client *sshx.Client) error {
+
+	rows := make([]statusRow, 0, len(nodes))
+	for _, n := range nodes {
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
+		st, err := move.RunStatus(cmd.Context(), move.StatusOptions{Node: n, From: from}, a.Cfg, reg, client, a.Log)
+		rows = append(rows, statusRow{node: n, st: st, err: err})
+	}
+	table := make([][]string, 0, len(rows))
+	bad := 0
+	for _, r := range rows {
+		switch {
+		case r.err != nil:
+			bad++
+			table = append(table, []string{r.node, "-", "查询失败", truncate(r.err.Error(), 90)})
+		case r.st == nil:
+			bad++
+			table = append(table, []string{r.node, "-", "查询失败", "-"})
+		default:
+			if !r.st.OK() {
+				bad++
+			}
+			table = append(table, []string{r.node, ownership(r.st), statusWord(r.st), firstProblem(r.st)})
+		}
+	}
+	fmt.Fprintln(a.Out)
+	writeTable(a.Out, []string{"节点", "归属", "状态", "说明"}, table)
+	fmt.Fprintf(a.Out, "\n共 %d 台：正常 %d，异常 %d\n", len(rows), len(rows)-bad, bad)
+	if bad > 0 {
+		return fmt.Errorf("%d 台有异常（明细见上表；单台完整剖面用 nodeferry move status --node <IP>）", bad)
+	}
+	return nil
+}
+
+// ownership 把"属于谁 + 身份完不完整"合成一列。
+func ownership(st *move.NodeStatus) string {
+	owner := st.Cluster
+	if owner == "" {
+		owner = "-"
+	}
+	if st.ClusterKind != "" && st.ClusterKind != "member" {
+		return owner + "/" + st.ClusterKind
+	}
+	return owner
+}
+
+func statusWord(st *move.NodeStatus) string {
+	if !st.OK() {
+		return fmt.Sprintf("异常(%d)", len(st.Health))
+	}
+	return "正常"
+}
+
+func firstProblem(st *move.NodeStatus) string {
+	if len(st.Health) == 0 {
+		return ""
+	}
+	return truncate(st.Health[0], 90)
+}
+
+// printBatchTable 打印批量迁移的结果表。
+//
+// 表要回答的问题只有一个：**哪几台没成、为什么**。因此失败行的说明必须自带原因，
+// 末尾再给出可以直接照抄的重跑命令——查日志是下一步，不该是理解结果的前提。
+func (a *App) printBatchTable(items []move.BatchItem, to string) {
+	rows := make([][]string, 0, len(items))
+	ok, failed, skipped := 0, 0, 0
+	for _, it := range items {
+		path, result, note := "-", "", ""
+		switch {
+		case it.Skipped:
+			skipped++
+			result, note = "未执行", "整批已中断，这台没有被动过"
+		case it.Err != nil:
+			failed++
+			result = "失败"
+			if it.Result != nil && it.Result.Planned {
+				result = "预检失败"
+			}
+			note = failureReason(it)
+		case it.Result != nil && it.Result.Planned:
+			ok++
+			result = "预检通过"
+			if it.Result.Path == move.PathVerifyOnly {
+				note = "已是目标集群成员，只做验收（只读）"
+			}
+		default:
+			ok++
+			result = "成功"
+			if it.Result != nil && it.Result.Path == move.PathVerifyOnly {
+				note = "已是目标集群成员，只做了验收"
+			}
+		}
+		if it.Result != nil {
+			path = string(it.Result.Path)
+		}
+		elapsed := "-"
+		if !it.Skipped {
+			elapsed = it.Elapsed.Round(100 * time.Millisecond).String()
+		}
+		rows = append(rows, []string{it.Node, path, result, elapsed, truncate(note, 90)})
+	}
+	fmt.Fprintln(a.Out)
+	writeTable(a.Out, []string{"节点", "路径", "结果", "耗时", "说明"}, rows)
+	fmt.Fprintf(a.Out, "\n共 %d 台：成功 %d，失败 %d", len(items), ok, failed)
+	if skipped > 0 {
+		fmt.Fprintf(a.Out, "，未执行 %d（已中断）", skipped)
+	}
+	fmt.Fprintln(a.Out)
+	// 重跑命令按台给出：批量失败后最需要的是"只处理没成的那几台"，而不是重跑整批。
+	for _, it := range items {
+		if it.Failed() {
+			fmt.Fprintf(a.Out, "重跑 %s：nodeferry move --node %s --to %s\n", it.Node, it.Node, to)
+		}
+	}
+}
+
+// failureReason 把一次失败压缩成表里的一行：优先"哪一步 + 为什么"。
+func failureReason(it move.BatchItem) string {
+	if it.Result != nil && it.Result.FailedAt != "" {
+		return it.Result.FailedAt + ": " + it.Err.Error()
+	}
+	return it.Err.Error()
+}
+
+func countFailed(items []move.BatchItem) int {
+	n := 0
+	for _, it := range items {
+		if it.Failed() {
+			n++
+		}
+	}
+	return n
 }
 
 // printNodeStatus 打印节点现状剖面。

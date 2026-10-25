@@ -2,21 +2,37 @@
 
 ## 0. 一次性准备
 
+**生成配置**（一次性）：给工具 kubeconfig，它推导出集群名、CA 指纹与完整控制面列表，
+写成 `~/.config/nodeferry/config.yaml`（只有集群名、控制面 IP、CA 指纹，不含任何密钥）：
+
+```bash
+nodeferry config init ~/.kube/a.conf ~/.kube/b.conf
+```
+
+没有 kubeconfig 时先从任一控制面取一份（工具运行期本来就依赖这条 SSH 通路）：
+
+```bash
+scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
+```
+
+生成后**自己再看一眼控制面列表**（少写一台 = 少一个 apiserver 入口；`verify` 会拿它核对节点）。
+已存在的文件不会被覆盖：要重来就删掉它，或让 `--config <路径>` 指向别处（逃生门，例如在别的机器上试跑）。
+
 1. 部署二进制到控制面（推荐在**目标集群**的控制面上执行平移）：
 
    ```bash
    make build-linux
-   scp bin/nodeferry-linux-amd64 root@192.168.3.21:/usr/local/bin/nodeferry
-   ssh root@192.168.3.21 'chmod +x /usr/local/bin/nodeferry'
+   scp bin/nodeferry-linux-amd64 root@192.0.2.21:/usr/local/bin/nodeferry
+   ssh root@192.0.2.21 'chmod +x /usr/local/bin/nodeferry'
    ```
 
-2. 写配置：`/etc/nodeferry/config.yaml`（复制 `examples/nodeferry.yaml` 后改集群与路径）。
+2. 写配置：`~/.config/nodeferry/config.yaml`（`nodeferry config init` 生成，或复制 `examples/nodeferry.yaml` 后改）。
 3. 确认 SSH 互信（**使用前提**，工具不做这件事）：执行机能免密登录每个控制面与计算节点，
    且这些主机都已在 `known_hosts` 里。复用你们既有的运维流程即可；本工具只调用系统 `ssh`，
    `~/.ssh/config`、ssh-agent、ProxyJump、主机别名都直接生效。自检：
 
    ```bash
-   ssh -o BatchMode=yes root@192.168.3.21 true   # 无输出、退出码 0 即就绪
+   ssh -o BatchMode=yes root@192.0.2.21 true   # 无输出、退出码 0 即就绪
    ```
 
 ### SSH 报错怎么办
@@ -59,6 +75,41 @@ nodeferry move --node <ip|name> --from A --to B
 - 中断（Ctrl-C）是安全的：工具不落状态，**重跑同一条命令就是续跑**（按节点现状重新选路）。
 - 同一节点并发执行会被锁拒绝（执行机上的 `flock` 锁文件，进程一死自动释放，不会留下陈旧锁）。
 
+## 2.5 批量迁移多台
+
+节点列表写成文件（每行一个 IP 或 node 名，`#` 注释），先预检整批、再执行：
+
+```bash
+cat > nodes.txt <<'EOF'
+192.0.2.54        # 机架 A
+192.0.2.55
+gpu-06
+EOF
+
+nodeferry move --nodes nodes.txt --from A --to B --plan   # 先看整批：每台的判定与门禁结论
+nodeferry move --nodes nodes.txt --from A --to B          # 再执行
+```
+
+一次执行（或一次预检）的结果表：
+
+```
+节点        路径        结果  耗时   说明
+192.0.2.54  source      成功  38.2s
+192.0.2.55  verify-only 成功   2.1s  已是目标集群成员，只做了验收
+gpu-06      no-source   失败  12.4s  preflight: 节点上有完整的旧身份…（要复用加 --reset）
+
+共 3 台：成功 2，失败 1
+重跑 gpu-06：nodeferry move --node gpu-06 --to B
+```
+
+- **顺序执行，不并发**：一次只有一台处于不可逆窗口里，爆炸半径始终是 1 台；
+- **一台失败不中断其余**：表尾给出失败台的逐条重跑命令，只处理没成的那几台（幂等）；
+- **中断（Ctrl-C）**：剩下的节点**根本不会开始**，表里标成"未执行"（与"失败"分开看）；
+- 列表重复项按第一次出现的位置去重；`--from` 在"已经是目标成员"的节点上不再拦人（只做验收），
+  因此**重跑整份列表**是安全的，也是补跑的标准做法；
+- 需要多台并行时，用同一个列表文件起多个进程、各带自己的 `--node`：每台有独立 `flock` 锁，
+  不会互相踩——但请自己控制同时处于窗口中的台数。
+
 ## 3. 失败处理
 
 ```bash
@@ -70,9 +121,10 @@ nodeferry move status --node <ip>          # 只读现状：属于谁 / 落脚�
 按失败步骤处理（"哪一步失败 → 节点处于什么状态"见 [design.md §5](design.md#5-状态机与不变量)）：
 
 - 非破坏性两步（`preflight`/`target-prep`）失败：节点未动，修问题后重跑；
-- 无源路径没有 `source-cleanup`/`detach` 两步，恢复方式与有源路径一致（重跑）；
-- `source-cleanup`/`detach`/`render-proxy` 失败：**重跑**继续（删除已是空操作；`detach` 中断后
-  节点处于"半摘除"，预检会识别并继续，不要求额外参数）；决定不搬了就“掉头”——
+- 无源路径没有源集群可摘除（`cutover` 退化成 `node-prep`），恢复方式与有源路径一致（重跑）；
+- `cutover` 失败：**重跑**继续。删源集群记录与代理渲染都是幂等的（删已删的对象、渲染收敛到
+  同一份配置）；若中断在“停 kubelet 之后、销毁身份之前”，节点处于“半摘除”，预检会识别并继续，
+  不要求额外参数，此时带着旧身份重启 kubelet 就能回到原集群；决定不搬了就“掉头”——
   `nodeferry move --node <ip> --to <原集群>`（反向再搬一次）；
 - `join` **步骤**（各路径共用）失败：日志会附上节点 `kubelet` 最近 25 行；常见原因是 token 过期（`--token-ttl`）、
   节点时间不同步、代理未生效。修好后**重跑**（会重新生成 token 并把 join 再跑一遍）；
@@ -81,14 +133,14 @@ nodeferry move status --node <ip>          # 只读现状：属于谁 / 落脚�
   先弄清残留对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再**重跑**。
 
 撤销语义：**撤销一次搬迁就是反向再搬一次**，没有单独的 `rollback` 子命令。无论节点处于哪个
-中间态，`move --to <原集群>` 都能把它搬回去：还持有旧身份就正常摘除后接入，已 detach 成孤儿
+中间态，`move --to <原集群>` 都能把它搬回去：还持有旧身份就正常摘除后接入，已被摘除成孤儿
 （无身份）就走无源路径，无需先判断自己卡在哪一步。搬回去是重新接入（新客户端证书、新 Node 对象），
 不恢复目标集群里被删掉的 Node 对象：重新 join 后会新建，但 podCIDR 会重新分配。
 
 ## 3.5 无源路径（新节点上线 / 孤儿节点）
 
 **没有单独的命令**：仍然用 `move`，只是不写 `--from`——工具读节点上的 CA 指纹发现它不属于
-任何已注册集群，就走无源路径（少 source-cleanup / detach 两步）。
+任何已注册集群，就走无源路径（没有源集群可摘除，`cutover` 退化成 `node-prep`）。
 适用：一台**已就绪**的计算节点（已装 kubelet/containerd+runc/CNI/本地 API 代理）要接进某套集群；
 “接入”指的是**换身份 + kubeadm join**，不是装机：只有 OS + IP 的裸机见 §3.6。
 
@@ -99,7 +151,7 @@ nodeferry move status --node <ip|name>                 # 执行后看现状
 ```
 
 预检对"半成品"是自动处理的：上一次 join 没做完留下的残留（只有 CA、只剩
-`bootstrap-kubelet.conf`、kubelet 空转）会在 `node-reset` 步骤被**自动**清理后重做，
+`bootstrap-kubelet.conf`、kubelet 空转）会在 `node-prep` 步骤被**自动**清理后重做，
 不需要额外参数。只有节点上存在**完整的旧身份**（CA + `/etc/kubernetes/kubelet.conf`，
 即它正活在另一套集群里）才会拒绝执行——确认要复用这台机器时加 `--reset`：工具会直接删除旧身份
 （节点上不留副本）并清理运行时残留；干净节点上这一步是空操作。
@@ -118,7 +170,7 @@ nodeferry move status --node <ip|name>                 # 执行后看现状
 | 操作系统 | cgroup v2、内核 ≥ 5.13、swap 已关、`nft` 可用、10 项内核参数、主机名可解析 |
 | 容器运行时 | containerd 已装且在跑、`SystemdCgroup = true`、`/etc/containerd/certs.d` 镜像加速、runc 可执行 |
 | kubelet | `/usr/local/bin/kubelet`、`kubelet.service`、`/etc/kubernetes/kubelet.env`、`/etc/kubernetes/kubelet-config.yaml` |
-| 本地 API 代理 | `/etc/kubernetes/manifests/nginx-proxy.yml` + `/etc/nginx/nginx.conf`（upstream 非空） |
+| 本地 API 代理 | `/etc/kubernetes/manifests/nginx-proxy.yml` + `/etc/nginx/nginx.conf`（upstream 非空）；清单里要能读出 `image`，且该镜像最好已在本地（工具只沿用，不提供镜像） |
 | CNI | `/opt/cni/bin` 含 `cilium-cni/portmap/host-local/loopback/bridge`；`/etc/cni/net.d` 存在（不要手写配置） |
 
 两条准备途径：

@@ -92,6 +92,11 @@ type EnvFacts struct {
 	CNIConfDir    bool     `json:"cniConfDir"`
 	ProxyManifest bool     `json:"proxyManifest"`
 	ProxyImage    string   `json:"proxyImage"`
+	// ProxyImageLocal 是"这个代理镜像是否已在节点本地"：`1` 在、`0` 不在、`unknown` 判不了
+	// （节点上没有 crictl）；镜像都没读出来时为空串。
+	// 为什么值得单独探测：渲染出的静态 Pod 是 imagePullPolicy: IfNotPresent，本地有就不会联网；
+	// 本地没有时 kubelet 会在 join 那一刻去拉它——那正好落在不可逆窗口里。
+	ProxyImageLocal string `json:"proxyImageLocal"`
 
 	KubeadmVersion        string `json:"kubeadmVersion"`
 	KubeletUnitBin        string `json:"kubeletUnitBin"`
@@ -169,6 +174,8 @@ kv cni_bins "$(ls /opt/cni/bin 2>/dev/null | tr '\n' ',')"
 kv cni_conf_dir "$([ -d /etc/cni/net.d ] && echo 1 || echo 0)"
 kv proxy_manifest "$([ -r /etc/kubernetes/manifests/nginx-proxy.yml ] && echo 1 || echo 0)"
 kv proxy_image "$(awk '/image:/{print $2; exit}' /etc/kubernetes/manifests/nginx-proxy.yml 2>/dev/null)"
+# 代理镜像在不在本地：不在 + 拉不到 = 代理起不来 = join 卡死。只读探测，判不了就报 unknown。
+kv proxy_image_local "$(img="$(awk '/image:/{print $2; exit}' /etc/kubernetes/manifests/nginx-proxy.yml 2>/dev/null)"; [ -n "$img" ] || exit 0; command -v crictl >/dev/null 2>&1 || { echo unknown; exit 0; }; crictl -r unix:///run/containerd/containerd.sock inspecti "$img" >/dev/null 2>&1 && { echo 1; exit 0; }; crictl -r unix:///run/containerd/containerd.sock images 2>/dev/null | awk -v n="${img##*/}" 'index($0,n){f=1} END{print (f?"1":"0")}')"
 kv kubeadm_version "$(kubeadm version -o short 2>/dev/null)"
 kv kubelet_unit_bin "$(systemctl cat kubelet 2>/dev/null | sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' | head -1)"
 kv kubelet_env "$([ -r /etc/kubernetes/kubelet.env ] && echo 1 || echo 0)"
@@ -268,11 +275,11 @@ func FingerprintFromCertPEM(certPEM []byte) (string, error) {
 
 // KubeadmJoinTokenHashFromPEM 返回 kubeadm 的 --discovery-token-ca-cert-hash 值。
 //
-// 真机核对过（2026-10-24，mlops 控制面）：
+// 真机核对过（控制面实测，2026-10-24）：
 //
-//	kubeadm token create --print-join-command  → sha256:9b36ca80…（= 公钥 SPKI 的 sha256）
+//	kubeadm token create --print-join-command  → sha256:1f0c2d3e…（= 公钥 SPKI 的 sha256）
 //	openssl x509 -pubkey | pkey -pubin -outform der | sha256sum → 同上
-//	openssl x509 -outform der | sha256sum（证书整体 DER）      → sha256:df31572f…（**不是**这个）
+//	openssl x509 -outform der | sha256sum（证书整体 DER）      → sha256:9a8b7c6d…（**不是**这个）
 //
 // 也就是说这个值恰好等于注册表里用于识别集群的 CA 指纹（FingerprintFromCertPEM）。
 // 早期实现误用"证书 DER 的 sha256"，被 target-prep 的
@@ -351,6 +358,7 @@ func parseEnvFacts(kv map[string]string) EnvFacts {
 		CNIConfDir:              flag(kv, "cni_conf_dir"),
 		ProxyManifest:           flag(kv, "proxy_manifest"),
 		ProxyImage:              kv["proxy_image"],
+		ProxyImageLocal:         kv["proxy_image_local"],
 		KubeadmVersion:          kv["kubeadm_version"],
 		KubeletUnitBin:          kv["kubelet_unit_bin"],
 		KubeletEnv:              flag(kv, "kubelet_env"),

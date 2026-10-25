@@ -71,6 +71,8 @@ vm.panic_on_oom                        0
 | `/etc/cni/net.d` 存在 | `ls -d /etc/cni/net.d` | cilium-agent 无处下发 conf（不要手写） |
 | nginx-proxy 静态 Pod 已预置 | `ls /etc/kubernetes/manifests/nginx-proxy.yml` | Cilium 用 `k8sServiceHost=localhost`，缺它该节点永远 NotReady |
 | upstream 非空 | `grep -E 'server [0-9.]+:6443' /etc/nginx/nginx.conf` | 节点没有可用的本地 apiserver 入口 |
+| 代理镜像可读 | `awk '/image:/{print $2; exit}' /etc/kubernetes/manifests/nginx-proxy.yml` | 工具**不提供镜像**：凭空挑一个会变成 join 那一刻联网拉取，离线环境必然卡死（见 [design.md](design.md)） |
+| 代理镜像已在本地 | `crictl inspecti <镜像>`（判不了记 `unknown`） | 属**提示**：本地没有时 kubelet 会在 join 时拉取，离线环境请先导入或修好镜像加速 |
 | 本地代理真的通 | `curl -sk https://127.0.0.1:6443/healthz` | 属**提示**：kubelet 停止时不通正常；join 后的 verify 会判定 |
 | upstream 覆盖当前控制面 | 比对注册表里的 apiserver 主机 | 属**提示**：外部 LB 形态下本就不该出现；代理指向别的集群会被 verify 抓住 |
 | 目标 apiserver 可达 | `curl -sk https://<目标控制面>:6443/healthz` | join 必然失败 |
@@ -94,7 +96,7 @@ vm.panic_on_oom                        0
 其中 `kubelet-config.yaml` 可读、含 `clientCAFile`、`cgroupDriver: systemd` 属**硬门禁**；
 其余是边界（只警告）。
 
-`clientCAFile` 有一个例外：detach 之后到 join 之前它本来就会缺（join 会补上），所以缺失只提示。
+`clientCAFile` 有一个例外：摘除身份之后到 join 之前它本来就会缺（join 会补上），所以缺失只提示。
 
 ## E 身份与残留
 
@@ -104,7 +106,7 @@ vm.panic_on_oom                        0
 | 节点当前属于源集群 | 比 CA 指纹（`openssl x509 -pubkey \| pkey -pubin -outform der \| sha256sum`） | 硬门禁（位置不明直接拒绝；有源路径额外要求"CA + `kubelet.conf`"齐全，半摘除状态允许继续） |
 | 根分区余量 ≥ 2048MB | `df -Pm /` | 硬门禁（日志与 staging 写不下） |
 | `/etc/kubernetes-identities` 为空 | `ls /etc/kubernetes-identities` | 提示：历史双身份库，两套集群凭据常驻 |
-| `/var/lib/kubelet/pki` 无旧客户端证书 | `ls /var/lib/kubelet/pki` | 由工具自身保证：detach 会直接删除 |
+| `/var/lib/kubelet/pki` 无旧客户端证书 | `ls /var/lib/kubelet/pki` | 由工具自身保证：摘除旧身份时直接删除 |
 
 ## F 访问与凭据（硬门禁）
 
@@ -162,7 +164,7 @@ vm.panic_on_oom                        0
 
 A/B/C/D 的环境类判据在 Go preflight 里（`internal/move/preconditions.go`，由 `stepPreflight`
 统一承担，三条路径共用），§G 的版本门禁与 §H 的 GPU 探测同样在 Go 内。节点侧脚本只用于
-`detach`/`join`/`verify`。
+`hygiene`/`purge`/`detach`/`join`/`verify`。
 剩下的是两类“知道了但还没动”的事：
 
 1. **节点侧脚本自己的 `check` 从不被 Go 流程调用**：它比 Go 侧多两件事——`modprobe` 内核模块、

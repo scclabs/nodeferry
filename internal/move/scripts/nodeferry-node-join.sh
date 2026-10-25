@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 #===============================================================================
-# mc01-node-join.sh —— 计算节点接入 mc01 集群（集群由 kubespray 2.32.0 部署，
-#                     本脚本用纯 kubeadm join，不跑 ansible/kubespray）
+# nodeferry-node-join.sh —— nodeferry 的节点侧脚本：kubeadm 集群的节点接入 / 摘除动作
+#                           （纯 kubeadm join + 身份清理，不跑 ansible/kubespray）
 #
-#   运行位置：新计算节点本机（例：cn-192-168-3-54 / 192.168.3.54）
-#   配套脚本：控制面 192.168.3.31 上的 mc01-join-admin.sh
+#   运行位置：目标计算节点本机（root）
+#   集群名、控制面地址、token 一律由调用方给出——脚本里没有任何具体集群的信息，
+#   默认值只描述 kubespray 的部署形态（目录、证书位置），与本集群是谁无关。
+#   控制面侧动作（签发 token、暂存运行时配置、渲染本机代理）由 nodeferry 经 API 完成；
+#   本脚本只负责节点侧动作，也可手工执行（此时 token 用 kubeadm token create 取得）。
 #
 # 子命令：
 #   check     只读体检：OS/内核/运行时/CNI/本地代理/kubelet 配置/旧身份残留/连通性，
@@ -16,20 +19,20 @@
 #   verify    join 后本机自检
 #   reset     彻底重置本机 k8s 状态（保留 kubespray 侧 kubelet.env / kubelet-config.yaml）
 #
-# 典型流程（root）：
-#   ./mc01-node-join.sh check
-#   ./mc01-node-join.sh prepare
-#   ./mc01-node-join.sh purge
-#   JOIN_URL=192.168.3.31:6443 JOIN_TOKEN=xxx \
-#   JOIN_TOKEN_CACERT_HASH=sha256:yyy ./mc01-node-join.sh join
-#   ./mc01-node-join.sh verify
+# 典型流程（root）。MASTER 必填、无默认值：
+#   MASTER=192.0.2.10 ./nodeferry-node-join.sh check
+#   MASTER=192.0.2.10 ./nodeferry-node-join.sh prepare
+#   ./nodeferry-node-join.sh purge
+#   MASTER=192.0.2.10 JOIN_URL=192.0.2.10:6443 JOIN_TOKEN=xxx \
+#   JOIN_TOKEN_CACERT_HASH=sha256:yyy ./nodeferry-node-join.sh join
+#   MASTER=192.0.2.10 ./nodeferry-node-join.sh verify
 #
-# 关键背景（本集群实况，脚本已内置默认值）：
+# 关键背景（kubespray 部署形态；这里只有形态，没有具体集群的地址）：
 #   * kubespray 的 kube_cert_dir = /etc/kubernetes/ssl，且 /etc/kubernetes/pki -> ssl 符号链接
 #   * kubelet 用 kubespray 渲染的 /etc/kubernetes/kubelet-config.yaml
 #       clientCAFile: /etc/kubernetes/ssl/ca.crt   -> 该文件必须存在，否则 kubelet 起不来
 #       protectKernelDefaults: true / failSwapOn: true / failCgroupV1: true
-#   * 本集群 kube-proxy 是 DaemonSet（nftables 模式），Cilium 用 k8sServiceHost=127.0.0.1，
+#   * kube-proxy 是 DaemonSet（nftables 模式），Cilium 用 k8sServiceHost=127.0.0.1，
 #     所以 worker 上必须有 nginx-proxy 静态 Pod 监听 127.0.0.1:6443
 #===============================================================================
 set -uo pipefail
@@ -39,9 +42,11 @@ TOOLS_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 readonly SCRIPT_NAME="$(basename "$(readlink -f "$0")")"
 
 #---------------- 可用环境变量覆盖的参数 ----------------
-MASTER_WAS_SET=0; [[ -n "${MASTER:-}" ]] && MASTER_WAS_SET=1   # 区分“显式指定”与“脚本默认值”
-MASTER="${MASTER:-192.168.3.31}"                       # 控制面（用于取 CA / 同步配置）
-JOIN_URL="${JOIN_URL:-${MASTER}:6443}"                  # kubeadm join 的 apiserver 地址
+# 控制面地址**没有默认值**：给一个默认值等于把某一套具体集群写死在通用脚本里。
+# 需要它的子命令（check / prepare）会显式要求，缺了就报错，而不是猜一个控制面出来。
+MASTER="${MASTER:-}"                                   # 控制面（用于取 CA / 同步配置）
+MASTER_WAS_SET=0; [[ -n "$MASTER" ]] && MASTER_WAS_SET=1  # verify 的交叉校验只在显式给出时才做
+JOIN_URL="${JOIN_URL:-${MASTER:+${MASTER}:6443}}"        # 给了 MASTER 才推导，否则必须显式给
 JOIN_TOKEN="${JOIN_TOKEN:-}"
 JOIN_TOKEN_CACERT_HASH="${JOIN_TOKEN_CACERT_HASH:-}"
 CRI_SOCKET="${CRI_SOCKET:-unix:///run/containerd/containerd.sock}"
@@ -83,6 +88,10 @@ have()      { command -v "$1" >/dev/null 2>&1; }
 ts()        { date +%Y%m%d-%H%M%S; }
 crictl_()   { crictl --runtime-endpoint "$CRI_SOCKET" "$@"; }
 need_root() { [[ "$(id -u)" -eq 0 ]] || die "请用 root 运行：sudo ${SCRIPT_NAME} $*"; }
+# 需要控制面地址的子命令显式要求它，而不是靠一个内置默认值兜底（兜底会猜错集群）。
+need_master() {
+  [[ -n "$MASTER" ]] || die "缺少 MASTER：本子命令需要控制面地址，请显式传入（如 MASTER=192.0.2.10 sudo ${SCRIPT_NAME} $1）"
+}
 
 confirm() {
   [[ "$ASSUME_YES" == "1" ]] && return 0
@@ -138,7 +147,7 @@ kubeconfig_client_cert() {   # 打印客户端证书的 subject / notAfter（兼
 #===============================================================================
 usage() {
 cat <<EOF
-${BOLD}${SCRIPT_NAME} v${SCRIPT_VERSION}${NC} —— mc01 集群计算节点接入（纯 kubeadm join）
+${BOLD}${SCRIPT_NAME} v${SCRIPT_VERSION}${NC} —— 计算节点接入 / 摘除（纯 kubeadm join）
 
 用法: sudo [ENV=...] ${SCRIPT_NAME} <check|prepare|purge|join|verify|reset|detach|hygiene|help>
 
@@ -150,13 +159,13 @@ ${BOLD}${SCRIPT_NAME} v${SCRIPT_VERSION}${NC} —— mc01 集群计算节点接�
   verify    join 后本机自检（kubelet/证书/本地代理/容器）
   reset     彻底重置本机 k8s 状态（保留 kubespray 侧 kubelet.env / kubelet-config.yaml）
   detach    跨集群平移第一步：停 kubelet → 删除旧身份 → 清 CNI/BPF/nft 残留（组件全留、副本不留）
-  hygiene   只做“清运行时残留”（停 kubelet + 清容器/沙箱/CNI/BPF/nft），供 mc01-node-switch.sh 复用
+  hygiene   只做“清运行时残留”（停 kubelet + 清容器/沙箱/CNI/BPF/nft），供 nodeferry 的切换步骤复用
 
-环境变量（默认值→本集群实况）:
-  MASTER=${MASTER}                  控制面 IP，用于取 CA / 同步配置
+环境变量（默认值只描述部署形态，不含具体集群）:
+  MASTER=${MASTER}                  （check/prepare 必填，无默认值）控制面地址：取 CA / 同步配置 / 推导 JOIN_URL
   JOIN_URL=${JOIN_URL}             apiserver 地址
-  JOIN_TOKEN=                        kubeadm bootstrap token（控制面 mc01-join-admin.sh token 生成）
-  JOIN_TOKEN_CACERT_HASH=            sha256:...（控制面 mc01-join-admin.sh 会给出）
+  JOIN_TOKEN=                        kubeadm bootstrap token（由 nodeferry 签发；手工执行用 kubeadm token create）
+  JOIN_TOKEN_CACERT_HASH=            sha256:...（kubeadm token create --print-join-command 会给出）
   CRI_SOCKET=${CRI_SOCKET}
   CERT_DIR=${CERT_DIR}       kubespray: kube_cert_dir（/etc/kubernetes/pki 是指向它的软链）
   IGNORE_PREFLIGHT=${IGNORE_PREFLIGHT}
@@ -166,12 +175,12 @@ ${BOLD}${SCRIPT_NAME} v${SCRIPT_VERSION}${NC} —— mc01 集群计算节点接�
   FORCE=1                            允许在已有 kubelet.conf 时强行 join（不推荐）
 
 示例:
-  sudo ./${SCRIPT_NAME} check
-  sudo ./${SCRIPT_NAME} prepare
+  sudo MASTER=192.0.2.10 ./${SCRIPT_NAME} check
+  sudo MASTER=192.0.2.10 ./${SCRIPT_NAME} prepare
   sudo ./${SCRIPT_NAME} purge
-  sudo JOIN_URL=192.168.3.31:6443 JOIN_TOKEN=abc123.xyz \\
-       JOIN_TOKEN_CACERT_HASH=sha256:9b36ca80... ./${SCRIPT_NAME} join
-  sudo ./${SCRIPT_NAME} verify
+  sudo MASTER=192.0.2.10 JOIN_URL=192.0.2.10:6443 JOIN_TOKEN=abc123.xyz \\
+       JOIN_TOKEN_CACERT_HASH=sha256:... ./${SCRIPT_NAME} join
+  sudo MASTER=192.0.2.10 ./${SCRIPT_NAME} verify
 EOF
 }
 
@@ -280,7 +289,7 @@ chk_network() {
     local img; img="$(awk '/image:/{print $2; exit}' "$mf")"
     log "  代理镜像: ${img:-未知}"
     if [[ -r "${NGINX_DIR}/nginx.conf" ]]; then
-      if grep -qE "server ${MASTER}:6443" "${NGINX_DIR}/nginx.conf"; then ok "nginx.conf upstream 含控制面 ${MASTER}:6443"; else bad "nginx.conf upstream 不含 ${MASTER}（控制面清单变了？用 mc01-join-admin.sh render-proxy 重渲染）"; fi
+      if grep -qE "server ${MASTER}:6443" "${NGINX_DIR}/nginx.conf"; then ok "nginx.conf upstream 含控制面 ${MASTER}:6443"; else bad "nginx.conf upstream 不含 ${MASTER}（控制面清单变了？重跑一次 nodeferry move 会重渲染）"; fi
     else
       bad "缺少 ${NGINX_DIR}/nginx.conf（静态 Pod 挂载它，缺失会导致代理起不来）"
     fi
@@ -368,7 +377,7 @@ chk_identity() {
       log "  残留: $f  ($(stat -c %y "$f" | cut -d. -f1))"
     done
   done
-  [[ "$found" == "1" ]] && warn "存在 -maas / ansible ~ 备份文件（别的流程留下的），purge 会一并归档" || ok "无 -maas / ~ 备份类残留"
+  [[ "$found" == "1" ]] && warn "存在 ansible / 其它流程留下的备份文件（kubelet.conf-*、ca.crt.*~ 等），purge 会一并归档" || ok "无备份类残留"
 
   if [[ -d /var/lib/kubelet/pki ]]; then
     local n; n="$(find /var/lib/kubelet/pki -type f 2>/dev/null | wc -l)"
@@ -405,7 +414,8 @@ predict_preflight() {
 
 cmd_check() {
   need_root check
-  log "${BOLD}mc01 节点接入体检${NC}  主机=$(hostname)  工具目录=${TOOLS_DIR}  $(date '+%F %T')"
+  need_master check
+  log "${BOLD}节点接入体检${NC}  主机=$(hostname)  工具目录=${TOOLS_DIR}  $(date '+%F %T')"
   chk_os; chk_kernel; chk_runtime; chk_network; chk_kubelet; chk_identity; predict_preflight
   step "汇总"
   printf "  ${GREEN}PASS=%d${NC}  ${YELLOW}WARN=%d${NC}  ${RED}FAIL=%d${NC}\n" "$PASS_N" "$WARN_N" "$FAIL_N"
@@ -423,7 +433,7 @@ cmd_check() {
 write_sysctl() {
   local f=/etc/sysctl.d/99-kubernetes-cri.conf
   cat >"$f" <<'EOF'
-# mc01 计算节点接入用（与 kubespray preinstall 对齐）
+# 节点接入用（与 kubespray preinstall 对齐）
 net.ipv4.ip_forward = 1
 net.bridge.bridge-nf-call-iptables = 1
 net.bridge.bridge-nf-call-arptables = 1
@@ -443,6 +453,7 @@ EOF
 
 cmd_prepare() {
   need_root prepare
+  need_master prepare
   step "A. 内核与参数"
   cat >/etc/modules-load.d/k8s.conf <<'EOF'
 overlay
@@ -478,7 +489,7 @@ EOF
   local src="" tarball=""
   if [[ -d "${STAGING_DIR}/etc" || -d "${STAGING_DIR}/opt" ]]; then
     src="staging"
-    info "使用暂存目录 ${STAGING_DIR}（由控制面 mc01-join-admin.sh push-config 生成）"
+    info "使用暂存目录 ${STAGING_DIR}（由 nodeferry 在目标控制面暂存）"
   elif master_ready; then
     src="ssh"
     info "从控制面 ${MASTER} 拉取（本次直接 tar 流）"
@@ -602,7 +613,7 @@ cmd_reset() {
 cmd_join() {
   need_root join
   [[ -n "$JOIN_URL" ]] || die "JOIN_URL 为空"
-  [[ -n "$JOIN_TOKEN" ]] || die "缺少 JOIN_TOKEN —— 在控制面执行: mc01-join-admin.sh token"
+  [[ -n "$JOIN_TOKEN" ]] || die "缺少 JOIN_TOKEN —— 由 nodeferry 签发后传入（手工执行: kubeadm token create）"
   have kubeadm || die "缺少 kubeadm"
 
   step "join 前置检查"
@@ -648,7 +659,7 @@ cmd_join() {
     printf "\n${RED}join 失败（退出码 %s）${NC}\n" "$rc"
     log "  常见错误速查："
     log "   * FileAvailable--... 已存在 → ./${SCRIPT_NAME} purge"
-    log "   * token 过期/无效       → 控制面重新 mc01-join-admin.sh token"
+    log "   * token 过期/无效       → 重新签发 token（nodeferry 每次 join 前都会新签一个）"
     log "   * x509 / CA 校验失败     → CA hash 与集群不符"
     log "   * Node 注册后被踢        → 控制面 kubectl get csr / kubectl get node"
     log "  完整日志: $logf"
@@ -701,7 +712,7 @@ cmd_join() {
 
   step "join 收尾"
   log "  1) 本机自检:        ./${SCRIPT_NAME} verify"
-  log "  2) 控制面确认就绪:  在 ${MASTER} 执行  ./mc01-join-admin.sh watch $(hostname)"
+  log "  2) 控制面确认就绪:  kubectl get node $(hostname) -w"
 }
 
 #===============================================================================
@@ -721,7 +732,7 @@ cmd_verify() {
     cfp="$(kubeconfig_ca_fp "${KUBE_CONF_DIR}/kubelet.conf" || true)"; sfp="$(ca_fp "${CERT_DIR}/ca.crt" 2>/dev/null || true)"
     if [[ -n "$cfp" && -n "$sfp" && "$cfp" == "$sfp" ]]; then ok "kubelet.conf 信任的 CA = 节点 ${CERT_DIR}/ca.crt（同一集群）"
     else bad "kubelet.conf 的 CA 指纹 ${cfp:-?} != 节点 ${CERT_DIR}/ca.crt ${sfp:-?}"; fi
-    # 交叉校验：仅当调用方显式给出 MASTER 时才比对（否则默认值会误报其它集群）
+    # 交叉校验：只在调用方显式给出 MASTER 时才比对（没给就不猜控制面，免得误报）
     if [[ "${MASTER_WAS_SET:-0}" == "1" ]]; then
       local mfp; mfp="$(master_ca_fp)"
       [[ -n "$mfp" && "$cfp" == "$mfp" ]] && ok "  且与 MASTER=${MASTER} 的集群 CA 一致" \
@@ -758,7 +769,7 @@ cmd_verify() {
 
   step "汇总"
   printf "  ${GREEN}PASS=%d${NC}  ${YELLOW}WARN=%d${NC}  ${RED}FAIL=%d${NC}\n" "$PASS_N" "$WARN_N" "$FAIL_N"
-  log "  控制面确认: 在 ${MASTER} 执行  ./mc01-join-admin.sh verify ${h}"
+  log "  控制面确认: kubectl get node ${h} -o wide"
   [[ "$FAIL_N" -eq 0 ]]
 }
 
@@ -832,7 +843,7 @@ cmd_detach() {
   done
   step "detach 完成（kubelet 处于停止状态，未卸载任何组件）"
   log "  节点上不留旧集群身份与证书（要回到哪一边，就再 move 一次过去）"
-  log "  下一步: 目标集群执行 mc01-join-admin.sh push-config / render-proxy 后，本机执行 ${SCRIPT_NAME} join"
+  log "  下一步: 目标侧准备与代理指向由 nodeferry 完成，然后 join（手工执行则自行准备 token 与代理配置）"
 }
 
 #===============================================================================

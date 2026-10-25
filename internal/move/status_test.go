@@ -12,8 +12,8 @@ import (
 // 同一份事实、同一套结论，否则会出现"status 说无主、move 说属于 A"这种自相矛盾。
 func TestClassifyIdentity(t *testing.T) {
 	all := []registry.Cluster{
-		{Name: "mlops", CAFingerprint: "aaaa1111"},
-		{Name: "maas", CAFingerprint: "bbbb2222"},
+		{Name: "cluster-a", CAFingerprint: "aaaa1111"},
+		{Name: "cluster-b", CAFingerprint: "bbbb2222"},
 	}
 	cases := []struct {
 		name     string
@@ -24,9 +24,9 @@ func TestClassifyIdentity(t *testing.T) {
 		{"干净节点", nodefacts.Facts{}, "", "detached"},
 		{"只有引导残留", nodefacts.Facts{BootstrapKubeletConf: true}, "", "bootstrap"},
 		{"未注册的 CA", nodefacts.Facts{CAFingerprint: "ffff9999", KubeletConf: true}, "", "unregistered"},
-		{"完整成员", nodefacts.Facts{CAFingerprint: "bbbb2222", KubeletConf: true}, "maas", "member"},
-		{"只有 CA 没有 kubelet.conf（join 半途而废）", nodefacts.Facts{CAFingerprint: "bbbb2222"}, "maas", "half-join"},
-		{"只剩 CA 没有 kubelet.conf（半摘除）", nodefacts.Facts{CAFingerprint: "aaaa1111"}, "mlops", "half-join"},
+		{"完整成员", nodefacts.Facts{CAFingerprint: "bbbb2222", KubeletConf: true}, "cluster-b", "member"},
+		{"只有 CA 没有 kubelet.conf（join 半途而废）", nodefacts.Facts{CAFingerprint: "bbbb2222"}, "cluster-b", "half-join"},
+		{"只剩 CA 没有 kubelet.conf（半摘除）", nodefacts.Facts{CAFingerprint: "aaaa1111"}, "cluster-a", "half-join"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -43,14 +43,14 @@ func TestClassifyIdentity(t *testing.T) {
 // 否则人去查 --from 时会发现自己不知道该填哪个。
 func TestClassifyIdentityShowsDuplicates(t *testing.T) {
 	all := []registry.Cluster{
-		{Name: "mlops", CAFingerprint: "aaaa1111"},
-		{Name: "mlops-old", CAFingerprint: "aaaa1111"},
+		{Name: "cluster-a", CAFingerprint: "aaaa1111"},
+		{Name: "cluster-a-old", CAFingerprint: "aaaa1111"},
 	}
 	name, kind := classifyIdentity(nodefacts.Facts{CAFingerprint: "aaaa1111", KubeletConf: true}, all)
 	if kind != "member" {
 		t.Fatalf("kind = %q", kind)
 	}
-	if !strings.Contains(name, "mlops") || !strings.Contains(name, "mlops-old") {
+	if !strings.Contains(name, "cluster-a") || !strings.Contains(name, "cluster-a-old") {
 		t.Fatalf("重复登记的两个名字都应出现，实际 %q", name)
 	}
 }

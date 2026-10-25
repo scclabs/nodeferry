@@ -34,12 +34,11 @@ var (
 
 // flags 是全局命令行参数（优先级最高）。
 type flags struct {
-	configPath  string
-	logLevel    string
-	logFormat   string
-	quiet       bool
-	sshUser     string
-	concurrency int
+	configPath string
+	logLevel   string
+	logFormat  string
+	quiet      bool
+	sshUser    string
 }
 
 // App 承载一次命令执行所需的依赖；依赖按需构造（version 等命令不需要 SSH）。
@@ -60,11 +59,16 @@ func NewApp() *App {
 }
 
 // newVersionCmd 打印版本与支持形态（构建时注入；见 Makefile）。
+//
+// 它**完全不碰配置**：没有配置文件、配置里没有集群、连 $HOME 都没有（容器里、systemd 单元里），
+// version 都必须能跑——排查"我装的到底是哪个版本"时不该先被配置拦住。
 func (a *App) newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "打印版本信息",
 		Args:  noArgs,
+		// 显式覆盖根命令的 setup：version 不加载配置。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(*cobra.Command, []string) error {
 			fmt.Fprintf(a.Out, "nodeferry %s (commit %s, built %s, %s/%s)\n",
 				Version, Commit, Date, runtime.GOOS, runtime.GOARCH)
@@ -86,7 +90,8 @@ func (a *App) NewRootCmd() *cobra.Command {
 nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按正确顺序替换身份并重新 join。
 
 命令：
-  move      把节点搬到指定集群（自动判定它当前在哪；也可只读验收既有成员）
+  move      把节点搬到指定集群（--node 单台 / --nodes 列表批量；自动判定它当前在哪）
+  config    从 kubeconfig 生成集群注册表（~/.config/nodeferry/config.yaml）
   version   版本信息
 
 节点当前属于哪套集群由工具自动判定（依据节点上的 CA 指纹与身份文件），不需要先选命令、
@@ -108,16 +113,16 @@ known_hosts 或校验策略。
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usagef("%v", err) })
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&a.Flags.configPath, "config", "", "配置文件路径（默认搜索 ./nodeferry.yaml、/etc/nodeferry/config.yaml）")
+	pf.StringVar(&a.Flags.configPath, "config", "", "配置文件路径（默认 ~/.config/nodeferry/config.yaml）")
 	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖配置文件）")
 	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖配置文件）")
 	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上日志")
 	pf.StringVar(&a.Flags.sshUser, "ssh-user", "", "SSH 用户（覆盖配置；密钥与主机密钥信任走执行机自己的 ssh 配置）")
-	pf.IntVar(&a.Flags.concurrency, "concurrency", 0, "并发采集/执行数（覆盖配置）")
 
 	root.AddCommand(
 		a.newVersionCmd(),
 		a.newMoveCmd(),
+		a.newConfigCmd(),
 	)
 	return root
 }
@@ -145,6 +150,12 @@ func Execute(ctx context.Context) int {
 
 // isUsageErr 兜底识别 cobra 生成的用法类错误（这些错误不经过 FlagErrorFunc）。
 func isUsageErr(err error) bool {
+	// 我们自己造的用法错误（usagef）与 cobra 的标志错误应当被同样对待，
+	// 否则"参数写错"会一会是 2、一会是 1。
+	var ue *usageError
+	if errors.As(err, &ue) {
+		return true
+	}
 	msg := err.Error()
 	for _, s := range []string{
 		"unknown flag", "unknown command", "unknown shorthand flag",
@@ -177,6 +188,28 @@ func usagef(format string, args ...any) error {
 	return &usageError{err: fmt.Errorf(format, args...)}
 }
 
+// setupNoClusters 加载配置但**不要求里面已经有集群**，只校验与集群无关的形态，
+// 并沿用现有的日志级别/格式（配置、环境变量、标志都生效）。
+// 两类命令用它：还没法有集群的 config init，和不依赖集群的 version。
+func (a *App) setupNoClusters() error {
+	cfg, err := config.Load(config.Options{Path: a.Flags.configPath, AllowEmptyClusters: true})
+	if err != nil {
+		return err
+	}
+	if a.Flags.logLevel != "" {
+		cfg.LogLevel = a.Flags.logLevel
+	}
+	if a.Flags.logFormat != "" {
+		cfg.LogFormat = a.Flags.logFormat
+	}
+	if err := cfg.ValidateShape(); err != nil {
+		return err
+	}
+	a.Cfg = cfg
+	a.Log = newLogger(a.ErrOut, cfg, a.Flags.quiet)
+	return nil
+}
+
 // setup 加载配置、应用命令行覆盖、构造日志。
 func (a *App) setup(cmd *cobra.Command) error {
 	cfg, err := config.Load(config.Options{Path: a.Flags.configPath})
@@ -192,9 +225,6 @@ func (a *App) setup(cmd *cobra.Command) error {
 	}
 	if a.Flags.sshUser != "" {
 		cfg.SSH.User = a.Flags.sshUser
-	}
-	if a.Flags.concurrency > 0 {
-		cfg.SSH.Concurrency = a.Flags.concurrency
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -235,7 +265,8 @@ func (a *App) Registry() (*registry.Registry, error) {
 		return nil, err
 	}
 	if reg.Len() == 0 {
-		return nil, errors.New("未配置任何集群：请创建 nodeferry.yaml（可参考 examples/nodeferry.yaml），或用 --config 指定")
+		return nil, errors.New("未配置任何集群：先跑 `nodeferry config init <kubeconfig>...`" +
+			"（配置只有一个位置：~/.config/nodeferry/config.yaml）")
 	}
 	a.reg = reg
 	return reg, nil

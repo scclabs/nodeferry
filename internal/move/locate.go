@@ -65,8 +65,10 @@ func detectSource(id nodeIdentity, declared *registry.Cluster, to registry.Clust
 			if reset {
 				return locateResult{NoSource: true}, nil
 			}
-			return locateResult{}, fmt.Errorf("节点已经是目标集群 %s 的成员，无需搬运；"+
-				"只想确认它是否健康就执行 status，想推倒重来就加 --reset", to.Name)
+			// 已经是目标成员：这里**不能**让 --from 断言拦人。中断后重跑、批量重跑时，
+			// 最前面几台往往已经搬完，"重跑同一条命令就是续跑"这句话必须对它们也成立。
+			// 放行的风险为零——只做验收是纯只读的；不确定性用一条 WARN 讲清楚。
+			return locateResult{InTarget: true}, nil
 		case nodeCA == declared.CAFingerprint:
 			return locateResult{Source: declared}, nil
 		case nodeCA == to.CAFingerprint:
@@ -167,6 +169,10 @@ func (s *Session) detectLocation(ctx context.Context) error {
 	}
 	if res.InTarget {
 		s.path = PathVerifyOnly
+		if s.Opts.From != "" {
+			s.Log.Warn("节点已经是目标集群的成员：忽略 --from 断言，本次只做验收（纯只读、无改动）",
+				"node", s.label(), "from", s.Opts.From, "to", s.To.Name)
+		}
 		s.Opts.From = ""
 		s.Log.Info("节点已经是目标集群的成员：本次只做验收（纯只读）",
 			"to", s.To.Name, "ca", short(f.CAFingerprint))

@@ -10,14 +10,13 @@
    ssh root@192.168.3.21 'chmod +x /usr/local/bin/nodeferry'
    ```
 
-2. 写配置：`/etc/nodeferry/config.yaml`（复制 `examples/nodeferry.yaml` 后改路径与集群）。
-   注意 `ssh.identityFile` 与 `ssh.knownHostsFile` 要指向控制面上真实存在的文件。
-3. 建立主机密钥信任（严格校验模型下必须显式做一次）：
+2. 写配置：`/etc/nodeferry/config.yaml`（复制 `examples/nodeferry.yaml` 后改集群与路径）。
+3. 确认 SSH 互信（**使用前提**，工具不做这件事）：执行机能免密登录每个控制面与计算节点，
+   且这些主机都已在 `known_hosts` 里。复用你们既有的运维流程即可；本工具只调用系统 `ssh`，
+   `~/.ssh/config`、ssh-agent、ProxyJump、主机别名都直接生效。自检：
 
    ```bash
-   nodeferry ssh scan --clusters      # 先看指纹
-   nodeferry ssh scan --clusters --yes  # 核对无误后写入 known_hosts
-   nodeferry ssh check 192.168.3.21 192.168.3.31 192.168.3.54
+   ssh -o BatchMode=yes root@192.168.3.21 true   # 无输出、退出码 0 即就绪
    ```
 4. 设定期巡检（可选，systemd timer 或 cron）：
 
@@ -26,12 +25,15 @@
    ```
    退出码：0 = 无 FAIL，1 = 有 FAIL（可接告警）。
 
-### 主机密钥报错怎么办
+### SSH 报错怎么办
+
+工具只做解释，修法都在执行机自己的 ssh 配置上：
 
 | 报错 | 含义 | 处理 |
 | --- | --- | --- |
-| `key is unknown` | 没有该主机的记录 | 核对该机指纹后 `nodeferry ssh scan <host> --yes` |
-| `key mismatch` | 记录与当前密钥不一致（主机重装/换密钥） | **不要关校验**：`nodeferry ssh scan <host> --yes --replace` 换掉过期条目 |
+| `主机密钥不在执行机的 known_hosts 里或已变化` | 没记录过，或主机重装换了密钥 | 先人工 `ssh <host>` 核对指纹；确认无误后按你们的流程更新 `known_hosts`（**不要**改工具去跳过校验） |
+| `免密登录不可用` | 密钥/agent 没配好 | 用既有流程把执行机的公钥下发到目标机 |
+| `网络不可达` / `端口未监听` | 网络或 sshd | 先手工 ssh 通了再跑工具 |
 
 ## 1. 平移前
 

@@ -14,7 +14,6 @@
 | `audit` | 只读巡检：注册表漂移、CA 轮换、证书到期、代理指错集群、节点双归属、控制面凭据残留、磁盘堆积 |
 | `move` | 把节点搬到指定集群（源集群自动判定；三条路径共用一套步骤，可续跑） |
 | `registry list\|validate` | 查看 / 校验集群注册表（集群身份的唯一来源） |
-| `ssh scan` | 记录主机密钥（严格校验模型下的首次信任），`--clusters` 可一次覆盖全集群 |
 
 ## 安装
 
@@ -37,9 +36,6 @@ cp examples/nodeferry.yaml nodeferry.yaml     # 按实际环境修改集群与�
 $EDITOR nodeferry.yaml
 
 nodeferry registry validate                    # 配置与注册表校验
-nodeferry ssh scan --clusters --yes            # 信任全部控制面与计算节点（首次）
-nodeferry ssh check 192.168.3.21 192.168.3.54  # 验证严格主机密钥 + 认证
-nodeferry ssh scan <host> --yes --replace      # 主机重装、密钥变更后更新
 nodeferry audit                                # 只读巡检（存在 FAIL 时退出码 1）
 
 nodeferry move --node 192.168.3.54 --to maas --plan                  # 零副作用预检（源集群自动判定）
@@ -110,13 +106,14 @@ clusters:
     caFingerprint: cfb35f3c…36675                # 公钥 DER 的 sha256（64 位小写十六进制）
 ```
 
-常用环境变量：`NODEFERRY_CONFIG`、`NODEFERRY_SSH_USER`、`NODEFERRY_SSH_IDENTITY`、
-`NODEFERRY_SSH_KNOWN_HOSTS`、`NODEFERRY_SSH_CONCURRENCY`、`NODEFERRY_LOG_LEVEL`、`NODEFERRY_TOOLS_DIR`。
+常用环境变量：`NODEFERRY_CONFIG`、`NODEFERRY_SSH_USER`、`NODEFERRY_SSH_CONCURRENCY`、
+`NODEFERRY_LOG_LEVEL`、`NODEFERRY_TOOLS_DIR`。
 
 ## 安全模型
 
-- **严格主机密钥校验默认开启**：未知主机直接拒绝连接，并提示 `nodeferry ssh scan`；
-  只有显式 `--insecure-host-key` 才关闭，且会打印显著警告。
+- **SSH 互信是使用前提**：工具不管理密钥、known_hosts 或校验策略，只调用系统 `ssh`
+  （`BatchMode=yes`，绝不交互）。执行机的 `~/.ssh/config`、agent、known_hosts、ProxyJump
+  直接生效；没配好的机器会立刻失败并说清怎么修。
 - **token 不进命令行、不进日志**：以 0600 写在控制面，临时下发到节点 0600，`join` 步骤后立即删除；
   任何状态都不落盘，日志里只出现 CA hash。
 - **CA 必须对得上**：每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，

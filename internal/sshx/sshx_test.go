@@ -1,17 +1,188 @@
 package sshx
 
 import (
-	"crypto/ed25519"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha1"
-	"encoding/base64"
+	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-
-	"golang.org/x/crypto/ssh"
+	"time"
 )
+
+// fakeSSH 生成一个假的 ssh 可执行文件：把收到的参数逐行打印到 stdout；
+// 若参数里出现 -fail=N 则以该退出码结束（用于覆盖退出码与传输失败的区分）。
+// 这样测的是"我们怎么调用系统 ssh"，不需要任何真实主机。
+func fakeSSH(t *testing.T, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "ssh")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newTestClient(t *testing.T, path string) *Client {
+	t.Helper()
+	c, err := New(Config{User: "root", Port: 22, SSHPath: path,
+		ConnectTimeout: 5 * time.Second, CommandTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestArgvShape 锁定实际调用的命令形态：把远端命令作为**一个**参数交给 ssh，
+// 且只加"不交互 + 连接超时"两类选项——主机密钥校验策略由执行机的 ssh 配置决定，
+// 工具不得插手（否则就等于又自己管了一套信任）。
+func TestArgvShape(t *testing.T) {
+	path := fakeSSH(t, `for a in "$@"; do printf '%s\n' "$a"; done`)
+	c := newTestClient(t, path)
+
+	got, err := c.Run(context.Background(), "192.168.3.54", "systemctl", "is-active", "kubelet")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := []string{
+		"-T",
+		"-o", "BatchMode=yes",
+		"-o", "ConnectTimeout=5",
+		"-p", "22",
+		"-l", "root",
+		"--",
+		"192.168.3.54",
+		"systemctl is-active kubelet",
+	}
+	if got := strings.Split(strings.TrimRight(got.Stdout, "\n"), "\n"); !equal(got, want) {
+		t.Fatalf("ssh 参数不对:\n实际 %q\n期望 %q", got, want)
+	}
+	for _, bad := range []string{"StrictHostKeyChecking", "UserKnownHostsFile", "IdentityFile", "-i"} {
+		for _, a := range want {
+			if strings.Contains(a, bad) {
+				t.Fatalf("参数里不应出现 %q：信任策略属于执行机的 ssh 配置", bad)
+			}
+		}
+	}
+}
+
+// TestArgvQuotesRemoteArgs：远端参数必须逐个引用后再交给 ssh，
+// 否则带空格/通配符的参数会在远端被二次解析。
+func TestArgvQuotesRemoteArgs(t *testing.T) {
+	path := fakeSSH(t, `for a in "$@"; do printf '%s\n' "$a"; done`)
+	c := newTestClient(t, path)
+	res, err := c.Run(context.Background(), "h1", "kubectl", "get", "node", "n1", "-o", "jsonpath={.spec.podCIDR}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Stdout, "'jsonpath={.spec.podCIDR}'") {
+		t.Fatalf("远端参数应被引用，实际:\n%s", res.Stdout)
+	}
+}
+
+// TestRunScriptSendsScriptAsOneArg：脚本式调用把整段脚本作为单个参数发送。
+func TestRunScriptSendsScriptAsOneArg(t *testing.T) {
+	path := fakeSSH(t, `for a in "$@"; do printf '[%s]\n' "$a"; done`)
+	c := newTestClient(t, path)
+	script := "set -e\nrm -rf /tmp/x\nls /tmp"
+	res, err := c.RunScript(context.Background(), "h1", script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Stdout, "["+script+"]") {
+		t.Fatalf("脚本应作为单个参数发送，实际:\n%s", res.Stdout)
+	}
+}
+
+// TestStdinForwarded：stdin 必须原样透传给远端命令（推文件靠它，不用 scp）。
+func TestStdinForwarded(t *testing.T) {
+	path := fakeSSH(t, `cat`)
+	c := newTestClient(t, path)
+	res, err := c.RunScriptStdin(context.Background(), "h1", strings.NewReader("PAYLOAD\n"), time.Second, "cat > /tmp/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stdout != "PAYLOAD\n" {
+		t.Fatalf("stdin 未透传，得到 %q", res.Stdout)
+	}
+}
+
+// TestExitCodeMapping：远端命令的非 0 退出码是"业务结论"（IsExitError），
+// 而 ssh 自己的 255 是"传输失败"，两者不能混为一谈。
+func TestExitCodeMapping(t *testing.T) {
+	c := newTestClient(t, fakeSSH(t, `echo "boom" >&2; exit 3`))
+	_, err := c.Run(context.Background(), "h1", "false")
+	if !IsExitError(err) {
+		t.Fatalf("非 0 退出码应当是 ExitError，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), "退出码 3") || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("错误信息应含退出码与 stderr，实际 %v", err)
+	}
+
+	c = newTestClient(t, fakeSSH(t, `echo "Host key verification failed." >&2; exit 255`))
+	_, err = c.Run(context.Background(), "h1", "true")
+	if err == nil || IsExitError(err) {
+		t.Fatalf("255 是 ssh 自身失败，不应算业务失败，实际 %v", err)
+	}
+	if !strings.Contains(err.Error(), "known_hosts") {
+		t.Fatalf("应提示主机密钥信任如何解决，实际 %v", err)
+	}
+}
+
+// TestTimeout：命令超时必须返回可读错误，且不能让调用方挂死。
+func TestTimeout(t *testing.T) {
+	c := newTestClient(t, fakeSSH(t, `sleep 5`))
+	c.cfg.CommandTimeout = 200 * time.Millisecond
+	start := time.Now()
+	_, err := c.Run(context.Background(), "h1", "sleep", "5")
+	if err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("期望超时错误，实际 %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("超时后应立即返回，实际耗时 %s", d)
+	}
+}
+
+func TestTransportHints(t *testing.T) {
+	cases := []struct{ stderr, want string }{
+		{"Host key verification failed.", "known_hosts"},
+		{"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", "known_hosts"},
+		{"root@h: Permission denied (publickey).", "互信"},
+		{"ssh: connect to host h port 22: Connection refused", "端口"},
+		{"ssh: connect to host h port 22: No route to host", "不可达"},
+		{"ssh: Could not resolve hostname h: Name or service not known", "无法解析"},
+		{"something else", "255"},
+	}
+	for _, c := range cases {
+		if got := transportHint("h1", c.stderr); !strings.Contains(got, c.want) {
+			t.Errorf("transportHint(%q) = %q，期望含 %q", c.stderr, got, c.want)
+		}
+	}
+}
+
+// TestNewNeedsSSHBinary：没有系统 ssh 时立刻说清前提，而不是运行到一半才失败。
+func TestNewNeedsSSHBinary(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	if _, err := New(Config{User: "root"}); err == nil || !strings.Contains(err.Error(), "ssh") {
+		t.Fatalf("缺少系统 ssh 应报错，实际 %v", err)
+	}
+	if _, err := New(Config{}); err == nil {
+		t.Fatal("user 为空必须报错")
+	}
+}
+
+func TestDefaults(t *testing.T) {
+	c := newTestClient(t, fakeSSH(t, "true"))
+	if c.CommandTimeout() != 5*time.Second {
+		t.Fatalf("CommandTimeout = %s", c.CommandTimeout())
+	}
+	c2, err := New(Config{User: "root", SSHPath: c.sshPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c2.cfg.Port != 22 || c2.CommandTimeout() != 60*time.Second {
+		t.Fatalf("默认值不对: port=%d timeout=%s", c2.cfg.Port, c2.CommandTimeout())
+	}
+}
 
 // TestShellQuote 覆盖"拼命令"这一类 bug：jsonpath 里的引号/花括号、单引号、中文、空串。
 func TestShellQuote(t *testing.T) {
@@ -41,120 +212,23 @@ func TestShellCmd(t *testing.T) {
 	}
 }
 
-// TestKnownHostsLine 覆盖 22 与自定义端口的 host 写法（非 22 必须是 [host]:port）。
-func TestKnownHostsLine(t *testing.T) {
-	pub, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+func TestTruncate(t *testing.T) {
+	if got := truncate("abcdef", 3); got != "abc…（已截断）" {
+		t.Fatalf("truncate = %q", got)
 	}
-	key, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if line := KnownHostsLine("1.2.3.4", 22, key); !strings.HasPrefix(line, "1.2.3.4 ssh-ed25519 ") {
-		t.Fatalf("22 端口写法错误: %s", line)
-	}
-	if line := KnownHostsLine("1.2.3.4", 2222, key); !strings.HasPrefix(line, "[1.2.3.4]:2222 ssh-ed25519 ") {
-		t.Fatalf("非 22 端口必须是 [host]:port: %s", line)
+	if got := truncate("ab", 3); got != "ab" {
+		t.Fatalf("truncate 不该改动短串，得到 %q", got)
 	}
 }
 
-// TestAppendKnownHostsCreatesFile 覆盖"首次使用自动建文件"的行为。
-func TestAppendKnownHostsCreatesFile(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(rand.Reader)
-	key, _ := ssh.NewPublicKey(pub)
-	path := t.TempDir() + "/sub/known_hosts"
-	if err := AppendKnownHosts(path, "10.0.0.1", 22, key); err != nil {
-		t.Fatalf("AppendKnownHosts: %v", err)
+func equal(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	if err := AppendKnownHosts(path, "10.0.0.2", 22, key); err != nil {
-		t.Fatalf("AppendKnownHosts(2): %v", err)
-	}
-	// 两行都应在文件里
-	data, err := readAll(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(data, "ssh-ed25519") != 2 {
-		t.Fatalf("应写入 2 行，实际:\n%s", data)
-	}
-}
-
-func readAll(p string) (string, error) {
-	b, err := os.ReadFile(p)
-	return string(b), err
-}
-
-// TestLineMatchesHost 覆盖 known_hosts 的四种写法：明文、非 22 端口、哈希条目、注释。
-func TestLineMatchesHost(t *testing.T) {
-	// 真实格式（值取自实机，哈希 salt/hash 由测试自行生成）
-	salt := []byte("0123456789abcdef")
-	mac := hmac.New(sha1.New, salt)
-	mac.Write([]byte("192.168.3.21"))
-	hashed := "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" +
-		base64.StdEncoding.EncodeToString(mac.Sum(nil))
-
-	cases := []struct {
-		line string
-		host string
-		port int
-		want bool
-	}{
-		{"192.168.3.21 ssh-ed25519 AAAA", "192.168.3.21", 22, true},
-		{"192.168.3.22 ssh-ed25519 AAAA", "192.168.3.21", 22, false},
-		{"[192.168.3.21]:2222 ssh-ed25519 AAAA", "192.168.3.21", 2222, true},
-		{"[192.168.3.21]:2222 ssh-ed25519 AAAA", "192.168.3.21", 22, false},
-		{"# 192.168.3.21 ssh-ed25519 AAAA", "192.168.3.21", 22, false},
-		{"", "192.168.3.21", 22, false},
-		{"a.example,b.example ssh-ed25519 AAAA", "b.example", 22, true},
-		{"!nope.example ssh-ed25519 AAAA", "nope.example", 22, false},
-		{"@cert-authority *.example ssh-ed25519 AAAA", "x.example", 22, false},
-		{"@revoked 192.168.3.21 ssh-ed25519 AAAA", "192.168.3.21", 22, true},
-		{hashed + " ssh-ed25519 AAAA", "192.168.3.21", 22, true},
-		{hashed + " ssh-ed25519 AAAA", "192.168.3.31", 22, false},
-	}
-	for _, c := range cases {
-		if got := lineMatchesHost(c.line, c.host, c.port); got != c.want {
-			t.Errorf("lineMatchesHost(%q, %s, %d) = %v，期望 %v", c.line, c.host, c.port, got, c.want)
+	for i := range a {
+		if a[i] != b[i] {
+			return false
 		}
 	}
-}
-
-// TestRemoveKnownHosts 覆盖"主机重装后换掉过期条目"这一真实场景（含哈希条目）。
-func TestRemoveKnownHosts(t *testing.T) {
-	salt := []byte("saltsaltsaltsalt")
-	mac := hmac.New(sha1.New, salt)
-	mac.Write([]byte("192.168.3.21"))
-	staleLine := "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" +
-		base64.StdEncoding.EncodeToString(mac.Sum(nil)) + " ssh-ed25519 STALE"
-
-	path := t.TempDir() + "/known_hosts"
-	content := "# 注释保留\n192.168.3.21 ssh-ed25519 PLAIN\n" + staleLine + "\n" +
-		"192.168.3.54 ssh-ed25519 KEEP\n"
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// 同一条主机既有明文又有哈希条目：两条都要删掉
-	n, err := RemoveKnownHosts(path, "192.168.3.21", 22)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 2 {
-		t.Fatalf("应删除 2 条（明文 + 哈希），实际 %d", n)
-	}
-	data, _ := readAll(path)
-	if strings.Contains(data, "192.168.3.21") {
-		t.Fatalf("过期条目未删净:\n%s", data)
-	}
-	if !strings.Contains(data, "# 注释保留") || !strings.Contains(data, "192.168.3.54") {
-		t.Fatalf("不该动其它条目:\n%s", data)
-	}
-	// 幂等
-	if n, err := RemoveKnownHosts(path, "192.168.3.21", 22); err != nil || n != 0 {
-		t.Fatalf("重复删除应为 0 条且不报错，实际 n=%d err=%v", n, err)
-	}
-	// 文件不存在不报错
-	if n, err := RemoveKnownHosts(t.TempDir()+"/none", "1.2.3.4", 22); err != nil || n != 0 {
-		t.Fatalf("文件不存在应返回 0/nil，实际 n=%d err=%v", n, err)
-	}
+	return true
 }

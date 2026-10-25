@@ -33,6 +33,14 @@
   `BACKUP_ROOT` 从节点脚本移除，配置项 `move.snapshotDir` 与 `NODEFERRY_SNAPSHOT_DIR` 删除。
   join 会重新签发客户端证书，因此没有代价；不可逆的只有误操作，防护前置为 `--plan` 预检、
   `--from` 方向断言、完整外来身份必须显式 `--reset`。
+- **移除 `ssh` 子命令与整套 SSH 信任管理**：删除 `ssh scan` / `ssh check`、`--ssh-identity` /
+  `--known-hosts` / `--insecure-host-key` 标志，以及配置项 `ssh.identityFile`、`ssh.knownHostsFile`、
+  `ssh.strictHostKeyChecking` 与 `NODEFERRY_SSH_IDENTITY` / `NODEFERRY_SSH_KNOWN_HOSTS` /
+  `NODEFERRY_SSH_STRICT_HOST_KEY`（旧配置里残留的键被忽略，不报错）。
+  SSH 传输改为**调用系统 `ssh`**：执行机已有的 `~/.ssh/config`、ssh-agent、known_hosts、ProxyJump、
+  主机别名直接生效。**SSH 互信是使用前提**，工具不读取密钥、不写 known_hosts、不改变校验策略；
+  只用 `BatchMode=yes` 保证绝不交互，失败时给出"下一步怎么做"的提示（连不上 / 主机密钥未受信任 /
+  免密不可用分别有明确指引）。
 - `move` 的前提条件写入门禁：源与目标两侧各查一次 CA 指纹与 apiserver `/readyz`，一侧不健康即拒绝执行。
 - `node-reset` 自动清理“上一次没做完”的残留（只有 CA、只剩 `bootstrap-kubelet.conf`、kubelet 空转），
   只有完整的**外来**身份（CA + `kubelet.conf`）才要求 `--reset`。

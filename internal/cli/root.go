@@ -32,15 +32,12 @@ var (
 
 // flags 是全局命令行参数（优先级最高）。
 type flags struct {
-	configPath    string
-	logLevel      string
-	logFormat     string
-	quiet         bool
-	sshUser       string
-	sshIdentity   string
-	knownHosts    string
-	concurrency   int
-	insecureHosts bool
+	configPath  string
+	logLevel    string
+	logFormat   string
+	quiet       bool
+	sshUser     string
+	concurrency int
 }
 
 // App 承载一次命令执行所需的依赖；依赖按需构造（version 等命令不需要 SSH）。
@@ -74,11 +71,13 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
   audit     只读巡检（注册表漂移、CA 轮换、证书到期、代理指错集群、节点双归属…）
   move      把节点搬到指定集群（自动判定它当前在哪；也可只读验收既有成员）
   registry  查看并校验集群注册表
-  ssh       管理 SSH 主机密钥（严格校验，未知主机需显式 scan）
   version   版本信息
 
 节点当前属于哪套集群由工具自动判定（依据节点上的 CA 指纹与身份文件），不需要先选命令、
 也不需要先声明源集群；--from 只在你想显式锁定时才需要写。
+
+使用前提：执行机已与全部控制面、计算节点建立 SSH 互信。工具只调用系统 ssh，不管理密钥、
+known_hosts 或校验策略。
 
 工具不落任何状态：每一步都可安全重做，中断后重跑同一条命令即可；
 观察现状用 move status，整体巡检用 audit。`,
@@ -97,17 +96,12 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
 	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖配置文件）")
 	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖配置文件）")
 	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出问题（WARN/FAIL）")
-	pf.StringVar(&a.Flags.sshUser, "ssh-user", "", "SSH 用户（覆盖配置）")
-	pf.StringVar(&a.Flags.sshIdentity, "ssh-identity", "", "SSH 私钥路径（覆盖配置）")
-	pf.StringVar(&a.Flags.knownHosts, "known-hosts", "", "known_hosts 路径（覆盖配置）")
+	pf.StringVar(&a.Flags.sshUser, "ssh-user", "", "SSH 用户（覆盖配置；密钥与主机密钥信任走执行机自己的 ssh 配置）")
 	pf.IntVar(&a.Flags.concurrency, "concurrency", 0, "并发采集/执行数（覆盖配置）")
-	pf.BoolVar(&a.Flags.insecureHosts, "insecure-host-key", false,
-		"关闭主机密钥校验（仅限实验环境；生产禁用）")
 
 	root.AddCommand(
 		a.newVersionCmd(),
 		a.newRegistryCmd(),
-		a.newSSHCmd(),
 		a.newAuditCmd(),
 		a.newMoveCmd(),
 	)
@@ -197,21 +191,9 @@ func (a *App) setup(cmd *cobra.Command) error {
 	if a.Flags.sshUser != "" {
 		cfg.SSH.User = a.Flags.sshUser
 	}
-	if a.Flags.sshIdentity != "" {
-		cfg.SSH.IdentityFile = config.Expand(a.Flags.sshIdentity)
-	}
-	if a.Flags.knownHosts != "" {
-		cfg.SSH.KnownHostsFile = config.Expand(a.Flags.knownHosts)
-	}
 	if a.Flags.concurrency > 0 {
 		cfg.SSH.Concurrency = a.Flags.concurrency
 	}
-	if a.Flags.insecureHosts {
-		f := false
-		cfg.SSH.StrictHostKeyChecking = &f
-	}
-	cfg.SSH.IdentityFile = config.Expand(cfg.SSH.IdentityFile)
-	cfg.SSH.KnownHostsFile = config.Expand(cfg.SSH.KnownHostsFile)
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -265,17 +247,11 @@ func (a *App) SSH() (*sshx.Client, error) {
 	c, err := sshx.New(sshx.Config{
 		User:           a.Cfg.SSH.User,
 		Port:           a.Cfg.SSH.Port,
-		IdentityFile:   a.Cfg.SSH.IdentityFile,
-		KnownHostsFile: a.Cfg.SSH.KnownHostsFile,
-		Strict:         a.Cfg.SSH.Strict(),
 		ConnectTimeout: a.Cfg.SSH.ConnectTimeout.Std(),
 		CommandTimeout: a.Cfg.SSH.CommandTimeout.Std(),
 	})
 	if err != nil {
 		return nil, err
-	}
-	if c.Insecure() {
-		a.Log.Warn("已关闭 SSH 主机密钥校验（--insecure-host-key）：生产环境不应使用")
 	}
 	a.sshClient = c
 	return c, nil

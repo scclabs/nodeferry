@@ -14,7 +14,7 @@ toolsDir: /srv/nodeferry
 ssh:
   user: ops
   port: 2222
-  identityFile: /keys/id
+  knownHostsFile: /keys/known_hosts   # 已删除的键：必须被忽略，不报错
   connectTimeout: 3s
   concurrency: 2
 audit:
@@ -86,18 +86,15 @@ func TestLoadRejectsBadValues(t *testing.T) {
 	}
 }
 
-func TestStrictHostKeyDefaultsTrue(t *testing.T) {
+// TestSSHTrustFieldsAreGone：SSH 互信由执行机自己的 ssh 配置承担，
+// 因此配置面里不再有私钥/known_hosts/校验开关；老配置里的键必须被忽略而不是报错。
+func TestSSHTrustFieldsAreGone(t *testing.T) {
 	cfg, err := Load(Options{Path: write(t, "logLevel: info\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.SSH.Strict() {
-		t.Fatal("主机密钥校验必须默认开启（生产不允许静默关闭）")
-	}
-	f := false
-	cfg.SSH.StrictHostKeyChecking = &f
-	if cfg.SSH.Strict() {
-		t.Fatal("显式置 false 后应为关闭")
+	if cfg.SSH.User != "root" || cfg.SSH.Port != 22 {
+		t.Fatalf("默认 user/port 不对: %s/%d", cfg.SSH.User, cfg.SSH.Port)
 	}
 }
 

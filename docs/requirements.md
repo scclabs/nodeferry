@@ -113,7 +113,7 @@ vm.panic_on_oom                        0
 |---|---|
 | 节点 root SSH 通 | `ssh -o BatchMode=yes root@<节点> true` |
 | 源、目标控制面 root SSH 通 | 同上（用于取 CA、签发 token） |
-| SSH 主机密钥按 TOFU 固定 | 工具行为：首次 `accept-new`，之后密钥不匹配即拒连 |
+| SSH 互信现成可用 | 执行机已有免密凭据、主机密钥已在 `known_hosts`；工具只调用系统 `ssh`，不管理也不放宽信任 |
 | 执行机能读集群 | `kubectl --kubeconfig <cfg> get --raw /readyz` |
 | 目标集群能签发 token | 目标控制面执行 `kubeadm token create --print-join-command --ttl 15m` |
 

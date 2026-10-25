@@ -48,7 +48,7 @@ audit/      Collect(I/O) → Check(纯函数) → Render
 move/       步骤编排 + 幂等判定 + 锁 + 内嵌节点脚本（不落任何状态）
 cluster/    client-go（typed + dynamic）——唯一与 kube-apiserver 交互的地方
 nodefacts/  节点事实采集（一次 SSH 往返，证书在 Go 内解析）
-sshx/       SSH 传输层（严格主机密钥、参数安全引用、超时、stdin 管道）
+sshx/       SSH 传输层（调用系统 ssh：参数安全引用、超时、stdin 管道）
 config/     分层配置 + 一次性收集全部错误
 registry/   集群注册表（集群身份的唯一来源）
 ```

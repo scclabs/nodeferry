@@ -44,22 +44,15 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 // Std 返回标准库时长。
 func (d Duration) Std() time.Duration { return time.Duration(d) }
 
-// SSH 是节点侧连接的公共参数。
+// SSH 是节点侧连接的公共参数。认证与主机密钥信任来自执行机自己的 ssh 配置与互信
+// （~/.ssh/config、ssh-agent、known_hosts），因此这里没有密钥与校验开关。
 type SSH struct {
 	User           string   `yaml:"user"`
 	Port           int      `yaml:"port"`
-	IdentityFile   string   `yaml:"identityFile"`
-	KnownHostsFile string   `yaml:"knownHostsFile"`
 	ConnectTimeout Duration `yaml:"connectTimeout"`
 	CommandTimeout Duration `yaml:"commandTimeout"`
 	Concurrency    int      `yaml:"concurrency"`
-
-	// StrictHostKeyChecking 默认 true。生产环境不允许关闭；置 false 时程序会打印显著警告。
-	StrictHostKeyChecking *bool `yaml:"strictHostKeyChecking"`
 }
-
-// Strict 返回是否启用严格主机密钥校验（默认启用）。
-func (s SSH) Strict() bool { return s.StrictHostKeyChecking == nil || *s.StrictHostKeyChecking }
 
 // Move 是跨集群平移的默认参数。
 type Move struct {
@@ -101,8 +94,6 @@ func Default() Config {
 		SSH: SSH{
 			User:           "root",
 			Port:           22,
-			IdentityFile:   "~/.ssh/id_ecdsa",
-			KnownHostsFile: "~/.ssh/known_hosts",
 			ConnectTimeout: Duration(8 * time.Second),
 			CommandTimeout: Duration(60 * time.Second),
 			Concurrency:    4,
@@ -215,12 +206,6 @@ func applyEnv(c *Config, env func(string) string) {
 			c.SSH.Port = p
 		}
 	})
-	set("NODEFERRY_SSH_IDENTITY", func(v string) { c.SSH.IdentityFile = v })
-	set("NODEFERRY_SSH_KNOWN_HOSTS", func(v string) { c.SSH.KnownHostsFile = v })
-	set("NODEFERRY_SSH_STRICT_HOST_KEY", func(v string) {
-		b := strings.EqualFold(v, "true") || v == "1"
-		c.SSH.StrictHostKeyChecking = &b
-	})
 	set("NODEFERRY_SSH_CONNECT_TIMEOUT", func(v string) {
 		if d, err := time.ParseDuration(v); err == nil {
 			c.SSH.ConnectTimeout = Duration(d)
@@ -270,10 +255,6 @@ func (c Config) Validate() error {
 	}
 	if c.SSH.ConnectTimeout.Std() <= 0 || c.SSH.CommandTimeout.Std() <= 0 {
 		errs = append(errs, errors.New("ssh 超时必须为正时长"))
-	}
-	if !c.SSH.Strict() && c.SSH.KnownHostsFile == "" {
-		// 允许，但下面会给显著警告
-		_ = errs
 	}
 	if c.Audit.CertFailDays >= c.Audit.CertWarnDays {
 		errs = append(errs, fmt.Errorf("audit.certFailDays(%d) 必须小于 certWarnDays(%d)", c.Audit.CertFailDays, c.Audit.CertWarnDays))

@@ -12,12 +12,9 @@ logFormat: text         # text | json
 toolsDir: /root/tools   # 日志所在目录，以及下发节点脚本的位置（本地卫生检查用）
 
 ssh:
+  # 工具只调用系统 ssh：密钥、agent、known_hosts、~/.ssh/config 都沿用执行机现有的互信
   user: root
   port: 22
-  identityFile: /root/.ssh/id_ecdsa
-  knownHostsFile: /root/.ssh/known_hosts
-  # 生产必须为 true；未知主机需先执行 `nodeferry ssh scan <host> --yes`
-  strictHostKeyChecking: true
   connectTimeout: 8s
   commandTimeout: 60s
   concurrency: 4        # 并发采集/执行数

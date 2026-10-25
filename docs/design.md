@@ -162,11 +162,15 @@ apiserver `/readyz`，目标侧有问题就拒绝执行。这不是保守，而�
 - 于是节点上不需要、也不应该留 `rollback-*`/`detach-*` 这类旧集群凭据副本：它们会越积越多，
   每个副本都是一份旧 CA 与客户端证书。
 
-实现上仍有一个细节要交代：**冻结的节点脚本里 detach 的硬约束是"快照失败就不摘除"**
-（`cmd_detach` → `cmd_snapshot pre-detach` → 失败即 `die`），而它把身份文件 `mv` 出
-`/etc/kubernetes` 也需要一个落点。所以 Go 侧给它一个**固定路径的中转目录**
-（`<toolsDir>/.nf-archive-<节点>`），并在摘除前后各删一次（收尾用 `context.WithoutCancel`，
-中断也会删）：脚本照常工作，节点上最终不留任何旧凭据，被强杀留下的残骸也会被下一次执行清掉。
+落到实现上就一句话：`detach`/`purge` **直接删除**旧身份文件（`kubelet.conf`、`ca.crt*`、
+  `/var/lib/kubelet/pki/*`、`config.yaml`、`kubeadm-flags.env`），不留快照、不留归档、不需要
+  `BACKUP_ROOT`，因此节点上也不会随迁移次数累积旧集群的 CA 与客户端证书。这条是**有意与
+  `legacy/` 的脚本分叉**的（见 §与 bash 版的一致性锚点），并被 `TestNodeScriptKeepsNoArchives`
+  锁住：谁把归档机制加回来，测试就会红。
+
+  为什么可以这样删而不心疼：join 会重新签发客户端证书，旧证书除了"回到原集群"没有别的用处，
+  而"回去"本身也是一次普通的 `move`。**唯一不可逆的是误操作**——所以防护放在前面：
+  `--plan` 零副作用预检、`--from` 方向断言、以及"节点上已有完整外来身份时必须显式 `--reset`"。
 
 节点级排它锁仍然必要，但它不落“状态”：`flock(2)` 加在**执行机**的
 `<user cache>/nodeferry/locks/<node>.lock` 上，进程一死内核就释放——陈旧锁在物理上不可能存在，
@@ -177,11 +181,15 @@ apiserver `/readyz`，目标侧有问题就拒绝执行。这不是保守，而�
 
 ### 与 bash 版（`legacy/`）的一致性锚点
 
-内嵌脚本与 `legacy/mc01-node-join.sh` 只差两处安全收紧：节点 → 控制面的第二跳由
+内嵌脚本与 `legacy/mc01-node-join.sh` 差**三处**：两处安全收紧——节点 → 控制面的第二跳由
 `StrictHostKeyChecking=no` 改为 `accept-new` + 显式 known_hosts；`ssh_master` 先
-`mkdir -p -m 700 /root/.ssh`（strict 模式下 known_hosts 的父目录必须存在）。其余逐字节相同，
-因此 V0.1 的节点侧行为与 bash 版一致，差异集中在编排层（Go）。
-`legacy/README.md` 提供逐项对照表与 diff 校验方法；legacy 里的脚本已冻结，不再修改。
+`mkdir -p -m 700 /root/.ssh`（strict 模式下 known_hosts 的父目录必须存在）；一处本项目的
+策略收紧——**节点上不留任何东西**：`detach`/`purge` 直接删除旧身份而不是归档，`snapshot`/
+`rollback` 子命令从内嵌版移除（见 §"前提：两个控制面都健康，节点上不留任何回滚锚点"）。
+第三处是有意分叉，`legacy/` 冻结不改（那边保留全套快照/回滚，作为历史实现参考）。
+除此之外其余逐字节相同，差异集中在编排层（Go）。`legacy/README.md` 提供逐项对照表与
+diff 校验方法（读到上述三处差异属预期）。`internal/move/script_invariants_test.go` 把这条
+边界锁成测试：脚本里不允许再出现 `BACKUP_ROOT` / `snapshot` / `rollback` / 把身份 `mv` 走。
 
 **V0.1（当前）**——先把"生产可运维"做到位：类型化编排、硬门禁、严格主机密钥、单测。
 节点侧仍需 `kubeadm` 与少量文件操作，这部分复用**已验证**的实现：脚本内嵌进二进制，

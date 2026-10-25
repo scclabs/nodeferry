@@ -339,14 +339,11 @@ func stepDetach(ctx context.Context, s *Session) error {
 	if err != nil {
 		return err
 	}
-	// 摘除前先清掉上一次被强杀留下的残骸：重跑必须自愈，不需要人工介入。
-	s.purgeArchive(ctx)
-	// 无论成功、失败还是被中断，本次写下的旧身份副本都不留在节点上（见 archiveRoot）。
-	defer s.purgeArchive(ctx)
-
-	// MASTER 必须显式传：脚本内置的默认值是某台真机 IP，不能让它决定中转目录位置。
-	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s%s %s detach",
-		sshx.ShellQuote(s.From.APIServer), s.archiveEnv(), sshx.ShellQuote(script)))
+	// MASTER 必须显式传：脚本内置的默认值是某台真机 IP，不能让它决定去哪个集群取配置。
+	// detach 直接删除旧身份（脚本里已没有快照/归档一说）：节点上不留任何副本，
+	// 撤销就是把同一条命令反向再执行一次。
+	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s %s detach",
+		sshx.ShellQuote(s.From.APIServer), sshx.ShellQuote(script)))
 	if err != nil {
 		if res.Stdout != "" {
 			s.Log.Error("detach 输出", "stdout", strings.TrimSpace(res.Stdout))
@@ -358,7 +355,7 @@ func stepDetach(ctx context.Context, s *Session) error {
 			s.Log.Info("detach: " + strings.TrimSpace(line))
 		}
 	}
-	s.Log.Info("旧身份已移出并销毁（节点上不留旧集群凭据；撤销靠反向 move，不靠本地回滚锚点）")
+	s.Log.Info("旧身份已删除（节点上不留任何副本；要回去就反向再 move 一次）")
 	return nil
 }
 
@@ -374,7 +371,7 @@ func verifyDetach(ctx context.Context, s *Session) error {
 	if n, err := containerCount(ctx, s); err == nil && n > 0 {
 		s.Log.Warn("节点上仍有容器未清理", "count", n)
 	}
-	s.Log.Info("门禁：kubelet 已停止，旧身份已从配置目录移走")
+	s.Log.Info("门禁：kubelet 已停止，kubelet.conf 与旧客户端证书都已删除")
 	_ = err
 	return nil
 }
@@ -689,38 +686,6 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-// archiveRoot 是节点上本次运行专用的旧身份“中转目录”。
-//
-// 为什么必须有这么一个目录：**冻结的节点脚本里 detach 的硬约束是“快照失败就不摘除”**
-// （cmd_detach → cmd_snapshot pre-detach → 失败即 die），所以不能不给它一个位置；
-// 而脚本 detach 的动作本身就是把身份文件 `mv` 出 /etc/kubernetes，也需要一个落点。
-//
-// 为什么用完就删：本工具的前提是**两个集群的控制面都健康**（目标侧有问题就拒绝迁移），
-// 撤销靠反向再搬一次，而不是靠节点本地回滚。因此这份归档没有任何留存价值，
-// 留着只会让旧集群的 CA/客户端证书在节点上越积越多——固定路径 + 每步前后各清一次，
-// 节点上最终不留任何旧凭据。
-func (s *Session) archiveRoot() string {
-	return strings.TrimRight(s.Cfg.ToolsDir, "/") + "/.nf-archive-" + sanitize(s.NodeName)
-}
-
-// archiveEnv 把中转目录传给脚本（脚本默认写 ${TOOLS_DIR}/backup，会无限累积）。
-func (s *Session) archiveEnv() string {
-	return " BACKUP_ROOT=" + sshx.ShellQuote(s.archiveRoot())
-}
-
-// purgeArchive 删除中转目录（幂等）。
-//
-//   - 摘除**之前**清一次：上一次被强杀留下的残骸由重跑自愈，不需要人工介入；
-//   - 摘除**之后**清一次：这一次的旧身份副本必须消失（含失败与中断路径）。
-//
-// 收尾用 context.WithoutCancel：中断/超时也必须把凭据删掉——与 join-env 的清理同源。
-func (s *Session) purgeArchive(ctx context.Context) {
-	if _, err := s.SSH.Run(context.WithoutCancel(ctx), s.NodeIP, "rm", "-rf", s.archiveRoot()); err != nil {
-		s.Log.Warn("清理节点上的临时中转目录失败（下次执行会重试）", "dir", s.archiveRoot(), "err", err)
-	}
-}
-
-// fileDigest 描述某一侧文件的存在性与内容哈希。
 type fileDigest struct {
 	Exists bool
 	SHA256 string

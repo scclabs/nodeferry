@@ -82,12 +82,12 @@ func nodeStateGate(f nodefacts.Facts, p Path, from, to registry.Cluster, reset b
 		note("节点 %s 上没有集群身份（干净节点）", f.Hostname)
 	case f.KubeletConf && f.CAFingerprint != "" && f.CAFingerprint != to.CAFingerprint:
 		// 完整的、不属于目标集群的身份：这台机器正活在另一套集群里。
-		// 确认（--reset）之后就把旧身份移出并销毁——节点上不留副本，撤销靠反向 move。
+		// 确认（--reset）之后就直接删除——节点上不留副本，撤销靠反向 move。
 		if reset {
-			warn("节点 %s 上已有其它集群的完整身份（CA %s）：--reset 已确认，node-reset 会把它移出并销毁（节点上不留副本）",
+			warn("节点 %s 上已有其它集群的完整身份（CA %s）：--reset 已确认，node-reset 会直接删除它（节点上不留副本）",
 				f.Hostname, short(f.CAFingerprint))
 		} else {
-			bad("节点 %s 上已有其它集群的完整身份（CA %s）：直接接入会串集群，确认后加 --reset（工具会把旧身份移出并销毁、清运行时残留）",
+			bad("节点 %s 上已有其它集群的完整身份（CA %s）：直接接入会串集群，确认后加 --reset（工具会删除旧身份并清运行时残留）",
 				f.Hostname, short(f.CAFingerprint))
 		}
 	default:

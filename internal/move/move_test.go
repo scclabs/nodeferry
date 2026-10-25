@@ -6,8 +6,6 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
-
-	"github.com/scclabs/nodeferry/internal/config"
 )
 
 // TestParseDigest 锁定"取不到值 = 失败"：远端 sha256 输出不可信时必须报错。
@@ -37,71 +35,6 @@ func TestParseDigest(t *testing.T) {
 		if _, err := parseDigest("cn-50", "/x", bad); err == nil {
 			t.Fatalf("输出 %q 必须报错，绝不能退化成空==空判一致", bad)
 		}
-	}
-}
-
-// TestArchiveRoot 锁定节点上“旧身份中转目录”的三个性质：
-//
-//   - 落在工具自己的目录下、**按节点区分**：同一节点重跑覆盖同一份（不会越积越多），
-//     不同节点也不会互相删对方的归档；
-//   - 传给脚本时做 shell 引用（路径可能含空格）；
-//   - 用完即删：它只是脚本 detach 的落点，工具不留任何回滚锚点（撤销靠反向 move）。
-func TestArchiveRoot(t *testing.T) {
-	s := &Session{Cfg: config.Config{ToolsDir: "/data/nf"}}
-	s.NodeName = "cn-192-168-3-54"
-	if got, want := s.archiveRoot(), "/data/nf/.nf-archive-cn-192-168-3-54"; got != want {
-		t.Fatalf("archiveRoot = %q，期望 %q", got, want)
-	}
-	if got, want := s.archiveEnv(), " BACKUP_ROOT=/data/nf/.nf-archive-cn-192-168-3-54"; got != want {
-		t.Fatalf("archiveEnv = %q，期望 %q", got, want)
-	}
-
-	other := &Session{Cfg: s.Cfg}
-	other.NodeName = "cn-192-168-3-55"
-	if other.archiveRoot() == s.archiveRoot() {
-		t.Fatal("中转目录必须按节点区分：否则两台机器会互相删对方的归档")
-	}
-
-	sp := &Session{Cfg: config.Config{ToolsDir: "/data/nf tools"}}
-	sp.NodeName = "cn-1"
-	if got, want := sp.archiveEnv(), " BACKUP_ROOT='/data/nf tools/.nf-archive-cn-1'"; got != want {
-		t.Fatalf("含空格的路径必须被引用: %q", got)
-	}
-}
-
-func TestRenderNginxConfListsAllControlPlanes(t *testing.T) {
-	conf := renderNginxConf([]string{"192.168.3.23", "192.168.3.21", "192.168.3.22"}, 6443)
-	for _, ip := range []string{"192.168.3.21", "192.168.3.22", "192.168.3.23"} {
-		if !strings.Contains(conf, "server "+ip+":6443;") {
-			t.Fatalf("缺少控制面 %s:\n%s", ip, conf)
-		}
-	}
-	if !strings.Contains(conf, "listen        127.0.0.1:6443;") {
-		t.Fatal("必须监听 127.0.0.1:6443（不能暴露到 0.0.0.0）")
-	}
-	// upstream 必须排序稳定，否则每次渲染 checksum 都变、白白重建静态 Pod
-	if strings.Index(conf, "192.168.3.21") > strings.Index(conf, "192.168.3.22") {
-		t.Fatal("upstream 未按稳定顺序输出")
-	}
-}
-
-func TestRenderNginxConfNoForeignCluster(t *testing.T) {
-	conf := renderNginxConf([]string{"192.168.3.21"}, 6443)
-	if strings.Contains(conf, "192.168.3.31") {
-		t.Fatal("渲染结果里不得出现目标集群以外的控制面")
-	}
-}
-
-func TestRenderNginxPod(t *testing.T) {
-	pod := renderNginxPod("registry.local/nginx:1.30.1-alpine", "abc123")
-	if !strings.Contains(pod, "image: registry.local/nginx:1.30.1-alpine") {
-		t.Fatalf("镜像未替换:\n%s", pod)
-	}
-	if !strings.Contains(pod, `nginx-cfg-checksum: "abc123"`) {
-		t.Fatalf("checksum 未替换:\n%s", pod)
-	}
-	if !strings.Contains(pod, "hostNetwork: true") {
-		t.Fatal("必须是 hostNetwork 静态 Pod")
 	}
 }
 

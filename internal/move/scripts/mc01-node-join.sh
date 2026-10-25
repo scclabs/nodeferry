@@ -53,14 +53,12 @@ NGINX_DIR="${NGINX_DIR:-/etc/nginx}"
 CNI_BIN_DIR="${CNI_BIN_DIR:-/opt/cni/bin}"
 CNI_CONF_DIR="${CNI_CONF_DIR:-/etc/cni/net.d}"
 STAGING_DIR="${STAGING_DIR:-${TOOLS_DIR}/staging}"
-BACKUP_ROOT="${BACKUP_ROOT:-${TOOLS_DIR}/backup}"
 LOG_DIR="${LOG_DIR:-${TOOLS_DIR}/logs}"
 # 这四条是“我们主动造成的、预期内的”报错（预铺 manifests / kubelet.conf / pki-ca.crt，
 # 以及旧 kubelet 仍占着 10250）。错误名由路径拼出来、不是版本化 API：
 # 改动这里会被 Go 侧 TestIgnorePreflightErrorsAreLocked 拦住，请先读那段注释再改。
 IGNORE_PREFLIGHT="${IGNORE_PREFLIGHT:-DirAvailable--etc-kubernetes-manifests,FileAvailable--etc-kubernetes-kubelet.conf,FileAvailable--etc-kubernetes-pki-ca.crt,Port-10250}"
 SERVER_OVERRIDE="${SERVER_OVERRIDE:-}"                 # join 后把 kubelet.conf 的 server 改写为该值（kubespray worker 约定：localhost:6443）
-CLUSTER_TAG="${CLUSTER_TAG:-}"                         # 快照标签（默认取 MASTER）
 ASSUME_YES="${ASSUME_YES:-0}"
 FORCE="${FORCE:-0}"
 PULL_IMAGES="${PULL_IMAGES:-0}"                        # check/verify 里是否真的拉镜像
@@ -72,7 +70,6 @@ SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout
 
 readonly RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' CYAN=$'\033[36m' BOLD=$'\033[1m' NC=$'\033[0m'
 PASS_N=0; WARN_N=0; FAIL_N=0
-LAST_BACKUP_DIR=""
 
 log()  { printf '%s\n' "$*"; }
 info() { printf "${CYAN}[INFO]${NC} %s\n" "$*"; }
@@ -143,18 +140,16 @@ usage() {
 cat <<EOF
 ${BOLD}${SCRIPT_NAME} v${SCRIPT_VERSION}${NC} —— mc01 集群计算节点接入（纯 kubeadm join）
 
-用法: sudo [ENV=...] ${SCRIPT_NAME} <check|prepare|purge|join|verify|reset|snapshot|detach|rollback|hygiene|help>
+用法: sudo [ENV=...] ${SCRIPT_NAME} <check|prepare|purge|join|verify|reset|detach|hygiene|help>
 
 子命令:
   check     只读体检，输出 OK/WARN/FAIL 清单，并预测 kubeadm 会命中的 preflight 报错
   prepare   幂等补齐节点前置（sysctl/模块/hosts/目录/containerd/certs.d/runc/CNI/镜像）
-  purge     移走“别处集群的旧身份”并停 kubelet（先备份到 ${BACKUP_ROOT}）
+  purge     删除“别处集群的旧身份”并停 kubelet（不留副本）
   join      执行 kubeadm join（需 JOIN_TOKEN）
   verify    join 后本机自检（kubelet/证书/本地代理/容器）
   reset     彻底重置本机 k8s 状态（保留 kubespray 侧 kubelet.env / kubelet-config.yaml）
-  snapshot [tag]  把当前集群身份+配置打包为可回滚快照（→ ${BACKUP_ROOT}/rollback-<tag>-<ts>/）
-  detach    跨集群平移第一步：打快照 → 停 kubelet → 归档旧身份 → 清 CNI/BPF/nft 残留（组件全留）
-  rollback [dir]  回到某个快照所属的集群（自动清掉当前集群残留；旧证书仍有效，无需新 token）
+  detach    跨集群平移第一步：停 kubelet → 删除旧身份 → 清 CNI/BPF/nft 残留（组件全留、副本不留）
   hygiene   只做“清运行时残留”（停 kubelet + 清容器/沙箱/CNI/BPF/nft），供 mc01-node-switch.sh 复用
 
 环境变量（默认值→本集群实况）:
@@ -544,44 +539,39 @@ EOF
 # purge / reset
 #===============================================================================
 purge_identity() {
-  local bdir="${BACKUP_ROOT}/$(hostname)-$(ts)"
-  mkdir -p "$bdir"
-  local moved=0 f
+  local removed=0 f
   for f in "${KUBE_CONF_DIR}/kubelet.conf" "${KUBE_CONF_DIR}/bootstrap-kubelet.conf" \
            "${CERT_DIR}/ca.crt" "${CERT_DIR}/ca.key"; do
-    if [[ -e "$f" ]]; then mv -f "$f" "$bdir/" && info "已归档 $f"; moved=1; fi
+    if [[ -e "$f" ]]; then rm -f "$f" && info "已删除 $f"; removed=1; fi
   done
   local pat
   for pat in "${KUBE_CONF_DIR}"/kubelet.conf-* "${KUBE_CONF_DIR}"/kubelet.conf.*~ \
              "${KUBE_CONF_DIR}"/kubeadm-client.conf* "${CERT_DIR}"/ca.crt-* "${CERT_DIR}"/ca.crt.*~; do
     for f in $pat; do
       [[ -e "$f" ]] || continue
-      mv -f "$f" "$bdir/" && info "已归档 $f"; moved=1
+      rm -f "$f" && info "已删除 $f"; removed=1
     done
   done
   if [[ -d /var/lib/kubelet/pki && -n "$(find /var/lib/kubelet/pki -type f 2>/dev/null)" ]]; then
-    mkdir -p "$bdir/var-lib-kubelet-pki"
-    mv -f /var/lib/kubelet/pki/* "$bdir/var-lib-kubelet-pki/" 2>/dev/null || true
-    info "已归档 /var/lib/kubelet/pki/*"
-    moved=1
+    rm -f /var/lib/kubelet/pki/* 2>/dev/null || true
+    info "已删除 /var/lib/kubelet/pki/*"
+    removed=1
   fi
   for f in /var/lib/kubelet/config.yaml /var/lib/kubelet/kubeadm-flags.env /var/lib/kubelet/bootstrap-kubelet.conf; do
-    [[ -e "$f" ]] && { mv -f "$f" "$bdir/" && info "已归档 $f"; moved=1; }
+    [[ -e "$f" ]] && { rm -f "$f" && info "已删除 $f"; removed=1; }
   done
-  LAST_BACKUP_DIR="$bdir"
-  [[ "$moved" == "1" ]] && ok "旧身份已归档到 $bdir" || ok "无旧身份需要清理"
+  [[ "$removed" == "1" ]] && ok "旧身份已删除（节点上不留副本；要回去就再 join 一次）" || ok "无旧身份需要清理"
 }
 
 cmd_purge() {
   need_root purge
   step "停止 kubelet（释放 10250，避免 preflight Port-10250）"
   systemctl stop kubelet 2>/dev/null && ok "kubelet 已停止" || warn "kubelet 未在运行"
-  step "归档旧身份"
-  [[ "$FORCE" == "1" ]] || confirm "将归档 ${KUBE_CONF_DIR}/kubelet.conf、${CERT_DIR}/ca.crt*、/var/lib/kubelet/pki/* 并保留 kubespray 的 kubelet.env/kubelet-config.yaml，继续？" \
+  step "删除旧身份文件（不留副本）"
+  [[ "$FORCE" == "1" ]] || confirm "将删除 ${KUBE_CONF_DIR}/kubelet.conf、${CERT_DIR}/ca.crt*、/var/lib/kubelet/pki/* 并保留 kubespray 的 kubelet.env/kubelet-config.yaml，继续？" \
     || die "已取消"
   purge_identity
-  local bdir="${LAST_BACKUP_DIR}"
-  step "purge 完成（备份: ${bdir}）"
+  step "purge 完成（旧身份已删除）"
   log "  保留下来的 kubespray 侧文件: kubelet.env / kubelet-config.yaml / ${MANIFEST_DIR}/nginx-proxy.yml / ${NGINX_DIR}/nginx.conf"
   log "  ${CERT_DIR}/ca.crt 暂时缺失是正常的 —— 由 kubeadm join 从集群 CA 重新写入（/etc/kubernetes/pki 是指向它的软链）"
   log "  下一步: JOIN_URL=... JOIN_TOKEN=... JOIN_TOKEN_CACERT_HASH=... ./${SCRIPT_NAME} join"
@@ -773,7 +763,7 @@ cmd_verify() {
 }
 
 #===============================================================================
-# 跨集群平移：snapshot / detach / rollback
+# 跨集群平移：detach（摘除 = 删除旧身份，节点上不留任何副本）
 #===============================================================================
 runtime_hygiene() {   # 清掉“上一个集群”在宿主机上的运行时残留（组件与镜像全部保留）
   step "清理上一个集群的运行时残留"
@@ -814,83 +804,26 @@ runtime_hygiene() {   # 清掉“上一个集群”在宿主机上的运行时�
   ok "运行时残留清理完成（kubelet/containerd/runc/CNI 二进制、镜像、systemd 单元均保留）"
 }
 
-snapshot_paths() {
-  cat <<'SNAPEOF'
-etc/kubernetes/kubelet.conf
-etc/kubernetes/bootstrap-kubelet.conf
-etc/kubernetes/kubelet-config.yaml
-etc/kubernetes/kubelet.env
-etc/kubernetes/ssl/ca.crt
-etc/kubernetes/manifests/nginx-proxy.yml
-etc/nginx/nginx.conf
-etc/containerd/certs.d
-var/lib/kubelet/pki
-var/lib/kubelet/config.yaml
-SNAPEOF
-}
-
-cmd_snapshot() {
-  need_root snapshot
-  local tag="${1:-${CLUSTER_TAG:-${MASTER}}}"
-  local dir="${BACKUP_ROOT}/rollback-${tag}-$(ts)"
-  mkdir -p "$dir"
-  local list=() f
-  while read -r f; do [[ -e "/$f" ]] && list+=("$f"); done < <(snapshot_paths)
-  [[ "${#list[@]}" -gt 0 ]] || die "没有可快照的文件（节点上似乎没有集群身份）"
-  if tar -C / -czf "${dir}/cluster-files.tar.gz" "${list[@]}" 2>/dev/null; then
-    ok "已打包 ${#list[@]} 项集群相关文件"
-  else
-    bad "打包失败"; return 1
-  fi
-  local cafp=""
-  [[ -r "${CERT_DIR}/ca.crt" ]] && cafp="$(ca_fp "${CERT_DIR}/ca.crt")"
-  cat >"${dir}/meta.env" <<EOF
-SNAPSHOT_TIME=$(date '+%F %T')
-NODE=$(hostname)
-NODE_IP=$(hostname -I | awk '{print $1}')
-CLUSTER_TAG=${tag}
-MASTER_AT_SNAPSHOT=${MASTER}
-CA_FP=${cafp}
-EOF
-  cat >"${dir}/restore.sh" <<EOF
-#!/usr/bin/env bash
-# 回到快照所属集群：自动清掉当前集群残留后恢复身份与配置
-set -u
-exec $(readlink -f "$0") rollback ${dir}
-EOF
-  chmod +x "${dir}/restore.sh"
-  ok "快照目录: ${dir}"
-  log "  含: $(ls -1 "${dir}" | tr '\n' ' ')"
-  log "  集群 CA 指纹: ${cafp:-未知}"
-  log "  回滚: ${dir}/restore.sh   或  ${SCRIPT_NAME} rollback ${dir}"
-  printf '%s\n' "$dir"
-}
-
 cmd_detach() {
   need_root detach
-  local h; h="$(hostname)"
   log "${BOLD}从当前集群摘除节点（保留 kubelet/containerd 等组件）${NC}  $(date '+%F %T')"
-  step "0. 先打快照（可随时回滚）"
-  local snap; snap="$(cmd_snapshot pre-detach | tail -1)"
-  [[ -d "$snap" ]] || die "快照失败，中止 detach"
   step "1. 停 kubelet + 清理当前集群运行时残留"
   runtime_hygiene
-  step "2. 归档当前集群的身份文件"
-  local bdir="${BACKUP_ROOT}/detach-${h}-$(ts)"; mkdir -p "$bdir"
-  local f moved=0
+  step "2. 删除当前集群的身份文件（不留任何副本）"
+  local removed=0 f
   for f in "${KUBE_CONF_DIR}/kubelet.conf" "${KUBE_CONF_DIR}/kubelet.conf".*~ \
            "${KUBE_CONF_DIR}/bootstrap-kubelet.conf" "${KUBE_CONF_DIR}/kubeadm-client.conf"* \
            "${CERT_DIR}/ca.crt" "${CERT_DIR}/ca.crt".*~; do
     [[ -e "$f" ]] || continue
-    mv -f "$f" "$bdir/" && info "已归档 $f"; moved=1
+    rm -f "$f" && info "已删除 $f"; removed=1
   done
-  local p
-  for p in /var/lib/kubelet/pki/*; do
-    [[ -e "$p" ]] || continue
-    mkdir -p "$bdir/pki"; mv -f "$p" "$bdir/pki/"; moved=1
-  done
+  if [[ -d /var/lib/kubelet/pki && -n "$(find /var/lib/kubelet/pki -type f 2>/dev/null)" ]]; then
+    rm -rf /var/lib/kubelet/pki/* 2>/dev/null || true
+    info "已删除 /var/lib/kubelet/pki/*"
+    removed=1
+  fi
   rm -f /var/lib/kubelet/config.yaml /var/lib/kubelet/kubeadm-flags.env 2>/dev/null || true
-  [[ "$moved" == "1" ]] && ok "身份文件已归档到 ${bdir}" || warn "没有可归档的身份文件"
+  [[ "$removed" == "1" ]] && ok "旧身份文件已删除" || warn "没有可删除的身份文件"
   step "3. 保留清单（未做任何卸载）"
   for p in /usr/local/bin/kubelet /usr/local/bin/kubeadm /usr/local/bin/runc /usr/local/bin/crictl \
            /etc/systemd/system/kubelet.service "${KUBE_CONF_DIR}/kubelet.env" \
@@ -898,50 +831,13 @@ cmd_detach() {
     [[ -e "$p" ]] && ok "保留 $p"
   done
   step "detach 完成（kubelet 处于停止状态，未卸载任何组件）"
-  log "  回滚到本集群:  ${snap}/restore.sh"
+  log "  节点上不留旧集群身份与证书（要回到哪一边，就再 move 一次过去）"
   log "  下一步: 目标集群执行 mc01-join-admin.sh push-config / render-proxy 后，本机执行 ${SCRIPT_NAME} join"
-}
-
-cmd_rollback() {
-  need_root rollback
-  local dir="${1:-}"
-  [[ -z "$dir" ]] && dir="$(ls -1dt "${BACKUP_ROOT}"/rollback-* 2>/dev/null | head -1)"
-  [[ -n "$dir" && -d "$dir" ]] || die "找不到快照目录（用法: ${SCRIPT_NAME} rollback <快照目录>）"
-  [[ -f "${dir}/cluster-files.tar.gz" ]] || die "${dir} 不是有效快照（缺 cluster-files.tar.gz）"
-  step "回滚到快照 ${dir}"
-  [[ -f "${dir}/meta.env" ]] && sed 's/^/  /' "${dir}/meta.env"
-  step "1. 先保存当前（将被丢弃）的集群身份，便于再次切回"
-  local keep="${BACKUP_ROOT}/pre-rollback-$(hostname)-$(ts)"; mkdir -p "$keep"
-  local f
-  for f in "${KUBE_CONF_DIR}/kubelet.conf" "${CERT_DIR}/ca.crt" "${NGINX_DIR}/nginx.conf"; do
-    [[ -e "$f" ]] && cp -a "$f" "$keep/" 2>/dev/null
-  done
-  info "当前身份副本: ${keep}"
-  step "2. 清掉当前集群的运行时残留"
-  runtime_hygiene
-  step "3. 恢复快照文件"
-  tar -C / -xzf "${dir}/cluster-files.tar.gz" && ok "已恢复集群身份与配置" || die "解包失败"
-  [[ -r "${CERT_DIR}/ca.crt" ]] && log "  恢复后 CA 指纹: $(ca_fp "${CERT_DIR}/ca.crt")"
-  step "4. 重启运行时与 kubelet"
-  systemctl restart containerd; sleep 2
-  systemctl daemon-reload
-  systemctl enable kubelet >/dev/null 2>&1 || true
-  systemctl start kubelet
-  sleep 8
-  systemctl is-active --quiet kubelet && ok "kubelet active" || bad "kubelet 未启动（journalctl -u kubelet -n 50）"
-  if curl -sk --max-time 8 https://127.0.0.1:6443/healthz 2>/dev/null | grep -q ok; then
-    ok "本地 API 代理正常"
-  else
-    warn "127.0.0.1:6443 不通（快照里的 nginx.conf upstream 是否可达？）"
-  fi
-  step "回滚完成"
-  log "  旧客户端证书仍在有效期内，kubelet 会自动重新注册 Node，无需新 token"
-  log "  到目标控制面确认:  kubectl get node $(hostname) -w"
 }
 
 #===============================================================================
 main() {
-  mkdir -p "$TOOLS_DIR" "$LOG_DIR" "$BACKUP_ROOT" 2>/dev/null || true
+  mkdir -p "$TOOLS_DIR" "$LOG_DIR" 2>/dev/null || true
   case "${1:-help}" in
     check)    cmd_check ;;
     prepare)  cmd_prepare ;;
@@ -949,9 +845,7 @@ main() {
     join)     cmd_join ;;
     verify)   cmd_verify ;;
     reset)    cmd_reset ;;
-    snapshot) shift; cmd_snapshot "$@" ;;
     detach)   cmd_detach ;;
-    rollback) shift; cmd_rollback "$@" ;;
     hygiene)  runtime_hygiene ;;
     help|-h|--help) usage ;;
     *) usage; exit 2 ;;

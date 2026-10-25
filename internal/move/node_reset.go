@@ -12,7 +12,7 @@ import (
 //
 // 与 move 的区别只有"少了源集群"这一件事：
 //   - 没有源集群摘除；
-//   - 旧身份仍由脚本的 detach 移出配置目录，但副本在本步结束前就会被销毁（节点上不留凭据）；
+//   - 旧身份由脚本的 detach 直接删除（不留副本）：撤销靠反向 move，不靠节点本地回滚；
 //   - 只在需要时才清理：干净节点空操作，半成品残留自动清理，**活的完整外来身份**要 --reset。
 //
 // token 准备、代理渲染、kubeadm join、验收全部与平移复用同一份实现。
@@ -32,7 +32,7 @@ func stepNodeReset(ctx context.Context, s *Session) error {
 	}
 	if needsExplicitReset(facts, s.To, s.Opts.Reset) {
 		return fmt.Errorf("节点上有完整的旧身份（CA %s，带 kubelet.conf）：这是另一套集群的活节点，"+
-			"确认要清理再加 --reset（工具会把旧身份移出并在本步结束前销毁，节点上不留副本）", short(facts.CAFingerprint))
+			"确认要清理再加 --reset（工具会直接删除旧身份，节点上不留副本）", short(facts.CAFingerprint))
 	}
 	if !s.Opts.Reset && !hasResidue(facts) {
 		s.Log.Info("节点干净，无需清理")
@@ -43,12 +43,9 @@ func stepNodeReset(ctx context.Context, s *Session) error {
 	if err != nil {
 		return err
 	}
-	s.purgeArchive(ctx)
-	defer s.purgeArchive(ctx)
-
-	// MASTER 显式传：脚本默认值是某台真机 IP，不能让它决定中转目录位置。
-	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s%s %s detach",
-		sshx.ShellQuote(s.To.APIServer), s.archiveEnv(), sshx.ShellQuote(script)))
+	// MASTER 显式传：脚本默认值是某台真机 IP，不能让它决定到这个集群取什么配置。
+	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s %s detach",
+		sshx.ShellQuote(s.To.APIServer), sshx.ShellQuote(script)))
 	if err != nil {
 		if res.Stdout != "" {
 			s.Log.Error("节点清理输出", "stdout", strings.TrimSpace(res.Stdout))
@@ -60,7 +57,7 @@ func stepNodeReset(ctx context.Context, s *Session) error {
 			s.Log.Info("node-reset: " + line)
 		}
 	}
-	s.Log.Info("旧身份已移出并销毁（节点上不留旧集群凭据）")
+	s.Log.Info("旧身份已删除（节点上不留任何副本）")
 	return nil
 }
 

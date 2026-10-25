@@ -9,7 +9,7 @@
 
 logLevel: info          # debug | info | warn | error
 logFormat: text         # text | json
-toolsDir: /root/tools   # 日志与节点侧临时目录所在（本地卫生检查用）
+toolsDir: /root/tools   # 日志所在目录，以及下发节点脚本的位置（本地卫生检查用）
 
 ssh:
   user: root

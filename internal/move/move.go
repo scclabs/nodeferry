@@ -35,7 +35,7 @@ type Options struct {
 	Force             bool   // 放行"节点上有非 DaemonSet 负载"等风险
 	AllowSkew         bool   // 放行 kubelet/运行时版本不一致
 	AllowRuntimeDrift bool   // 放行 CNI/runc/containerd 配置差异
-	Reset             bool   // 节点上有完整旧身份时：确认清掉它们（移出并销毁，不留副本）
+	Reset             bool   // 节点上有完整旧身份时：确认删除它们（不留副本）
 	ReadyTimeout      time.Duration
 	TokenTTL          time.Duration
 }

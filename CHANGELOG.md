@@ -53,11 +53,17 @@
   证书，会随迁移次数越积越多。于是删除配置项 `move.snapshotDir` 与 `NODEFERRY_SNAPSHOT_DIR`、
   删除"人工恢复入口"的提示与 `status` 里读归档的那部分（`status` 现在只回答"属于谁、落脚
   是否完好"）。
-  实现细节：冻结的节点脚本里 detach 的硬约束是"快照失败就不摘除"（`cmd_snapshot` 失败即
-  `die`），而它把身份文件 `mv` 出 `/etc/kubernetes` 也需要落点，因此 Go 侧给它一个**固定路径的
-  中转目录** `<toolsDir>/.nf-archive-<节点>`，并在摘除**前后各删一次**（收尾用
-  `context.WithoutCancel`，中断也删）：脚本照常工作，节点上最终不留旧凭据，被强杀留下的残骸
-  由下一次执行自动清掉。
+  **落地到节点侧脚本**：`detach`/`purge` 改为**直接删除**旧身份文件（`kubelet.conf`、
+  `ca.crt*`、`/var/lib/kubelet/pki/*`、`config.yaml`、`kubeadm-flags.env`），并把 `snapshot` /
+  `rollback` 子命令与 `BACKUP_ROOT` 一并从内嵌脚本移除——节点上不再有任何归档落点，因此也
+  不会随迁移次数累积旧集群的 CA 与客户端证书。这一步是**有意与 `legacy/mc01-node-join.sh`
+  分叉**的（legacy 冻结不改，保留全套快照/回滚作为历史参考），design.md 的"一致性锚点"
+  已从"两处收紧"更新为"三处"，并由新增的 `TestNodeScriptKeepsNoArchives` 锁住：谁把归档
+  机制加回来，测试就会红。
+  为什么可以删而不心疼：join 会重新签发客户端证书，旧证书除了"回到原集群"别无用处，而
+  "回去"本身就是一次普通的 `move`——**A→B 与 B→A 是同一种操作**。唯一不可逆的是误操作，
+  所以防护放在前面：`--plan` 零副作用预检、`--from` 方向断言、已有完整外来身份时必须显式
+  `--reset`。
   **代价说清楚**：不再有本地审计流水（哪一步、何时、以哪个 CA hash 失败）。它没有等价替代——
   只有日志（每步耗时与结论）与只读的 `move status` / `audit`（两者都是现算，不存历史）。
 

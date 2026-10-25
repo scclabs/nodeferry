@@ -76,8 +76,8 @@ func (a *App) newMoveCmd() *cobra.Command {
 顺序即安全：target-prep（token、按需推送配置）等非破坏性动作全部在破坏性动作之前完成，
 因此中途失败不会把节点留在"既回不去也进不来"的状态。
 想撤销一次搬迁就反向再搬一次（撤销不是另一套机制，而是一次普通的 move）——
-撤销的前提是**两个集群的控制面都健康**（目标侧有问题就拒绝执行），因此节点上不留旧身份副本：
-detach 会把旧身份移出配置目录并在本步结束前销毁，不需要、也不提供本地回滚锚点。`,
+撤销的前提是**两个集群的控制面都健康**（目标侧有问题就拒绝执行），因此节点上不留任何副本：
+detach 直接删除旧身份文件，不需要、也不提供本地回滚锚点。A→B 与 B→A 是同一种操作。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return run(cmd, opts()) },
 	}
@@ -93,7 +93,7 @@ detach 会把旧身份移出配置目录并在本步结束前销毁，不需要�
 	pf.BoolVar(&force, "force", false, "放行源集群上的非 DaemonSet 负载（会让这些 Pod 中断）")
 	pf.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
 	pf.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
-	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：清除后重做（移出并销毁，不留副本；不清则拒绝执行）")
+	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：删除后重做（不留副本；不清则拒绝执行）")
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期")
 

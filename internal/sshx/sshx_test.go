@@ -131,8 +131,13 @@ func TestExitCodeMapping(t *testing.T) {
 }
 
 // TestTimeout：命令超时必须返回可读错误，且不能让调用方挂死。
+//
+// 假 ssh 刻意"派生一个继承 stdout 的后代再等它"，而不是直接 `sleep 5`：在 Linux 的 dash 上，
+// 脚本里最后一条命令**不会**被 exec 顶替，于是只杀直接子进程时，那个后代仍持有管道，Wait 会被
+// 拖满 5 秒——超时形同虚设。macOS 的 sh 会 exec，本地跑这个形态看不出差别，因此这条用例是在
+// 真 Linux 容器里校准的（ubuntu 22.04 / dash：未修复 5.08s FAIL，修复后 0.22s PASS）。
 func TestTimeout(t *testing.T) {
-	c := newTestClient(t, fakeSSH(t, `sleep 5`))
+	c := newTestClient(t, fakeSSH(t, `sleep 5 & wait`))
 	c.cfg.CommandTimeout = 200 * time.Millisecond
 	start := time.Now()
 	_, err := c.Run(context.Background(), "h1", "sleep", "5")

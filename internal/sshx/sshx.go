@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -104,6 +105,22 @@ func New(cfg Config) (*Client, error) {
 		path = found
 	}
 	return &Client{cfg: cfg, sshPath: path}, nil
+}
+
+// killProcessGroup 杀掉整个进程组（负号 = 进程组）。
+//
+// 子进程经 Setpgid 自成一组，因此既覆盖它派生的所有后代，也不会误伤本进程或调用方的其他子进程。
+// 拿不到组号（进程已退出、被回收）时退回"杀直接子进程"，行为不比从前差。
+func killProcessGroup(cmd *exec.Cmd) {
+	if cmd.Process == nil {
+		return
+	}
+	pgid, err := syscall.Getpgid(cmd.Process.Pid)
+	if err != nil || pgid != cmd.Process.Pid {
+		_ = cmd.Process.Kill()
+		return
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
 // CommandTimeout 返回单条命令的默认超时。
@@ -192,18 +209,37 @@ func (c *Client) exec(ctx context.Context, host string, stdin io.Reader, cmd com
 	res := Result{Host: host, Desc: cmd.describe(), Argv: cmd.argv}
 	start := time.Now()
 
-	// 命令超时 + 上游取消，二者取先到者。kill 进程组由 exec.CommandContext 负责。
+	// 命令超时 + 上游取消，二者取先到者。
+	//
+	// 注意：`exec.CommandContext` 只杀**直接子进程**。它若派生了继承 stdout/stderr 的后代，
+	// 管道就要等最后一个后代退出才关闭，`Wait` 会被一起拖住——"超时"就成了空话
+	// （Linux 上 `sh` 不会 exec 脚本里最后一条命令，这一差别会在 CI 上显形：超时设了 200ms，
+	// 却被 `sleep 5` 的后代拖满 5s）。因此把子进程放进**独立进程组**，超时/取消时杀整组。
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	proc := exec.CommandContext(runCtx, c.sshPath, c.argv(host, cmd)...)
+	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if stdin != nil {
 		proc.Stdin = stdin
 	}
 	var stdout, stderr bytes.Buffer
 	proc.Stdout, proc.Stderr = &stdout, &stderr
 
-	err := proc.Run()
+	if err := proc.Start(); err != nil {
+		return res, fmt.Errorf("启动 ssh 失败（%s）: %w", c.sshPath, err)
+	}
+	// 看门狗：只负责"到点杀整组"，正常退出时它什么都不做。
+	watchDone := make(chan struct{})
+	go func() {
+		select {
+		case <-runCtx.Done():
+			killProcessGroup(proc)
+		case <-watchDone:
+		}
+	}()
+	err := proc.Wait()
+	close(watchDone)
 	res.Stdout, res.Stderr = stdout.String(), stderr.String()
 	res.Duration = time.Since(start)
 

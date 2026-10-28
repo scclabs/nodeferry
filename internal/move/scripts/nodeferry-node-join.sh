@@ -111,9 +111,31 @@ ca_fp() {  # $1 = ca.crt 路径 -> 公钥指纹（= kubeadm --discovery-token-ca
     | openssl pkey -pubin -outform der 2>/dev/null \
     | sha256sum | cut -d' ' -f1
 }
+MASTER_FP_ERR=""   # master_ca_fp 取不到时留下首行原因（known_hosts 冲突 / 免密未建 / 22 被拦），供 verify 说明为什么取不到
 master_ca_fp() {
-  ssh_master "openssl x509 -in ${CERT_DIR}/ca.crt -noout -pubkey | openssl pkey -pubin -outform der | sha256sum" 2>/dev/null \
-    | cut -d' ' -f1
+  local errf out
+  errf="$(mktemp 2>/dev/null)" || errf=/dev/null
+  out="$(ssh_master "openssl x509 -in ${CERT_DIR}/ca.crt -noout -pubkey | openssl pkey -pubin -outform der | sha256sum" 2>"$errf" | cut -d' ' -f1)"
+  if [[ "$errf" != /dev/null ]]; then MASTER_FP_ERR="$(head -1 "$errf" 2>/dev/null)"; rm -f "$errf"; fi
+  printf '%s' "$out"
+}
+
+# 交叉校验（可选、冗余）：本机 CA 指纹是否也等于控制面上的 CA。
+#
+# 三态——"取不到控制面的 CA"与"CA 不一致"必须分开：第二跳 SSH 没打通（known_hosts 冲突 /
+# 免密没建 / 22 被拦）时取不到值，此时报"不一致"会把一次成功的搬迁误判成失败，还会引出
+# "掉头（撤销）"这种错误建议。硬判据（kubelet.conf 与节点 ca.crt 同源）并不依赖这一跳，
+# 编排路径下工具还会独立核对节点 CA 与注册表 CA，所以取不到就只说明"本次跳过"。
+crosscheck_master_ca() {   # $1 = 本机 CA 指纹（调用方保证非空）
+  [[ "${MASTER_WAS_SET:-0}" == "1" ]] || return 0   # 没给 MASTER 就不猜控制面，免得误报
+  local want="${1:-}" mfp; mfp="$(master_ca_fp)"
+  if [[ -z "$mfp" ]]; then
+    warn "  取不到 MASTER=${MASTER} 的 CA 指纹（节点→控制面第二跳 SSH 未打通${MASTER_FP_ERR:+：${MASTER_FP_ERR}}）→ 跳过交叉校验"
+  elif [[ "$want" == "$mfp" ]]; then
+    ok "  且与 MASTER=${MASTER} 的集群 CA 一致"
+  else
+    bad "  与 MASTER=${MASTER} 的集群 CA 不一致（本机 ${want:0:12}… / 控制面 ${mfp:0:12}…）"
+  fi
 }
 expected_fp() { printf '%s' "${JOIN_TOKEN_CACERT_HASH#sha256:}" | tr 'A-F' 'a-f'; }
 
@@ -732,13 +754,11 @@ cmd_verify() {
     # 硬判据：kubelet.conf 信任的 CA 必须等于节点上 join 写入的 CA（集群无关，哪套集群都对）
     local cfp sfp
     cfp="$(kubeconfig_ca_fp "${KUBE_CONF_DIR}/kubelet.conf" || true)"; sfp="$(ca_fp "${CERT_DIR}/ca.crt" 2>/dev/null || true)"
-    if [[ -n "$cfp" && -n "$sfp" && "$cfp" == "$sfp" ]]; then ok "kubelet.conf 信任的 CA = 节点 ${CERT_DIR}/ca.crt（同一集群）"
-    else bad "kubelet.conf 的 CA 指纹 ${cfp:-?} != 节点 ${CERT_DIR}/ca.crt ${sfp:-?}"; fi
-    # 交叉校验：只在调用方显式给出 MASTER 时才比对（没给就不猜控制面，免得误报）
-    if [[ "${MASTER_WAS_SET:-0}" == "1" ]]; then
-      local mfp; mfp="$(master_ca_fp)"
-      [[ -n "$mfp" && "$cfp" == "$mfp" ]] && ok "  且与 MASTER=${MASTER} 的集群 CA 一致" \
-        || bad "  与 MASTER=${MASTER} 的集群 CA 不一致（${mfp:-?}）"
+    if [[ -n "$cfp" && -n "$sfp" && "$cfp" == "$sfp" ]]; then
+      ok "kubelet.conf 信任的 CA = 节点 ${CERT_DIR}/ca.crt（同一集群）"
+      crosscheck_master_ca "$cfp"   # 可选、冗余：取不到控制面 CA 只跳过，不判失败
+    else
+      bad "kubelet.conf 的 CA 指纹 ${cfp:-?} != 节点 ${CERT_DIR}/ca.crt ${sfp:-?}"
     fi
     local cert; cert="$(kubeconfig_client_cert "${KUBE_CONF_DIR}/kubelet.conf" || true)"
     log "  客户端证书: $(printf '%s' "$cert" | tr '\n' ' ')"
@@ -753,7 +773,7 @@ cmd_verify() {
   if curl -sk --max-time 5 https://127.0.0.1:6443/healthz >/dev/null 2>&1; then ok "127.0.0.1:6443/healthz ok（nginx-proxy 静态 Pod 正常）"; else warn "127.0.0.1:6443 不通（kubelet 刚重启时代理会稍慢；持续不通则检查 manifests/nginx-proxy.yml 与 /etc/nginx/nginx.conf）"; fi
   local ps; ps="$(crictl_ ps 2>/dev/null | tail -n +2 || true)"
   if [[ -n "$ps" ]]; then
-    ok "本机容器: $(printf '%s' "$ps" | wc -l) 个"
+    ok "本机容器: $(printf '%s\n' "$ps" | grep -c .) 个"
     printf '%s\n' "$ps" | awk '{print "    "$0}'
   else
     warn "crictl ps 无容器（DaemonSet 还没调度过来，正常需要 1~3 分钟）"
@@ -762,12 +782,28 @@ cmd_verify() {
   [[ "$nftn" -gt 0 ]] && ok "nftables 规则已下发（$nftn 行，kube-proxy nftables 模式）" || warn "nft 规则为空（kube-proxy 还没落到本节点）"
 
   step "kubelet 近期报错"
-  local errs=""
-  errs="$(journalctl -u kubelet --since '-10 min' --no-pager 2>/dev/null \
-    | grep -iE 'error|failed' \
-    | grep -viE 'Unable to register mirror pod|Failed to contact API server when waiting for CSINode|probeType="Startup"|probeResult="failure"|Failed to trigger a manual run|Failed to process watch event|task [0-9a-f]+ not found' \
-    | tail -10 || true)"
-  [[ -z "$errs" ]] && ok "近 10 分钟无明显错误" || { warn "近期错误（已过滤正常噪声）:"; printf '%s\n' "$errs" | sed 's/^/    /'; }
+  # 回看窗口从"kubelet 本次启动 + 宽限期"起：join 刚完成时，头几十秒的 CNI 未就绪
+  # （NetworkPluginNotReady）与投影卷未同步（not registered）是必然噪声，固定回看 10 分钟
+  # 会把它们全算成"近期错误"；真正持续的错误在宽限期之后照样会被抓到。
+  local grace=45 since='-10 min' wintxt='近 10 分钟' up ks ts="" now
+  now="$(date +%s)"
+  up="$(cut -d' ' -f1 /proc/uptime 2>/dev/null || true)"
+  ks="$(systemctl show -p ActiveEnterTimestampMonotonic --value kubelet 2>/dev/null || true)"
+  if [[ -n "$up" && "$ks" =~ ^[0-9]+$ && "$ks" -gt 0 ]]; then
+    ts="$(awk -v n="$now" -v u="$up" -v k="$ks" -v g="$grace" 'BEGIN{printf "%d", n-u+(k/1000000)+g}')"
+    since="@${ts}"; wintxt="kubelet 本次启动 ${grace}s 之后"
+  fi
+  if [[ -n "$ts" && "$ts" -gt "$now" ]]; then
+    log "  kubelet 启动不足 ${grace}s，本轮跳过报错检查（此时 CNI 未就绪、投影卷未同步是必然噪声）"
+  else
+    local errs=""
+    errs="$(journalctl -u kubelet --since "$since" --no-pager 2>/dev/null \
+      | grep -iE 'error|failed' \
+      | grep -viE 'Unable to register mirror pod|Failed to contact API server when waiting for CSINode|probeType="Startup"|probeResult="failure"|Failed to trigger a manual run|Failed to process watch event|task [0-9a-f]+ not found' \
+      | tail -10 || true)"
+    if [[ -z "$errs" ]]; then ok "${wintxt}无明显错误"
+    else warn "近期错误（${wintxt}，已过滤正常噪声）:"; printf '%s\n' "$errs" | sed 's/^/    /'; fi
+  fi
 
   step "汇总"
   printf "  PASS=%d  WARN=%d  FAIL=%d\n" "$PASS_N" "$WARN_N" "$FAIL_N"

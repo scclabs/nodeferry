@@ -1,7 +1,11 @@
 package move
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -161,5 +165,138 @@ func TestNodeJoinScriptOutputsNoANSIColor(t *testing.T) {
 	// 换个马甲也不行：tput 是重新引入颜色的另一条常见路径。
 	if regexp.MustCompile(`(^|[^A-Za-z])tput([^A-Za-z]|$)`).MatchString(nodeJoinScript) {
 		t.Error("脚本里不应调用 tput：它会把颜色控制码重新带回日志")
+	}
+}
+
+// shellFunc 取出脚本里某个函数的函数体（含定义行），供“按函数”断言使用。
+func shellFunc(t *testing.T, name string) string {
+	t.Helper()
+	start := strings.Index(nodeJoinScript, name+"() {")
+	if start < 0 {
+		t.Fatalf("内嵌脚本里找不到函数 %s", name)
+	}
+	body := nodeJoinScript[start:]
+	if end := strings.Index(body, "\n}"); end >= 0 {
+		body = body[:end]
+	}
+	return body
+}
+
+// TestVerifyCrossCheckSeparatesUnreachableFromMismatch 锁住 verify 交叉校验的三态语义。
+//
+// 为什么值得锁：真机上出现过“搬迁其实成功、却被判失败”——节点已在目标集群、join 门禁也过了，
+// 但节点 → 目标控制面的第二跳 SSH 没打通（known_hosts 冲突 / 免密没建 / 22 被拦），于是取不到
+// 控制面 CA，而脚本把“取不到”和“不一致”合并成同一个 FAIL（日志里写作“不一致（?）”），
+// verify 步骤以退出码 1 结束，失败提示里还并列着“掉头（撤销）”——假红灯会诱导操作者把一台
+// 已经正确就位的节点再搬回去。取不到控制面 CA ≠ CA 不一致：这条交叉校验是冗余的
+// （硬判据 kubelet.conf == 节点 ca.crt 不依赖它），只能以 WARN 跳过。
+func TestVerifyCrossCheckSeparatesUnreachableFromMismatch(t *testing.T) {
+	body := shellFunc(t, "crosscheck_master_ca")
+	if !strings.Contains(body, "取不到 MASTER=") {
+		t.Error("取不到控制面 CA 时必须单独说明取不到，不能与“不一致”合并")
+	}
+	if !strings.Contains(body, `elif [[ "$want" == "$mfp" ]]`) {
+		t.Error("只有在真的取到控制面 CA 时才允许比对（两侧都要有值）")
+	}
+	if !strings.Contains(body, `bad "  与 MASTER=`) {
+		t.Error("真不一致仍然必须报 FAIL")
+	}
+	if strings.Contains(nodeJoinScript, "${mfp:-?}") {
+		t.Error("不要再出现“不一致（?）”这种写法：问号代表取不到值，与不一致不是一回事")
+	}
+	// 取不到时要把它为什么取不到带出来，否则真机上只能靠猜（stderr 原先被 2>/dev/null 吞掉）。
+	if !strings.Contains(nodeJoinScript, "MASTER_FP_ERR") {
+		t.Error("取不到控制面 CA 时应保留 SSH/openssl 的首行原因，便于排障")
+	}
+	if !strings.Contains(shellFunc(t, "cmd_verify"), `crosscheck_master_ca "$cfp"`) {
+		t.Error("cmd_verify 的硬判据通过后应调用 crosscheck_master_ca，而不是自己再判一次")
+	}
+}
+
+// TestVerifyCrossCheckThreeStates 用真 bash 跑一遍三态：取不到 → WARN、取到且相同 → OK、
+// 取到但不同 → FAIL。三个计数器是 verify 退出码的来源，所以这里钉的是“退出码不受第二跳影响”。
+func TestVerifyCrossCheckThreeStates(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("环境里没有 bash：跳过行为用例（文本不变量由 TestVerifyCrossCheckSeparatesUnreachableFromMismatch 守着）")
+	}
+	script, err := filepath.Abs(filepath.Join("scripts", NodeJoinScriptName))
+	if err != nil {
+		t.Fatalf("定位内嵌脚本失败: %v", err)
+	}
+	const localFP = "9b36ca802de5c1f0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	// source 脚本（屏蔽 exit），把 master_ca_fp 打桩成“控制面上的 CA 指纹”，然后看计数器。
+	harness := `exit() { :; }
+source "$1" >/dev/null 2>&1 || true
+master_ca_fp() { printf '%s' "$STUB_MFP"; }
+MASTER=192.168.3.21; MASTER_WAS_SET=1; MASTER_FP_ERR="${STUB_ERR:-}"
+crosscheck_master_ca "$LOCAL_FP"
+printf 'RESULT PASS=%d WARN=%d FAIL=%d\n' "$PASS_N" "$WARN_N" "$FAIL_N"`
+	cases := []struct {
+		name                         string
+		mfp, errText                 string
+		wantPASS, wantWARN, wantFAIL int
+		wantOut                      string
+	}{
+		{"取不到控制面 CA（第二跳不通）", "", "Host key verification failed.", 0, 1, 0, "取不到 MASTER=192.168.3.21"},
+		{"与控制面 CA 一致", localFP, "", 1, 0, 0, "且与 MASTER=192.168.3.21 的集群 CA 一致"},
+		{"与控制面 CA 不一致", "deadbeef1234c1f0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", 0, 0, 1, "不一致"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command(bash, "-c", harness, "harness", script)
+			// 在临时目录里 source：脚本顶层会 mkdir TOOLS_DIR/logs，别落在仓库里。
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(),
+				"STUB_MFP="+c.mfp, "STUB_ERR="+c.errText, "LOCAL_FP="+localFP)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("harness 执行失败: %v\n%s", err, out)
+			}
+			got := string(out)
+			want := fmt.Sprintf("RESULT PASS=%d WARN=%d FAIL=%d", c.wantPASS, c.wantWARN, c.wantFAIL)
+			if !strings.Contains(got, want) {
+				t.Errorf("三态结果不对：期望 %q\n实际输出:\n%s", want, got)
+			}
+			if !strings.Contains(got, c.wantOut) {
+				t.Errorf("输出里应包含 %q\n实际输出:\n%s", c.wantOut, got)
+			}
+			if c.errText != "" && !strings.Contains(got, c.errText) {
+				t.Errorf("取不到值时应把原因 %q 一起带出来，否则真机上只能猜", c.errText)
+			}
+		})
+	}
+}
+
+// TestVerifyContainerCountUsesNewlineTerminatedPrintf 是回归用例：真机日志里出现过
+// “本机容器: 7 个”下面却列了 8 行——命令替换会吃掉尾部换行，`printf '%s' | wc -l`
+// 得到的是 行数-1。计数与列表必须对得上，否则读日志的人会以为漏了一行。
+func TestVerifyContainerCountUsesNewlineTerminatedPrintf(t *testing.T) {
+	body := shellFunc(t, "cmd_verify")
+	if strings.Contains(body, `printf '%s' "$ps" | wc -l`) {
+		t.Error("容器计数少算一行：printf 不带换行再 wc -l，数的是换行符而不是行数")
+	}
+	if !strings.Contains(body, `printf '%s\n' "$ps" | grep -c .`) {
+		t.Error("容器计数应先用 printf 补一个换行，再 grep -c . 计数")
+	}
+}
+
+// TestKubeletErrorWindowStartsAfterKubeletStart 锁住“join 后的必然噪声不算错误”。
+//
+// 真机日志里，verify 每次都会抓到头几十秒的 NetworkPluginNotReady 与投影卷 not registered——
+// 那是 CNI 还没起、kubelet 刚写身份的必然过程，不是故障。固定回看 10 分钟会把它们全部算成
+// “近期错误”；窗口应当从“kubelet 本次启动 + 宽限期”开始，且启动不足宽限期时明确跳过。
+func TestKubeletErrorWindowStartsAfterKubeletStart(t *testing.T) {
+	body := shellFunc(t, "cmd_verify")
+	if strings.Contains(nodeJoinScript, `journalctl -u kubelet --since '-10 min'`) {
+		t.Error("报错窗口不应再固定回看 10 分钟：join 后的必然噪声会被算成错误")
+	}
+	for _, want := range []string{"ActiveEnterTimestampMonotonic", `--since "$since"`, "grace"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("报错窗口应按“kubelet 本次启动 + 宽限期”计算，缺少 %q", want)
+		}
+	}
+	if !strings.Contains(body, "本轮跳过报错检查") {
+		t.Error("启动尚不足宽限期时应明确说明跳过，而不是假装“无明显错误”")
 	}
 }

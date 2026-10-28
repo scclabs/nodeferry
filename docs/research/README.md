@@ -13,7 +13,11 @@
 | `nodeferry-gpu-node-migration-nvidia-stack.md` | GPU 节点跨集群平移的 NVIDIA 栈风险：[事实]/[推断] 分开标注，含"未查到"清单 |
 | `nvidia-gpu-operator-k8s-matrix-and-driver-lifecycle.md` | GPU Operator 的 k8s 支持矩阵与驱动生命周期语义（何时不碰宿主驱动、何时 rmmod 重装） |
 | `nvidia-k8s-compat-research.md` | NVIDIA 各组件与 k8s 版本的兼容性（较早的一次调研，与上面两份有重叠） |
+| `nodeferry-ssh-trust-and-high-level-automation.md` | SSH 信任模型与高层自动化的**评估草案**（非证据、未实施）：凭据收敛的四档路线、定时执行的最小实现、空闲度/优先级迁移的拆分，以及对"管理 k8s + systemd agent + operator + cluster-autoscaler 插件"参考架构的逐条评估 |
 
 底稿是"当时查到的"，不是"永远如此"：上游改默认值不会通知我们，
 所以**支持区间与门禁判据以代码为准**（`internal/move/version.go` 是唯一事实源，
-并由 `internal/move/version_test.go` 与 `docs/compatibility.md` 对账）。
+并由 `internal/move/version_test.go` 与 `docs/compatibility.md` 对账。
+
+例外的只有 `nodeferry-ssh-trust-and-high-level-automation.md`：它是**评估草案**而不是证据底稿，
+不给上面那两份规范提供断言依据，只回答"这两个方向值不值得做、按什么顺序做"。

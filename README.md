@@ -128,26 +128,35 @@ clusters:
 ## 定时执行（crontab）
 
 `move` 幂等、门禁不过就拒绝、顺序执行、退出码可判，"定时"用系统 crontab 就够，不需要新组件。
-两件事得先处理，否则一定踩：
+下面是"每天 08:00 `mlops → maas`、19:00 搬回"的双向示例：
 
+```cron
+# 每天 08:00 mlops -> maas
+0 8 * * * flock -n /var/lock/nodeferry.lock /usr/local/bin/nodeferry move \
+  --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
+  --from mlops --to maas >> /var/log/nodeferry/$(date +\%F).log 2>&1
+
+# 每天 19:00 maas -> mlops
+0 19 * * * flock -n /var/lock/nodeferry.lock /usr/local/bin/nodeferry move \
+  --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
+  --from maas --to mlops >> /var/log/nodeferry/$(date +\%F).log 2>&1
+```
+
+- **两条共用同一把锁**：抢不到锁就立刻放弃——08:00 那次没跑完，19:00 不会插进来，两个方向不会对撞。
+  工具自己的锁是**逐节点**的（同机生效，跨执行机挡不住），所以"整批跳过"要靠外面这把；被跳过那次
+  退出码同为 1，告警侧按日志内容区分。
+- **`--from` 写全**（它是断言）：身份与声明的源集群不符就拒绝，并给出下一步——位置不明、上次 `join`
+  半途而废时会明确告诉你"去掉 `--from` 重跑"，而不是在错的身份上继续搬。反向情形不必担心：
+  节点**已经**在目标集群时断言会被忽略、本次只做验收（纯只读），所以重跑、或上一班已搬完都不会误搬。
 - **cron 的环境不是登录环境**：有 `HOME`（来自 passwd），但没有 `PATH`、也没有 `SSH_AUTH_SOCK`。
   工具调系统 `ssh` 且固定 `BatchMode=yes`，所以靠 ssh-agent 的免密在这里直接失效——改用**无口令密钥 +
   `~/.ssh/config` 里的 `IdentityFile`**；命令、`--config`、节点列表一律写绝对路径。用哪个用户的 crontab，
   就必须是哪个用户的 SSH 互信与配置。
-- **重叠执行不是"干净跳过"**：工具自带节点级 `flock`（**只在同一台执行机上生效**——两台执行机同搬一台
-  节点，锁挡不住）。同机重叠时第二轮会以业务失败（退出码 1）收场，还可能已经搬完前几台；整批用
-  `flock -n` 包住才是"立刻放弃"。
+- 节点上常驻非 DaemonSet 负载（如 vcluster 的 coredns）时预检会拒绝；确认这些 Pod 可中断再加 `--force`。
 
-```cron
-*/30 * * * * flock -n /var/lock/nodeferry.lock /usr/local/bin/nodeferry move \
-  --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt --to cluster-b \
-  >> /var/log/nodeferry/$(date +\%F).log 2>&1
-```
-
-`/var/log/nodeferry` 要先 `install -d`（cron 不建目录）；抢不到锁时那次运行等于被跳过，但退出码同为 1，
-告警侧按日志内容区分。cron 会把输出当邮件发给你，要接告警就解析 `--log-format json` 或看退出码。
-只有需要"关机漏跑要补跑"或用 journald 收日志时才值得换 `systemd timer`——对不可逆的定向搬迁，
-crontab 默认不补跑通常反而更合适。
+`/var/log/nodeferry` 要先 `install -d`（cron 不建目录）。cron 会把输出当邮件发给你，要接告警就解析
+`--log-format json` 或看退出码。只有需要"关机漏跑要补跑"或用 journald 收日志时才值得换
+`systemd timer`——对不可逆的定向搬迁，crontab 默认不补跑通常反而更合适。
 
 ## 开发与文档
 

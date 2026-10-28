@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/config"
+	"github.com/scclabs/nodeferry/internal/logging"
 	"github.com/scclabs/nodeferry/internal/move"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/sshx"
@@ -141,7 +142,9 @@ func Execute(ctx context.Context) int {
 			fmt.Fprintf(app.ErrOut, "参数错误: %v（更多用法见 --help）\n", err)
 			return 2
 		default:
-			fmt.Fprintf(app.ErrOut, "错误: %v\n", err)
+			// 错误文本里常嵌远端原文（ssh stderr、kubelet 日志），先剥掉 ANSI 控制码：
+			// 这条路径直接写终端、不走 slog，因此不经过 logging.New 的兜底。
+			fmt.Fprintf(app.ErrOut, "错误: %s\n", logging.StripANSI(err.Error()))
 			return 1
 		}
 	}
@@ -248,11 +251,9 @@ func newLogger(w io.Writer, cfg config.Config, quiet bool) *slog.Logger {
 	if quiet {
 		lvl = slog.LevelWarn
 	}
-	opts := &slog.HandlerOptions{Level: lvl}
-	if cfg.LogFormat == "json" {
-		return slog.New(slog.NewJSONHandler(w, opts))
-	}
-	return slog.New(slog.NewTextHandler(w, opts))
+	// 日志文本的清理策略（含 ANSI 颜色码剥离）统一在 logging 包里，
+	// 免得每个调用点各写一遍、又各漏一处。
+	return logging.New(w, cfg.LogFormat, lvl)
 }
 
 // Registry 返回集群注册表（按需构造并缓存）。

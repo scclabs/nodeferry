@@ -26,6 +26,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/scclabs/nodeferry/internal/logging"
 )
 
 // maxErrStderr 限制错误信息里回显的 stderr 长度（否则远端脚本原文会把终端刷屏）。
@@ -64,7 +66,9 @@ type ExitError struct {
 
 func (e *ExitError) Error() string {
 	msg := fmt.Sprintf("命令在 %s 上以退出码 %d 结束: %s", e.Host, e.Code, e.Desc)
-	if s := strings.TrimSpace(e.Stderr); s != "" {
+	// stderr 是远端原文，可能带 ANSI 颜色码（远端脚本/命令在 TTY 判断上并不总是可靠）。
+	// 错误信息最终是人看的，这里先剥掉控制码，避免日志与终端里出现 "\x1b[31m" 乱码。
+	if s := strings.TrimSpace(logging.StripANSI(e.Stderr)); s != "" {
 		msg += "\n  stderr: " + truncate(s, maxErrStderr)
 	}
 	return msg
@@ -260,9 +264,10 @@ func (c *Client) exec(ctx context.Context, host string, stdin io.Reader, cmd com
 	if res.ExitCode == sshExitTransport {
 		// 255 是 ssh 自己的失败（连不上/认证失败/主机密钥不受信任），不是远端命令的结论。
 		// 给出"下一步怎么做"，并保留 ssh 的 stderr（它才是真正的原因）。
-		msg := fmt.Sprintf("连接 %s 失败：%s", host, transportHint(host, res.Stderr))
-		if s := strings.TrimSpace(res.Stderr); s != "" {
-			msg += "\n  stderr: " + truncate(s, maxErrStderr)
+		stderr := strings.TrimSpace(logging.StripANSI(res.Stderr))
+		msg := fmt.Sprintf("连接 %s 失败：%s", host, transportHint(host, stderr))
+		if stderr != "" {
+			msg += "\n  stderr: " + truncate(stderr, maxErrStderr)
 		}
 		return res, errors.New(msg)
 	}

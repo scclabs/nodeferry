@@ -141,3 +141,25 @@ func TestNodeJoinScriptNameStaysInCleanupFamily(t *testing.T) {
 		t.Fatalf("下发名 %q 不匹配清理通配符 %q：改名后旧副本不会被清理", NodeJoinScriptName, nodeJoinScriptPattern)
 	}
 }
+
+// TestNodeJoinScriptOutputsNoANSIColor 锁住"脚本输出是纯文本"这条约定。
+//
+// 为什么值得锁：脚本的 stdout 会被工具逐行搬进日志（`<子命令>: <行>`），
+// ANSI 颜色控制码在那里不是颜色，而是一串读不懂的乱码——用户报的"颜色显示乱码"
+// 就是它。判定结果靠行首标记 [ OK ] / [WARN] / [FAIL] 表达，不需要颜色。
+// 又因为脚本按 sha256 下发到节点，这里一变就会被重新铺开，值得用测试拦住。
+func TestNodeJoinScriptOutputsNoANSIColor(t *testing.T) {
+	if i := strings.IndexByte(nodeJoinScript, 0x1b); i >= 0 {
+		t.Fatalf("脚本第 %d 字节处出现真实 ESC 字节：颜色控制码进日志即乱码", i)
+	}
+	// 转义写法：$'\033[31m'、printf '\e[32m'、printf '\x1b[1m' 都要拦住。
+	for _, bad := range []string{`\033`, `\e[`, `\x1b`} {
+		if i := strings.Index(nodeJoinScript, bad); i >= 0 {
+			t.Errorf("脚本第 %d 字节处出现转义写法 %q：脚本输出必须是纯文本", i, bad)
+		}
+	}
+	// 换个马甲也不行：tput 是重新引入颜色的另一条常见路径。
+	if regexp.MustCompile(`(^|[^A-Za-z])tput([^A-Za-z]|$)`).MatchString(nodeJoinScript) {
+		t.Error("脚本里不应调用 tput：它会把颜色控制码重新带回日志")
+	}
+}

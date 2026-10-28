@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/nodeferry/internal/cluster"
+	"github.com/scclabs/nodeferry/internal/logging"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/sshx"
 )
@@ -461,16 +462,33 @@ func (s *Session) runNodeScript(ctx context.Context, script, label, sub string, 
 	res, err := s.SSH.RunScript(ctx, s.NodeIP, nodeScriptCmd(script, sub, env...))
 	if err != nil {
 		if res.Stdout != "" {
-			s.Log.Error("节点脚本输出", "cmd", label, "stdout", strings.TrimSpace(res.Stdout))
+			s.Log.Error("节点脚本输出", "cmd", label, "stdout", plainText(res.Stdout))
 		}
 		return err
 	}
-	for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+	s.logScriptOutput(label, res.Stdout)
+	return nil
+}
+
+// logScriptOutput 把节点脚本的标准输出逐行转成工具日志（前缀=子命令名）。
+//
+// 两件事在这里一次做完：
+//   - 剥掉 ANSI 控制码。脚本本身已不再输出颜色，但节点上可能还留着旧副本、
+//     手动改过的副本，或将来某个子命令又带上了颜色——日志不该被这些字节糊住。
+//   - 丢掉空行。脚本的 step() 前后各留一个空行，若原样透传，日志里就会刷出
+//     成片的 "join: " 空消息（曾经就是这样）。
+func (s *Session) logScriptOutput(label, out string) {
+	for _, line := range strings.Split(out, "\n") {
+		if line = strings.TrimSpace(logging.StripANSI(line)); line != "" {
 			s.Log.Info(label + ": " + line)
 		}
 	}
-	return nil
+}
+
+// plainText 把远端原文整理成适合放进日志/错误信息的单段文本：
+// 剥掉 ANSI 控制码，并去掉首尾空白。
+func plainText(s string) string {
+	return strings.TrimSpace(logging.StripANSI(s))
 }
 
 // ---------------- 5. join ----------------
@@ -507,13 +525,9 @@ func stepJoin(ctx context.Context, s *Session) error {
 	joinRes, err := s.SSH.RunScript(ctx, s.NodeIP, run)
 	if err != nil {
 		logs, _ := s.SSH.Run(ctx, s.NodeIP, "journalctl", "-u", "kubelet", "-n", "25", "--no-pager")
-		return fmt.Errorf("kubeadm join 失败: %w\n  kubelet 最近日志:\n%s", err, indent(strings.TrimSpace(logs.Stdout), "    | "))
+		return fmt.Errorf("kubeadm join 失败: %w\n  kubelet 最近日志:\n%s", err, indent(plainText(logs.Stdout), "    | "))
 	}
-	if out := strings.TrimSpace(joinRes.Stdout); out != "" {
-		for _, line := range strings.Split(out, "\n") {
-			s.Log.Info("join: " + strings.TrimSpace(line))
-		}
-	}
+	s.logScriptOutput("join", joinRes.Stdout)
 	return nil
 }
 
@@ -560,11 +574,7 @@ func stepVerify(ctx context.Context, s *Session) error {
 	}
 	res, err := s.SSH.RunScript(ctx, s.NodeIP, fmt.Sprintf("MASTER=%s %s verify",
 		sshx.ShellQuote(s.To.APIServer), sshx.ShellQuote(script)))
-	if res.Stdout != "" {
-		for _, line := range strings.Split(strings.TrimSpace(res.Stdout), "\n") {
-			s.Log.Info("节点自检: " + strings.TrimSpace(line))
-		}
-	}
+	s.logScriptOutput("节点自检", res.Stdout)
 	if err != nil {
 		return fmt.Errorf("节点侧自检未通过: %w", err)
 	}
@@ -890,7 +900,7 @@ func createJoinToken(ctx context.Context, s *Session) (token, caHash string, err
 		}
 	}
 	if token == "" || caHash == "" {
-		return "", "", fmt.Errorf("解析 kubeadm join 参数失败（输出: %s）", strings.TrimSpace(res.Stdout))
+		return "", "", fmt.Errorf("解析 kubeadm join 参数失败（输出: %s）", plainText(res.Stdout))
 	}
 	return token, caHash, nil
 }

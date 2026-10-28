@@ -73,16 +73,18 @@ PULL_IMAGES="${PULL_IMAGES:-0}"                        # check/verify 里是否�
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=6 -o LogLevel=ERROR
           -o UserKnownHostsFile=/root/.ssh/known_hosts)
 
-readonly RED=$'\033[31m' GREEN=$'\033[32m' YELLOW=$'\033[33m' CYAN=$'\033[36m' BOLD=$'\033[1m' NC=$'\033[0m'
+# 输出一律用纯文本。原因：脚本的 stdout 会被 nodeferry 逐行搬进日志
+# （`<子命令>: <行>`），ANSI 颜色控制码在那里不是颜色，而是一串读不懂的乱码。
+# 判定结果靠行首标记（[ OK ] / [WARN] / [FAIL]），不靠颜色。
 PASS_N=0; WARN_N=0; FAIL_N=0
 
 log()  { printf '%s\n' "$*"; }
-info() { printf "${CYAN}[INFO]${NC} %s\n" "$*"; }
-step() { printf "\n${BOLD}== %s ==${NC}\n" "$*"; }
-ok()   { printf "  ${GREEN}[ OK ]${NC} %s\n" "$*"; PASS_N=$((PASS_N+1)); }
-warn() { printf "  ${YELLOW}[WARN]${NC} %s\n" "$*"; WARN_N=$((WARN_N+1)); }
-bad()  { printf "  ${RED}[FAIL]${NC} %s\n" "$*"; FAIL_N=$((FAIL_N+1)); }
-die()  { printf "${RED}[ERROR]${NC} %s\n" "$*" >&2; exit 1; }
+info() { printf '[INFO] %s\n' "$*"; }
+step() { printf '\n== %s ==\n' "$*"; }
+ok()   { printf '  [ OK ] %s\n' "$*"; PASS_N=$((PASS_N+1)); }
+warn() { printf '  [WARN] %s\n' "$*"; WARN_N=$((WARN_N+1)); }
+bad()  { printf '  [FAIL] %s\n' "$*"; FAIL_N=$((FAIL_N+1)); }
+die()  { printf '[ERROR] %s\n' "$*" >&2; exit 1; }
 
 have()      { command -v "$1" >/dev/null 2>&1; }
 ts()        { date +%Y%m%d-%H%M%S; }
@@ -147,7 +149,7 @@ kubeconfig_client_cert() {   # 打印客户端证书的 subject / notAfter（兼
 #===============================================================================
 usage() {
 cat <<EOF
-${BOLD}${SCRIPT_NAME} v${SCRIPT_VERSION}${NC} —— 计算节点接入 / 摘除（纯 kubeadm join）
+${SCRIPT_NAME} v${SCRIPT_VERSION} —— 计算节点接入 / 摘除（纯 kubeadm join）
 
 用法: sudo [ENV=...] ${SCRIPT_NAME} <check|prepare|purge|join|verify|reset|detach|hygiene|help>
 
@@ -415,10 +417,10 @@ predict_preflight() {
 cmd_check() {
   need_root check
   need_master check
-  log "${BOLD}节点接入体检${NC}  主机=$(hostname)  工具目录=${TOOLS_DIR}  $(date '+%F %T')"
+  log "节点接入体检  主机=$(hostname)  工具目录=${TOOLS_DIR}  $(date '+%F %T')"
   chk_os; chk_kernel; chk_runtime; chk_network; chk_kubelet; chk_identity; predict_preflight
   step "汇总"
-  printf "  ${GREEN}PASS=%d${NC}  ${YELLOW}WARN=%d${NC}  ${RED}FAIL=%d${NC}\n" "$PASS_N" "$WARN_N" "$FAIL_N"
+  printf "  PASS=%d  WARN=%d  FAIL=%d\n" "$PASS_N" "$WARN_N" "$FAIL_N"
   if [[ "$FAIL_N" -gt 0 ]]; then
     log "  → 有 FAIL：先执行 ${SCRIPT_NAME} prepare（补齐环境）；身份类 FAIL 属预期，purge 后再 join"
     return 1
@@ -656,7 +658,7 @@ cmd_join() {
   kubeadm "${args[@]}" 2>&1 | tee "$logf" || rc=$?
 
   if [[ "$rc" -ne 0 ]]; then
-    printf "\n${RED}join 失败（退出码 %s）${NC}\n" "$rc"
+    printf "\njoin 失败（退出码 %s）\n" "$rc"
     log "  常见错误速查："
     log "   * FileAvailable--... 已存在 → ./${SCRIPT_NAME} purge"
     log "   * token 过期/无效       → 重新签发 token（nodeferry 每次 join 前都会新签一个）"
@@ -721,7 +723,7 @@ cmd_join() {
 cmd_verify() {
   need_root verify
   local h; h="$(hostname)"
-  log "${BOLD}join 后本机自检${NC}  $(date '+%F %T')"
+  log "join 后本机自检  $(date '+%F %T')"
   step "kubelet 与证书"
   systemctl is-active --quiet kubelet && ok "kubelet active" || bad "kubelet 未运行（journalctl -u kubelet -n 50）"
   ss -lntp 2>/dev/null | grep -q ':10250' && ok "10250 已监听" || bad "10250 未监听"
@@ -768,7 +770,7 @@ cmd_verify() {
   [[ -z "$errs" ]] && ok "近 10 分钟无明显错误" || { warn "近期错误（已过滤正常噪声）:"; printf '%s\n' "$errs" | sed 's/^/    /'; }
 
   step "汇总"
-  printf "  ${GREEN}PASS=%d${NC}  ${YELLOW}WARN=%d${NC}  ${RED}FAIL=%d${NC}\n" "$PASS_N" "$WARN_N" "$FAIL_N"
+  printf "  PASS=%d  WARN=%d  FAIL=%d\n" "$PASS_N" "$WARN_N" "$FAIL_N"
   log "  控制面确认: kubectl get node ${h} -o wide"
   [[ "$FAIL_N" -eq 0 ]]
 }
@@ -817,7 +819,7 @@ runtime_hygiene() {   # 清掉“上一个集群”在宿主机上的运行时�
 
 cmd_detach() {
   need_root detach
-  log "${BOLD}从当前集群摘除节点（保留 kubelet/containerd 等组件）${NC}  $(date '+%F %T')"
+  log "从当前集群摘除节点（保留 kubelet/containerd 等组件）  $(date '+%F %T')"
   step "1. 停 kubelet + 清理当前集群运行时残留"
   runtime_hygiene
   step "2. 删除当前集群的身份文件（不留任何副本）"

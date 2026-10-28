@@ -57,6 +57,9 @@ CONTAINERD_DIR="${CONTAINERD_DIR:-/etc/containerd}"
 NGINX_DIR="${NGINX_DIR:-/etc/nginx}"
 CNI_BIN_DIR="${CNI_BIN_DIR:-/opt/cni/bin}"
 CNI_CONF_DIR="${CNI_CONF_DIR:-/etc/cni/net.d}"
+# kubelet 状态目录。做成可覆盖只是为了用例能用临时目录验证 cleanup_plugin_residue，
+# 正常路径上它永远是 /var/lib/kubelet。
+KUBELET_DIR="${KUBELET_DIR:-/var/lib/kubelet}"
 STAGING_DIR="${STAGING_DIR:-${TOOLS_DIR}/staging}"
 LOG_DIR="${LOG_DIR:-${TOOLS_DIR}/logs}"
 # 这四条是“我们主动造成的、预期内的”报错（预铺 manifests / kubelet.conf / pki-ca.crt，
@@ -651,6 +654,17 @@ cmd_reset() {
 #===============================================================================
 # join
 #===============================================================================
+# join_cmd_display 把 kubeadm join 的 argv 拼成**可以进日志**的样子：token 必须遮掉。
+#
+# 这一行会进工具日志、被日志采集收走、被贴进工单；而 bootstrap token 在 TTL 内是有效的
+# 集群准入凭据。README 承诺过“token 不进命令行、不进日志”，所以任何回显都必须走这里。
+# （kubeadm 自己写进 -v 日志的只有 token ID，那半截不构成凭据。）
+join_cmd_display() {
+  local shown="$*"
+  [[ -n "$JOIN_TOKEN" ]] || { printf '%s' "$shown"; return 0; }
+  printf '%s' "${shown/"$JOIN_TOKEN"/****}"
+}
+
 cmd_join() {
   need_root join
   [[ -n "$JOIN_URL" ]] || die "JOIN_URL 为空"
@@ -691,7 +705,7 @@ cmd_join() {
   local args=(join "$JOIN_URL" --token "$JOIN_TOKEN" --cri-socket "$CRI_SOCKET"
               --ignore-preflight-errors="$IGNORE_PREFLIGHT" --v=5)
   [[ -n "$JOIN_TOKEN_CACERT_HASH" ]] && args+=(--discovery-token-ca-cert-hash "$JOIN_TOKEN_CACERT_HASH")
-  info "kubeadm ${args[*]}"
+  info "kubeadm $(join_cmd_display "${args[@]}")"
   info "日志: $logf"
   local rc=0
   kubeadm "${args[@]}" 2>&1 | tee "$logf" || rc=$?
@@ -812,6 +826,7 @@ cmd_verify() {
   fi
   if [[ -n "$ts" && "$ts" -gt "$now" ]]; then
     log "  kubelet 启动不足 ${grace}s，本轮跳过报错检查（此时 CNI 未就绪、投影卷未同步是必然噪声）"
+    log "  这一项要现在就看：等 ${grace}s 后重跑一次就会补上（节点侧 ${SCRIPT_NAME} verify，或 nodeferry 再跑同一条命令）"
   else
     local errs=""
     errs="$(journalctl -u kubelet --since "$since" --no-pager 2>/dev/null \
@@ -867,7 +882,35 @@ runtime_hygiene() {   # 清掉“上一个集群”在宿主机上的运行时�
       nft delete table "$fam" "$tab" 2>/dev/null && info "已删除 nft 表 ${fam} ${tab}"
     done < <(nft list tables 2>/dev/null | awk '{print $2, $3}' | grep -E 'kube-proxy|cilium' || true)
   fi
+  cleanup_plugin_residue
   ok "运行时残留清理完成（kubelet/containerd/runc/CNI 二进制、镜像、systemd 单元均保留）"
+}
+
+# cleanup_plugin_residue 清掉“上一个集群”在宿主机上留下的 kubelet 插件注册残留。
+#
+# 为什么必须清：kubelet 的 plugin watcher 会去 dial plugins_registry 下的**每个** socket。
+# 驱动随旧容器一起被清掉之后，那个 socket 就成了没人监听的死文件，kubelet 于是连接失败、
+# 按 1m/2m 退避一直重试——真机上 maas 留下的 nfs.csi.k8s.io-reg.sock 就这样刷了几个小时，
+# 把“kubelet 近期报错”这一项验收一直顶成 WARN，直到下一次搬迁才好。
+#
+# 只删死 socket 与“非 kubelet 自己”的驱动目录：新集群的驱动起来时会自建 socket 与目录，
+# 而 plugins/kubernetes.io 是 kubelet 自己的（含 CSI 卷挂载记账），一律保留。
+cleanup_plugin_residue() {   # 幂等；KUBELET_DIR 可覆盖（用例用临时目录验证）
+  local pr="${KUBELET_DIR}/plugins_registry" pd="${KUBELET_DIR}/plugins" n=0 d
+  if [[ -d "$pr" ]]; then
+    for d in "$pr"/*.sock; do
+      [[ -S "$d" ]] || continue
+      rm -f "$d" && n=$((n + 1))
+    done
+  fi
+  if [[ -d "$pd" ]]; then
+    for d in "$pd"/*; do
+      [[ -d "$d" ]] || continue
+      [[ "$(basename "$d")" == "kubernetes.io" ]] && continue
+      rm -rf "$d" && info "已删除旧驱动目录 $d"
+    done
+  fi
+  ok "已清理插件注册残留（${pr} 下 ${n} 个死 socket；${pd} 下非 kubernetes.io 的驱动目录）"
 }
 
 cmd_detach() {

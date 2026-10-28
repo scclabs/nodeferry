@@ -321,6 +321,9 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 	}
 	_ = res
 	s.joinEnvRemote = path
+	// 记住 token 对应的 Secret 名：join 成功后由 dropBootstrapToken 删掉，避免"日志里出现过
+	// 的 token 继续有效 24h"。形状异常时为空串，那边会直接跳过。
+	s.joinTokenSecret = bootstrapTokenSecretName(token)
 	s.Log.Info("token 已生成并校验（明文只存在于控制面 0600 文件，不落日志）",
 		"caHash", short(hash), "env", path)
 	return nil
@@ -639,6 +642,9 @@ func stepJoin(ctx context.Context, s *Session) error {
 		return fmt.Errorf("kubeadm join 失败: %w%s\n  kubelet 最近日志:\n%s",
 			err, scriptFailSummary(joinRes.Stdout), indent(plainText(logs.Stdout), "    | "))
 	}
+	// join 成功了 → token 已经没用了，立刻删掉：它在日志里出现过（遮罩后仍能看出是哪个
+	// Secret），没有理由让它再有效到 TTL 到期。删不掉只记 WARN，不改 join 的结果。
+	s.dropBootstrapToken(ctx)
 	return nil
 }
 
@@ -659,6 +665,30 @@ func (s *Session) dropJoinEnv(ctx context.Context, nodeEnvFile string) {
 				"path", nodeEnvFile, "err", err)
 		}
 	}
+}
+
+// dropBootstrapToken 删掉本次 join 用的 bootstrap token（用完即删）。
+//
+// 删不掉**不算失败**：搬迁已经完成，token 只是活到 TTL 到期（k8s 的 tokencleaner 还会回收）。
+// 所以这里只记 WARN 并给出可照做的收尾命令，绝不改变 join 的结果。
+func (s *Session) dropBootstrapToken(ctx context.Context) {
+	if s.joinTokenSecret == "" {
+		return
+	}
+	secret := "kube-system/" + s.joinTokenSecret
+	hint := fmt.Sprintf("kubectl -n kube-system delete secret %s", s.joinTokenSecret)
+	if s.toClient == nil {
+		s.Log.Warn("无法删除 bootstrap token Secret（目标集群客户端未就绪），它会一直有效到 TTL 到期",
+			"secret", secret, "ttl", s.Opts.TokenTTL.String(), "hint", hint)
+		return
+	}
+	// join 已经成功，收尾不该被 Ctrl-C / 步骤超时打断。
+	if err := s.toClient.DeleteSecret(context.WithoutCancel(ctx), "kube-system", s.joinTokenSecret); err != nil {
+		s.Log.Warn("删除 bootstrap token Secret 失败：它会一直有效到 TTL 到期，建议手工删除",
+			"secret", secret, "ttl", s.Opts.TokenTTL.String(), "err", err, "hint", hint)
+		return
+	}
+	s.Log.Info("bootstrap token 已删除（用完即删，不留一个 TTL 内有效的准入凭据）", "secret", secret)
 }
 
 func verifyJoin(ctx context.Context, s *Session) error {
@@ -1011,7 +1041,7 @@ func createJoinToken(ctx context.Context, s *Session) (token, caHash string, err
 		}
 	}
 	if token == "" || caHash == "" {
-		return "", "", fmt.Errorf("解析 kubeadm join 参数失败（输出: %s）", plainText(res.Stdout))
+		return "", "", fmt.Errorf("解析 kubeadm join 参数失败（输出: %s）", redactJoinToken(plainText(res.Stdout)))
 	}
 	return token, caHash, nil
 }

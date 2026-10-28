@@ -46,9 +46,9 @@ type Options struct {
 type Path string
 
 const (
-	// PathSource：节点持有某个注册集群的身份 → 摘除后接入（7 步）。
+	// PathSource：节点持有某个注册集群的身份 → 摘除后接入（步骤见 DefaultSteps）。
 	PathSource Path = "source"
-	// PathNoSource：节点没有完整身份（新机 / 半途失败的 limbo / 只有引导残留）→ 直接接入（6 步）。
+	// PathNoSource：节点没有完整身份（新机 / 半途失败的 limbo / 只有引导残留）→ 直接接入（步骤见 NoSourceSteps）。
 	PathNoSource Path = "no-source"
 	// PathVerifyOnly：节点已经是目标集群的完整成员 → 只做验收（1 步，纯只读）。
 	//
@@ -83,6 +83,10 @@ type Session struct {
 
 	// joinEnvRemote 是 token 文件在目标控制面上的路径（明文只在控制面/节点短暂存在）。
 	joinEnvRemote string
+	// joinTokenSecret 是本次 join 用的 bootstrap token 对应的 kube-system Secret 名（可能为空）。
+	// join 成功后立刻删掉它：token 在 TTL（默认 24h）内都是有效的集群准入凭据，而它已经
+	// 在工具日志里出现过（见 join_cmd_display / redactJoinToken），没有理由再留着。
+	joinTokenSecret string
 	// nodeCA 记录若干探测结果，避免重复 SSH。
 	nodeCA     string
 	nginxImage string

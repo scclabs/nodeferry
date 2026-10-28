@@ -299,6 +299,10 @@ func TestKubeletErrorWindowStartsAfterKubeletStart(t *testing.T) {
 	if !strings.Contains(body, "本轮跳过报错检查") {
 		t.Error("启动尚不足宽限期时应明确说明跳过，而不是假装“无明显错误”")
 	}
+	// 跳过必须附带“怎么补上这一项”，否则运维会以为这项检查永远不做了。
+	if !strings.Contains(body, "重跑一次就会补上") {
+		t.Error("跳过报错检查时应告诉运维：过了宽限期重跑一次即可补上这一项")
+	}
 }
 
 // TestVerifyCrossCheckReportsWhyItCouldNotReadMaster 用真 bash 端到端跑一次“第二跳不通”：

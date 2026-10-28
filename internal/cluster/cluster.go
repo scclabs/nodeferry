@@ -233,6 +233,15 @@ func (c *Client) DeleteNode(ctx context.Context, name string) error {
 	return nil
 }
 
+// DeleteSecret 删除指定命名空间下的 Secret（幂等：不存在视为成功）。
+func (c *Client) DeleteSecret(ctx context.Context, namespace, name string) error {
+	err := c.typed.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("删除 Secret %s/%s: %w", namespace, name, err)
+	}
+	return nil
+}
+
 // CiliumNodeInfo 是 CiliumNode 的巡检所需信息。
 type CiliumNodeInfo struct {
 	Exists       bool

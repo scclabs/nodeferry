@@ -55,6 +55,25 @@
 - **验收没过不再说成"搬迁失败"**：破坏性步骤已全部走完、失败只发生在验收（纯只读）时，失败提示
   先说明这一点，并给"掉头（撤销）"加上前提——否则等于用一次不可逆动作去回应一个出在自检
   自身的问题。
+- **旧集群的 kubelet 插件残留现在会被清掉**：`hygiene` 清了容器/沙箱/CNI/BPF/nft，却没清
+  `plugins_registry/*.sock` 与各驱动目录——旧驱动随容器一起消失后，那个 socket 成了没人监听的死
+  文件，kubelet 的 plugin watcher 便一直连接失败、按 1m/2m 退避重试。真机上 maas 留下的
+  `nfs.csi.k8s.io-reg.sock` 就这样刷了几个小时，把"kubelet 近期报错"这项验收一直顶成 WARN，直到
+  下一次搬迁才好。现在 `hygiene` 顺手清死 socket 与 `plugins/` 下非 `kubernetes.io` 的驱动目录
+  （`kubernetes.io` 是 kubelet 自己的，含 CSI 卷挂载记账，一律保留）。
+- **join 命令回显不再漏明文 bootstrap token**：README 承诺过"token 不进命令行、不进日志"，但节点
+  脚本用 `info "kubeadm ${args[*]}"` 回显了完整 argv——真机日志里就出现过 `--token swog7m.…`，而该
+  token 在 TTL（默认 24h）内一直是可用的集群准入凭据。现在回显走 `join_cmd_display`（值遮成
+  `****`），Go 侧解析 `--print-join-command` 失败时的报错也先过 `redactJoinToken`。
+- **bootstrap token 用完即删**：join 成功后立刻删掉它在 kube-system 里的 Secret
+  （`bootstrap-token-<id>`），不再留一个 TTL 内有效的准入凭据；删不掉只记 WARN 并给出可照做的
+  命令，绝不改变 join 的结果（token 形状异常时宁可不删，也不猜名字去动别的 Secret）。
+
+### Changed
+- **跳过 kubelet 报错检查时给出补做方法**：宽限期内跳过会让人以为这一项永远不做，现在直接说明
+  "等 45s 后重跑一次就会补上"。
+- **步骤数不再写死在注释里**：`move.go` / `locate.go` 写着 7 步 / 6 步，而实际是 5 步 / 5 步
+  （`docs/design.md` 早已是 5 步）。注释改为指向 `DefaultSteps` / `NoSourceSteps`，避免再次漂移。
 
 ## [0.3.2] - 2026-10-28
 

@@ -125,6 +125,30 @@ clusters:
 
 日志走 stderr，报告走 stdout；`--log-format json` 便于接日志系统，脚本判成败看退出码。
 
+## 定时执行（crontab）
+
+`move` 幂等、门禁不过就拒绝、顺序执行、退出码可判，"定时"用系统 crontab 就够，不需要新组件。
+两件事得先处理，否则一定踩：
+
+- **cron 的环境不是登录环境**：有 `HOME`（来自 passwd），但没有 `PATH`、也没有 `SSH_AUTH_SOCK`。
+  工具调系统 `ssh` 且固定 `BatchMode=yes`，所以靠 ssh-agent 的免密在这里直接失效——改用**无口令密钥 +
+  `~/.ssh/config` 里的 `IdentityFile`**；命令、`--config`、节点列表一律写绝对路径。用哪个用户的 crontab，
+  就必须是哪个用户的 SSH 互信与配置。
+- **重叠执行不是"干净跳过"**：工具自带节点级 `flock`（**只在同一台执行机上生效**——两台执行机同搬一台
+  节点，锁挡不住）。同机重叠时第二轮会以业务失败（退出码 1）收场，还可能已经搬完前几台；整批用
+  `flock -n` 包住才是"立刻放弃"。
+
+```cron
+*/30 * * * * flock -n /var/lock/nodeferry.lock /usr/local/bin/nodeferry move \
+  --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt --to cluster-b \
+  >> /var/log/nodeferry/$(date +\%F).log 2>&1
+```
+
+`/var/log/nodeferry` 要先 `install -d`（cron 不建目录）；抢不到锁时那次运行等于被跳过，但退出码同为 1，
+告警侧按日志内容区分。cron 会把输出当邮件发给你，要接告警就解析 `--log-format json` 或看退出码。
+只有需要"关机漏跑要补跑"或用 journald 收日志时才值得换 `systemd timer`——对不可逆的定向搬迁，
+crontab 默认不补跑通常反而更合适。
+
 ## 开发与文档
 
 ```bash

@@ -20,6 +20,12 @@
 
 ## [Unreleased]
 
+### Added
+- **README 补一节"定时执行（crontab）"**：一行 crontab 跑批量 `move`，并点明 cron 特有的两个坑——
+  环境里没有 `PATH`/`SSH_AUTH_SOCK`（靠 ssh-agent 的免密会直接失效，要换成无口令密钥 +
+  `~/.ssh/config` 里的 `IdentityFile`）、重叠执行不是"干净跳过"（工具只在本机加节点级 `flock`，
+  整批要用 `flock -n` 包住）。
+
 ## [0.3.2] - 2026-10-28
 
 ### Changed

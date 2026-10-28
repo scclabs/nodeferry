@@ -434,9 +434,20 @@ func failureHints(res *move.Result) []string {
 	if node == "" {
 		node = res.NodeName
 	}
-	hints := []string{fmt.Sprintf("重跑: nodeferry move --node %s --to %s    # 幂等：按节点现状接着走", node, res.To)}
+	done := res.MigrationDone()
+	var hints []string
+	if done {
+		// 破坏性步骤都走完了，失败的只是验收（验收纯只读）。这时“搬迁失败”这个主语是错的，
+		// 更不能把“掉头”当成等价选项摆出来：那会为一次本来正确的搬迁再开一次不可逆窗口。
+		hints = append(hints, "搬迁动作已执行完毕（cutover + join 均完成），失败的只是验收；验收只读，没有改动节点。")
+	}
+	hints = append(hints, fmt.Sprintf("重跑: nodeferry move --node %s --to %s    # 幂等：按节点现状接着走", node, res.To))
 	if res.From != "" {
-		hints = append(hints, fmt.Sprintf("掉头: nodeferry move --node %s --to %s    # 撤销 = 反向再搬一次", node, res.From))
+		hint := fmt.Sprintf("掉头: nodeferry move --node %s --to %s    # 撤销 = 反向再搬一次", node, res.From)
+		if done {
+			hint += "（仅在确认这次搬迁本身有问题时才需要）"
+		}
+		hints = append(hints, hint)
 	}
 	return append(hints, fmt.Sprintf("现状: nodeferry move status --node %s", node))
 }

@@ -118,6 +118,14 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	// 5) 目标集群：CA 一致 + apiserver 就绪 + 版本/运行时可比
 	checkTargetReady(ctx, s, ok, fail)
 
+	// 5b) 节点 → 目标控制面的 SSH 第二跳：verify 阶段的 CA 交叉校验要走它（可选、冗余），
+	// 搬迁本身不依赖它——所以这里只警告、不拦。放在 preflight 是因为 cutover 不可逆：
+	// 操作者该在动那一步之前就知道“这跳不通、最后那次交叉校验会被跳过”。
+	// 只在前面判据都通过时探，免得目标集群本身不可达时白等一个 6s 连接超时。
+	if len(problems) == 0 {
+		checkSecondHop(ctx, s, ok)
+	}
+
 	// 6) 节点环境类前提：环境类硬失败；形态偏离只警告（判据与分级见 docs/requirements.md）
 	for _, n := range checkNodePreconditions(facts, hostOf(s.From.APIServer), ok, fail) {
 		s.Log.Warn("前提偏离（未验证形态）: " + n)
@@ -213,6 +221,54 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 	// 节点当前还没有加入目标集群，但“这台机器上有没有 nvidia-smi”已经是
 	// 目标集群 operator 会不会重装驱动的分水岭。
 	checkGPUStack(ctx, s, facts, ok)
+}
+
+// secondHopSSHOpts 是“节点 → 控制面”这一跳用的 ssh 选项：必须与节点脚本里的 SSH_OPTS 一致。
+//
+// 为什么用一个 Go 常量单独探这一跳：选项本身就是失败原因的一部分——少了 accept-new 就测不出
+// 真实的 known_hosts 行为，少了 UserKnownHostsFile 就会去用别的 known_hosts 而“看起来是好的”。
+// 两边漂移由 TestSecondHopProbeMirrorsScriptSSHOpts 钉住。
+const secondHopSSHOpts = "-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=6 " +
+	"-o LogLevel=ERROR -o UserKnownHostsFile=/root/.ssh/known_hosts"
+
+// checkSecondHop 探测节点能否 SSH 到目标控制面，只警告不拦。
+//
+// 这一跳在编排路径里只被 verify 的 CA 交叉校验用到（见节点脚本的 crosscheck_master_ca），
+// 所以不通不影响搬迁的正确性；但 cutover 不可逆，提前告诉操作者比事后在日志里猜好得多。
+func checkSecondHop(ctx context.Context, s *Session, ok func(string, ...any)) {
+	master := s.To.APIServer
+	probe := fmt.Sprintf("mkdir -p -m 700 /root/.ssh 2>/dev/null || true; ssh %s %s true",
+		secondHopSSHOpts, sshx.ShellQuote("root@"+master))
+	res, err := s.SSH.Run(ctx, s.NodeIP, "sh", "-c", probe)
+	if err == nil {
+		ok("节点能 SSH 到目标控制面 %s（verify 的 CA 交叉校验可用）", master)
+		return
+	}
+	stderr := plainText(res.Stderr)
+	// 只报“最后一句 + 结论”，不要把 ssh 的整段横幅和 err 原文塞进日志：
+	// 那既刷屏，又会让 sshx 的错误分类把内层 ssh（节点 → 控制面）的失败说成“连接节点失败”，
+	// 指错方向。真正有用的信息是最后一句（Host key verification failed.）与可照抄的修法。
+	s.Log.Warn("预检提示: 节点无法 SSH 到目标控制面，verify 的 CA 交叉校验会被跳过（只影响这一项冗余佐证，搬迁本身不依赖它）",
+		"node", s.NodeIP, "master", master, "exit", res.ExitCode,
+		"reason", lastLine(res.Stderr), "hint", secondHopHint(master, stderr))
+}
+
+// secondHopHint 把这一跳最常见的几种失败翻成可以直接照抄的修复动作。
+//
+// 为什么值得专门写：这几种失败的 ssh 输出长得很不一样，而真机上遇到的那个
+// （known_hosts 里留着目标控制面的旧 host key）恰恰是输出最长、最容易被一眼跳过的一种。
+func secondHopHint(master, stderr string) string {
+	switch {
+	case strings.Contains(stderr, "REMOTE HOST IDENTIFICATION HAS CHANGED"),
+		strings.Contains(stderr, "Host key verification failed"):
+		return fmt.Sprintf("节点上留着 %s 的旧 host key：在节点上执行 ssh-keygen -f /root/.ssh/known_hosts -R %s 后重跑（accept-new 会写入新 key）", master, master)
+	case strings.Contains(stderr, "Permission denied"):
+		return fmt.Sprintf("节点的 root 公钥不在 %s 的 authorized_keys 里：把节点的 /root/.ssh/id_*.pub 加过去", master)
+	case strings.Contains(stderr, "Connection refused"), strings.Contains(stderr, "Connection timed out"):
+		return fmt.Sprintf("节点到 %s 的 22 端口不通：检查防火墙与 sshd 监听", master)
+	default:
+		return fmt.Sprintf("在节点上手工复现：ssh -v root@%s true", master)
+	}
 }
 
 // ---------------- 2. 目标集群准备（staging + token） ----------------
@@ -491,6 +547,59 @@ func plainText(s string) string {
 	return strings.TrimSpace(logging.StripANSI(s))
 }
 
+// lastLine 取远端原文里最后一个非空行，并剥掉 ANSI 与 CR。
+//
+// ssh 的 known_hosts 告警是一大段以 @@@@ 边框开头、带 CR 的横幅，真正说明问题的是最后一句
+// （Host key verification failed.）。日志里只该出现那一句。
+func lastLine(s string) string {
+	last := ""
+	for _, line := range strings.Split(logging.StripANSI(s), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			last = line
+		}
+	}
+	return last
+}
+
+// scriptFailSummaryMax 是错误摘要里最多列几条失败项（多出来的只报数，避免错误信息被刷屏）。
+const scriptFailSummaryMax = 5
+
+// scriptFailSummary 从节点脚本的输出里抽出失败项，附在错误后面。
+//
+// 为什么需要：RunScript 的错误描述只是“<内嵌脚本 N 字节>”，而脚本把 [FAIL] 写在 stdout、
+// stderr 为空——于是错误摘要本身对排障零信息，操作者只能翻回上面的日志逐行找。
+func scriptFailSummary(out string) string {
+	var fails []string
+	summary := ""
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(logging.StripANSI(line))
+		switch {
+		case strings.HasPrefix(line, "[FAIL]"):
+			fails = append(fails, line)
+		case strings.HasPrefix(line, "PASS="):
+			summary = line
+		}
+	}
+	if len(fails) == 0 && summary == "" {
+		return ""
+	}
+	shown := fails
+	if len(shown) > scriptFailSummaryMax {
+		shown = shown[:scriptFailSummaryMax]
+	}
+	var b strings.Builder
+	for _, f := range shown {
+		b.WriteString("\n  " + f)
+	}
+	if extra := len(fails) - len(shown); extra > 0 {
+		fmt.Fprintf(&b, "\n  …还有 %d 项失败（见上面的完整输出）", extra)
+	}
+	if summary != "" {
+		b.WriteString("\n  " + summary)
+	}
+	return b.String()
+}
+
 // ---------------- 5. join ----------------
 
 func stepJoin(ctx context.Context, s *Session) error {
@@ -523,11 +632,13 @@ func stepJoin(ctx context.Context, s *Session) error {
 	run := fmt.Sprintf("set -a; . %s; set +a; rc=0; MASTER=%s SERVER_OVERRIDE=localhost:6443 ASSUME_YES=1 %s join || rc=$?; rm -f %s; exit $rc",
 		sshx.ShellQuote(remoteEnv), sshx.ShellQuote(s.To.APIServer), sshx.ShellQuote(script), sshx.ShellQuote(remoteEnv))
 	joinRes, err := s.SSH.RunScript(ctx, s.NodeIP, run)
+	// 无论成败都要把脚本输出搬进日志：失败时它的 [FAIL] 行就是“为什么没成”的第一手答案。
+	s.logScriptOutput("join", joinRes.Stdout)
 	if err != nil {
 		logs, _ := s.SSH.Run(ctx, s.NodeIP, "journalctl", "-u", "kubelet", "-n", "25", "--no-pager")
-		return fmt.Errorf("kubeadm join 失败: %w\n  kubelet 最近日志:\n%s", err, indent(plainText(logs.Stdout), "    | "))
+		return fmt.Errorf("kubeadm join 失败: %w%s\n  kubelet 最近日志:\n%s",
+			err, scriptFailSummary(joinRes.Stdout), indent(plainText(logs.Stdout), "    | "))
 	}
-	s.logScriptOutput("join", joinRes.Stdout)
 	return nil
 }
 
@@ -576,7 +687,7 @@ func stepVerify(ctx context.Context, s *Session) error {
 		sshx.ShellQuote(s.To.APIServer), sshx.ShellQuote(script)))
 	s.logScriptOutput("节点自检", res.Stdout)
 	if err != nil {
-		return fmt.Errorf("节点侧自检未通过: %w", err)
+		return fmt.Errorf("节点侧自检未通过: %w%s", err, scriptFailSummary(res.Stdout))
 	}
 	return nil
 }

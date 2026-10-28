@@ -170,6 +170,37 @@ type Result struct {
 	Planned  bool
 }
 
+// MigrationDone 报告“这次失败发生在所有破坏性步骤之后”——也就是搬迁动作其实已经走完，
+// 剩下的只是验收。失败提示靠它换主语：验收没通过 ≠ 搬迁失败。
+//
+// 判据取自步骤表本身（哪些步骤标了 Destructive），不硬编码 "verify" 这个名字：
+// 步骤顺序一变这里跟着变；verify-only 路径没有任何破坏性步骤，因此恒为 false。
+func (r *Result) MigrationDone() bool {
+	if r == nil || r.FailedAt == "" {
+		return false
+	}
+	steps := stepsFor(r.Path)
+	total := 0
+	for _, st := range steps {
+		if st.Destructive {
+			total++
+		}
+	}
+	if total == 0 {
+		return false
+	}
+	before := 0
+	for _, st := range steps {
+		if st.ID == r.FailedAt {
+			return before == total
+		}
+		if st.Destructive {
+			before++
+		}
+	}
+	return false
+}
+
 // Run 执行一次搬运（或只预检）。
 func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Registry, ssh *sshx.Client, log *slog.Logger) (*Result, error) {
 	if opts.ReadyTimeout <= 0 {

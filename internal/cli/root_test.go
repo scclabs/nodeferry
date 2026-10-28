@@ -241,3 +241,35 @@ func TestFailureHints(t *testing.T) {
 		t.Fatalf("没有 IP 时应退回节点名，实际 %q", nameOnly)
 	}
 }
+
+// TestFailureHintsWhenOnlyVerifyFailed 锁定“搬迁已完成、只是验收没过”时的提示主语。
+//
+// 为什么值得单测：真机上出现过一次成功的搬迁被判失败，而失败提示里并列给出“掉头（撤销）”。
+// 照那个提示做就是再开一次不可逆窗口，去回应一个出在自检自身的问题——所以这时必须说清
+// “搬迁动作已完成、失败的只是只读的验收”，并给“掉头”加上前提。
+func TestFailureHintsWhenOnlyVerifyFailed(t *testing.T) {
+	res := &move.Result{
+		Path: move.PathSource, From: "cluster-a", To: "cluster-b",
+		NodeName: "cn-1", NodeIP: "192.0.2.54", FailedAt: "verify",
+	}
+	joined := strings.Join(failureHints(res), "\n")
+	if !strings.Contains(joined, "搬迁动作已执行完毕") {
+		t.Errorf("验收失败时应说明搬迁动作已完成，实际 %q", joined)
+	}
+	if !strings.Contains(joined, "（仅在确认这次搬迁本身有问题时才需要）") {
+		t.Errorf("搬迁已完成时“掉头”必须带上前提，实际 %q", joined)
+	}
+
+	// 反过来：cutover 中途失败时不能说“搬迁已完成”，掉头也不需要加前提。
+	mid := &move.Result{
+		Path: move.PathSource, From: "cluster-a", To: "cluster-b",
+		NodeName: "cn-1", NodeIP: "192.0.2.54", FailedAt: "cutover",
+	}
+	joined = strings.Join(failureHints(mid), "\n")
+	if strings.Contains(joined, "搬迁动作已执行完毕") {
+		t.Errorf("cutover 中途失败不能说搬迁已完成，实际 %q", joined)
+	}
+	if strings.Contains(joined, "（仅在确认这次搬迁本身有问题时才需要）") {
+		t.Errorf("cutover 失败时“掉头”不需要加前提，实际 %q", joined)
+	}
+}

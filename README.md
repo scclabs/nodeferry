@@ -109,7 +109,10 @@ clusters:
 ## 安全模型
 
 - **SSH 互信是使用前提**：工具不管理密钥、known_hosts 或校验策略，只调用系统 `ssh`（`BatchMode=yes`，
-  绝不交互），执行机的 `~/.ssh/config`、agent、ProxyJump 直接生效；
+  绝不交互），执行机的 `~/.ssh/config`、agent、ProxyJump 直接生效；**节点 → 目标控制面的第二跳**
+  也要能免密 SSH（`verify` 的冗余 CA 交叉校验走这一跳），预检会探一次：不通只 WARN 并给出修法
+  （例如在节点上 `ssh-keygen -f /root/.ssh/known_hosts -R <目标控制面>` 清掉过期 host key），
+  不影响搬迁本身；
 - **token 不进命令行、不进日志**：以 0600 写在控制面，临时下发到节点 0600，`join` 步骤后立即删除；
 - **CA 必须对得上**：每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，并校验 `kubeadm` 给出的
   `--discovery-token-ca-cert-hash` 属于目标集群 CA；

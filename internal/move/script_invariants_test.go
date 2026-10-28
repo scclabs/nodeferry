@@ -228,8 +228,8 @@ func TestVerifyCrossCheckThreeStates(t *testing.T) {
 	// source 脚本（屏蔽 exit），把 master_ca_fp 打桩成“控制面上的 CA 指纹”，然后看计数器。
 	harness := `exit() { :; }
 source "$1" >/dev/null 2>&1 || true
-master_ca_fp() { printf '%s' "$STUB_MFP"; }
-MASTER=192.168.3.21; MASTER_WAS_SET=1; MASTER_FP_ERR="${STUB_ERR:-}"
+master_ca_fp() { MASTER_FP_OUT="$STUB_MFP"; MASTER_FP_ERR="${STUB_ERR:-}"; }
+MASTER=192.168.3.21; MASTER_WAS_SET=1
 crosscheck_master_ca "$LOCAL_FP"
 printf 'RESULT PASS=%d WARN=%d FAIL=%d\n' "$PASS_N" "$WARN_N" "$FAIL_N"`
 	cases := []struct {
@@ -298,5 +298,65 @@ func TestKubeletErrorWindowStartsAfterKubeletStart(t *testing.T) {
 	}
 	if !strings.Contains(body, "本轮跳过报错检查") {
 		t.Error("启动尚不足宽限期时应明确说明跳过，而不是假装“无明显错误”")
+	}
+}
+
+// TestVerifyCrossCheckReportsWhyItCouldNotReadMaster 用真 bash 端到端跑一次“第二跳不通”：
+// 消息里必须带上 ssh 给出的原因。
+//
+// 这条用例是补真机上踩到的坑：crosscheck 曾经用 `mfp="$(master_ca_fp)"` 取值，而命令替换是
+// 子 shell——master_ca_fp 在里面设的 MASTER_FP_ERR 传不出来，于是“为什么取不到”永远是空的，
+// 只剩一句“SSH 未打通”，排障价值几乎为零。这里打桩 ssh_master 的 stderr，钉住原因能传到消息里。
+func TestVerifyCrossCheckReportsWhyItCouldNotReadMaster(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("环境里没有 bash：跳过行为用例")
+	}
+	script, err := filepath.Abs(filepath.Join("scripts", NodeJoinScriptName))
+	if err != nil {
+		t.Fatalf("定位内嵌脚本失败: %v", err)
+	}
+	harness := `exit() { :; }
+source "$1" >/dev/null 2>&1 || true
+ssh_master() {
+  printf '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n' >&2
+  printf '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n' >&2
+  printf 'Host key verification failed.\r\n' >&2   # 真机上 ssh 这里带 CR，别让它进日志
+  return 255
+}
+MASTER=192.168.3.21; MASTER_WAS_SET=1
+crosscheck_master_ca "$LOCAL_FP"
+printf 'RESULT PASS=%d WARN=%d FAIL=%d\n' "$PASS_N" "$WARN_N" "$FAIL_N"`
+	cmd := exec.Command(bash, "-c", harness, "harness", script)
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(os.Environ(), "LOCAL_FP=deadbeef")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("harness 执行失败: %v\n%s", err, out)
+	}
+	got := string(out)
+	if !strings.Contains(got, "取不到 MASTER=192.168.3.21") {
+		t.Errorf("取不到控制面 CA 时应 WARN 说明：\n%s", got)
+	}
+	if !strings.Contains(got, "Host key verification failed.") {
+		t.Errorf("WARN 必须带上 ssh 给出的原因（命令替换会丢掉它）：\n%s", got)
+	}
+	if strings.Contains(got, "\r") {
+		t.Errorf("原因里不能留 CR（ssh 的 host key 告警带 \\r，原样进日志就是乱码）：%q", got)
+	}
+	if !strings.Contains(got, "RESULT PASS=0 WARN=1 FAIL=0") {
+		t.Errorf("取不到控制面 CA 只能 WARN，不能算失败：\n%s", got)
+	}
+}
+
+// TestCrossCheckReadsMasterFPThroughGlobal 锁住调用方式：crosscheck 必须直接调用
+// master_ca_fp 并读 MASTER_FP_OUT，不能写 `$(master_ca_fp)`——那会让失败原因永远为空。
+func TestCrossCheckReadsMasterFPThroughGlobal(t *testing.T) {
+	body := shellFunc(t, "crosscheck_master_ca")
+	if strings.Contains(body, "$(master_ca_fp)") {
+		t.Error("crosscheck_master_ca 不能用 $(master_ca_fp)：子 shell 里设的 MASTER_FP_ERR 会丢")
+	}
+	if !strings.Contains(body, `mfp="$MASTER_FP_OUT"`) {
+		t.Error("crosscheck_master_ca 应从 MASTER_FP_OUT 取结果（配合直接调用 master_ca_fp）")
 	}
 }

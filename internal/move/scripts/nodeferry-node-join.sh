@@ -111,13 +111,28 @@ ca_fp() {  # $1 = ca.crt 路径 -> 公钥指纹（= kubeadm --discovery-token-ca
     | openssl pkey -pubin -outform der 2>/dev/null \
     | sha256sum | cut -d' ' -f1
 }
-MASTER_FP_ERR=""   # master_ca_fp 取不到时留下首行原因（known_hosts 冲突 / 免密未建 / 22 被拦），供 verify 说明为什么取不到
+MASTER_FP_OUT=""   # master_ca_fp 的结果：控制面 CA 指纹（取不到时为空）
+MASTER_FP_ERR=""   # 取不到时的原因（ssh stderr 的最后一行非空行），供 verify 说明为什么取不到
+
+# master_ca_fp 取控制面 CA 指纹：结果同时写在 stdout 与 MASTER_FP_OUT。
+#
+# 为什么要有 MASTER_FP_OUT 这个“多余”的出口：MASTER_FP_ERR 只有在**直接调用**时才传得出来
+# （`master_ca_fp >/dev/null; fp="$MASTER_FP_OUT"`）。写成 `$(master_ca_fp)` 就是子 shell，
+# 里面设的两个变量都会丢——真机验证时就因此让失败原因一直是空的，而“为什么取不到”恰恰是
+# 这个 WARN 的全部价值。需要原因的调用方必须直接调用，不要用命令替换。
 master_ca_fp() {
-  local errf out
+  local errf
   errf="$(mktemp 2>/dev/null)" || errf=/dev/null
-  out="$(ssh_master "openssl x509 -in ${CERT_DIR}/ca.crt -noout -pubkey | openssl pkey -pubin -outform der | sha256sum" 2>"$errf" | cut -d' ' -f1)"
-  if [[ "$errf" != /dev/null ]]; then MASTER_FP_ERR="$(head -1 "$errf" 2>/dev/null)"; rm -f "$errf"; fi
-  printf '%s' "$out"
+  MASTER_FP_OUT="$(ssh_master "openssl x509 -in ${CERT_DIR}/ca.crt -noout -pubkey | openssl pkey -pubin -outform der | sha256sum" 2>"$errf" | cut -d' ' -f1)"
+  MASTER_FP_ERR=""
+  if [[ "$errf" != /dev/null ]]; then
+    # host key 冲突时 ssh 的 stderr 以 @@@@ 边框开头，首行没有信息量；取最后一行非空行
+    # （那才是 "Host key verification failed." 这类真正说明问题的一句）。
+    # 顺手去掉 \r：真机上 ssh 的 host key 警告带 CR，原样进日志就是乱码。
+    MASTER_FP_ERR="$(grep -v '^[[:space:]]*$' "$errf" 2>/dev/null | tail -1 | tr -d '\r')"
+    rm -f "$errf"
+  fi
+  printf '%s' "$MASTER_FP_OUT"
 }
 
 # 交叉校验（可选、冗余）：本机 CA 指纹是否也等于控制面上的 CA。
@@ -128,7 +143,9 @@ master_ca_fp() {
 # 编排路径下工具还会独立核对节点 CA 与注册表 CA，所以取不到就只说明"本次跳过"。
 crosscheck_master_ca() {   # $1 = 本机 CA 指纹（调用方保证非空）
   [[ "${MASTER_WAS_SET:-0}" == "1" ]] || return 0   # 没给 MASTER 就不猜控制面，免得误报
-  local want="${1:-}" mfp; mfp="$(master_ca_fp)"
+  local want="${1:-}" mfp
+  master_ca_fp >/dev/null   # 直接调用：命令替换会丢掉 MASTER_FP_ERR（见 master_ca_fp 注释）
+  mfp="$MASTER_FP_OUT"
   if [[ -z "$mfp" ]]; then
     warn "  取不到 MASTER=${MASTER} 的 CA 指纹（节点→控制面第二跳 SSH 未打通${MASTER_FP_ERR:+：${MASTER_FP_ERR}}）→ 跳过交叉校验"
   elif [[ "$want" == "$mfp" ]]; then

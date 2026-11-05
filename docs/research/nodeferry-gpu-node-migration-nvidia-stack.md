@@ -9,8 +9,8 @@
 
 | # | 结论 | 依据 |
 |---|---|---|
-| 1 | **kubespray v2.32.0 自带一个 NVIDIA GPU role，但默认关闭**（`nvidia_accelerator_enabled: false`），且该 role 内容陈旧（默认驱动 390.87、只有 ubuntu-16/18 的 vars）。NDF 也是默认关闭。→ 基线集群**默认不含任何 GPU 栈**。 | [defaults/main.yml](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubernetes-apps/container_engine_accelerator/nvidia_gpu/defaults/main.yml)、[meta/main.yml#L97](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubernetes-apps/meta/main.yml) |
-| 2 | kubespray v2.32.0 默认 **Kubernetes 1.36.0 / containerd 2.3.5 / runc 1.4.3**。→ 目标集群的 GPU Operator 只能是 **26.3.x 或 26.7.x**（其余版本不支持 k8s 1.36）。 | [release notes](https://github.com/kubernetes-sigs/kubespray/releases/tag/v2.32.0)、[checksums.yml](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubespray_defaults/vars/main/checksums.yml) |
+| 1 | **kubespray v2.32.0 自带一个 NVIDIA GPU role，但默认关闭**（`nvidia_accelerator_enabled: false`），且该 role 内容陈旧（默认驱动 390.87、只有 ubuntu-16/18 的 vars）。NFD 也是默认关闭。→ 基线集群**默认不含任何 GPU 栈**。 | [defaults/main.yml](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubernetes-apps/container_engine_accelerator/nvidia_gpu/defaults/main.yml)、[meta/main.yml#L97](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubernetes-apps/meta/main.yml) |
+| 2 | kubespray v2.32.0 默认 **Kubernetes 1.36.4 / containerd 2.3.5 / runc 1.4.3**。→ 目标集群的 GPU Operator 只能是 **26.3.x 或 26.7.x**（其余版本不支持 k8s 1.36）。 | [release notes](https://github.com/kubernetes-sigs/kubespray/releases/tag/v2.32.0)、[checksums.yml](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubespray_defaults/vars/main/checksums.yml) |
 | 3 | **GPU Operator 不会「覆盖」宿主已装的驱动**：driver pod 的 init container 用 `chroot /host nvidia-smi` 探测，成功就打 `nvidia.com/gpu.deploy.driver=pre-installed` 并退出。维护者原话："The operator cannot 'overwrite' the driver." | [getting-started.html](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/getting-started.html)、[issue #2150](https://github.com/NVIDIA/gpu-operator/issues/2150)、[k8s-driver-manager main.go](https://github.com/NVIDIA/k8s-driver-manager/blob/v0.12.1/cmd/driver-manager/main.go) |
 | 4 | **但「宿主有没有 nvidia-smi」是分水岭**。若驱动是**由 driver 容器**装的（容器 rootfs `/run/nvidia/driver`，宿主 `/usr/bin` 无 nvidia-smi），探测会失败 → 走「卸载并重装驱动」路径：驱逐 GPU operand → `rmmod nvidia/nvidia_uvm/nvidia_modeset` → 重装。**【推断】** | [ubuntu24.04/nvidia-driver](https://github.com/NVIDIA/gpu-driver-container/blob/main/ubuntu24.04/nvidia-driver)、[k8s-driver-manager](https://github.com/NVIDIA/k8s-driver-manager/blob/v0.12.1/cmd/driver-manager/main.go) |
 | 5 | 重装路径有一条**快速旁路**：`/sys/module/nvidia/refcnt` 存在 **且** `/run/nvidia/nvidia-driver.state` 存在 **且** `DRIVER_CONFIG_DIGEST` 环境变量与文件中存的 digest 相等 → 只重装 userspace、不重载内核模块。digest 由两个集群各自的 ClusterPolicy 计算，**跨集群不一致的概率很高**。 | [ubuntu24.04/nvidia-driver#L677](https://github.com/NVIDIA/gpu-driver-container/blob/main/ubuntu24.04/nvidia-driver) |
@@ -68,7 +68,7 @@ nvidia_gpu_nodes: []
 | 项 | v2.32.0 的取值 | 证据 |
 |---|---|---|
 | Kubernetes minor | **1.36**（release notes: *"Kubernetes 1.36 is the default minor version"*） | [release notes](https://github.com/kubernetes-sigs/kubespray/releases/tag/v2.32.0) |
-| Kubernetes patch（amd64 默认） | **1.36.0**（`kube_version` 取 `kubelet_checksums['amd64']` 的首个 key；amd64 仅列 1.36.0 / 1.35.0 / 1.34.0） | [checksums.yml](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubespray_defaults/vars/main/checksums.yml)、[download.yml#L78](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubespray_defaults/defaults/main/download.yml) |
+| Kubernetes patch（amd64 默认） | **1.36.4**（`kube_version` 取 `kubelet_checksums['amd64']` 的首个 key；amd64 的 key 集合是 1.36.0–1.36.4 / 1.35.0–1.35.8 / 1.34.0–1.34.11，排序后**首个即 1.36.4**） | [checksums.yml](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubespray_defaults/vars/main/checksums.yml)、[download.yml#L78](https://github.com/kubernetes-sigs/kubespray/blob/v2.32.0/roles/kubespray_defaults/defaults/main/download.yml) |
 | containerd | **2.3.5**（`containerd_archive_checksums` amd64 首个 key） | 同上 |
 | runc | **1.4.3** | 同上 |
 | CRI-O | 1.36.5（可选运行时） | 同上 |
@@ -321,7 +321,7 @@ RUNTIME_DROP_IN_CONFIG  默认 /etc/containerd/conf.d/99-nvidia.toml
 | A6a | **若宿主能跑 nvidia-smi** → 打 `nvidia.com/gpu.deploy.driver=pre-installed`，sleep 60s，`return fmt.Errorf("driver is pre-installed on host")` → pod 终止，且因 nodeSelector 不再匹配而**不会被重新调度** → **完全不碰宿主驱动** | 源码 + [getting-started 原文](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/getting-started.html) |
 | A6b | **若宿主不能跑 nvidia-smi**（典型：驱动当初是由 driver 容器装的）→ 进入 `uninstall_driver` 全流程：fetch labels → cordon/drain → 驱逐 GPU operand pods → `rmmod nvidia-modset/-uvm/-peermem/nvidia` → `umount -l -R /run/nvidia/driver` → 重装驱动 | 源码 + [gpu-driver-container](https://github.com/NVIDIA/gpu-driver-container/blob/main/ubuntu24.04/nvidia-driver) |
 | A6b-i | 但先查**快速旁路**：`/sys/module/nvidia/refcnt` 存在 **且** `/run/nvidia/nvidia-driver.state` 存在 **且** `DRIVER_CONFIG_DIGEST`（operator 注入）与文件中存的 digest 相等 → 只做 userspace 重装，**不重载内核模块** | [nvidia-driver#L677-L688](https://github.com/NVIDIA/gpu-driver-container/blob/main/ubuntu24.04/nvidia-driver) |
-| A6b-ii | digest 不等 → `_unload_driver`：先停 nvidia-persistenced / gridd / topologyd / fabricmanager / nvlsm，然后检查 `refcnt`；**若任一模块仍被占用则直接报错退出**："Could not unload NVIDIA driver kernel modules, driver is in use" → pod 失败重试 | [同上](#L_unload_driver) |
+| A6b-ii | digest 不等 → `_unload_driver`：先停 nvidia-persistenced / gridd / topologyd / fabricmanager / nvlsm，然后检查 `refcnt`；**若任一模块仍被占用则直接报错退出**："Could not unload NVIDIA driver kernel modules, driver is in use" → pod 失败重试 | [nvidia-driver](https://github.com/NVIDIA/gpu-driver-container/blob/main/ubuntu24.04/nvidia-driver)（`_unload_driver`） |
 | A7 | toolkit DaemonSet 起 → 重写 containerd 配置 / CDI spec / RuntimeClass；GFD、DCGM exporter、MIG manager 依次起 | [getting-started](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/getting-started.html) |
 | A8 | device plugin `Register` → kubelet 写 `allocatable["nvidia.com/gpu"]` | [Kubernetes Device Plugins](https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/) |
 | A9 | MIG Manager：`nvidia.com/mig.config` 标签在**新集群里不存在** → operator 若 `migManager.config.default == all-disabled` 会把它设成 `all-disabled`。**若 GPU 上仍是启用 MIG 的状态，这会触发一次 MIG 重配置**（MIG Manager 会终止所有 GPU pod 再改几何） | [nodelabeling_controller.go](https://github.com/NVIDIA/gpu-operator/blob/main/controllers/nodelabeling_controller.go) + [gpu-operator-mig](https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-operator-mig.html) |
@@ -405,7 +405,7 @@ RUNTIME_DROP_IN_CONFIG  默认 /etc/containerd/conf.d/99-nvidia.toml
 |---|---|---|---|
 | R1 | **会动宿主机 driver（卸载 + 重装内核模块）** | 目标集群装了 GPU Operator 且 `driver.enabled=true`（默认）**且** `chroot /host nvidia-smi` 失败（宿主无 nvidia-smi）**且** `DRIVER_CONFIG_DIGEST` ≠ `/run/nvidia/nvidia-driver.state` 中的值 | `rmmod nvidia-modset/-uvm/-peermem/nvidia` → 所有使用 GPU 的进程失去设备；驱动编译 → 数分钟；节点在期间不可用 |
 | R2 | **会动宿主机 driver（仅 userspace）** | 同 R1 但 digest 相等 且 `/sys/module/nvidia/refcnt` 与 state 文件都在 | 只重装用户态、重挂 rootfs；**不重载内核模块**，相对温和 |
-| R3 | **会重启 GPU 相关 DaemonSet** | 目标集群装了 GPU Operator（情况 A）或裸 device plugin（情况 B） | 新集群里这些 Pod **全部是新建的**（不存在"重启"——旧集群的 Pod 已随节点删除而消失）。真正会"重启"的是**同一个集群内**因 label 变化导致的重新调度，例如 MIG Manager 在重配前终止 device-plugin / GFD / DCGM exporter |
+| R3 | **会重建 GPU 相关 Pod** | 目标集群装了 GPU Operator（情况 A）或裸 device plugin（情况 B） | 新集群里这些 Pod **全部是新建的**——不存在"重启"，旧集群的 Pod 已随节点删除而消失。唯一真正会被终止重启的是**同一集群内**因 label 变化触发的重新调度，例如 MIG Manager 在重配前终止 device-plugin / GFD / DCGM exporter |
 | R4 | **会丢 GPU 可调度性（时间窗）** | 从 kubelet 停止 → 目标集群 kubelet 启动 → device plugin 注册 → kubelet 更新 `allocatable` 的整段时间 | 期间 `nvidia.com/gpu` 不存在，调度器不会把 GPU Pod 放到该节点。nodeferry 的 30–40s 窗口内必然发生 |
 | R5 | **GPU 可调度性永久丢失** | 目标集群无 device plugin（情况 C），或 device plugin 因驱动/MIG/CDI 不匹配而起不来 | `allocatable` 里永远没有 `nvidia.com/gpu`；需人工介入 |
 | R6 | **影响正在运行的 GPU 任务** | （a）kubelet 重启本身会驱逐/终止该节点上的 Pod；（b）MIG Manager 重配会**主动终止所有 GPU pod**；（c）driver `_unload_driver` 会先停 nvidia-persistenced / fabricmanager / nvlsm | 任务中断。**这是设计上不可避免的**——nodeferry 的定位就是"GPU 工作负载会被驱逐/停止" |
@@ -441,22 +441,22 @@ RUNTIME_DROP_IN_CONFIG  默认 /etc/containerd/conf.d/99-nvidia.toml
 
 按投入产出排序：
 
-1. **preflight 增加「目标集群 GPU Operator 版本 × 目标 k8s minor × containerd 版本」三元组校验。** 对 kubespray v2.32.0 基线（k8s 1.36 / containerd 2.3.5），合法组合基本只有 26.3.x 与 26.7.x。硬编码一张最小矩阵（§2.1）即可，来源 URL 写进注释。
+1. **preflight 增加「目标集群 GPU Operator 版本 × 目标 k8s minor × containerd 版本」三元组校验。**【**现状：未实现**——`internal/move/version.go` 只判 k8s 区间（1.34–1.36）与 containerd ≥2.0.0，没有 operator 版本矩阵。】对 kubespray v2.32.0 基线（k8s 1.36 / containerd 2.3.5），合法组合基本只有 26.3.x 与 26.7.x。硬编码一张最小矩阵（§2.1）即可，来源 URL 写进注释。
 
-2. **preflight 增加「目标集群是否有 GPU 供给方」探测。** 查目标集群是否存在 device plugin DaemonSet（`gpu-operator` 命名空间，或集群内任一节点 `allocatable["nvidia.com/gpu"]` 存在）。没有就强警告，因为这直接决定 §6.3 的静默降级。
+2. **preflight 增加「目标集群是否有 GPU 供给方」探测。**【**现状：已实现**，见 `internal/move/gpu.go` 的 `cluster.GPUProviderDaemonSets()`。】查目标集群是否存在 device plugin DaemonSet（`gpu-operator` 命名空间，或集群内任一节点 `allocatable["nvidia.com/gpu"]` 存在）。没有就强警告，因为这直接决定 §6.3 的静默降级。
 
-3. **preflight 增加「宿主驱动可见性」探测。** 在节点上执行 `nvidia-smi --query-gpu=driver_version --format=csv,noheader`（**从宿主直接执行**，模拟 GPU Operator 的 `chroot /host nvidia-smi`）：
+3. **preflight 增加「宿主驱动可见性」探测。**【**现状：已实现**——`gpu.go` 的 `gpuFindings` 已按下面三条分支给结论。】在节点上执行 `nvidia-smi --query-gpu=driver_version --format=csv,noheader`（**从宿主直接执行**，模拟 GPU Operator 的 `chroot /host nvidia-smi`）：
    - 成功 + 目标集群有 GPU Operator → 预期走 `pre-installed` 分支，**不动宿主驱动**，风险低；
    - 失败 + 目标集群有 GPU Operator 且 `driver.enabled=true` → **强警告：目标集群会 rmmod 并重装驱动**；
    - 失败 + 目标集群无 GPU Operator → 警告：GPU 大概率不可用。
 
-4. **探测并记录 `/run/nvidia/nvidia-driver.state` 与 `/sys/module/nvidia/refcnt`。** 这两个文件决定目标集群是否会走「快速旁路」。nodeferry 的 `snapshot` 步骤顺手记录它们，`verify` 步骤再比对一次，就能在台账里留下"是否发生了驱动重装"的证据。
+4. **探测并记录 `/run/nvidia/nvidia-driver.state` 与 `/sys/module/nvidia/refcnt`。**【**现状：部分实现**——两者都已由 `internal/nodefacts` 作为只读事实采集（`DriverState` / `DriverRefcnt`），`DriverState` 已参与 `gpuFindings` 的告警，`DriverRefcnt` 尚未参与结论；`snapshot` 步骤已在 0.3.x 删除，所以比对只能放在 `verify` 或事后日志分析里。】这两个文件决定目标集群是否会走「快速旁路」，记录下来就能留下"是否发生了驱动重装"的证据。
 
-5. **verify 增加断言：本节点在目标集群的 `allocatable["nvidia.com/gpu"]` 是否恢复。** 建议带超时（device plugin 注册 + kubelet 上报不是瞬时的）。注意 `nodeferry` 目前 30–40 秒的窗口可能**不够**：NFD 打标 → operator 同步 → DaemonSet 调度 → device plugin 注册是一条多跳链路，v0.19.0 的「节点重建立即重打标」能显著缩短，但 MIG Manager / driver 重装不受此保护。
+5. **verify 增加断言：本节点在目标集群的 `allocatable["nvidia.com/gpu"]` 是否恢复。**【**现状：未实现**——仓库里没有任何读取 `allocatable` 的代码。】建议带超时（device plugin 注册 + kubelet 上报不是瞬时的）。注意 `nodeferry` 目前 30–40 秒的窗口可能**不够**：NFD 打标 → operator 同步 → DaemonSet 调度 → device plugin 注册是一条多跳链路，v0.19.0 的「节点重建立即重打标」能显著缩短，但 MIG Manager / driver 重装不受此保护。
 
-6. **文档里明确写出「节点平移的宿主侧残留清单」**（§5.4 + §8 R11/R12），特别是：`/etc/containerd/conf.d/99-nvidia.toml`、`/etc/nvidia-container-runtime/config.toml`、`/var/run/cdi/*`、`/run/nvidia/*`、`/run/kernel/postinst.d/update-nvidia-driver`。这些**不在 nodeferry 现有的「集群身份」清单里**，但确实会影响平移后的行为。
+6. **文档里明确写出「节点平移的宿主侧残留清单」**（§5.4 + §8 R11/R12）。**【**现状：已实现**——`docs/requirements.md` §H 有清单，`gpu.go` 也会在预检时报出实际发现的残留。】**特别是：`/etc/containerd/conf.d/99-nvidia.toml`、`/etc/nvidia-container-runtime/config.toml`、`/var/run/cdi/*`、`/run/nvidia/*`、`/run/kernel/postinst.d/update-nvidia-driver`。这些**不在 nodeferry 现有的「集群身份」清单里**，但确实会影响平移后的行为。
 
-7. **MIG 与 time-slicing 单列一节风险说明。** 这两者的「期望状态」都在集群 side（node label + ConfigMap），跨集群必然丢失，且 MIG Manager 会主动终止 GPU Pod 去重配。用户如果以为「平移只丢 30 秒」会在这个场景被打脸。
+7. **MIG 与 time-slicing 单列一节风险说明。**【**现状：部分落地**——`gpu.go` 已有 MIG 实例告警、`requirements.md` §H 有说明，但没有单列一节。】这两者的「期望状态」都在集群 side（node label + ConfigMap），跨集群必然丢失，且 MIG Manager 会主动终止 GPU Pod 去重配。用户如果以为「平移只丢 30 秒」会在这个场景被打脸。
 
 ---
 

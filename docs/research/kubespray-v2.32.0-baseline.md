@@ -160,6 +160,8 @@ kubeadm 自身的 skew（官方明文，进入本工具关键路径）：
 
 ### 3.2 kubeadm JoinConfiguration 的 API 版本演进
 
+> **对本项目不适用（已核对仓库现状）**：nodeferry 执行 `kubeadm join` 用的是 CLI flag（`nodeferry-node-join.sh` 的 `cmd_join`：`kubeadm join $JOIN_URL --token … --cri-socket … --ignore-preflight-errors=… --v=5`），**全仓库没有 JoinConfiguration 的写入方**。下面两张表只对 kubespray 自己生成的 `kubeadm-client.conf` 有意义，保留为背景。
+
 | API 版本 | 引入 | 弃用 | 移除 | 证据 |
 |---|---|---|---|---|
 | `kubeadm.k8s.io/v1beta1` | ≤1.14 | 1.15（可 migrate 到 v1beta2） | **1.22** | `v1beta4/doc.go` "Migration from old kubeadm config versions" |
@@ -301,7 +303,7 @@ kubeadm 自身的 skew（官方明文，进入本工具关键路径）：
 | 控制面 endpoint | `https://localhost:6443`（worker 侧经 nginx-proxy） | 若节点上没有 nginx-proxy 或 upstream 不含目标控制面 IP ⇒ NotReady |
 | cgroup 版本 | cgroup v2（`failCgroupV1: true`） | 节点 kubelet 启动失败 |
 | swap | 已关闭（swap.target 被 mask） | `failSwapOn: true` ⇒ kubelet 启动失败 |
-| kernel | ≥5.13 仅当 nftables 模式；Cilium 需 ≥4.9.17 | preflight `SystemVerification` / 运行时异常 |
+| kernel | ≥5.13（基线形态就是 nftables 模式，`docs/requirements.md` §A 列为硬门禁）；Cilium 自身需 ≥4.9.17 | preflight `SystemVerification` / 运行时异常 |
 | CNI | 默认 calico（不是 Cilium） | 工具若硬编码 Cilium 假设会误判 |
 
 ### 4.3 应当**明确拒绝**的组合
@@ -323,7 +325,7 @@ kubeadm 自身的 skew（官方明文，进入本工具关键路径）：
 
 ### 4.5 给 nodeferry 的具体工程建议【推断】
 
-1. **join 配置统一写 `kubeadm.k8s.io/v1beta4`**，与 kubespray v2.32.0 一致；只使用跨 minor 稳定字段。
+1. **不适用**：nodeferry 不生成 JoinConfiguration，join 走 CLI flag（见 §3.2 的现实核对）——「统一写 `kubeadm.k8s.io/v1beta4`」只对 kubespray 自己生成的 `kubeadm-client.conf` 有意义。
 2. **优先让 kubelet 走标准 TLS bootstrap**：工具删掉/备份旧的 `/etc/kubernetes/kubelet.conf` 与 `bootstrap-kubelet.conf`，由 `kubeadm join` 生成新身份；这样自动继承 1 年有效期与 `rotateCertificates` 轮换。
 3. 若必须**直放证书**：
    - 证书 CN 必须是 `system:node:<nodeName>`、O 含 `system:nodes`；
@@ -332,7 +334,7 @@ kubeadm 自身的 skew（官方明文，进入本工具关键路径）：
    - 必须预期 kubelet 在轮换时会**重写 `kubelet.conf`**，把 `client-certificate-data` 换成 `/var/lib/kubelet/pki/kubelet-client-current.pem`；工具不要把它当作稳定状态去回读。
 4. **nginx upstream 改写点**：`/etc/nginx/nginx.conf` 的 `upstream kube_apiserver { server <ip>:6443; ... }`，逐个控制面 `main_access_ip`；改完需要让静态 Pod 重载（nginx 静态 Pod 挂载 `/etc/nginx`）。
 5. **`server` 字段核对**：worker 的 `kubelet.conf` 期望 `https://localhost:6443`；若目标集群是外部 LB 场景，kubespray 会把它改成 `kube_apiserver_endpoint`（外部 LB 地址），工具必须跟随而不能假定 localhost。
-6. 把 `FileAvailable--etc-kubernetes-kubelet.conf`、`DirAvailable--etc-kubernetes-manifests` 这类**路径派生名**抽成常量并配单测，避免硬编码漂移。
+6. **已实现**：脚本里的 `IGNORE_PREFLIGHT` 已硬编码这四项路径派生名，`TestIgnorePreflightErrorsAreLocked` 与 `TestIgnorePreflightErrorsArePathDerived` 锁住（`internal/move/script_invariants_test.go`）。
 
 ---
 

@@ -2,11 +2,11 @@
 
 调研日期 ~2026-10。所有数字均来自下列已抓取页面；未标注来源的数字一律不写入。
 
-## 重要：URL 修正
+## URL 路径规则（版本化文档用短版本号）
 
-任务给出的两个 URL 实际 **404**，正确路径使用短版本号（`YY.MM`，不带 patch）：
+版本化文档站点的路径用短版本号（`YY.MM`，不带 patch）；带 patch 的写法会 404：
 
-| 任务给的 URL | HTTP | 正确 URL |
+| 带 patch 的路径 | HTTP | 正确路径 |
 | --- | --- | --- |
 | `.../25.10.0/platform-support.html` | 404 | `.../25.10/platform-support.html` |
 | `.../26.3.3/platform-support.html` | 404 | `.../26.3/platform-support.html` |
@@ -54,7 +54,7 @@
 
 ---
 
-# Task B-1：驱动生命周期（gpu-driver-upgrades / 源码 / 驱动容器脚本）
+## 驱动生命周期（gpu-driver-upgrades / 源码 / 驱动容器脚本）
 
 Source: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-driver-upgrades.html
 
@@ -88,7 +88,7 @@ Source: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-
 | `nvidia.com/gpu-driver-upgrade.skip=true` | node label | 文档 "Skipping Driver Upgrades"：跳过该节点的驱动升级 | gpu-driver-upgrades.html |
 | `nvidia.com/gpu-driver-upgrade-drain.skip` | **pod label** | drain 的 PodSelector 默认值 `nvidia.com/gpu-driver-upgrade-drain.skip!=true` | https://github.com/NVIDIA/gpu-operator/blob/main/controllers/upgrade_controller.go (L72) |
 
-> 注意：任务把 `nvidia.com/gpu-driver-upgrade-enabled` 称为 "node label"；operator 源码中它是 **annotation key**。
+> 注意：官方文档把这组 `nvidia.com/gpu-driver-upgrade-*` 里的 `-enabled` 写成 "node label"，但 operator 源码里它是 **annotation key**（本节表格按源码标注）。
 
 ## autoUpgrade 与 drain / cordon
 
@@ -134,14 +134,14 @@ Source: https://github.com/NVIDIA/gpu-driver-container/blob/main/rhel8/nvidia-dr
 
 ---
 
-# Task B-2：卸载（uninstall.html）
+## 卸载（uninstall.html）
 
 Source: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/uninstall.html
 
 官方步骤（逐字命令）：
 
 1. `kubectl get gpucluster gpu-cluster` / `kubectl get resourceclaim --all-namespaces`；必要时 `kubectl delete gpucluster gpu-cluster` + `kubectl wait --for=delete gpucluster/gpu-cluster --timeout=5m`
-2. `kubectl get nvidiadrivers`；`kubectl delete nvidiadriver demo-gold`；`kubectl delete crd nvidiadrivers.nvidia.com`
+2. `kubectl get nvidiadrivers`；`kubectl delete nvidiadriver demo-gold`；`kubectl delete crd nvidiadrivers.nvidia.com`（`demo-gold` / `gpu-cluster` 是官方页面的示例资源名，不是真实名称）
 3. `helm delete -n gpu-operator $(helm list -n gpu-operator | grep gpu-operator | awk '{print $1}')`
 4. `kubectl get pods -n gpu-operator`
 
@@ -163,11 +163,11 @@ CRD 残留（官方）：
 - CDI specs 清理：**未查到**（该页无 CDI 内容）。
 - `/run/nvidia/driver` 挂载点清理：**未查到**（该页无此路径）。
 
-旁证（第三方，非 NVIDIA 官方）：Cozystack 文档称 `nvidia.com/gpu.deploy.driver=pre-installed` **不会**被自动清理（见 Task C），修复命令 `kubectl label node <NODE> nvidia.com/gpu.deploy.driver-`。
+旁证（第三方，非 NVIDIA 官方）：Cozystack 文档称 `nvidia.com/gpu.deploy.driver=pre-installed` **不会**被自动清理（见「节点迁移 / 重新入集群」一节），修复命令 `kubectl label node <NODE> nvidia.com/gpu.deploy.driver-`。
 
 ---
 
-# Task B-3：validator（troubleshooting.html）
+## validator（troubleshooting.html）
 
 Source: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/troubleshooting.html
 
@@ -192,12 +192,12 @@ Source: https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/trou
 
 **宿主 vs 容器**（关键，来自 PR/issue 正文而非文档页）：`driver-validation` 先 `validateHostDriver`（`chroot` 进 `/host` 跑 `nvidia-smi`），失败后落入 `validateDriverContainer` 的无条件重试循环；宿主探测只在进入循环前做**一次**，没有回到宿主检查的路径，只能删 pod 恢复。Source: https://github.com/NVIDIA/gpu-operator/pull/3086 、 https://github.com/NVIDIA/gpu-operator/issues/3085
 
-validator 承认的 `nvidia.com/gpu.deploy.*` label（文档中出现的完整集合；valued node label 实例见 getting-started/medium 节点 dump）：
+validator 承认的 `nvidia.com/gpu.deploy.*` label（文档中出现的完整集合；valued node label 实例见 getting-started/medium 节点 dump）。**注意**：另一份底稿 `nodeferry-gpu-node-migration-nvidia-stack.md` §4.2 的"源码级权威"清单**没有** `.node-status-exporter`，两处清单尚未对齐，以 operator 源码为准：
 `nvidia.com/gpu.deploy.operator-validator`、`.device-plugin`、`.gpu-feature-discovery`、`.dcgm`、`.dcgm-exporter`、`.container-toolkit`、`.mig-manager`、`.nvsm`、`.node-status-exporter`、`.driver`（`true`/`false`/`pre-installed`）、`.operands`。
 
 ---
 
-# Task C：节点迁移 / 重新入集群
+## 节点迁移 / 重新入集群
 
 ## 查到的事实
 

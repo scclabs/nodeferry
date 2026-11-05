@@ -106,7 +106,7 @@ GPU Operator 侧（额外机制与 label）：通过 ConfigMap + `ClusterPolicy 
 
 ### 2.1 文档位置（重要事实）
 
-- 你给的 `https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-feature-discovery.html` **返回 404**（"This page no longer exists. It is a non-supported format."）。GPU Operator 当前文档目录（https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/index.html ）的 TOC 里**已经没有任何 GFD 专页**。
+- 官方文档目录里已没有 GFD 专页：`https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-feature-discovery.html` **返回 404**（"This page no longer exists. It is a non-supported format."）；GPU Operator 文档目录（https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/index.html ）的 TOC 里**已经没有任何 GFD 专页**。
 - GFD 自 device plugin v0.15.0 起移入 k8s-device-plugin 仓库："As of v0.15.0 this repository also holds the implementation for GPU Feature Discovery labels"（README About）。权威 label 表在：https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/main/docs/gpu-feature-discovery/README.md
 - 旧仓库 https://raw.githubusercontent.com/NVIDIA/gpu-feature-discovery/main/README.md 只有 MIGRATION NOTICE（archived）。
 
@@ -154,7 +154,7 @@ MIG `single` 策略附加/覆盖（同 URL）：
 
 MIG `mixed` 策略：`MIG_TYPE=mig-<slice_count>g.<memory_size>.gb`（例 `mig-3g.20gb`），生成 `nvidia.com/MIG_TYPE.count|memory|multiprocessors|slices.ci|slices.gi|engines.copy|engines.decoder|engines.encoder|engines.jpeg|engines.ofa` 以及 `nvidia.com/mig.strategy=mixed`。
 
-**与你题目中假设的差异（重要）**：
+**容易被想错的几点（重要）**：
 - `nvidia.com/gpu.driver-version` **不在** GFD label 表里。驱动版本相关 label 实际是 `nvidia.com/cuda.driver-version.major|minor|revision|full`（旧的 `nvidia.com/cuda.driver.major|minor|rev` 已标注 Deprecated）。
 - `nvidia.com/gpu.present` **不在** GFD 生成 label 表里。它在 GPU Operator/device plugin 文档中作为**节点选择/亲和性**开关出现：device plugin helm `values.yaml` 的 nodeAffinity 注释写 "We allow a GPU deployment to be forced by setting the following label to \"true\""（https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/main/deployments/helm/nvidia-device-plugin/values.yaml ）；GFD 静态 DaemonSet 的 affinity 同样有 "We allow a GFD deployment to be forced by setting the following label to \"true\""（https://raw.githubusercontent.com/NVIDIA/k8s-device-plugin/main/deployments/static/gpu-feature-discovery-daemonset.yaml ）；GPU Operator 文档把它当作 GPU 节点集合选择器使用，`kubectl get nodes -l nvidia.com/gpu.present`（https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-driver-upgrades.html ）。
 
@@ -326,7 +326,7 @@ NFD 组件（README "How it works"）：`nfd-worker`（DaemonSet，每节点）�
 ## 6. 不确定清单（未能证实 / 未能取得官方页面）
 
 1. `nvidia.com/gpu.driver-version`：本次抓取的 GFD label 全表（docs/gpu-feature-discovery/README.md）与 GPU Operator 文档中**均未出现**该 label。实际存在的是 `nvidia.com/cuda.driver-version.major|minor|revision|full`。未找到任何官方页面定义 `nvidia.com/gpu.driver-version`。
-2. `nvidia.com/gpu.present` 的**写入方**：只找到它被官方文档当作选择器/亲和性开关使用，以及用户在 issue #1391 中贴出的节点 label dump；未找到明确说明"由谁写、何时写、何时删"的官方页面。它也不在 GFD 生成 label 表内。
+2. `nvidia.com/gpu.present` 的**写入方**：本文件只找到它被官方文档当作选择器/亲和性开关使用，以及用户在 issue #1391 中贴出的节点 label dump；未找到明确说明"由谁写、何时写、何时删"的官方页面。它也不在 GFD 生成 label 表内。（另一份底稿 `nodeferry-gpu-node-migration-nvidia-stack.md` §4.1 指出写入方是 GPU Operator 的 `nodelabeling_controller.go`，两处口径需按代码/源码对齐。）
 3. GFD 的 **legacy "direct-label" 路径**：未能证实 GFD 曾直接调用 API 写 Node label。当前文档只描述 NFD 中介（feature 文件 / NodeFeature CR）；最接近的历史描述是 GPU Operator 23.3.0 的 "using the NodeFeature API CRD for labeling nodes instead of labeling nodes over gRPC"（即旧路径是 gRPC 给 nfd-master，而非 GFD 直写 Node）。
 4. GPU Operator 的 GFD 专页 https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-feature-discovery.html **返回 404**，当前 TOC 中已无 GFD 页面；无法确认是否已迁移到别处（未在 docs.nvidia.com 上找到替代的 GFD label 参考页）。
 5. k8s-device-plugin 的 **K8s↔plugin 版本兼容表**不存在（README 无 Compatibility 章节）；Kubernetes 官方 device plugin API 矩阵只列到 **1.26**，页面明显滞后（当前 K8s 文档导航已到 v1.37），因此 **v1.27–v1.37 的 v1beta1 兼容性没有官方矩阵可引**。

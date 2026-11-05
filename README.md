@@ -1,7 +1,7 @@
 # nodeferry
 
 <p align="center">
-  <img src="docs/logo.jpeg" alt="nodeferry" width="564">
+  <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/github/v/tag/scclabs/nodeferry" alt="最新版本"></a>

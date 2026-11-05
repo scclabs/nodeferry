@@ -44,6 +44,7 @@ scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 | `主机密钥不在执行机的 known_hosts 里或已变化` | 没记录过，或主机重装换了密钥 | 先人工 `ssh <host>` 核对指纹；确认无误后按你们的流程更新 `known_hosts`（**不要**改工具去跳过校验） |
 | `免密登录不可用` | 密钥/agent 没配好 | 用既有流程把执行机的公钥下发到目标机 |
 | `网络不可达` / `端口未监听` | 网络或 sshd | 先手工 ssh 通了再跑工具 |
+| 节点 → 目标控制面的第二跳不通（预检 WARN） | 节点上留着目标控制面过期的 host key | 在节点上 `ssh-keygen -f /root/.ssh/known_hosts -R <目标控制面>` 清掉记录后重试 |
 
 ## 1. 平移前
 
@@ -198,7 +199,7 @@ Cilium 分配的地址块落在目标集群 IPAM 池内、cilium-agent 就绪、
 >
 > 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；验收会轮询等待。
 
-清理建议：节点 `/root/tools/staging` 会随作业累积，可定期清理。
-`/root/tools/backup` 与 `/root/tools/jobs` 是旧版本留下的归档/台账残留（当前版本不再写入），
-可以直接删除。
+清理建议：节点 `/root/tools/staging` 与 `/root/tools/backup`（每次下发代理前对 `nginx.conf` /
+`nginx-proxy.yml` 做的备份，见 `internal/move/steps.go` 的代理渲染步骤）都会随作业累积，可定期清理。
+`/root/tools/jobs` 是旧版本留下的台账残留（当前版本不再写入），可以直接删除。
 

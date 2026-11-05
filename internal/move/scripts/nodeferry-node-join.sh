@@ -32,7 +32,7 @@
 #   * kubelet 用 kubespray 渲染的 /etc/kubernetes/kubelet-config.yaml
 #       clientCAFile: /etc/kubernetes/ssl/ca.crt   -> 该文件必须存在，否则 kubelet 起不来
 #       protectKernelDefaults: true / failSwapOn: true / failCgroupV1: true
-#   * kube-proxy 是 DaemonSet（nftables 模式），Cilium 用 k8sServiceHost=127.0.0.1，
+#   * kube-proxy 是 DaemonSet（nftables 模式），Cilium 用 k8sServiceHost=localhost，
 #     所以 worker 上必须有 nginx-proxy 静态 Pod 监听 127.0.0.1:6443
 #===============================================================================
 set -uo pipefail
@@ -338,7 +338,7 @@ chk_network() {
       bad "缺少 ${NGINX_DIR}/nginx.conf（静态 Pod 挂载它，缺失会导致代理起不来）"
     fi
   else
-    bad "缺少 ${mf} ← Cilium 用 k8sServiceHost=127.0.0.1，无本地代理该节点永远 NotReady"
+    bad "缺少 ${mf} ← Cilium 用 k8sServiceHost=localhost，无本地代理该节点永远 NotReady"
   fi
   if ss -lntp 2>/dev/null | grep -q '127.0.0.1:6443'; then ok "127.0.0.1:6443 已在监听（本地代理工作）"; else warn "127.0.0.1:6443 未监听（kubelet 停止时正常；join 后应恢复）"; fi
   if curl -sk --max-time 5 "https://${JOIN_URL}/healthz" >/dev/null 2>&1; then ok "apiserver 可达: https://${JOIN_URL}/healthz"; else bad "apiserver 不可达: https://${JOIN_URL}"; fi

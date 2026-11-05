@@ -1170,7 +1170,7 @@ func indent(s, prefix string) string {
 
 // nginxConfTemplate 与真机上验证过的渲染结果逐字节一致。
 //
-// 为什么必须是这一份：Cilium 用 k8sServiceHost=127.0.0.1，节点全靠本机这个代理连控制面，
+// 为什么必须是这一份：Cilium 用 k8sServiceHost=localhost，节点全靠本机这个代理连控制面，
 // 换一个 upstream 写法就等于换了一条连接路径（见 docs/design.md 的代理小节）。
 const nginxConfTemplate = `error_log stderr notice;
 

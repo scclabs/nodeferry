@@ -5,8 +5,7 @@
 即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 30 秒**。清单与依据见
 [docs/design.md](docs/design.md)。
 
-业务命令只有 `move`（搬节点）与 `version`；`config init` 是一次性动作。节点现状由 `move` 自己判定并选路，
-你不需要先判断"这算平移还是接入"。
+业务命令只有 `move`（搬节点）与 `version`；`config init` 是一次性动作。
 
 ## 安装
 
@@ -16,7 +15,7 @@ make build-linux    # 交叉编译 linux/amd64、arm64
 make install        # 安装到 /usr/local/bin
 ```
 
-也可以在 [Releases](../../releases) 取 `nodeferry-linux-amd64` 与同名 `.sha256`，校验后再用。
+也可以在 [Releases](https://github.com/scclabs/nodeferry/releases) 取 `nodeferry-linux-amd64` 与同名 `.sha256`，校验后再用。
 工具链版本以 `go.mod` 为准；受限环境（不能写全局 GOPATH）先 `source ./.goenv`。
 
 ## 快速开始
@@ -32,7 +31,7 @@ nodeferry move --nodes nodes.txt --to cluster-b --plan    # 多台：先预检�
 nodeferry move --nodes nodes.txt --to cluster-b           # 再执行（可中断、可重跑）
 ```
 
-`move` 是幂等的：中断在任何一步，**重跑同一条命令就是续跑**。
+`move` 是幂等的：中断在任何一步都能重跑续跑；**`--from` 是断言，身份已变时按提示去掉它再跑**（工具会打印确切命令）。
 
 ## 只有一条编排命令
 
@@ -52,19 +51,32 @@ nodeferry move --nodes nodes.txt --to cluster-b           # 再执行（可中�
 窗口，爆炸半径始终是 1 台；**一台失败不中断其余**，结尾给出结果表与逐台的重跑命令。中断时剩下的
 节点**根本不会开始**（表里标成"未执行"，与"失败"分开）。
 
-**前提**：两套集群的控制面都必须健康（各查一次 CA 指纹与 apiserver `/readyz`），一侧不健康直接拒绝执行
-——先修集群，而不是指望在节点上回滚。节点侧的代理清单（含镜像）、运行时资产、CNI 插件必须已经就位：
-工具**只搬运身份，不安装组件、不提供镜像**。因此节点上**不留任何副本**，摘除就是删除旧身份文件
-（没有快照、没有归档）。裸机（只有 OS + IP）的先决准备见 [`docs/runbook.md` §3.6](docs/runbook.md)。
+## 前提
+
+工具**只搬运身份，不安装组件、不提供镜像**——节点侧的代理清单（含镜像）、运行时资产、CNI 插件必须
+已经就位；因此节点上**不留任何副本**，摘除就是删除旧身份文件（没有快照、没有归档）。裸机（只有 OS +
+IP）的先决准备见 [`docs/runbook.md` §3.6](docs/runbook.md)。
+
+五级前提，判据每次现算：
+
+| 前提 | 判据（每次现算） | 不满足时 | 放行开关 |
+| --- | --- | --- | --- |
+| 身份归属 | 节点 CA 指纹 + `kubelet.conf` / kubelet 状态 | 归属不明、或带另一套集群的完整身份 → **拒绝** | `--reset` |
+| 环境形态 | 系统 · 运行时 · CNI 与本地代理 · kubelet | 缺任何一项 → **硬失败，不给开关** | — |
+| 源集群 | CA == 注册表 · `/readyz` · node 对象 · 非 DaemonSet 负载 | 负载未确认 → **拒绝**（搬走会打断它们） | `--force` |
+| 目标集群 | CA == 注册表 · `/readyz` · 版本与运行时 · 同名残留 | 偏离、或残留归属不明 → **拒绝** | `--allow-skew`、`--allow-runtime-drift` |
+| GPU 栈 | `nvidia-smi` · 驱动 · MIG · 目标有没有 device plugin | 有风险 → **只警告**（拦不住对岸的配置问题） | — |
 
 ## 平移的 5 个步骤
 
 ![工作原理：身份平移的 5 个步骤](docs/how-it-works.svg)
 
-**顺序即安全**：破坏性动作只有相邻的两步——`cutover` 打开不可逆窗口，`join` 关上它；token 等"稍后必需的
-东西"全部在窗口打开前备好。`cutover` 内部顺序固定：**停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标**
-（理由见 [docs/design.md](docs/design.md)）。每步都是 **Do → Ver**，门禁集中在 `preflight`：任一步不过就停下，
-并打印可照抄的下一步命令。
+**顺序即安全**：破坏性动作只有相邻的两步——有源是 `cutover`、无源是 `node-prep`，打开不可逆窗口，`join`
+关上它；token 等"稍后必需的东西"全部在窗口打开前备好。有源路径的 `cutover` 内部顺序固定：**停 kubelet →
+删源集群记录 → 销毁旧身份 → 代理指向目标**（理由见 [docs/design.md](docs/design.md)）。每步都是
+**Do → Ver**，入口门禁集中在 `preflight`：任一步不过就停下，并打印可照抄的下一步命令。
+
+**搬完的判据**：Ready · CiliumNode 有 IPAM 且地址块属于目标池 · cilium-agent 就绪 · 代理 upstream == 目标控制面。
 
 ## 配置
 
@@ -109,10 +121,9 @@ clusters:
 ## 安全模型
 
 - **SSH 互信是使用前提**：工具不管理密钥、known_hosts 或校验策略，只调用系统 `ssh`（`BatchMode=yes`，
-  绝不交互），执行机的 `~/.ssh/config`、agent、ProxyJump 直接生效；**节点 → 目标控制面的第二跳**
-  也要能免密 SSH（`verify` 的冗余 CA 交叉校验走这一跳），预检会探一次：不通只 WARN 并给出修法
-  （例如在节点上 `ssh-keygen -f /root/.ssh/known_hosts -R <目标控制面>` 清掉过期 host key），
-  不影响搬迁本身；
+  绝不交互），执行机的 `~/.ssh/config`、agent、ProxyJump 直接生效；**节点 → 目标控制面的第二跳**也要能
+  免密 SSH（`verify` 的冗余 CA 交叉校验走这一跳），预检探一次，不通只 WARN 并给出修法，不影响搬迁本身
+  （报错对照表见 [`docs/runbook.md`](docs/runbook.md)）；
 - **token 不进命令行、不进日志**：以 0600 写在控制面，临时下发到节点 0600，`join` 步骤后立即删除；
 - **CA 必须对得上**：每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，并校验 `kubeadm` 给出的
   `--discovery-token-ca-cert-hash` 属于目标集群 CA；
@@ -157,7 +168,6 @@ clusters:
   工具调系统 `ssh` 且固定 `BatchMode=yes`，所以靠 ssh-agent 的免密在这里直接失效——改用**无口令密钥 +
   `~/.ssh/config` 里的 `IdentityFile`**；命令、`--config`、节点列表一律写绝对路径。用哪个用户的 crontab，
   就必须是哪个用户的 SSH 互信与配置。
-- 节点上常驻非 DaemonSet 负载（如 vcluster 的 coredns）时预检会拒绝；确认这些 Pod 可中断再加 `--force`。
 
 `/var/log/nodeferry` 要先 `install -d`（cron 不建目录）。cron 会把输出当邮件发给你，要接告警就解析
 `--log-format json` 或看退出码。只有需要"关机漏跑要补跑"或用 journald 收日志时才值得换

@@ -119,7 +119,7 @@ PRD 要求见 §5.6。现有资产：`slog` + `--log-format json` + `logging.Str
 | --- | --- | --- | --- |
 | 丁.4.1 | 每次摆渡记录：触发来源、节点清单、源与目标、起止时间、逐台结果、（抢占时）被打断任务 | **部分具备** | 日志有 `node/from/to/step/elapsed`（`internal/move/move.go` 的 `log.Info` 调用），但**无持久化、无触发来源、无被打断任务**。审计记录落 JSONL + 事件契约 |
 | 丁.4.2 | 失败、熔断、紧急停止、节点停在中间状态 都要告警 | **部分具备** | 失败已非 0 退出并打印；**熔断/紧急停止不存在**；"停在中间状态"是什么状态需要定义——`Result.MigrationDone()`（`internal/move/move.go:182`）已有"失败发生在所有破坏性步骤之后"的判据，可直接作为 limbo 的机器判据 |
-| 丁.4.3 | 提供只读视图，能查到每台节点当前归属 | **具备（单台）** | `nodeferry move status --node <IP\|名字>`（`internal/move/status.go` 的 `RunStatus`，纯只读、现算现报）。**无列表能力**，§5.6 的"每台"需要协调器逐台汇总 |
+| 丁.4.3 | 提供只读视图，能查到每台节点当前归属 | **具备（单台 + 批量）** | `nodeferry move status --node <IP\|名字>` 打完整剖面、`--nodes <列表文件>` 打汇总表（`internal/move/status.go` 的 `RunStatus`；`internal/cli/move.go` 的 `printNodeStatus` / `printBatchStatus`），纯只读、现算现报。**已支持批量，协调器不必自己逐台汇总**；缺的只是机器可读输出（见开发计划 A4） |
 | 丁.4.4 | §6 可观测：日志结构化（JSON），退出码可被告警系统直接判断 | **部分具备** | JSON 日志已有；退出码缺"跳过"语义（见 1.6） |
 
 **必须补的事件契约（P0 的核心交付物之一）**：至少区分

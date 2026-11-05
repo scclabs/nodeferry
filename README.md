@@ -192,7 +192,8 @@ make help    # 查看全部目标
 版本号唯一事实源是 `VERSION`（`x.y.z`，`v` 前缀只属于 git tag），发版流程见 [CHANGELOG.md](CHANGELOG.md)。
 其余文档：[设计](docs/design.md) · [使用前提](docs/requirements.md) · [兼容性](docs/compatibility.md) ·
 [真机往返验证](docs/verification.md) · [运行手册](docs/runbook.md) ·
-[上层协调器（提案，未实施）](docs/ferry-control-plane.md)。
+[上层协调器（提案，未实施）](docs/ferry-control-plane.md) ·
+[GPU 节点摆渡 PRD（草案）](docs/PRD-nodeferry.md) · [PRD P0 实现清单](docs/PRD-P0-实现清单.md)。
 
 ## 许可证
 

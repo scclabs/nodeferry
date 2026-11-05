@@ -21,6 +21,12 @@
 ## [Unreleased]
 
 ### Added
+- **新增 PRD 与 P0 实现清单两份文档**：`docs/PRD-nodeferry.md` 收录 GPU 节点跨集群摆渡的产品需求草案
+  （研发依赖 nodeferry 0.3.2），`docs/PRD-P0-实现清单.md` 把其中的 P0 需求逐条抽出并对照当前代码核对。
+  清单点明 P0 的落点是**协调器层**（现仓库没有任何 daemon / 状态持久化 / 整批锁），并记下四条会影响
+  实现的关键事实：`--nodes` 收文件路径；互斥锁必须由协调器提供（nodeferry 只有节点级 `flock`）；
+  "跳过"与"失败"在 nodeferry 侧退同一个码（故协调器须同进程拿到 `BatchItem`，不能用 shell 包装）；
+  版本区间之外的支持形态只警告不拒绝。同时列出 12 个 P0 工作项与 6 处需回填 PRD 的口子。
 - **README 补一节"定时执行（crontab）"**：给一份"每天 08:00 `mlops → maas`、19:00 搬回"的双向示例，
   两条共用一把 `flock -n`（抢不到就立刻放弃，两个方向不会对撞）。并点明三条容易踩的：
   cron 环境里没有 `PATH`/`SSH_AUTH_SOCK`（靠 ssh-agent 的免密会直接失效，要换成无口令密钥 +

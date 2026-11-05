@@ -1,10 +1,11 @@
 # 节点摆渡上层协调器：需求本质与架构轮廓
 
 > 提案，**未实施**；只定轮廓——需求本质、设计前提与架构分层，规则到"调哪条命令"为止。
-> 执行侧规范仍是 [design.md](design.md)，执行前提仍是 [requirements.md](requirements.md)。对应 `VERSION` 0.3.2。
+> 分层：本文件属 `docs/ferry/` 主题区的**架构提案层**——只定轮廓（需求本质、设计前提、分层），不定义需求条目、不做代码核对、不排期。条目见 [prd.md](prd.md)，现状见 [p0-checklist.md](p0-checklist.md)。
+> 执行侧规范仍是 [design.md](../design.md)，执行前提仍是 [requirements.md](../requirements.md)。对应 `VERSION` 0.3.2。
 > 进度：定时（§3.1）**已定稿**；主动释放（§3.2）、突发抢占（§3.3）**已发散、规则未定**。
 
-![节点摆渡上层协调器：三个触发源（定时、主动释放、突发负载）经执行层调用现有 nodeferry，在 MaaS 与训推平台之间平移节点身份](ferry-control-plane.svg)
+![节点摆渡上层协调器：三个触发源（定时、主动释放、突发负载）经执行层调用现有 nodeferry，在 MaaS 与训推平台之间平移节点身份](control-plane.svg)
 
 ## 1. 需求本质：4 个触发条件，只有 2 类判断
 

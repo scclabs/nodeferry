@@ -1,7 +1,8 @@
 # nodeferry 自身改进开发计划（协调器层暂缓）
 
-> 本文是**开发计划方案**，不含实现，也不含协调器功能的设计。
-> 依据：[`PRD-nodeferry.md`](PRD-nodeferry.md)（P0 需求）、[`PRD-P0-实现清单.md`](PRD-P0-实现清单.md)（逐条现状核对）。
+> 分层：本文件属 `docs/ferry/` 主题区的**执行层**——只规划 **nodeferry 自身**的改进项、顺序与验收，
+> 统筹 **`ferryctl` 层暂缓**（不设计其内部结构、不排期、不写代码）。
+> 依据：[prd.md](prd.md)（P0 需求）、[p0-checklist.md](p0-checklist.md)（逐条现状核对）。
 > 基线：`VERSION` 0.3.2（分支 `docs/prd-nodeferry-review`）。
 
 ## 0. 本次范围的两条约束
@@ -32,7 +33,7 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
 
 ### 1.2 更正一处我先前的错误论断
 
-`docs/PRD-P0-实现清单.md` 的 §0 与丁.4.3 写了"工具无列表能力 / 逐台汇总由协调器负责"，
+`docs/ferry/p0-checklist.md` 的丁.4.3 写了"工具无列表能力 / 逐台汇总由协调器负责"，
 **这是错的**：`move status` 早就支持批量（`internal/cli/move.go` 的 `addStatusCmd` + `printBatchStatus`）。
 实际能力是——`--node` 打完整剖面、`--nodes <列表文件>` 打汇总表（归属 / 状态 / 首个问题 + 正常/异常计数，
 有异常时非 0 退出）。我来写清单时误读了同文件里那句"**不提供列表类命令**"的注释
@@ -51,7 +52,7 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
 
 配套命名（随之固定，便于文档与目录一致）：
 
-- 文档：`docs/ferryctl-control-plane.md`（取代/承接 `docs/ferry-control-plane.md` 这份提案）
+- 文档：协调器主题的文档统一在 `docs/ferry/`——需求 `prd.md`、核对 `p0-checklist.md`、执行 `dev-plan.md`（本文件）、架构提案 `control-plane.md`
 - 系统路径：`/etc/ferryctl/`（配置、节点清单、锁定清单）、`/var/lib/ferryctl/`（审计、熔断、紧急停止）
 - 二进制与子命令：协调器作为独立二进制 **`ferryctl`**；不在 `nodeferry` 下加 `coord` 子命令，避免两套入口混淆（理由见 §5 的交付形态说明）
   （理由见 §5 的交付形态说明）
@@ -117,8 +118,7 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
   （不是 shell 包 `nodeferry move`）。原因是"跳过"必须在进程内可判别——壳层只能拿到退出码，
   而这正是 A1/A3 要补的东西。**这条边界必须在 A8 的契约里写清**：契约定义的是输出，不是调用方式。
 - **本轮不产出**：`ferryctl` 的任何代码、子命令、状态文件、配置段。只在 A8 里冻结它要消费的输出契约。
-- **与现有文档的关系**：`docs/ferry-control-plane.md` 是协调器提案，命名确定后应改名为
-  `docs/ferryctl-control-plane.md` 并补一句"实现形态：独立二进制 + 复用 internal/move"。
+- **与现有文档的关系**：`docs/ferry/control-plane.md`（原 `docs/ferry-control-plane.md`，已随本主题区迁入）仍属**架构提案层**；本节补充的是它没有的"实现形态"——独立二进制 `ferryctl` + 复用 `internal/move`，建议回填一句到该文件。
 
 ## 6. 验收与风险
 

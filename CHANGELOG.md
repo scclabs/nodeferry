@@ -21,19 +21,16 @@
 ## [Unreleased]
 
 ### Added
-- **新增 `docs/nodeferry-开发计划.md`**：按"协调器层暂缓、只做 nodeferry 自身改进"划范围，把 P0 里属于
-  协调器的护栏/留痕（上限、冷却、熔断、紧急停止、审计、触发来源）明确排除，只保留 nodeferry 能在
-  无前置依赖下独立交付的四项：结果与判定机器可读（`--report`）、跳过与失败可编程区分（含退出码语义）、
-  两种跳过与 limbo 在数据模型里分开、只读现状输出结构化。并按 N1 可判可读 → N2 只读对齐 →
-  N3 契约冻结 → N4 实测收口 给出里程碑与验收；协调器本次只取名（暂定 `ferryctl`），不写代码。
-  同时更正 P0 清单丁.4.3 的一处错误论断：`move status` **已支持批量**（`--nodes` 打汇总表，
-  `internal/cli/move.go` 的 `printBatchStatus`），协调器不必自己逐台汇总。
-- **新增 PRD 与 P0 实现清单两份文档**：`docs/PRD-nodeferry.md` 收录 GPU 节点跨集群摆渡的产品需求草案
-  （研发依赖 nodeferry 0.3.2），`docs/PRD-P0-实现清单.md` 把其中的 P0 需求逐条抽出并对照当前代码核对。
-  清单点明 P0 的落点是**协调器层**（现仓库没有任何 daemon / 状态持久化 / 整批锁），并记下四条会影响
-  实现的关键事实：`--nodes` 收文件路径；互斥锁必须由协调器提供（nodeferry 只有节点级 `flock`）；
-  "跳过"与"失败"在 nodeferry 侧退同一个码（故协调器须同进程拿到 `BatchItem`，不能用 shell 包装）；
-  版本区间之外的支持形态只警告不拒绝。同时列出 12 个 P0 工作项与 6 处需回填 PRD 的口子。
+- **新增 `docs/ferry/` 主题区（上层协调器 / `ferryctl`）**：按仓库已有的 `docs/research/` 做法
+  组织为「子目录 + `README.md` 索引」，文件名统一英文 kebab 命名，四份文档分层：需求层 `prd.md`
+  （要什么）、核对层 `p0-checklist.md`（现状差多少，逐条附代码判据）、执行层 `dev-plan.md`
+  （nodeferry 本轮做什么）、原提案 `control-plane.md`；`docs/ferry/README.md` 声明三层职责与冲突裁决顺序。
+  原 `docs/ferry-control-plane.md` 与 `ferry-control-plane.svg` 一并迁入并改名，全仓引用同步更新。
+- **`dev-plan.md` 明确协调器层暂缓**：把 P0 里属于协调器的护栏/留痕（上限、冷却、熔断、紧急停止、
+  最小保留量、锁定、审计、触发来源）排除在 nodeferry 之外——它们全是"决策 + 状态"，塞进来会破坏
+  无状态与不做决策这两个设计前提。只保留 nodeferry 能独立交付的四项：结果机器可读（`--report`）、
+  跳过与失败可编程区分（含退出码语义）、两种跳过与 limbo 在数据模型里分开、只读现状输出结构化。
+  协调器命名定为 **`ferryctl`**（独立二进制，复用 `internal/move` 而非 shell 包装 `nodeferry move`）。
 - **README 补一节"定时执行（crontab）"**：给一份"每天 08:00 `mlops → maas`、19:00 搬回"的双向示例，
   两条共用一把 `flock -n`（抢不到就立刻放弃，两个方向不会对撞）。并点明三条容易踩的：
   cron 环境里没有 `PATH`/`SSH_AUTH_SOCK`（靠 ssh-agent 的免密会直接失效，要换成无口令密钥 +

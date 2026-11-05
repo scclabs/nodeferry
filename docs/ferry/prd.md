@@ -7,6 +7,10 @@
 | 研发依赖 | nodeferry（`scclabs/nodeferry`，当前 VERSION 0.3.2，私有仓库） |
 | 日期 | 2026-11-05 |
 
+> 分层：本文件属 `docs/ferry/` 主题区的**需求层**——定义"要什么"，不描述实现现状、不排期、不决定调用方式。
+> 现状差多少见 [p0-checklist.md](p0-checklist.md)，nodeferry 本轮做什么见 [dev-plan.md](dev-plan.md)，
+> 架构轮廓见 [control-plane.md](control-plane.md)；执行侧规范以 [design.md](../design.md) 为准。
+
 ## 1. 背景
 
 两套相互独立的 Kubernetes 集群共用同一批物理 GPU 节点的资源池，但分时段负载相反：
@@ -47,7 +51,7 @@ nodeferry 是已完成原型的命令行工具，只负责"搬节点"：
 | 节点状态 | `move status --node <IP\|名字>` 只读查看**单台**节点属于哪个集群、落脚是否正常；工具无列表类命令，逐台现状的汇总由协调器负责 |
 | 互斥 | nodeferry **没有**作业级的全局锁——`internal/move/lock.go` 只有节点级 `flock`，且只在同一台执行机上生效。两个方向的互斥必须由协调器（或 crontab 行的 wrapper）显式提供 |
 
-nodeferry 明确不做的事（原文档 `docs/ferry-control-plane.md` §4）：不做决策、不做 operator/CRD、不做 cluster-autoscaler 插件、不在节点放 agent。
+nodeferry 明确不做的事（原文档 [control-plane.md](control-plane.md) §4）：不做决策、不做 operator/CRD、不做 cluster-autoscaler 插件、不在节点放 agent。
 **因此，"什么时候搬、搬哪几台、要不要抢"的决策必须由新增的上层协调组件完成**，nodeferry 只执行。
 
 ### 3.1 已确认的技术前提（支持范围）
@@ -226,5 +230,5 @@ MaaS 突发负载时，从训推平台抢回节点。
 - 两侧集群能否接受"同一台节点在不同时刻归属不同集群"的节点名与残留对象口径？nodeferry 执行侧的最小单位已经是单台（`--node`；批量 `--nodes` 也是顺序逐台、不并发），待确认的是集群侧对这些残留对象的处理责任。
 - 协调器部署在哪台执行机上，由谁维护？
 - 训推平台的 GPU 供给方（device plugin / GPU Operator）是否与 MaaS 一致？不一致时 GPU 栈需要额外验证。
-- 原型的 `docs/ferry-control-plane.md` 仍是提案，定时部分已定稿，释放与抢占部分待定。本 PRD 与其保持一致，决策后再同步更新。
+- 原型的 [control-plane.md](control-plane.md) 仍是提案，定时部分已定稿，释放与抢占部分待定。本 PRD 与其保持一致，决策后再同步更新。
 

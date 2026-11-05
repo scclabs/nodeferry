@@ -48,7 +48,7 @@ vm.overcommit_memory                   1
 vm.panic_on_oom                        0
 ```
 
-内核模块 `overlay` / `br_netfilter` / `nf_conntrack`（判据：`lsmod | grep -qw <mod>` 或
+内核模块 `overlay` / `br_netfilter` / `nf_conntrack` / `nft_ct`（判据：`lsmod | grep -qw <mod>` 或
 `modinfo <mod>`）由节点侧脚本 `check` 校验——它会 `modprobe`（会改动内核状态），
 所以没有放进只读的事实采集里。
 

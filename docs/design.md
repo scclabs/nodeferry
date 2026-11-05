@@ -63,7 +63,7 @@ registry/   集群注册表（集群身份的唯一来源）
 
 ## 4. 一条命令、三条路径，共用一套步骤实现
 
-步骤表见 [README 的“只有一条编排命令”](../README.md#只有一条编排命令move)。
+步骤表见 [README 的“只有一条编排命令”](../README.md#只有一条编排命令)。
 
 **走哪条路是判出来的，不是选出来的**：`resolve` 阶段读节点 `/etc/kubernetes/ssl/ca.crt`
 的指纹、`/etc/kubernetes/kubelet.conf` 是否存在，与注册表比对（`locate.go`，纯函数 + 穷举单测），
@@ -188,4 +188,4 @@ apiserver `/readyz`，目标侧有问题就拒绝执行，而不是靠节点本�
    去掉 shell 依赖；代理渲染（`renderNginxConf` / `renderNginxPod`）已在 Go 内；
 2. bootstrap token 的纯 API 实现（直接写 `bootstrap.kubernetes.io/token` Secret +
    本地计算 `--discovery-token-ca-cert-hash`），保留 `kubeadm` 作为对照路径以便平价验证；
-3. 多节点批量：分批 + 并发上限 + 逐台门禁，失败即停止后续批次。
+3. 多节点批量：分批 + 并发上限。**注意与当前实现相反**——§5 刻意选择「顺序执行、一台失败不中断其余」（爆炸半径始终 1 台），并发上限要重新论证是否值得换掉这条语义。

@@ -1,5 +1,14 @@
 # nodeferry
 
+<p align="center">
+  <img src="docs/logo.jpeg" alt="nodeferry" width="564">
+  <br><br>
+  <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/github/v/tag/scclabs/nodeferry" alt="最新版本"></a>
+  <img src="https://img.shields.io/github/go-mod/go-version/scclabs/nodeferry" alt="Go 版本">
+  <img src="https://img.shields.io/github/license/scclabs/nodeferry" alt="许可证">
+</p>
+
 在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡物理 GPU 计算节点：节点上的
 "集群身份"只有几处（`kubelet.conf`、`ssl/ca.crt`、客户端证书、代理 upstream），换掉再 `kubeadm join`
 即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 30 秒**。清单与依据见
@@ -182,7 +191,8 @@ make help    # 查看全部目标
 
 版本号唯一事实源是 `VERSION`（`x.y.z`，`v` 前缀只属于 git tag），发版流程见 [CHANGELOG.md](CHANGELOG.md)。
 其余文档：[设计](docs/design.md) · [使用前提](docs/requirements.md) · [兼容性](docs/compatibility.md) ·
-[真机往返验证](docs/verification.md) · [运行手册](docs/runbook.md)。
+[真机往返验证](docs/verification.md) · [运行手册](docs/runbook.md) ·
+[上层协调器（提案，未实施）](docs/ferry-control-plane.md)。
 
 ## 许可证
 

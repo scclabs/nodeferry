@@ -229,29 +229,33 @@ A→B 与 B→A 走的是同一条命令。`,
 	f := cmd.Flags()
 	pf := cmd.PersistentFlags()
 	pf.StringArrayVar(&in.repeated, "node", nil, "节点 IP 或 node 名（单台；只给一次）")
-	pf.StringVar(&in.file, "nodes", "", "节点列表文件：每行一个 IP 或 node 名（多台批量迁移用它）")
-	pf.StringVar(&from, "from", "", "源集群名（可选断言：不写则按节点身份自动判定）")
+	pf.StringVar(&in.file, "nodes", "", "节点列表文件：每行一个 IP 或 node 名（# 注释；多台用它）")
+	pf.StringVar(&from, "from", "", "源集群名：move 用它做断言，status 用它定位同名节点；不写则按节点身份自动判定")
 	// --to 是本命令的本地标志：status 不需要它，若挂成持久标志就只能"持久必填"，
 	// 那会连 status 一起要求 --to。挂本地标志后 MarkFlagRequired 才真正生效。
 	f.StringVar(&to, "to", "", "目标集群名（必填）")
 	f.BoolVar(&plan, "plan", false, "只做预检并打印计划（零副作用）")
-	// 风险确认开关挂在持久标志上：status 也用得到（例如按名字定位时限定集群）。
-	// 它们只在对应门禁真的要跑的那次生效，不做任何记忆；忘掉其中任何一个的后果都是
-	// "拒绝执行并指名该加哪个"。
-	pf.BoolVar(&force, "force", false, "放行源集群上的非 DaemonSet 负载（会让这些 Pod 中断）")
-	pf.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
-	pf.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
+	// 风险确认开关是 move 的**本地**标志：它们只在对应门禁真的要跑的那次生效，不做任何记忆；
+	// 忘掉其中任何一个的后果都是"拒绝执行并指名该加哪个"。
+	// 曾经挂成持久标志，理由是"status 也用得到"——但 status 的健康清单只由"连不上控制面"
+	// 与"落地验收不过"构成（internal/move/status.go），根本不含门禁结论；挂过去只会变成
+	// "接受了却什么都不做"。定位到指定集群用的是 --from，那一个才需要 status 也能写。
+	f.BoolVar(&force, "force", false, "放行源集群上的非 DaemonSet 负载（会让这些 Pod 中断）")
+	f.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
+	f.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
 	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：删除后重做（不留副本；不清则拒绝执行）")
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限（不写则取配置 move.readyTimeout）")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期（不写则 24h）")
 	f.DurationVar(&stepTimeout, "step-timeout", 0, "单个搬运步骤的超时上限（0=不限；不写则取配置 move.stepTimeout，其默认也是 0=不限）")
-	// 批次锁是**跨调用**的协调原语，所以在持久标志上：批量（--nodes）与单台（--node）都能用，
-	// status 也用得到（只读查询与正在跑的作业互斥时，宁可报"跳过"也别给半截现状）。
+	// 批次锁是 move 的本地标志，但它跨**调用**生效：--nodes 批量与 --node 单台都会取，
+	// 关的是"同一台执行机上两个搬迁作业对撞"。
+	// status 不取它：只读查询没有不可逆窗口，不需要互斥；而搬迁进行中恰恰是最该能查现状的
+	// 时候，让查询"跳过"反而是坏掉的能力。挂成持久标志只会变成"接受了却什么都不做"。
 	// 不设默认值：不写就是不取锁——交互式手动搬运不该被一把自动作业的锁挡住。
-	pf.StringVar(&lockFile, "lock", "", "批次锁文件：取不到就跳过（退出码 3）；不写则不取锁")
+	f.StringVar(&lockFile, "lock", "", "批次锁文件：取不到就跳过（退出码 3）；不写则不取锁")
 	// 报告是**纯输出物**：写文件或 stdout，不落任何工具状态，也不改变退出码。
 	// 挂持久标志，status（只读）也能用同一套 schema 输出。
-	pf.StringVar(&reportFile, "report", "", "把机器可读结果写成 JSON 到该文件（`-` = 写 stdout，此时抑制表格）")
+	pf.StringVar(&reportFile, "report", "", "把机器可读结果写成 JSON 到该文件；给 - 则写 stdout（此时抑制表格）")
 
 	// 目标集群必填交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
 	// 并且被 isUsageErr 认成用法错误（退出码 2），不会伪装成业务失败。

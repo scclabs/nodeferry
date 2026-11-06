@@ -24,6 +24,10 @@
 - **`--step-timeout` 旗标**：单步超时上限（0=不限）。此前只有配置项 `move.stepTimeout`，
   没有旗标——另两个超时（`--ready-timeout` / `--token-ttl`）都有，只这一项例外会被读成"没实现"。
   优先级：命令行 > 配置 > 默认（0=不限）。`--step-timeout 0` 是"明确不限"，可用来关掉配置里的上限。
+- **`make docs-check` 文档一致性门禁**（`tools/docscheck`，已并入 `make ci`）：三件客观可判定的事——
+  相对链接可达、表格列数自洽、`internal/move/report.go` 的每个 JSON 字段都写进了 `docs/ferry/contract.md`。
+  最后一条是"新增字段忘了冻进契约"的守门人。刻意**不**查行号指向与散文里的文件名：试过，
+  误报压过收益（上游 kubeadm/kubespray 路径、历史文件名、裸文件名都会误伤）。
 - **`move status` 的事实结构化**：`nodes[]` 里现在逐字段给出 `caFingerprint` / `kubeletState` /
   `kubeletConf` / `bootstrapKubeletConf` / `clientCertCN` / `certDaysLeft` / `hasLocalProxy` /
   `proxyUpstreams` / `kubeletServer` / `kubeletVersion` / `containerdVersion` / `gpuDevices`，
@@ -73,6 +77,14 @@
   只是本机监听地址，配置项的真值是 `localhost`，两种写法混用会让"按 `127.0.0.1` 匹配"的排查思路留在文档里。
 
 ### Fixed
+- **`--report` 的 help 显示成 `--report -`**：usage 字符串里写了 `` `-` ``，而 pflag 会把第一段反引号
+  内容当成旗标的**取值占位**，于是渲染出 `--report -`——看起来像不收参数。改为不含反引号的措辞后
+  正常显示 `--report string`。已加测试扫全部旗标，再犯即红。
+- **`move status` 静默接受四个它根本不用的旗标**：`--lock` / `--force` / `--allow-skew` /
+  `--allow-runtime-drift` 原挂在持久标志上（理由写的是"status 也用得到"），但 status 只读，
+  它的健康清单只由"连不上控制面"与"落地验收不过"构成，这四个一个都不参与——写了等于没写，
+  与 `--nodes` 单台锁失效是同一类问题。现在收回 `move` 本地，`move status` 写它们会明确报用法错误（退 2）。
+  同时把 `--nodes` / `--from` 的 help 改成对两个子命令都成立的说法。
 - **`--nodes` 列表里只有一台时，`--lock` 会被静默忽略**：命令按"节点个数 == 1"决定走单台路径
   还是批量路径，而**批次锁只在批量路径里取**，于是 `--nodes one.txt --lock /x.lock` 走的是单台路径，
   锁根本没建（真机实测：外部持锁时它照跑不误，退 0）。两个并发的定时作业若各用一份单台列表，

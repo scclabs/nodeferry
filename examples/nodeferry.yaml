@@ -3,6 +3,11 @@
 # 用法：cp examples/nodeferry.yaml ~/.config/nodeferry/config.yaml 后按实际环境修改。
 # 位置：~/.config/nodeferry/config.yaml（默认位置；--config <路径> 可指向别处，但没有搜索顺序）
 # 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
+# 注意：环境变量只覆盖下面这几个键，**不是每个键都有**——
+#   NODEFERRY_LOG_LEVEL / NODEFERRY_LOG_FORMAT / NODEFERRY_TOOLS_DIR
+#   NODEFERRY_SSH_USER / NODEFERRY_SSH_PORT / NODEFERRY_SSH_CONNECT_TIMEOUT
+#   NODEFERRY_SSH_COMMAND_TIMEOUT / NODEFERRY_STEP_TIMEOUT
+# 其余键（clusters、move.readyTimeout、move.allowSkew 等）只能写在本文件或走命令行参数。
 # 严格解析：未知键（拼错的键名、已删除的配置段）会直接报错并点名，不会被静默忽略
 #
 # 本文件里的地址一律用 192.0.2.0/24（RFC 5737 文档地址段）：示例不是任何一套真实环境，

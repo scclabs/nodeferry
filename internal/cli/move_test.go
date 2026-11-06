@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // TestNodeInputRejectedBeforeConfigLoad：节点输入的错误必须发生在加载配置之前，
@@ -261,4 +265,132 @@ func TestShouldUseBatchPathKeysOffInputForm(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFlagSurfaceMatchesEachCommand 钉住每个子命令**渲染出来**的旗标集合。
+//
+// 这条守的是"接受了却什么都不做的旗标"：`--lock` / `--force` / `--allow-skew` /
+// `--allow-runtime-drift` 曾挂在持久标志上，于是 `move status` 也能写——但 status 只读，
+// 它的健康清单只由"连不上控制面"与"落地验收不过"构成，这四个一个都不参与，
+// 写了就是静默失效（与被修掉的 `--nodes` 单台锁失效同一类问题）。
+//
+// 断言渲染结果而不是 cobra 内部结构：继承来的持久标志只有 Execute/Help 之后才并进
+// Flags()，而"用户能看到什么"才是这条契约的真正内容。
+func TestFlagSurfaceMatchesEachCommand(t *testing.T) {
+	moveExecOnly := []string{"--lock", "--force", "--allow-skew", "--allow-runtime-drift",
+		"--to", "--plan", "--reset", "--ready-timeout", "--token-ttl", "--step-timeout"}
+	statusUsable := []string{"--node", "--nodes", "--from", "--report"}
+
+	moveFlags := helpFlagNames(t, "move")
+
+	for _, name := range moveExecOnly {
+		if !moveFlags[name] {
+			t.Errorf("move --help 里应当有 %s（执行侧旗标不该丢）", name)
+		}
+	}
+	for _, name := range statusUsable {
+		if !moveFlags[name] {
+			t.Errorf("move --help 里应当有 %s", name)
+		}
+	}
+
+	statusFlags := helpFlagNames(t, "move", "status")
+	for _, name := range moveExecOnly {
+		if statusFlags[name] {
+			t.Errorf("status --help 里不该有 %s：它只读，这个旗标在它身上没有任何消费者，写了也是静默失效", name)
+		}
+	}
+	for _, name := range statusUsable {
+		if !statusFlags[name] {
+			t.Errorf("status --help 里应当有 %s", name)
+		}
+	}
+}
+
+// TestNoFlagHelpIsHijackedByBackticks：pflag 会把 usage 里第一段反引号内容当成旗标的
+// 取值占位，于是 `--report` 曾被渲染成 `--report -`（看起来像不收参数）。
+// 这里既扫源码里的 usage 文本，也确认端到端渲染结果是 `--report string`。
+func TestNoFlagHelpIsHijackedByBackticks(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	var check func(c *cobra.Command)
+	check = func(c *cobra.Command) {
+		for _, set := range []*pflag.FlagSet{c.Flags(), c.PersistentFlags()} {
+			set.VisitAll(func(f *pflag.Flag) {
+				if strings.Contains(f.Usage, "`") {
+					t.Errorf("%s --%s：usage 里不能有反引号（会把取值占位劫持成反引号里的内容）",
+						c.CommandPath(), f.Name)
+				}
+			})
+		}
+		for _, sub := range c.Commands() {
+			check(sub)
+		}
+	}
+	check(root)
+
+	var buf bytes.Buffer
+	moveCmd, _, err := root.Find([]string{"move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	moveCmd.SetOut(&buf)
+	moveCmd.SetErr(&buf)
+	if err := moveCmd.Help(); err != nil {
+		t.Fatal(err)
+	}
+	if out := buf.String(); !strings.Contains(out, "--report string") {
+		t.Errorf("help 里 --report 应显示为 `--report string`；实际渲染：%s", grepLine(out, "--report"))
+	}
+}
+
+// helpFlagNames 从渲染出的 help 里抓旗标名（只在 Flags/Global Flags 段内找，
+// 免得把 Long 描述里以 `--xxx` 开头的散文行也算进来）。
+func helpFlagNames(t *testing.T, path ...string) map[string]bool {
+	t.Helper()
+	root := NewApp().NewRootCmd()
+	cmd, _, err := root.Find(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	if err := cmd.Help(); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+
+	names := map[string]bool{}
+	inFlags := false
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, "Flags:"), strings.HasPrefix(line, "Global Flags:"):
+			inFlags = true
+			continue
+		case line == "" || (!strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t")):
+			inFlags = false
+		}
+		if !inFlags {
+			continue
+		}
+		if m := flagLineRe.FindStringSubmatch(line); m != nil {
+			names[m[1]] = true
+		}
+	}
+	if len(names) == 0 {
+		t.Fatalf("%v 的 help 里没抓到任何旗标，断言会假通过：\n%s", path, out)
+	}
+	return names
+}
+
+var flagLineRe = regexp.MustCompile(`^\s+(--[a-z][a-z-]*)`)
+
+// grepLine 取含子串的第一行，用于把失败信息缩到一行。
+func grepLine(s, sub string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, sub) {
+			return l
+		}
+	}
+	return "(未找到)"
 }

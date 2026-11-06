@@ -120,13 +120,16 @@ nodeferry 只交事实与结论（报告字段 + 退出码），由 `ferryctl` �
 （`internal/move/batch.go`），因此 `--plan` **也会**取得批次锁；同机预检不会被正在跑的作业挡出歧义结果，
 代价是预检要等锁（拿不到即退 3，而不是给出半截现状）。真实执行的节点锁仍在 `Run` 内、取锁时机不变。
 
-**A1 实现记录（2026-11-05）**：
+**A1 实现记录（2026-11-05）**：（下面这段里"status 也用得到批次锁"的说法已作废——实现核对时发现
+status 只读且不取锁，理由见 [`contract.md`](contract.md) §3；相应的旗标已收回 `move` 本地，
+不再挂在子命令继承得到的持久标志上。）
 
 - `internal/move/lock.go` 导出 `ErrNodeBusy` / `ErrBatchBusy`，新增 `AcquireFileLock(path)`；节点锁与批次锁
   共用一套非阻塞 `flock` 实现，锁文件里记 `pid/host/started` 供排查，但**锁本身才是权威**。
 - `internal/move/batch.go`：`BatchItem` 加 `SkipReason`（`busy`/`batch_locked`/`interrupted`）；`Failed()` 改为
   `Err != nil && !Skipped`——被跳过的节点不再算失败；新增 `BatchSkipped`。
-- `internal/cli`：`--lock` 为持久标志（默认空 = 不取锁）；`skipError` + `isSkipErr` 负责判定，`Execute` 映射为 3；
+- `internal/cli`：`--lock` 为 `move` 的本地标志（默认空 = 不取锁；**原写成持久标志，2026-11-06 核对时
+  发现 status 从不取锁，已收回——见本节开头的作废说明**）；`skipError` + `isSkipErr` 负责判定，`Execute` 映射为 3；
   批量里**失败优先于跳过**（有真失败仍退 1）；结果表按原因分别汇总"未执行"。
 - **实测到的一条边界**：`runBatch` 先调 `a.Registry()`（读控制面 kubeconfig，会走 SSH）**才**进入 `RunBatch` 取批次锁。
   因此批次锁挡的是"不可逆的节点搬运"，不是"连控制面"——它不保证同一台执行机上两个进程绝不重叠启动，
@@ -170,7 +173,7 @@ nodeferry 只交事实与结论（报告字段 + 退出码），由 `ferryctl` �
 | ID | 项目 | 现状 | 要做什么 | 验收 |
 | --- | --- | --- | --- | --- |
 | **A4** ✅ **已完成**（2026-11-06） | **只读现状输出结构化 + 与批量查询对齐** | 管道已通（`status` 的 `--report` 随 A2 落地、退出码已与 A1 对齐），**但字段没结构化**：`NodeStatus.Facts` 是完整的 `nodefacts.Facts`，报告里的 `NodeEntry` 却只带 `node/nodeIP/collectedAt/cluster/clusterKind/health/notes/error`，事实退化成 `notes` 里的人读字符串（`kubelet=active containerd=v2.3.5…`、`客户端证书 CN=… 剩余 339 天`）——脚本要拿单个字段仍得解析文本 | 把事实**结构化**进报告：至少 `cluster`/`clusterKind`/`kubeletState`/`containerdVersion`/`certCN`/`certDaysLeft`/`proxyUpstreams`/`caFingerprint`；`notes` 保留给人读 | 现状查询结果可被脚本**逐字段**消费（不需解析 `notes` 文本）；与单台剖面字段一致 |
-| **A5** ✅ **已完成**（2026-11-06） | **时间参数与旗标一致性** | `move.stepTimeout` 只有配置项（`internal/config/config.go:60`、默认 0=不限），无命令旗标；`--ready-timeout` / `--token-ttl` 有旗标（`internal/cli/move.go:235-236`） | 补 `--step-timeout`（或明确"只走配置"并在文档写死理由）；核对全部超时参数的默认值、单位与覆盖优先级 | 配置与旗标行为一致，`--help` 与实际一致 |
+| **A5** ✅ **已完成**（2026-11-06） | **时间参数与旗标一致性** | `move.stepTimeout` 只有配置项（`internal/config/config.go:60`、默认 0=不限），无命令旗标；`--ready-timeout` / `--token-ttl` 有旗标（`internal/cli/move.go:247-248`） | 补 `--step-timeout`（或明确"只走配置"并在文档写死理由）；核对全部超时参数的默认值、单位与覆盖优先级 | 配置与旗标行为一致，`--help` 与实际一致 |
 | **A6** ⛔ **本轮不做**（决策见 §7） | **形态兼容策略收紧（可选增强）** | 版本区间超范围→**拒绝**；形态偏离（Calico+ipvs、非 containerd 等）→**只警告**（`docs/compatibility.md`）。PRD §6 现有措辞却是"拒绝执行" | 新增 `--strict`（默认关）：开启后把形态偏离也升级为拒绝。**不改变现有默认行为**（边界级前提只警告是刻意设计，理由见 `docs/requirements.md` 开头） | 默认路径行为零变化；`--strict` 下形态偏离被拒并给出原因 |
 
 #### 第三梯队：收敛与契约冻结

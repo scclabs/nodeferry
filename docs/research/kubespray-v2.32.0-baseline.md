@@ -100,7 +100,7 @@
 | # | 核对项 | 默认值 / 结论 | 变量名 | 来源 |
 |---|---|---|---|---|
 | 1 | `kube_cert_dir` | **`/etc/kubernetes/ssl`** ✅ | `kube_cert_dir: "{{ kube_config_dir }}/ssl"` | `roles/kubespray_defaults/defaults/main/main.yml:190` |
-| 2 | `/etc/kubernetes/pki` 是否为软链 | **是**。`kube_cert_compat_dir: "/etc/kubernetes/pki"`，当 `kube_cert_dir != kube_cert_compat_dir` 时创建/指向它 | `main.yml:193`、`roles/kubernetes/preinstall/tasks/0050-create_directories.yml:48-66` | 
+| 2 | `/etc/kubernetes/pki` 是否为软链 | **是**。`kube_cert_compat_dir: "/etc/kubernetes/pki"`，当 `kube_cert_dir != kube_cert_compat_dir` 时创建/指向它 | `kube_cert_compat_dir` | `main.yml:193`、`roles/kubernetes/preinstall/tasks/0050-create_directories.yml:48-66` | 
 | 3 | kubelet 是否读 `/etc/kubernetes/kubelet-config.yaml` | **是**（`--config={{ kube_config_dir }}/kubelet-config.yaml`） | `kube_config_dir=/etc/kubernetes` | `kubelet.env.v1beta1.j2:11`、`roles/kubernetes/node/tasks/kubelet.yml:24` |
 | 4 | kubelet 是否读 `/etc/kubernetes/kubelet.env` | **是**（systemd `EnvironmentFile=-{{ kube_config_dir }}/kubelet.env`） | — | `roles/kubernetes/node/templates/kubelet.service.j2:17`、`tasks/kubelet.yml:11-12` |
 | 5 | 还读哪些身份文件 | `--kubeconfig=/etc/kubernetes/kubelet.conf`、`--bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf` | — | `kubelet.env.v1beta1.j2:9-10` |
@@ -123,7 +123,7 @@
 | 22 | 容器运行时 | `container_manager: containerd` | 同上 `:343` | |
 | 23 | kubeadm 配置文件 API 版本 | **`kubeadm.k8s.io/v1beta4`**（kubespray 2.32 写的就是 v1beta4） | `roles/kubernetes/kubeadm/templates/kubeadm-client.conf.j2:2`、`control-plane/templates/kubeadm-config.v1beta4.yaml.j2` | |
 | 24 | kubespray 自己的 join 命令 | `kubeadm join --config /etc/kubernetes/kubeadm-client.conf --ignore-preflight-errors=DirAvailable--etc-kubernetes-manifests,<kubeadm_ignore_preflight_errors> --skip-phases=...`，且带 `timeout -k` | `kubeadm_ignore_preflight_errors: []` 默认空 | `kubeadm/tasks/main.yml:85-103`、`roles/kubernetes/kubeadm_common/defaults/main.yml:23` |
-| 25 | join 的 discovery | `kubeadm_use_file_discovery: "{{ remove_anonymous_access }}"`；否则 bootstrapToken，`apiServerEndpoint = kubeadm_discovery_address`，无 `ca_cert_content` 时 `unsafeSkipCAVerification: true`；`timeouts.discovery: 60s`；`caCertPath: {{ kube_cert_dir }}/ca.crt` | `roles/kubernetes/kubeadm/defaults/main.yml:4,8`、`tasks/main.yml:2-10` | 
+| 25 | join 的 discovery | `kubeadm_use_file_discovery: "{{ remove_anonymous_access }}"`；否则 bootstrapToken，`apiServerEndpoint = kubeadm_discovery_address`，无 `ca_cert_content` 时 `unsafeSkipCAVerification: true`；`timeouts.discovery: 60s`；`caCertPath: {{ kube_cert_dir }}/ca.crt` | `kubeadm_use_file_discovery` | `roles/kubernetes/kubeadm/defaults/main.yml:4,8`、`tasks/main.yml:2-10` | 
 
 ### 2.1 关于 #7（`kubelet.conf` 的 `server`）的完整链路【事实】
 

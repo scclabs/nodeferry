@@ -147,7 +147,7 @@ clusters:
 | 0 | 成功 |
 | 1 | 业务失败：配置/注册表非法或缺失、门禁未通过、`move` 任一步失败、`move status` 发现异常 |
 | 2 | 用法错误：参数或标志写错 |
-| 3 | 本次未执行（跳过）：批次锁被占，或整批被中断。被跳过的节点**没有被碰过**，重跑即可 |
+| 3 | 本次未执行（跳过）：批次锁被占、节点正被另一次搬运占用、或整批被中断。被跳过的节点**没有被碰过**，重跑即可 |
 
 3 与 1 刻意分开："没执行"不该计入成功率分母，也不该触发上层的熔断计数。一次批量里只要
 真有节点失败就退 1（失败优先于跳过）；具体明细看结果表或日志。
@@ -177,6 +177,10 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
 | `items[].skipReason` | 仅 `skipped` 有值：`busy`（节点被占）/ `batch_locked`（批次锁被占）/ `interrupted`（整批被中断） |
 | `items[].migrationDone` | 失败发生在所有破坏性步骤之后（搬迁动作已走完、只剩验收）；据此决定重跑验收还是反向搬 |
 | `summary` | 逐项计数；**跳过单独计数，不并进 `failed`** |
+
+完整字段（含公共头、`items[]` 全部键、`status` 的 `nodes[]` 全部键）与版本策略冻结在
+[`docs/ferry/contract.md`](docs/ferry/contract.md)——那里是输出契约的唯一事实源，
+本节只列脚本最常用的几个。
 
 `move status` 的 `nodes[]` 里，事实是**结构化**的（不必再解析 `notes` 文本）：
 
@@ -219,6 +223,12 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
 - **`--from` 写全**（它是断言）：身份与声明的源集群不符就拒绝，并给出下一步——位置不明、上次 `join`
   半途而废时会明确告诉你"去掉 `--from` 重跑"，而不是在错的身份上继续搬。反向情形不必担心：
   节点**已经**在目标集群时断言会被忽略、本次只做验收（纯只读），所以重跑、或上一班已搬完都不会误搬。
+- **超时要按"最慢的那台 + 收敛时间"留余量**：`--step-timeout` 是单个搬运步骤的上限
+  （默认 0 = 不限，取配置 `move.stepTimeout`），`--ready-timeout` 是等节点在目标集群
+  `Ready` 的上限（默认 5m，取配置 `move.readyTimeout`），`--token-ttl` 是 bootstrap token
+  的有效期（默认 24h）。**配得太小会把健康但收敛慢的集群判成超时失败**——那是一次本来会成功、
+  却被工具自己掐断的搬迁。这里刻意保留"不限"作默认值：宁可慢，也不要误判。三个旗标都只在
+  **显式写了**的时候覆盖配置，所以配置文件里设的值真的会生效。
 - **cron 的环境不是登录环境**：有 `HOME`（来自 passwd），但没有 `PATH`、也没有 `SSH_AUTH_SOCK`。
   工具调系统 `ssh` 且固定 `BatchMode=yes`，所以靠 ssh-agent 的免密在这里直接失效——改用**无口令密钥 +
   `~/.ssh/config` 里的 `IdentityFile`**；命令、`--config`、节点列表一律写绝对路径。用哪个用户的 crontab，
@@ -240,7 +250,7 @@ make help    # 查看全部目标
 版本号唯一事实源是 `VERSION`（`x.y.z`，`v` 前缀只属于 git tag），发版流程见 [CHANGELOG.md](CHANGELOG.md)。
 其余文档：[设计](docs/design.md) · [使用前提](docs/requirements.md) · [兼容性](docs/compatibility.md) ·
 [真机往返验证](docs/verification.md) · [运行手册](docs/runbook.md) ·
-[上层协调器与节点摆渡 PRD](docs/ferry/README.md)（需求/核对/计划三层）；
+[上层协调器与节点摆渡 PRD](docs/ferry/README.md)（需求/核对/计划/契约四层）；
 执行侧仍以 [design.md](docs/design.md) 为准。
 
 ## 许可证

@@ -8,6 +8,9 @@
 > 标注"已具备 / 部分具备 / 缺失"、判据出处与要补的工作。
 >
 > 基线：`VERSION` 0.3.2。核对范围：`cmd/`、`internal/`（排除 `.cache/`）。
+> **复核日期 2026-11-06**：A1（退出码 3 / `--lock` / `SkipReason`）、A2（`--report`）、A4（`status` 事实结构化）、
+> A5（`--step-timeout` 与超时覆盖优先级）已落地，本表据当前代码逐条重标；引用行号同步校正。
+> 仍标"缺失"的几乎全部归 **ferryctl**（审计、护栏、冷却、熔断、紧急停止、锁定清单、双侧列表比对）。
 > PRD 里标 P1 的 R2（主动释放）、R3（突发抢占）**不在本文范围**；它们只在"预留接口"处被提及。
 
 ## 0. 结论摘要
@@ -20,9 +23,9 @@ P0 真正缺的是一个**独立于工具之外**的层——它要做的决策�
 | --- | --- | --- | --- |
 | 工具不落任何状态，事实每次现算 | `internal/move/move.go` 包注释；`internal/move/lock.go` | ferryctl | 审计、冷却、每日上限、熔断**必须**由 ferryctl 持久化 |
 | 没有 daemon / HTTP / ticker，唯一磁盘写是配置 | `internal/cli/config.go:99`（全仓唯一 `os.WriteFile`） | nodeferry | 定时触发只能靠外层 cron 触发 ferryctl；ferryctl 不需要变成常驻 daemon |
-| 节点级 `flock`，仅同机生效，没有整批锁 | `internal/move/lock.go` 的 `AcquireLock` | **共同** | §5.1 的"两方向共用一把锁"分两层：nodeferry 加 `--lock`、ferryctl 的大临界区自己加锁（见 [dev-plan.md](dev-plan.md) §3.1） |
-| "跳过"与"失败"退**同一个码**（都 1） | `internal/cli/root.go` 的 `Execute`（0 / 1 / 2 三档）；README「定时执行」节 | nodeferry | 告警侧必须**先拿到退出码 3** 才能程序化区分"跳过"与"失败"——计划新增，见 [dev-plan.md](dev-plan.md) §3.1。**纯 shell 包装只能拿到进程级结论**，逐台明细仍须读 `--report` |
-| 逐台结果已结构化在内存里 | `internal/move/batch.go` 的 `BatchItem`（`Node/Skipped/Err/Result/Elapsed`） | nodeferry | 逐台留痕字段已齐备，只缺"为什么跳过"（`SkipReason`）与机器可读输出（`--report`） |
+| 节点级 `flock`（仅同机生效）**加** `--lock` 批次锁 | `internal/move/lock.go` 的 `AcquireLock` / `AcquireFileLock` | **共同** | §5.1 的"两方向共用一把锁"分两层，**nodeferry 那层已落地**：`--lock <file>` 在 `RunBatch` 入口取，拿不到即整批跳过、退 3。ferryctl 的大临界区仍要自己加锁（见 [contract.md](contract.md) §3） |
+| "跳过"与"失败"**已分成两个码**（3 / 1） | `internal/cli/root.go` 的 `Execute`（0 / 1 / 2 / 3 四档）；[contract.md](contract.md) §1 | nodeferry | **已落地**：告警侧据此程序化区分"未执行"与"真失败"，混合批次里失败优先（退 1）。**纯 shell 包装只能拿到进程级结论**，逐台明细仍须读 `--report` |
+| 逐台结果已结构化，**且可机器读** | `internal/move/batch.go` 的 `BatchItem`（含 `SkipReason`）；`internal/move/report.go` 的 `Report` | nodeferry | `SkipReason`（`busy`/`batch_locked`/`interrupted`）与 `--report`（JSON，schema `nodeferry.report/v1`）**均已落地**，ferryctl 可直接消费 |
 | 日志已支持 JSON + ANSI 剥离 | `internal/logging/logging.go`；`--log-format`（`internal/cli/root.go:119`） | nodeferry | §6 可观测只需补事件契约，不需改日志层 |
 
 ### 架构结论（P0 的落点，必须先定）
@@ -66,9 +69,9 @@ PRD 要求见 §5.1。逐条对照：
 | 1.1 | 两条定时任务，时间由配置决定、不写死 | ferryctl | **已具备（工具侧）** | `flock` + crontab 示例见 README「定时执行（crontab）」节 | 时间表配置 + 两条 cron 行（时间进配置，行内只写方向） |
 | 1.2 | 每方向一份固定清单文件，`#` 注释，清单进 Git | nodeferry / ferryctl | **已具备** | `internal/move/nodes.go` 的 `ParseNodeList`：每行一个 IP/名字，`#` 注释，容忍空白与逗号，**去重**（重复项按首次出现保留） | 无。ferryctl 只需校验文件存在与绝对路径 |
 | 1.3 | `--nodes <文件路径>` 顺序执行 | nodeferry | **已具备** | `internal/cli/move.go`（`--nodes` 收文件路径）；`internal/move/batch.go` 的 `RunBatch`（顺序、不并发） | 无 |
-| 1.4 | 两个方向共用一把锁，抢不到则跳过并记录、不排队 | **共同，两层叠加** | **部分具备**：nodeferry 只有**节点级** `flock`（`internal/move/lock.go`，注释明确"只在同一台执行机上生效"）；批次级互斥只存在于外层 `flock -n`，nodeferry 无法感知 | 见 [dev-plan.md](dev-plan.md) §3.1 | 分两层：**nodeferry** 加 `--lock <file>`（批次锁，争用→退出码 3 并记跳过）；**ferryctl** 在"选哪几台 + 决定搬不搬"这个更大的临界区上加自己的锁。两层叠加，不是替代 |
-| 1.5 | 每台结果（成功/失败/**未执行**）逐台记录 | nodeferry（数据）/ ferryctl（留痕） | **部分具备**：`BatchItem.Node/Skipped/Err/Result/Elapsed` 已有；`printBatchTable` 打印"未执行"。但 `Skipped` 现在**只有一种语义**（整批中断） | `internal/move/batch.go` | **nodeferry**：加 `SkipReason`（`batch_locked` / `busy` / `interrupted`，见 §3.1）；**ferryctl**：把 `BatchItem` 落成审计记录 |
-| 1.6 | 退出码与日志可被告警系统判断 | nodeferry（退出码）/ ferryctl（事件契约） | **部分具备**：`--log-format json` 已有（`internal/logging/logging.go`）；退出码只有 0/1/2，"跳过"与"失败"同码 | `internal/cli/root.go` 的 `Execute`；README「定时执行」节 | **nodeferry**：新增退出码 3（未执行）——`dev-plan.md` §3.1 是唯一事实源；**ferryctl**：定义事件契约 |
+| 1.4 | 两个方向共用一把锁，抢不到则跳过并记录、不排队 | **共同，两层叠加** | **nodeferry 侧已具备**：节点级 `flock`（`internal/move/lock.go`）+ 批次锁 `--lock <file>`（`AcquireFileLock`，在 `RunBatch` 入口取，拿不到即整批跳过、退 3，见 [contract.md](contract.md) §3）。**判据是输入形式**：`--nodes` 给的清单哪怕只有一台也算批量、锁照样生效；`--node` 是单台交互式路径，按设计不取批次锁 | `internal/move/lock.go`、`internal/move/batch.go` | **ferryctl**：在"选哪几台 + 决定搬不搬"这个更大的临界区上加自己的锁。两层叠加，不是替代 |
+| 1.5 | 每台结果（成功/失败/**未执行**）逐台记录 | nodeferry（数据）/ ferryctl（留痕） | **nodeferry 侧已具备**：`BatchItem.Node/Skipped/SkipReason/Err/Result/Elapsed`，`SkipReason` ∈ `busy` / `batch_locked` / `interrupted`；`printBatchTable` 打印"未执行"；`--report` 逐台结构化（`outcome` + `skipReason`） | `internal/move/batch.go`、[contract.md](contract.md) §2.2 | **ferryctl**：把 `BatchItem` / `items[]` 落成审计记录 |
+| 1.6 | 退出码与日志可被告警系统判断 | nodeferry（退出码）/ ferryctl（事件契约） | **nodeferry 侧已具备**：`--log-format json`（`internal/logging/logging.go`）；退出码 0/1/2/**3**，"未执行"与"真失败"已分开，混合批次里失败优先 | `internal/cli/root.go` 的 `Execute`；[contract.md](contract.md) §1 | **ferryctl**：定义事件契约（**事件名不由 nodeferry 冻结**，见丁节与 [contract.md](contract.md) §5） |
 | 1.7 | 验收：连续 7 天每天一往返，成功率 ≥ 99%，失败原因均有记录 | ferryctl | **缺失（判据无）**：仓库无成功率统计、无审计持久化 | — | 审计记录 + 汇总口径（分母排除"跳过"）。**注意**：逐台现状查询本身已具备（`move status --nodes` 打汇总表），缺的是审计与统计 |
 | 1.8 | §11-1：节点数与清单一致、每台可追溯 | nodeferry（逐台结果）/ ferryctl（留痕） | **部分具备**：`--plan`（零副作用预检）+ `BatchItem` 逐台可追溯 | `internal/cli/move.go` | **ferryctl**：搬迁前用 `--plan` 做整批预检并留痕（与真实执行共用同一份清单，避免抄错机器） |
 | 1.9 | §11-5：能从日志还原"谁触发、搬了哪几台、结果如何" | ferryctl | **缺失**：无触发来源字段、无审计存储 | — | 审计记录需含 `trigger`（cron/人工/紧急）、`actor`、节点清单、源与目标、起止时间、逐台结果 |
@@ -84,7 +87,7 @@ PRD 要求见 §5.4。**这是 P0 里工作量最大、几乎没有现成代码�
 
 | # | 护栏 | 归属 | 现状（对照 0.3.2） | 要补什么 |
 | --- | --- | --- | --- | --- |
-| 2.1 | MaaS 最小保留量 | ferryctl | **缺失**（依赖 D3 数值） | 需要"两侧当前各有多少节点"的口径——单台/批量现状查询已具备（`move status --node`、`--nodes <列表文件>`），但**没有任何接口直接给出"节点总数"**，需逐台汇总或直接查两侧 API。**口径未定，先做成可替换实现**。注意 §6 已定"意愿不能替代现状"。<br>附注（防误读）：`internal/cli/move.go:214` 的注释"不提供列表类命令"指的是**不提供独立的 ls 类子命令、不落状态**，不是"不能批量查"（批量查询见丁.4.3） |
+| 2.1 | MaaS 最小保留量 | ferryctl | **缺失**（依赖 D3 数值） | 需要"两侧当前各有多少节点"的口径——单台/批量现状查询已具备（`move status --node`、`--nodes <列表文件>`），但**没有任何接口直接给出"节点总数"**，需逐台汇总或直接查两侧 API。**口径未定，先做成可替换实现**。注意 §6 已定"意愿不能替代现状"。<br>附注（防误读）：`internal/cli/move.go:311` 的注释"不提供列表类命令"指的是**不提供独立的 ls 类子命令、不落状态**，不是"不能批量查"（批量查询见丁.4.3） |
 | 2.2 | 单次搬迁上限（建议 4 台） | ferryctl | **缺失**（易实现） | 搬迁前裁剪清单、记录被裁剪的台数 |
 | 2.3 | 每日搬迁上限（口径待定） | ferryctl | **缺失** | 需 D5/评审先定"次数还是台数"；从审计记录按天聚合 |
 | 2.4 | 冷却时间（建议 2 小时） | ferryctl | **缺失** | 从审计记录派生每台节点的最近搬迁时间，冷却期内拒绝并记录原因 |
@@ -123,9 +126,9 @@ PRD 要求见 §5.6。现有资产：`slog` + `--log-format json` + `logging.Str
 | # | 要求 | 归属 | 现状（对照 0.3.2） | 要补什么 |
 | --- | --- | --- | --- | --- |
 | 丁.4.1 | 每次摆渡记录：触发来源、节点清单、源与目标、起止时间、逐台结果、（抢占时）被打断任务 | ferryctl | **部分具备** | 日志有 `node/from/to/step/elapsed`（`internal/move/move.go` 的 `log.Info` 调用），但**无持久化、无触发来源、无被打断任务**。审计记录落 JSONL + 事件契约 |
-| 丁.4.2 | 失败、熔断、紧急停止、节点停在中间状态 都要告警 | ferryctl（判据来自 nodeferry） | **部分具备** | 失败已非 0 退出并打印；**熔断/紧急停止不存在**；limbo 的机器判据已具备——`Result.MigrationDone()`（`internal/move/move.go:182`）判"失败发生在所有破坏性步骤之后"，可直接复用 |
-| 丁.4.3 | 提供只读视图，能查到每台节点当前归属 | nodeferry（查询）/ ferryctl（汇总留痕） | **具备（单台 + 批量）** | `move status --node <IP\|名字>` 打完整剖面、`--nodes <列表文件>` 打汇总表（`internal/move/status.go` 的 `RunStatus`；`internal/cli/move.go` 的 `printNodeStatus` / `printBatchStatus`），纯只读、现算现报。**已支持批量，ferryctl 不必自己逐台汇总**；缺的只是机器可读输出（见 [dev-plan.md](dev-plan.md) A4） |
-| 丁.4.4 | §6 可观测：日志结构化（JSON），退出码可被告警系统直接判断 | nodeferry（退出码）/ ferryctl（事件契约） | **部分具备** | JSON 日志已有；退出码缺"跳过"语义（见 1.6 与 [dev-plan.md](dev-plan.md) §3.1） |
+| 丁.4.2 | 失败、熔断、紧急停止、节点停在中间状态 都要告警 | ferryctl（判据来自 nodeferry） | **部分具备** | 失败已非 0 退出并打印；**熔断/紧急停止不存在**；limbo 的机器判据已具备——`Result.MigrationDone()`（`internal/move/move.go:195`）判"失败发生在所有破坏性步骤之后"，可直接复用 |
+| 丁.4.3 | 提供只读视图，能查到每台节点当前归属 | nodeferry（查询）/ ferryctl（汇总留痕） | **具备（单台 + 批量）** | `move status --node <IP\|名字>` 打完整剖面、`--nodes <列表文件>` 打汇总表（`internal/move/status.go` 的 `RunStatus`；`internal/cli/move.go` 的 `printNodeStatus` / `printBatchStatus`），纯只读、现算现报。**已支持批量，ferryctl 不必自己逐台汇总**；机器可读输出也已具备——`--report` 把事实**结构化**成 `nodes[]`（`clientCertCN` / `certDaysLeft` / `hasLocalProxy` / `proxyUpstreams` 等逐字段可取，不必解析 `notes` 文本），见 [contract.md](contract.md) §2.4 |
+| 丁.4.4 | §6 可观测：日志结构化（JSON），退出码可被告警系统直接判断 | nodeferry（退出码）/ ferryctl（事件契约） | **nodeferry 侧已具备** | JSON 日志已有；退出码已含"未执行"（3，见 1.6 与 [contract.md](contract.md) §1）。剩下的只是 ferryctl 侧的事件契约 |
 | 丁.4.5 | §11-2(b) 无跨集群幽灵 Node 对象 | 共同 | **部分具备** | 已有单次出口断言 `verifySourceRecordsGone`（`internal/move/steps.go`：Node 必消失、CiliumNode 仅告警）；但它是**单台单次**检查，没有"两侧列表比对"的判据。**注意**：nodeferry 无独立列表子命令，两侧列表比对要由 ferryctl 做 |
 
 **必须补的事件契约（P0 的核心交付物之一）**：至少区分
@@ -133,9 +136,10 @@ PRD 要求见 §5.6。现有资产：`slog` + `--log-format json` + `logging.Str
 `skipped_interrupted`（`SkipReason=interrupted`：整批被中断）、`skipped_halt`（紧急停止）、
 `skipped_breaker`（熔断）、`skipped_cooldown`、`skipped_limit`（超出上限）、`failed`（真实失败）、`ok`。
 理由：这几种"没搬"的语义完全不同，若合并成"失败"会同时污染 §7 的成功率分母与 §5.4 的熔断计数。
-**命名以 [dev-plan.md](dev-plan.md) §3.1 为准**：`SkipReason` 的取值 `busy` / `batch_locked` / `interrupted`
-已由 nodeferry 落地（`internal/move/batch.go`，事件名加 `skipped_` 前缀）；
-`skipped_halt` / `skipped_breaker` / `skipped_cooldown` / `skipped_limit` 是 **ferryctl** 自己产生的。
+**命名归属（已定，Q4）**：nodeferry 只保证 `SkipReason` 的取值 `busy` / `batch_locked` / `interrupted`
+与报告字段、退出码；**事件名不由 nodeferry 冻结**——上面这些名字（含 `skipped_` 前缀）是 **ferryctl**
+写进自己审计的形态，由它自己映射（见 [contract.md](contract.md) §5）。这样协调器的内部设计不会被锁进
+nodeferry 的契约。
 ---
 
 ## 戊、R7 人工覆盖（P0）
@@ -167,8 +171,8 @@ PRD 要求见 §5.7。**范围提醒**：R7 本身是 P0，但它第 5.1 条里�
 | 6.4 | 可靠性：ferryctl 失败时停在"什么都不做" | §6 | ferryctl | **缺失** | ferryctl 不持锁或持锁即崩时，锁必须自动释放（用 `flock` 而非 pid 文件，理由见 `internal/move/lock.go` 注释）；审计记录追加写、不做"两阶段" |
 | 6.5 | 无状态执行：意愿/租约/审计需持久化，且不能替代节点现状 | §6 | 共同 | **部分具备** | nodeferry 侧已满足；ferryctl 的持久化是新增（见 甲-2 状态落点表）。需在实现里禁止"用账本回答节点在哪" |
 | 6.6 | 安全：token 不进命令行与日志 | §6 | nodeferry | **已具备** | `internal/move/token.go` 的 `redactJoinToken`（专为 `kubeadm token create --print-join-command` 的明文输出而写）。ferryctl 记录审计时**不得**把 `move` 的原始 stdout 整段抄进 JSONL |
-| 6.7 | 时效：单台身份切换 ≤ 1 分钟 | §6 | nodeferry（实测） | **待重测** | 现无 0.3.x 实测数据（见 PRD §3、§10 已修订为"需重测"）。这是 P0 验收前提，属研发前置动作（对应 [dev-plan.md](dev-plan.md) A9） |
-| 6.8 | 兼容：版本/CNI/kube-proxy 超范围则拒绝 | §6 | nodeferry | **部分具备** | **硬拒绝的只有版本区间**；形态偏离（Calico+ipvs、非 containerd 等）按 `docs/compatibility.md` 只**警告**。PRD §6 的措辞需要按此收敛，否则实现者会去找一个不存在的"形态拦截开关"。是否提供严格模式见 [dev-plan.md](dev-plan.md) A6 |
+| 6.7 | 时效：单台身份切换 ≤ 1 分钟 | §6 | nodeferry（实测） | **已具备（0.3.2 实测）** | **38.4–43.2 秒/台**（2026-11-06 真机，非 GPU 环境；批量场景 39.2s / 38.4s）。满足"≤ 1 分钟"，但比 0.2.x 旧记录的 26–30 秒慢约 30–45%，余量比旧记录显示的小。GPU 节点就绪耗时仍未测（无设备）。数字与出处见 `docs/verification.md` §0 与 PRD §3/§10 |
+| 6.8 | 兼容：版本/CNI/kube-proxy 超范围则拒绝 | §6 | nodeferry | **部分具备** | **硬拒绝的只有版本区间**；形态偏离（Calico+ipvs、非 containerd 等）按 `docs/compatibility.md` 只**警告**。PRD §6 的措辞需要按此收敛，否则实现者会去找一个不存在的"形态拦截开关"。严格模式（`--strict`）已决定**本轮不做**，见 [dev-plan.md](dev-plan.md) A6 |
 | 6.9 | §11-4：抢占在未签契约前不可执行 | §11 | ferryctl | **缺失** | 与 3.2 是同一条的两种表述（后者在丙表），实现时只做一个显式拒绝开关 |
 本表对应 PRD §6（非功能）与 §11（验收）里被标为 P0 的条目；R1–R7 的逐条核对见甲–戊。
 **与 PRD 的差异另见辛表**；本节只记录"PRD 承诺了、但当前代码没有判据"的部分。
@@ -188,7 +192,7 @@ PRD 要求见 §5.7。**范围提醒**：R7 本身是 P0，但它第 5.1 条里�
 | C8 | 留痕只读视图（逐台汇总两侧归属，复用 `move status`） | 新建 | ferryctl（复用） | C2 | 与人工核对一致（同 M2 的验收手法） |
 | C9 | 幽灵 Node 对象检查（两侧列表比对） | 新建 | ferryctl | C8 | 构造源侧残留，断言被检出并告警 |
 | C10 | 契约代码门（未签契约则抢占路径拒绝） | 新建 | ferryctl | 无 | 关闭开关，断言抢占入口直接拒绝 |
-| C11 | 0.3.2 往返实测重测（身份切换耗时 + GPU 栈就绪耗时） | 验证 | nodeferry | 真机 | 产出数字回填 PRD §6/§10 |
+| C11 | ~~0.3.2 往返实测重测（身份切换耗时 + GPU 栈就绪耗时）~~ **已完成（身份切换部分）** | 验证 | nodeferry | 真机 | ✅ 身份切换耗时已实测并回填 PRD §3/§6/§10 与 `docs/verification.md` §0（38.4–43.2s/台）。**GPU 栈就绪耗时仍未测**（本环境无 GPU 设备），等机器 |
 | C12 | R1 落地：两条 cron + 时间表配置 + `--plan` 预检留痕 | 配置/新建 | ferryctl | C1 | 连续 7 天每天一往返，成功率 ≥ 99%（跳过不计分母） |
 
 **归属小结**：C1/C2/C4–C10/C12 是 ferryctl 侧；**C3 是两层**（nodeferry 的 `--lock` + ferryctl 自己的大临界区锁）；

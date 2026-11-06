@@ -40,6 +40,12 @@ type Options struct {
 	Reset             bool   // 节点上有完整旧身份时：确认删除它们（不留副本）
 	ReadyTimeout      time.Duration
 	TokenTTL          time.Duration
+
+	// LockFile 是**批次锁**文件的路径；空表示不取批次锁（单台交互式搬运与 `--plan` 的默认行为）。
+	//
+	// 它挡的是"同一台执行机上两个批量作业对撞"，与节点锁（挡同一台机器被两次搬运）是
+	// 两层粒度。取锁失败的节点/整批会以退出码 3（跳过）报出，详见 internal/move/lock.go。
+	LockFile string
 }
 
 // Path 是这次执行走哪条路。它由**节点现状**判定，不由用户选择的命令决定。
@@ -255,7 +261,9 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 	// 正是这把锁要防的事。
 	release, err := AcquireLock(lockDir(), s.NodeName)
 	if err != nil {
-		return nil, err
+		// 带上节点名：批量里每条错误的 node 字段都指向"列表里写的那一项"，
+		// 而这条错误来自锁，调用方只能从包装里看出是哪一台。
+		return nil, fmt.Errorf("%s：%w", s.NodeName, err)
 	}
 	defer release()
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -38,6 +39,60 @@ func TestIsUsageErr(t *testing.T) {
 			t.Errorf("%q 不应被判定为用法错误", msg)
 		}
 	}
+}
+
+// TestIsSkipErr 锁定"跳过 → 退出码 3"的判定：它决定脚本/告警能不能把"没执行"
+// 从失败里摘出来。判据是哨兵错误，不是错误文本。
+//
+// 这两条路径都要覆盖：命令层自己包出来的 skipError，以及万一某条路径忘了包、
+// 直接把业务包的哨兵错误透出来的情况——后者绝不能退化成退出码 1。
+func TestIsSkipErr(t *testing.T) {
+	if !isSkipErr(skipf(errors.New("批次锁被占"))) {
+		t.Error("skipf 包出来的错误必须算跳过")
+	}
+	if !isSkipErr(fmt.Errorf("包装: %w", move.ErrBatchBusy)) {
+		t.Error("原始哨兵 ErrBatchBusy 也必须算跳过（兼容漏包的路径）")
+	}
+	if !isSkipErr(fmt.Errorf("cn-1: %w", move.ErrNodeBusy)) {
+		t.Error("原始哨兵 ErrNodeBusy 也必须算跳过")
+	}
+	if isSkipErr(errors.New("连接超时")) {
+		t.Error("普通失败不能被当成跳过")
+	}
+	if isSkipErr(usagef("缺 --to")) {
+		t.Error("用法错误不能被当成跳过")
+	}
+	if !isSkipErr(skipf(fmt.Errorf("裹着哨兵: %w", move.ErrNodeBusy))) {
+		t.Error("skipError 里裹着哨兵也必须算跳过")
+	}
+}
+
+// TestBatchLockFlagIsRegistered 锁定 --lock 的存在与"不设默认值"：
+// 不写就是不取锁——交互式手动搬运不该被自动作业的锁挡住。
+func TestBatchLockFlagIsRegistered(t *testing.T) {
+	mv := findMoveCmd(t, NewApp().NewRootCmd())
+	f := mv.InheritedFlags().Lookup("lock")
+	if f == nil {
+		f = mv.Flags().Lookup("lock")
+	}
+	if f == nil {
+		t.Fatal("move 应当有 --lock 批次锁旗标")
+	}
+	if f.DefValue != "" {
+		t.Fatalf("--lock 默认值必须为空（表示不取锁），实际 %q", f.DefValue)
+	}
+}
+
+// findMoveCmd 找到 move 子命令（root 下直接挂着它）。
+func findMoveCmd(t *testing.T, root *cobra.Command) *cobra.Command {
+	t.Helper()
+	for _, c := range root.Commands() {
+		if c.Name() == "move" {
+			return c
+		}
+	}
+	t.Fatal("找不到 move 子命令")
+	return nil
 }
 
 // TestArgValidators 校验器必须返回 usageError（cobra 默认版本会被当成业务失败）。

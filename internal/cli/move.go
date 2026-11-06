@@ -64,6 +64,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		reset             bool
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
+		lockFile          string
 	)
 	opts := func(node string) move.Options {
 		return move.Options{
@@ -71,6 +72,8 @@ func (a *App) newMoveCmd() *cobra.Command {
 			Plan: plan, Force: force, Reset: reset,
 			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift,
 			ReadyTimeout: readyTimeout, TokenTTL: tokenTTL,
+			// 批次锁：把关的是"整批"粒度，与单台节点锁叠加。空值 = 不取。
+			LockFile: lockFile,
 		}
 	}
 	args := func(cmd *cobra.Command, args []string) error {
@@ -130,12 +133,17 @@ func (a *App) newMoveCmd() *cobra.Command {
 		if err != nil {
 			// 中断：剩下的节点没有被动过（表里已标出），已做的部分重跑同一份列表即可接着走。
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return errors.New("批量已中断：未执行的节点没有被动过；重跑同一份列表即可接着走（幂等）")
+				return skipf(errors.New("批量已中断：未执行的节点没有被动过；重跑同一份列表即可接着走（幂等）"))
 			}
 			return err
 		}
+		// 失败优先于跳过：一次批量里只要真失败过，就退 1——别让"跳过"把真问题盖住。
+		// 两者都没有才是全成功（退 0）。全部跳过（如批次锁被占）由下面的分支退 3。
 		if n := countFailed(items); n > 0 {
 			return fmt.Errorf("%d 台未完成：原因见上表与日志，逐台重跑即可（幂等，只处理那一台）", n)
+		}
+		if n := countSkippedAll(items); n > 0 {
+			return skipf(fmt.Errorf("%d 台未执行（本次没有改动它们）：%s", n, skipSummary(items)))
 		}
 		return nil
 	}
@@ -197,6 +205,10 @@ A→B 与 B→A 走的是同一条命令。`,
 	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：删除后重做（不留副本；不清则拒绝执行）")
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期")
+	// 批次锁是**跨调用**的协调原语，所以在持久标志上：批量（--nodes）与单台（--node）都能用，
+	// status 也用得到（只读查询与正在跑的作业互斥时，宁可报"跳过"也别给半截现状）。
+	// 不设默认值：不写就是不取锁——交互式手动搬运不该被一把自动作业的锁挡住。
+	pf.StringVar(&lockFile, "lock", "", "批次锁文件：取不到就跳过（退出码 3）；不写则不取锁")
 
 	// 目标集群必填交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
 	// 并且被 isUsageErr 认成用法错误（退出码 2），不会伪装成业务失败。
@@ -344,7 +356,7 @@ func (a *App) printBatchTable(items []move.BatchItem, to string) {
 		switch {
 		case it.Skipped:
 			skipped++
-			result, note = "未执行", "整批已中断，这台没有被动过"
+			result, note = "未执行", skipNote(it)
 		case it.Err != nil:
 			failed++
 			result = "失败"
@@ -372,13 +384,25 @@ func (a *App) printBatchTable(items []move.BatchItem, to string) {
 		if !it.Skipped {
 			elapsed = it.Elapsed.Round(100 * time.Millisecond).String()
 		}
-		rows = append(rows, []string{it.Node, path, result, elapsed, truncate(note, 90)})
+		rows = append(rows, []string{it.Node, path, result, elapsed, truncate(skipPrefix(it)+note, 90)})
 	}
 	fmt.Fprintln(a.Out)
 	writeTable(a.Out, []string{"节点", "路径", "结果", "耗时", "说明"}, rows)
 	fmt.Fprintf(a.Out, "\n共 %d 台：成功 %d，失败 %d", len(items), ok, failed)
 	if skipped > 0 {
-		fmt.Fprintf(a.Out, "，未执行 %d（已中断）", skipped)
+		fmt.Fprintf(a.Out, "，未执行 %d", skipped)
+		for _, r := range []struct {
+			reason move.SkipReason
+			label  string
+		}{
+			{move.SkipBatchLocked, "批次锁被占"},
+			{move.SkipBusy, "节点被占"},
+			{move.SkipInterrupted, "已中断"},
+		} {
+			if n := countSkipped(items, r.reason); n > 0 {
+				fmt.Fprintf(a.Out, "（%s %d）", r.label, n)
+			}
+		}
 	}
 	fmt.Fprintln(a.Out)
 	// 重跑命令按台给出：批量失败后最需要的是"只处理没成的那几台"，而不是重跑整批。
@@ -395,6 +419,67 @@ func failureReason(it move.BatchItem) string {
 		return it.Result.FailedAt + ": " + it.Err.Error()
 	}
 	return it.Err.Error()
+}
+
+// skipNote 说明一台为什么没执行；区分原因，不合并成一句"已中断"。
+func skipNote(it move.BatchItem) string {
+	switch it.SkipReason {
+	case move.SkipBatchLocked:
+		return "批次锁被占：另有批量作业在跑，本次一台都没执行"
+	case move.SkipBusy:
+		return "节点锁被占：这台已有另一次搬运在跑，本次没碰它"
+	case move.SkipInterrupted:
+		return "整批已中断，这台没有被动过"
+	}
+	return "没有被动过"
+}
+
+// skipPrefix 在表格的说明列前加一个短标记，让"没执行"一眼可辨。
+func skipPrefix(it move.BatchItem) string {
+	if !it.Skipped {
+		return ""
+	}
+	return "[" + string(it.SkipReason) + "] "
+}
+
+// countSkippedAll 统计本次一共多少台没被执行（三种原因合计）。
+func countSkippedAll(items []move.BatchItem) int {
+	n := 0
+	for _, it := range items {
+		if it.Skipped {
+			n++
+		}
+	}
+	return n
+}
+
+// skipSummary 把跳过原因压成一行，供退出码 3 的提示使用。
+func skipSummary(items []move.BatchItem) string {
+	parts := make([]string, 0, 3)
+	for _, r := range []struct {
+		reason move.SkipReason
+		label  string
+	}{
+		{move.SkipBatchLocked, "批次锁被占"},
+		{move.SkipBusy, "节点被占"},
+		{move.SkipInterrupted, "被中断"},
+	} {
+		if n := countSkipped(items, r.reason); n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d 台", r.label, n))
+		}
+	}
+	return strings.Join(parts, "，")
+}
+
+// countSkipped 统计因指定原因被跳过的台数。
+func countSkipped(items []move.BatchItem, reason move.SkipReason) int {
+	n := 0
+	for _, it := range items {
+		if it.Skipped && it.SkipReason == reason {
+			n++
+		}
+	}
+	return n
 }
 
 func countFailed(items []move.BatchItem) int {

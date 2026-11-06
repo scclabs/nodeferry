@@ -129,10 +129,12 @@ PRD 要求见 §5.6。现有资产：`slog` + `--log-format json` + `logging.Str
 | 丁.4.5 | §11-2(b) 无跨集群幽灵 Node 对象 | 共同 | **部分具备** | 已有单次出口断言 `verifySourceRecordsGone`（`internal/move/steps.go`：Node 必消失、CiliumNode 仅告警）；但它是**单台单次**检查，没有"两侧列表比对"的判据。**注意**：nodeferry 无独立列表子命令，两侧列表比对要由 ferryctl 做 |
 
 **必须补的事件契约（P0 的核心交付物之一）**：至少区分
-`skipped_batch_locked`（批次锁被占）、`skipped_busy`（节点锁被占/节点忙）、`skipped_halt`（紧急停止）、
+`skipped_busy`（`SkipReason=busy`：节点锁被占）、`skipped_batch_locked`（`SkipReason=batch_locked`：批次锁被占）、
+`skipped_interrupted`（`SkipReason=interrupted`：整批被中断）、`skipped_halt`（紧急停止）、
 `skipped_breaker`（熔断）、`skipped_cooldown`、`skipped_limit`（超出上限）、`failed`（真实失败）、`ok`。
 理由：这几种"没搬"的语义完全不同，若合并成"失败"会同时污染 §7 的成功率分母与 §5.4 的熔断计数。
-**命名以 [dev-plan.md](dev-plan.md) §3.1 为准**：`skipped_batch_locked` 与 `skipped_busy` 是 **nodeferry** 产出的（`BatchItem.SkipReason`），
+**命名以 [dev-plan.md](dev-plan.md) §3.1 为准**：`SkipReason` 的取值 `busy` / `batch_locked` / `interrupted`
+已由 nodeferry 落地（`internal/move/batch.go`，事件名加 `skipped_` 前缀）；
 `skipped_halt` / `skipped_breaker` / `skipped_cooldown` / `skipped_limit` 是 **ferryctl** 自己产生的。
 ---
 

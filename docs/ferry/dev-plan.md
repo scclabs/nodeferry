@@ -67,7 +67,7 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
 
 | ID | 项目 | 现状 | 要做什么 | 验收 |
 | --- | --- | --- | --- | --- |
-| **A1** | **退出码与"跳过"语义**：把"没搬成"拆成可判别的原因 | 只有 0/1/2（`internal/cli/root.go` 的 `Execute`）。批次被跳过后与失败**同码**，README 已自认"告警侧按日志内容区分"。`AcquireLock` 的 EWOULDBLOCK 只包成普通错误（`internal/move/lock.go:45`），调用方无法编程判别（设计前提见 §3.1） | 同 §3.1：导出哨兵错误 + 批次锁 `--lock <file>` + `BatchItem.SkipReason` + 进程级退出码 3 | 单测：节点忙、批次锁被占、整批被中断三路都判"跳过"（非失败）；README 的"同样退 1"描述与退出码章节同步更新 |
+| **A1** ✅ **已实现** | **退出码与"跳过"语义**：把"没搬成"拆成可判别的原因 | 只有 0/1/2（`internal/cli/root.go` 的 `Execute`）。批次被跳过后与失败**同码**，README 已自认"告警侧按日志内容区分"。`AcquireLock` 的 EWOULDBLOCK 只包成普通错误（`internal/move/lock.go:45`），调用方无法编程判别（设计前提见 §3.1） | 同 §3.1：导出哨兵错误 + 批次锁 `--lock <file>` + `BatchItem.SkipReason` + 进程级退出码 3 | 单测：节点忙、批次锁被占、整批被中断三路都判"跳过"（非失败）；README 的"同样退 1"描述与退出码章节同步更新 |
 | **A2** | **机器可读的判定与执行结果（核心交付）** | 结果只在内存与文本表格里（`BatchItem`）；日志是 slog 文本/JSON 流，不成结构、不便告警侧消费 | ① `--report <文件>`：一次执行后写出结构化报告（逐台 节点/路径/结果/耗时/失败步骤/原因/是否 limbo）；② `--report -` 写 stdout；③ 与 `--plan` 组合时写"计划报告"（零副作用）；④ 报告为**纯输出物**，不落工具状态 | `jq` 可直接断言字段；中断场景下报告仍能反映"未执行"的节点（见 §3.1 的 `SkipReason`） |
 | **A3** | **把两种"跳过"和 limbo 在数据模型里分清** | `BatchItem.Skipped` 现在的语义是"整批中断所以没碰"（`internal/move/batch.go`）；节点级锁争用目前被记为**失败**而非跳过；limbo 只能靠 `Result.MigrationDone()`（`internal/move/move.go:182`）间接推断 | 结果模型加 `SkipReason`（`busy` 争用 / `batch_locked` 批次锁被占 / `interrupted` 整批中断），与"已执行"（成功、失败、失败且已过破坏性步骤=limbo）并列；语义写进 A2 的报告契约 | 单测覆盖四种状态；报告字段与语义一一对应 |
 
@@ -96,13 +96,16 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
 
 | 层 | 现状 | 要做什么 | 争用时 |
 | --- | --- | --- | --- |
-| **批次锁** | 不存在于工具内（由外层 `flock -n` 承担，nodeferry 不执行，也就无法表达） | 新增 `--lock <file>`：非阻塞 `flock` 该文件，拿不到即**立刻返回** | 记 `skipped(batch_locked)`，进程 **退 3** |
-| **节点锁** | 已有（`internal/move/lock.go`），但争用被记为失败 | `internal/move` 导出哨兵错误（如 `ErrNodeBusy`）并 `errors.Is` 判别 | 记 `skipped(busy)`，**不计入失败** |
+| **批次锁** | 不存在于工具内（由外层 `flock -n` 承担，nodeferry 不执行，也就无法表达） | 新增 `--lock <file>`：非阻塞 `flock` 该文件，拿不到即**立刻返回**（在 `RunBatch` 入口取，故 `--plan` 也受它保护） | 记 `skipped` + `SkipReason=batch_locked`，进程 **退 3** |
+| **节点锁** | 已有（`internal/move/lock.go`），但争用被记为失败 | `internal/move` 导出哨兵 `ErrNodeBusy` / `ErrBatchBusy`，调用方 `errors.Is` 判别 | 记 `skipped` + `SkipReason=busy`，**不计入失败** |
+
+**落地后的取值（代码为准）**：`SkipReason` ∈ `busy` / `batch_locked` / `interrupted`；对外的事件名相应为
+`skipped_busy` / `skipped_batch_locked` / `skipped_interrupted`，与 `failed` / `ok` 并列。
 
 **数据模型连带改动**（A3）：`BatchItem.Skipped` 是 bool，放不下"为什么跳过"。
-建议加 `SkipReason`：`busy`（节点锁被占）/ `batch_locked`（批次锁被占）/ `interrupted`（整批被中断）。
-**理由**：这三种"没执行"的处置方式完全不同——`busy` 常在重跑即可、`batch_locked` 说明另有作业在跑、
-`interrupted` 是人为或超时；合并成一个 bool 之后，告警、成功率分母与熔断计数三处都会跟着错。
+`SkipReason` 已在 A1 落地（见上）；**理由**：这三种"没执行"的处置方式完全不同——`busy` 常在重跑即可、
+`batch_locked` 说明另有作业在跑、`interrupted` 是人为或超时；合并成一个 bool 之后，告警、成功率分母与
+熔断计数三处都会跟着错。
 
 **边界（不要越界）**：nodeferry 的批次锁**不是**协调器那把锁。协调器要在"选哪几台 + 决定搬不搬"
 这个更大的临界区上加自己的锁；nodeferry 的 `--lock` 只保证"同一台执行机上的既定搬迁不并发"。
@@ -113,13 +116,26 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
 现有的节点级锁（`~/.cache/nodeferry/locks/`）已经是这个性质。**审计、冷却、熔断、锁定清单才是状态**，
 一律不进 nodeferry（见 §4）。
 
-**待评审的一个细节**：`--plan`（零副作用预检）目前**在加锁之前就返回了**（`internal/move/move.go`），
-即预检与真实执行**互不排斥**——两名操作者可以同时跑 `--plan` 而不互相挡。
-是否让 `--plan` 也取得批次锁（更安全、但预检会被正在跑的作业挡住），建议在 A1 里定，本文不预设。
+**待评审细节（A1 实现时已定）**：`--plan` 与批次锁的关系。实现结论：批次锁在 `RunBatch` 入口就取
+（`internal/move/batch.go`），因此 `--plan` **也会**取得批次锁；同机预检不会被正在跑的作业挡出歧义结果，
+代价是预检要等锁（拿不到即退 3，而不是给出半截现状）。真实执行的节点锁仍在 `Run` 内、取锁时机不变。
+
+**A1 实现记录（2026-11-05）**：
+
+- `internal/move/lock.go` 导出 `ErrNodeBusy` / `ErrBatchBusy`，新增 `AcquireFileLock(path)`；节点锁与批次锁
+  共用一套非阻塞 `flock` 实现，锁文件里记 `pid/host/started` 供排查，但**锁本身才是权威**。
+- `internal/move/batch.go`：`BatchItem` 加 `SkipReason`（`busy`/`batch_locked`/`interrupted`）；`Failed()` 改为
+  `Err != nil && !Skipped`——被跳过的节点不再算失败；新增 `BatchSkipped`。
+- `internal/cli`：`--lock` 为持久标志（默认空 = 不取锁）；`skipError` + `isSkipErr` 负责判定，`Execute` 映射为 3；
+  批量里**失败优先于跳过**（有真失败仍退 1）；结果表按原因分别汇总"未执行"。
+- **实测到的一条边界**：`runBatch` 先调 `a.Registry()`（读控制面 kubeconfig，会走 SSH）**才**进入 `RunBatch` 取批次锁。
+  因此批次锁挡的是"不可逆的节点搬运"，不是"连控制面"——它不保证同一台执行机上两个进程绝不重叠启动，
+  只保证不会有两批同时在动节点。这个语义够用（被挡的那批一台都没碰），但契约文档里要如实这么写。
 
 **A1 的实现边界**：只导出哨兵错误、加 `--lock`、加 `SkipReason` 与退出码派生；
-搬运步骤、门禁判据、节点侧脚本一律不动。README 的「定时执行（crontab）」一节需同步改写
-——它现在写着"被跳过那次退出码同为 1，告警侧按日志内容区分"，引入退出码 3 后这句话就不再成立。
+**A1 的实现边界**：只导出哨兵错误、加 `--lock`、加 `SkipReason` 与退出码派生；
+搬运步骤、门禁判据、节点侧脚本一律不动。README 的「定时执行（crontab）」一节已同步改写
+（原文"被跳过那次退出码同为 1"已不成立，示例也改为用 `--lock`）。
 
 #### 第二梯队：依赖第一梯队，且有明显增量价值
 
@@ -140,7 +156,7 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
 
 | ID | 项目 | 现状 | 要做什么 | 验收 |
 | --- | --- | --- | --- | --- |
-| **A9** | **0.3.2 往返实测重测** | 数字来自 0.2.x，`docs/verification.md` 自述未复测 | 在 0.3.2 上跑完整往返（含反向），记录总耗时与逐步耗时、`PASS/WARN/FAIL` 计数、异常 | 数字回填 PRD §6/§10 与 `docs/verification.md`；给出是否满足"≤ 1 分钟" |
+| **A9** | **0.3.2 往返实测重测** | 数字来自 0.2.x，`docs/verification.md` 自述未复测 | 在 0.3.2 上跑完整往返（含反向），记录总耗时与逐步耗时、`PASS/WARN/FAIL` 计数、异常。**另需真机复核退出码 3**：批次锁被占时确认退 3（本地无法自动化——取锁前必须先连上控制面读 kubeconfig，单测只能覆盖到"跳过不判失败"这一层） | 数字回填 PRD §6/§10 与 `docs/verification.md`；给出是否满足"≤ 1 分钟" |
 | **A10** | **节点就绪 / GPU 栈就绪耗时基线** | 无 0.3.x 数据；GPU 栈两条延迟路径未分离（新集群驱动探测失败会 rmmod 重装，属小时级） | 实测并分离两条路径：身份平移完成（秒级）与 GPU 可调度（取决于目标集群形态） | 产出两类耗时；作为 PRD 抢占响应时间指标的分母 |
 
 #### 建议的里程碑切分
@@ -198,3 +214,5 @@ PRD §6 的**时效指标（单台 ≤ 1 分钟）**与 R1 的可行性论证，
 2. **确认梯队顺序**：是否按 §3 的 N1→N4 推进，或先做 N4 的实测（它不依赖任何代码改动）。
 3. **确认 A6 是否需要**：它不在 PRD 的原始 P0 里，是我从 §6 兼容条款推出来的可选增强。
 4. 确认后我再进入实现阶段（届时按 N1 的 A1→A2→A3 顺序，每项带单测）。
+5. trainer 的行为，重试任务，节点故障（掉卡，GPU故障，网络故障），作业卡死
+   

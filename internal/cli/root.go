@@ -129,6 +129,19 @@ known_hosts 或校验策略。
 }
 
 // Execute 是入口：返回进程退出码。
+//
+// 退出码契约（唯一事实源见 docs/ferry/dev-plan.md §3.1）：
+//
+//	0 = 全部执行成功（含"已在目标集群、只做验收"）
+//	1 = 真实失败：至少一台在执行中失败
+//	2 = 用法错误
+//	3 = 本次未执行（跳过）：锁争用或整批被中断
+//
+// 3 与 1 必须分开："没执行"不该计入成功率分母，也不该触发上层的熔断计数；
+// 而外部只能拿到进程退出码，所以这一步是整个契约的最后一道关卡。
+//
+// 当一次批量里既有失败又有跳过时**退 1**——失败更紧急，别让"跳过"把真问题盖住；
+// 具体明细（哪几台失败、哪几台跳过）看 --report 或结果表。
 func Execute(ctx context.Context) int {
 	app := NewApp()
 	root := app.NewRootCmd()
@@ -141,6 +154,11 @@ func Execute(ctx context.Context) int {
 		case isUsageErr(err):
 			fmt.Fprintf(app.ErrOut, "参数错误: %v（更多用法见 --help）\n", err)
 			return 2
+		case isSkipErr(err):
+			// 跳过不是失败：单独一个码，让脚本/告警能把它从失败里摘出来。
+			// 文案也刻意与"错误"区分，避免运维把它当成要排查的故障。
+			fmt.Fprintf(app.ErrOut, "跳过: %s\n", logging.StripANSI(err.Error()))
+			return 3
 		default:
 			// 错误文本里常嵌远端原文（ssh stderr、kubelet 日志），先剥掉 ANSI 控制码：
 			// 这条路径直接写终端、不走 slog，因此不经过 logging.New 的兜底。
@@ -179,6 +197,27 @@ func noArgs(cmd *cobra.Command, args []string) error {
 		return usagef("%s 不接受位置参数（收到 %q）", cmd.CommandPath(), args)
 	}
 	return nil
+}
+
+// skipError 表示"本次因为抢不到锁或整批被中断而没执行"（退出码 3）。
+//
+// 它**不是**失败：被跳过的节点没有被碰过，重跑即可。把它与普通错误分开，
+// 是为了让退出码能忠实表达"跳过"——外部只有退出码可用（见 Execute 的契约）。
+type skipError struct{ err error }
+
+func (e *skipError) Error() string { return e.err.Error() }
+func (e *skipError) Unwrap() error { return e.err }
+
+func skipf(err error) error { return &skipError{err: err} }
+
+// isSkipErr 判定这次运行是否"根本没执行"。
+func isSkipErr(err error) bool {
+	var se *skipError
+	if errors.As(err, &se) {
+		return true
+	}
+	// 兼容来自业务包的原始哨兵：即便某条路径忘了包成 skipError，也不该退成 1。
+	return errors.Is(err, move.ErrNodeBusy) || errors.Is(err, move.ErrBatchBusy)
 }
 
 // usageError 表示命令行用法错误（退出码 2，区别于业务失败）。

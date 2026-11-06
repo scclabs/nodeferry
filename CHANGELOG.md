@@ -32,10 +32,16 @@
   跳过与失败可编程区分（含退出码语义）、两种跳过与 limbo 在数据模型里分开、只读现状输出结构化。
   协调器命名定为 **`ferryctl`**（独立二进制，复用 `internal/move` 而非 shell 包装 `nodeferry move`）。
 - **README 补一节"定时执行（crontab）"**：给一份"每天 08:00 `mlops → maas`、19:00 搬回"的双向示例，
-  两条共用一把 `flock -n`（抢不到就立刻放弃，两个方向不会对撞）。并点明三条容易踩的：
+  两条共用一把批次锁 `--lock`（抢不到就立刻放弃，两个方向不会对撞）。并点明三条容易踩的：
   cron 环境里没有 `PATH`/`SSH_AUTH_SOCK`（靠 ssh-agent 的免密会直接失效，要换成无口令密钥 +
   `~/.ssh/config` 里的 `IdentityFile`）；`--from` 是断言、写全两个方向（已在目标集群时会忽略断言只做
   验收，位置不明/半成品则拒绝并给出下一步）；节点上常驻非 DaemonSet 负载时预检会拒绝，需显式 `--force`。
+- **新增批次锁 `--lock <file>` 与退出码 3（跳过）**：把"因为别人在跑而本次没执行"从一段错误文本
+  升级为可编程判定的事实。`internal/move` 导出哨兵 `ErrNodeBusy` / `ErrBatchBusy`，调用方用 `errors.Is`
+  判定；`BatchItem` 新增 `SkipReason`（`busy` / `batch_locked` / `interrupted`），被跳过的节点不再算失败、
+  不计入失败集合；`Execute` 据此把"没执行"映射为退出码 **3**（真实失败仍是 1，**失败优先于跳过**）。
+  同时把 README 的 crontab 示例从外层 `flock -n` 改为 `--lock`——外层锁拿不到时进程根本没启动，
+  退出码无从表达；由工具自己持锁，"没执行"才能如实报出。退出码表补齐：0 成功 / 1 失败 / 2 用法 / 3 跳过。
 - **预检新增"节点 → 目标控制面第二跳"探测（只 WARN，不拦）**：`verify` 的冗余 CA 交叉校验要走
   节点 → 控制面这一跳，而 `cutover` 不可逆——所以现在在预检阶段就用与节点脚本一致的 ssh 选项探
   一次，不通时直接给出可照抄的修法：host key 变更 → 在节点上 `ssh-keygen -f /root/.ssh/known_hosts

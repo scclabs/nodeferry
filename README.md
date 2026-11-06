@@ -147,6 +147,10 @@ clusters:
 | 0 | 成功 |
 | 1 | 业务失败：配置/注册表非法或缺失、门禁未通过、`move` 任一步失败、`move status` 发现异常 |
 | 2 | 用法错误：参数或标志写错 |
+| 3 | 本次未执行（跳过）：批次锁被占，或整批被中断。被跳过的节点**没有被碰过**，重跑即可 |
+
+3 与 1 刻意分开："没执行"不该计入成功率分母，也不该触发上层的熔断计数。一次批量里只要
+真有节点失败就退 1（失败优先于跳过）；具体明细看结果表或日志。
 
 日志走 stderr，报告走 stdout；`--log-format json` 便于接日志系统，脚本判成败看退出码。
 
@@ -157,19 +161,22 @@ clusters:
 
 ```cron
 # 每天 08:00 mlops -> maas
-0 8 * * * flock -n /var/lock/nodeferry.lock /usr/local/bin/nodeferry move \
+0 8 * * * /usr/local/bin/nodeferry move \
   --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
+  --lock /var/lock/nodeferry.lock \
   --from mlops --to maas >> /var/log/nodeferry/$(date +\%F).log 2>&1
 
 # 每天 19:00 maas -> mlops
-0 19 * * * flock -n /var/lock/nodeferry.lock /usr/local/bin/nodeferry move \
+0 19 * * * /usr/local/bin/nodeferry move \
   --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
+  --lock /var/lock/nodeferry.lock \
   --from maas --to mlops >> /var/log/nodeferry/$(date +\%F).log 2>&1
 ```
 
-- **两条共用同一把锁**：抢不到锁就立刻放弃——08:00 那次没跑完，19:00 不会插进来，两个方向不会对撞。
-  工具自己的锁是**逐节点**的（同机生效，跨执行机挡不住），所以"整批跳过"要靠外面这把；被跳过那次
-  退出码同为 1，告警侧按日志内容区分。
+- **两条共用同一把批次锁**（`--lock`）：抢不到就立刻放弃——08:00 那次没跑完，19:00 不会插进来，
+  两个方向不会对撞。工具自己的节点锁是**逐节点**的（同机生效，跨执行机挡不住），所以"整批不重叠"
+  要靠这把批次锁；**被跳过那次退出码是 3**（不是 1），告警侧可以直接据此把"没执行"与"真失败"分开。
+  用外层 `flock -n` 也能互斥，但那样进程根本没启动，退出码无从表达——所以推荐用 `--lock`。
 - **`--from` 写全**（它是断言）：身份与声明的源集群不符就拒绝，并给出下一步——位置不明、上次 `join`
   半途而废时会明确告诉你"去掉 `--from` 重跑"，而不是在错的身份上继续搬。反向情形不必担心：
   节点**已经**在目标集群时断言会被忽略、本次只做验收（纯只读），所以重跑、或上一班已搬完都不会误搬。

@@ -74,6 +74,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		stepTimeout       time.Duration
 		lockFile          string
 		reportFile        string
+		fromList          bool // 节点是用 --nodes <列表文件> 给的（哪怕只有一台）
 	)
 	// opts 组装一次执行的选项。
 	//
@@ -101,6 +102,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 			return err
 		}
 		nodes = list
+		fromList = in.file != ""
 		return nil
 	}
 
@@ -218,10 +220,10 @@ func (a *App) newMoveCmd() *cobra.Command {
 A→B 与 B→A 走的是同一条命令。`,
 		Args: args,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if len(nodes) == 1 {
-				return runOne(cmd, nodes[0])
+			if shouldUseBatchPath(len(nodes), fromList) {
+				return runBatch(cmd)
 			}
-			return runBatch(cmd)
+			return runOne(cmd, nodes[0])
 		},
 	}
 	f := cmd.Flags()
@@ -691,4 +693,19 @@ func resolveTimeouts(changed func(string) bool, readyTimeout, tokenTTL, stepTime
 		step = &v
 	}
 	return ready, ttl, step
+}
+
+// shouldUseBatchPath 决定走批量路径还是单台路径。
+//
+// 判据是**输入形式**（`--nodes` 还是 `--node`），不是节点个数。原先按 len(nodes)==1 判断，
+// 于是 `--nodes one.txt`（列表里恰好一台）被派到单台路径，而**批次锁只在批量路径里取**——
+// `--lock` 就被静默忽略了：两个并发的定时作业用单台列表时会同时开跑，与该旗标
+// "取不到就跳过"的承诺不符。列表里只有一台也是批量作业。
+//
+// 单台路径的语义（交互式、不取批次锁）留给 `--node`，那才是它的本意。
+func shouldUseBatchPath(nodeCount int, fromList bool) bool {
+	if fromList {
+		return true
+	}
+	return nodeCount > 1
 }

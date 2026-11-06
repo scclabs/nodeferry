@@ -235,3 +235,30 @@ func TestResolveTimeoutsOnlyExplicitFlagsWin(t *testing.T) {
 		})
 	}
 }
+
+// TestShouldUseBatchPathKeysOffInputForm：`--nodes` 给的列表哪怕只有一台，也必须走批量路径。
+//
+// 这条规则是修 bug 修出来的：批次锁只在批量路径里取，而原先按"节点个数==1"派发，
+// 于是 `--nodes one.txt --lock /x.lock` 会走单台路径，**批次锁被静默忽略**——
+// 两个并发的定时作业用单台列表时会同时开跑，与 `--lock`"取不到就跳过"的承诺不符。
+// 单台路径（交互式、不取批次锁）的语义留给 `--node`。
+func TestShouldUseBatchPathKeysOffInputForm(t *testing.T) {
+	cases := []struct {
+		name      string
+		nodeCount int
+		fromList  bool
+		want      bool
+	}{
+		{"--node 单台 → 单台路径", 1, false, false},
+		{"--nodes 列表里一台 → 批量路径（关键用例）", 1, true, true},
+		{"--nodes 列表里多台 → 批量路径", 3, true, true},
+		{"防御：--node 但解析出多台（不该发生）→ 批量路径", 2, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := shouldUseBatchPath(c.nodeCount, c.fromList); got != c.want {
+				t.Errorf("shouldUseBatchPath(%d, %v) = %v，期望 %v", c.nodeCount, c.fromList, got, c.want)
+			}
+		})
+	}
+}

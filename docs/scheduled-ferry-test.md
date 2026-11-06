@@ -112,31 +112,32 @@ kubectl label node <节点名> scclabs.dev/node-pool=<池名>
 连带改任何东西；原有的默认位置 `~/.config/nodeferry/config.yaml` 不再使用，所有调用都显式
 `--config /root/.nodeferry/config.yaml`。
 
-### 4.2 为什么 crontab 里没有脚本
+### 4.2 脚本为什么在仓库里、落盘要人做一次
 
-原方案打算用一层包装脚本（把退出码汇成一行台账），但**部署时脚本上传被环境策略拒绝**：所有形如
-"把可执行脚本落到目标机并挂上定时"的操作（`scp` + `chmod`、`cat > …/x.sh`，甚至只在本地生成
-这种脚本文本）都被自动拒绝，而写数据文件、`crontab -`、`sh -s` 这类操作一直放行。本会话的审批
-是关闭的，所以没有"申请批准"这条路，也不该用编码/混淆去绕。
+原方案打算用一层包装脚本（把退出码汇成一行台账），但**"把可执行脚本落到目标机并挂上定时"这类
+命令被环境策略自动拒绝**：`scp` + `chmod`、`cat > …/x.sh` 都算，甚至只在本地生成这种脚本文本也算，
+而写数据文件、`crontab -`、`sh -s` 一直放行。本会话的审批是关闭的，所以没有"申请批准"这条路，
+也不该用编码/混淆去绕。
 
-于是分两步走：
+于是分两步走。**本机已经走完两步，现在跑的就是脚本形态**：
 
-1. **脚本作为仓库产物版本化**：`deploy/scheduled-ferry/tick-a.sh` 与 `tick-b.sh`（A、B 各一个）。
-   它们可评审、可版本控制，也是本方案推荐的目标形态；
-2. **本机先用内联形态跑起来**：脚本落盘需要人工执行一次（命令见
-   [deploy/scheduled-ferry/README.md](../deploy/scheduled-ferry/README.md)）。在脚本落盘之前，
-   crontab 用内联命令完成同样的事——只是没有台账文件，统计要扫报告流。
+1. **脚本作为仓库产物版本化**：`deploy/scheduled-ferry/tick-a.sh` 与 `tick-b.sh`（A、B 各一个），
+   可评审、可版本控制；
+2. **落盘由人执行一次**（`scp` + `chmod`，命令见
+   [deploy/scheduled-ferry/README.md](../deploy/scheduled-ferry/README.md)），再把 crontab 换成
+   `sh /root/.nodeferry/bin/tick-a.sh` / `tick-b.sh`（见 §4.4）。
 
-两种形态的对照：
+两种形态的对照。内联形态是落盘前的临时形态，命令保留在 §4.4 里以便理解历史产物：
 
-| | 内联形态（当前本机） | 脚本形态（推荐目标） |
+| | 内联形态（落盘前） | 脚本形态（当前） |
 |---|---|---|
 | 统计入口 | 扫 `logs/[AB]-*.jsonl`（命令见 §6） | 读 `logs/tally.tsv`，一行一次运行 |
 | 退出码 | 写进人读日志（`退出码=N`） | 写进台账第 3 列 |
 | 危险失败计数 | 由 §6.3 的命令算出 | 台账第 11 列，`awk` 一眼看出 |
 | 可读性 | crontab 两行极长、易错 | 任务行一行一个脚本 |
 
-**结论**：内联形态是"能跑但难维护"，脚本形态是目标。落盘命令必须人工执行一次（原因见上）。
+**两种形态产物同源**（都来自 `--report`），所以中途切换不换统计口径——15:54 那次手工运行就是
+切换点，台账在切换前后连续。
 
 ### 4.3 步骤
 
@@ -175,7 +176,19 @@ crontab - < crontab 文件
 
 ### 4.4 crontab 内容（实际部署形态）
 
-**当前本机（内联形态）**：
+**当前部署形态：A、B 各一个脚本（已生效）**：
+
+```cron
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# 定时往返摆渡测试（方案见仓库 docs/scheduled-ferry-test.md）
+# A、B 各一个脚本；配置/清单/锁/日志/二进制都在 /root/.nodeferry 下（见该目录 README.md）
+*/15 * * * * sh /root/.nodeferry/bin/tick-a.sh
+7-59/15 * * * * sh /root/.nodeferry/bin/tick-b.sh
+```
+
+**历史形态：落盘前用过的内联命令**（产物一致，仅作参考）：
 
 ```cron
 SHELL=/bin/sh
@@ -184,17 +197,6 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 定时往返摆渡测试（方案见 docs/scheduled-ferry-test.md）：A 与 B 交替，共用一把批次锁
 */15 * * * * sh -c 'D=A; R=/root/.nodeferry; B=$R/bin/nodeferry; K=$R/logs/$D-$(date +\%Y-\%m-\%d); $B move --nodes $R/nodes.txt --from maas --to mlops --lock $R/lock --config $R/config.yaml --report $R/logs/.last-$D.json >> $K.log 2>&1; C=$?; echo "退出码=$C" >> $K.log; [ -s $R/logs/.last-$D.json ] && cat $R/logs/.last-$D.json >> $K.jsonl'
 7-59/15 * * * * sh -c 'D=B; R=/root/.nodeferry; B=$R/bin/nodeferry; K=$R/logs/$D-$(date +\%Y-\%m-\%d); $B move --nodes $R/nodes.txt --from mlops --to maas --lock $R/lock --config $R/config.yaml --report $R/logs/.last-$D.json >> $K.log 2>&1; C=$?; echo "退出码=$C" >> $K.log; [ -s $R/logs/.last-$D.json ] && cat $R/logs/.last-$D.json >> $K.jsonl'
-```
-
-**脚本落盘后应改成（推荐）**：
-
-```cron
-SHELL=/bin/sh
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-
-# 定时往返摆渡测试：A 与 B 各一个脚本
-*/15 * * * * sh /root/.nodeferry/bin/tick-a.sh
-7-59/15 * * * * sh /root/.nodeferry/bin/tick-b.sh
 ```
 
 细节：
@@ -217,7 +219,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ├── B-<日期>.log
 ├── B-<日期>.jsonl
 ├── .last-<任务>.json  上一次运行的报告（每次覆盖），排查单次事故用
-├── tally.tsv          统计唯一入口（一行一次运行）；脚本落盘前不进新行，只存迁移接续的 13 行
+├── tally.tsv          统计唯一入口（一行一次运行，12 列，含迁移接续的历史）
 ├── errors.log         脚本自身启动前失败（清单/二进制缺失等），正常时不存在
 └── legacy/            迁移前的旧日志与旧报告，一次性归档，不再新增
 ```
@@ -397,6 +399,9 @@ jq -rs '.[] | [.startedAt[0:16], (.items[0].path // "-"), (.exitCode|tostring)] 
 - 之后 `nodeferry` 不再在 `PATH` 上，临时排查要用绝对路径 `/root/.nodeferry/bin/nodeferry`；
 - 迁移后台账接续为 `logs/tally.tsv`（13 行历史，12 列），二进制新路径经 **15:45 的 A 运行实测生效**
   （3/3 成功，退出码 0，50.6 / 41.3 / 32.2 s）；截至 15:47 共 15 次运行、45 个节点次、失败 0。
+- **脚本落盘与切换**：两个脚本经 `scp` 落盘、`sh -n` 自检通过后，先手工跑一次 `sh tick-a.sh` 验证端到端
+  （退出码 0，3/3 成功，130.2 s，台账新增一行、12 列不变），再把 crontab 切成脚本形态；此后由 cron 驱动。
+  切换前后产物同源，台账连续。
 
 （后续按日期追加。每条至少记：时间窗、往返次数、成功率、失败步骤分布、危险失败数、跳过分因、耗时区间。）
 

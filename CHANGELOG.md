@@ -20,6 +20,13 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-06
+
+> **升级须知（行为变更）**：本次新增退出码 **3**，表示"本次未执行（跳过）"。此前"跳过"与"真失败"
+> 都退 1，按"非 0 即失败"写的脚本与告警会把它误报成失败——升级时必须同步调整判据：真失败看 **1**，
+> 没执行看 **3**（配合 `items[].skipReason` 决定要不要重跑），混合批次里失败优先、仍退 1。
+> 判据与全部字段见 [`docs/ferry/contract.md`](docs/ferry/contract.md)。
+
 ### Added
 - **`--step-timeout` 旗标**：单步超时上限（0=不限）。此前只有配置项 `move.stepTimeout`，
   没有旗标——另两个超时（`--ready-timeout` / `--token-ttl`）都有，只这一项例外会被读成"没实现"。
@@ -39,7 +46,8 @@
 - **新增 `docs/ferry/` 主题区（上层协调器 / `ferryctl`）**：按仓库已有的 `docs/research/` 做法
   组织为「子目录 + `README.md` 索引」，文件名统一英文 kebab 命名，四份文档分层：需求层 `prd.md`
   （要什么）、核对层 `p0-checklist.md`（现状差多少，逐条附代码判据）、执行层 `dev-plan.md`
-  （nodeferry 本轮做什么）、原提案 `control-plane.md`；`docs/ferry/README.md` 声明三层职责与冲突裁决顺序。
+  （nodeferry 本轮做什么）、**契约层 `contract.md`**（交出去的面：退出码 / 报告字段 / 锁与跳过语义，
+  唯一事实源）、架构提案层 `control-plane.md`；`docs/ferry/README.md` 声明四层职责与冲突裁决顺序。
   原 `docs/ferry-control-plane.md` 与 `ferry-control-plane.svg` 一并迁入并改名，全仓引用同步更新。
 - **`dev-plan.md` 明确协调器层暂缓**：把 P0 里属于协调器的护栏/留痕（上限、冷却、熔断、紧急停止、
   最小保留量、锁定、审计、触发来源）排除在 nodeferry 之外——它们全是"决策 + 状态"，塞进来会破坏
@@ -75,6 +83,10 @@
 - **Cilium 的 `k8sServiceHost` 写法统一为 `localhost`**：节点脚本的注释与预检提示、`steps.go` 的注释里
   原先把上游取值写成 `127.0.0.1`（`preconditions.go` 一直写 `localhost`），现在三处一并对齐——`127.0.0.1`
   只是本机监听地址，配置项的真值是 `localhost`，两种写法混用会让"按 `127.0.0.1` 匹配"的排查思路留在文档里。
+- **跳过 kubelet 报错检查时给出补做方法**：宽限期内跳过会让人以为这一项永远不做，现在直接说明
+  "等 45s 后重跑一次就会补上"。
+- **步骤数不再写死在注释里**：`move.go` / `locate.go` 写着 7 步 / 6 步，而实际是 5 步 / 5 步
+  （`docs/design.md` 早已是 5 步）。注释改为指向 `DefaultSteps` / `NoSourceSteps`，避免再次漂移。
 
 ### Fixed
 - **`--report` 的 help 显示成 `--report -`**：usage 字符串里写了 `` `-` ``，而 pflag 会把第一段反引号
@@ -144,12 +156,6 @@
 - **bootstrap token 用完即删**：join 成功后立刻删掉它在 kube-system 里的 Secret
   （`bootstrap-token-<id>`），不再留一个 TTL 内有效的准入凭据；删不掉只记 WARN 并给出可照做的
   命令，绝不改变 join 的结果（token 形状异常时宁可不删，也不猜名字去动别的 Secret）。
-
-### Changed
-- **跳过 kubelet 报错检查时给出补做方法**：宽限期内跳过会让人以为这一项永远不做，现在直接说明
-  "等 45s 后重跑一次就会补上"。
-- **步骤数不再写死在注释里**：`move.go` / `locate.go` 写着 7 步 / 6 步，而实际是 5 步 / 5 步
-  （`docs/design.md` 早已是 5 步）。注释改为指向 `DefaultSteps` / `NoSourceSteps`，避免再次漂移。
 
 ## [0.3.2] - 2026-10-28
 

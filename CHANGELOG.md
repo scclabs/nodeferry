@@ -67,7 +67,7 @@
   控制面自带 apiserver、kubelet 直连自己的 `:6443`，本来就没有也不需要 nginx-proxy。原先对控制面
   也套用这条判据，于是读 `/etc/nginx/nginx.conf` 失败 → 报 `maas 里落地未通过验收: 读取 … 的
   nginx upstream 失败` → **退出码 1**，把一台完全健康的机器报成异常（真机实测：2026-11-06，
-  192.168.3.21 控制面无 nginx-proxy.yml、`kubelet.conf` server 指向自身 IP；192.168.3.52 计算节点
+  控制面节点无 nginx-proxy.yml、`kubelet.conf` server 指向自身 IP；计算节点
   有 nginx-proxy.yml、指向 localhost）。现在判据先问"这台机器该不该有本地代理"（取 nginx-proxy
   清单在不在，**不**取 kubelet.conf 是否写 localhost——那样会把"代理没起来"误判成"不需要代理"），
   控制面跳过核对并在报告里写明跳过了什么。`verifyCutover` 是搬运流程内部步骤、必然跑在计算节点上，

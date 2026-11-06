@@ -94,15 +94,55 @@ type Item struct {
 }
 
 // NodeEntry 是只读现状查询（`move status`）里一台节点的事实。
+//
+// 事实分两层，刻意分开：
+//   - 结构化字段（Cluster 到 GPUDevices）：给脚本与上层协调器消费，属**冻结契约**
+//     （字段语义见 docs/ferry/contract.md，只增不改）。
+//   - Health / Notes：给人读的字符串，措辞随时可改，**不是契约**。
+//
+// 为什么不整个塞进 nodefacts.Facts：那会把 nodefacts 的内部字段名变成对外契约，
+// 以后改个字段名就是破坏性变更。这里只摘消费方真正要用的稳定子集，
+// 代价是维护一张映射表——映射点也只有一个（EntryFrom）。
+//
+// **Error 非空表示采集失败**：那时其余事实字段一律缺省，消费方不得把缺省读成
+// false/0——"没采到"与"采到了、值就是 false"是两件事。因此事实字段全部 omitempty。
+// 缺省的 bool/int 一律按 false/0 解释（如 hasLocalProxy 缺省 = 这台机器不需要代理）。
 type NodeEntry struct {
-	Node        string   `json:"node"`
-	NodeIP      string   `json:"nodeIP,omitempty"`
-	CollectedAt string   `json:"collectedAt"`
-	Cluster     string   `json:"cluster,omitempty"`
-	ClusterKind string   `json:"clusterKind,omitempty"`
-	Health      []string `json:"health,omitempty"`
-	Notes       []string `json:"notes,omitempty"`
-	Error       string   `json:"error,omitempty"`
+	Node        string `json:"node"`
+	NodeIP      string `json:"nodeIP,omitempty"`
+	CollectedAt string `json:"collectedAt,omitempty"`
+
+	// 归属：这台节点现在算哪个集群的。
+	Cluster     string `json:"cluster,omitempty"`
+	ClusterKind string `json:"clusterKind,omitempty"`
+	// CAFingerprint 是节点实际信任的 CA（公钥 sha256）。归属判定靠它，
+	// 排障时也靠它分辨"节点连的是哪个集群"。
+	CAFingerprint string `json:"caFingerprint,omitempty"`
+
+	// 身份完整度：ClusterKind 只说"像不像成员"，这几个字段说"缺哪一块"。
+	KubeletState         string `json:"kubeletState,omitempty"`
+	KubeletConf          bool   `json:"kubeletConf,omitempty"`
+	BootstrapKubeletConf bool   `json:"bootstrapKubeletConf,omitempty"`
+	ClientCertCN         string `json:"clientCertCN,omitempty"`
+	// CertDaysLeft 为负表示已过期；证书不存在时该值为 0 且 ClientCertCN 为空。
+	CertDaysLeft int `json:"certDaysLeft,omitempty"`
+
+	// 代理：HasLocalProxy 说"这台机器该不该有本地代理"，ProxyUpstreams 说"实际指向哪"。
+	// 两者必须一起看——控制面的 upstream 为空是正常的（不需要代理），
+	// 计算节点的为空才是故障。
+	HasLocalProxy  bool     `json:"hasLocalProxy,omitempty"`
+	ProxyUpstreams []string `json:"proxyUpstreams,omitempty"`
+	KubeletServer  string   `json:"kubeletServer,omitempty"`
+
+	// 版本与资源。
+	KubeletVersion    string `json:"kubeletVersion,omitempty"`
+	ContainerdVersion string `json:"containerdVersion,omitempty"`
+	// GPUDevices 是宿主上 /dev/nvidia* 的个数；0 表示无 GPU（普通节点属正常）。
+	GPUDevices int `json:"gpuDevices,omitempty"`
+
+	Health []string `json:"health,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+	Error  string   `json:"error,omitempty"`
 }
 
 // NewReport 造一份带公共头的报告。
@@ -149,17 +189,40 @@ func (r *Report) AddNodeError(node string, err error) {
 	r.finish()
 }
 
-// EntryFrom 把一台节点的现状折算成报告项。"状态 → 报告"只有一个折算点。
+// EntryFrom 把一台节点的现状折算成报告项。"状态 → 报告"只有一个折算点，
+// 因此它也是结构化字段（契约）的唯一来源。
 func EntryFrom(st NodeStatus) NodeEntry {
-	return NodeEntry{
-		Node:        st.NodeName,
-		NodeIP:      st.NodeIP,
-		CollectedAt: st.CollectedAt.Format(time.RFC3339),
-		Cluster:     st.Cluster,
-		ClusterKind: st.ClusterKind,
-		Health:      st.Health,
-		Notes:       st.Notes,
+	f := st.Facts
+	e := NodeEntry{
+		Node:   st.NodeName,
+		NodeIP: st.NodeIP,
+
+		Cluster:       st.Cluster,
+		ClusterKind:   st.ClusterKind,
+		CAFingerprint: f.CAFingerprint,
+
+		KubeletState:         f.KubeletState,
+		KubeletConf:          f.KubeletConf,
+		BootstrapKubeletConf: f.BootstrapKubeletConf,
+		ClientCertCN:         f.ClientCertCN,
+		CertDaysLeft:         f.CertDaysLeft,
+
+		HasLocalProxy:  usesLocalProxy(f),
+		ProxyUpstreams: f.ProxyUpstreams,
+		KubeletServer:  f.KubeletServer,
+
+		KubeletVersion:    f.KubeletVersion,
+		ContainerdVersion: f.ContainerdVersion,
+		GPUDevices:        f.GPU.Devices,
+
+		Health: st.Health,
+		Notes:  st.Notes,
 	}
+	// 零值时间会格式化成 0001-01-01T00:00:00Z——那不是"采集于某时刻"，是噪音。
+	if !st.CollectedAt.IsZero() {
+		e.CollectedAt = st.CollectedAt.Format(time.RFC3339)
+	}
+	return e
 }
 
 // NodeErrorEntry 是采集失败时的占位项：**必须留痕**，否则报告里"少了一台"看不出来。

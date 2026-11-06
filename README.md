@@ -178,6 +178,21 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
 | `items[].migrationDone` | 失败发生在所有破坏性步骤之后（搬迁动作已走完、只剩验收）；据此决定重跑验收还是反向搬 |
 | `summary` | 逐项计数；**跳过单独计数，不并进 `failed`** |
 
+`move status` 的 `nodes[]` 里，事实是**结构化**的（不必再解析 `notes` 文本）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `cluster` / `clusterKind` | 归属集群；`clusterKind` 说身份完不完整：`member` / `half-join` / `bootstrap` / `detached` / `unregistered` |
+| `caFingerprint` | 节点实际信任的 CA（公钥 sha256） |
+| `kubeletState` / `kubeletConf` / `bootstrapKubeletConf` | `kubelet` 状态；两个 conf 是否存在（`half-join` 就是"有 CA 没 kubelet.conf"） |
+| `clientCertCN` / `certDaysLeft` | 客户端证书 CN 与剩余天数（负=已过期） |
+| `hasLocalProxy` / `proxyUpstreams` / `kubeletServer` | **必须成对看**：`hasLocalProxy` 说这台机器**该不该**有本地代理，`proxyUpstreams` 说实际指向哪。控制面 `hasLocalProxy` 缺省（=false）且无 upstream 是**正常**；计算节点 `hasLocalProxy=true` 但 upstream 为空才是故障 |
+| `kubeletVersion` / `containerdVersion` / `gpuDevices` | 版本与 GPU 设备数（`gpuDevices` 缺省=0，即无 GPU） |
+| `health` / `notes` | 人读文本：`health` 是问题清单，`notes` 是事实说明。**措辞会变，不要拿它做断言** |
+
+> **零值约定**：bool/int 事实字段带 `omitempty`，**缺省即 false/0**（例如 `hasLocalProxy` 缺省表示这台机器不需要代理）。
+> 但 `error` 非空表示采集失败——那时其余事实一律缺省，**不得**把缺省读成"采到了、值就是 false"。
+
 ## 定时执行（crontab）
 
 `move` 幂等、门禁不过就拒绝、顺序执行、退出码可判，"定时"用系统 crontab 就够，不需要新组件。

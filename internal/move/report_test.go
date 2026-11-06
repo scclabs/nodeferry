@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -259,5 +261,152 @@ func TestReportStatusShape(t *testing.T) {
 	}
 	if rep.Summary.Total != 2 {
 		t.Errorf("summary.total = %d，期望 2", rep.Summary.Total)
+	}
+}
+
+// TestEntryFromCarriesFactsStructurally 锁定 A4 的核心承诺：
+// 现状查询的事实必须是**可逐字段读**的，而不是只能从 notes 里抠字符串。
+//
+// 这条测试的价值在于它同时钉住了两件事：字段有没有映射过去，
+// 以及 hasLocalProxy 与 proxyUpstreams 的语义配对（控制面的 upstream 为空是正常的）。
+func TestEntryFromCarriesFactsStructurally(t *testing.T) {
+	st := NodeStatus{
+		NodeName: "cn-192-168-3-50", NodeIP: "192.0.2.50", CollectedAt: time.Now(),
+		Cluster: "cluster-b", ClusterKind: "member",
+		Health: []string{"cilium-agent 未就绪"},
+		Notes:  []string{"kubelet=active containerd=v2.3.5"},
+	}
+	st.Facts.CAFingerprint = "2a1b3c4d"
+	st.Facts.KubeletState = "active"
+	st.Facts.KubeletConf = true
+	st.Facts.BootstrapKubeletConf = true
+	st.Facts.ClientCertCN = "system:node:cn-192-168-3-50"
+	st.Facts.CertDaysLeft = 339
+	st.Facts.ProxyUpstreams = []string{"192.0.2.31", "192.0.2.32", "192.0.2.33"}
+	st.Facts.KubeletServer = "https://localhost:6443"
+	st.Facts.KubeletVersion = "v1.36.4"
+	st.Facts.ContainerdVersion = "2.3.5"
+	st.Facts.GPU.Devices = 0
+	st.Facts.Env.ProxyManifest = true
+
+	e := EntryFrom(st)
+	if e.Cluster != "cluster-b" || e.ClusterKind != "member" {
+		t.Errorf("归属没带过去: %+v", e)
+	}
+	if e.CAFingerprint != "2a1b3c4d" {
+		t.Errorf("caFingerprint = %q", e.CAFingerprint)
+	}
+	if e.KubeletState != "active" || !e.KubeletConf || !e.BootstrapKubeletConf {
+		t.Errorf("身份完整度没带过去: %+v", e)
+	}
+	if e.ClientCertCN == "" || e.CertDaysLeft != 339 {
+		t.Errorf("证书事实没带过去: cn=%q days=%d", e.ClientCertCN, e.CertDaysLeft)
+	}
+	if !e.HasLocalProxy || len(e.ProxyUpstreams) != 3 || e.KubeletServer != "https://localhost:6443" {
+		t.Errorf("代理事实没带过去: %+v", e)
+	}
+	if e.KubeletVersion != "v1.36.4" || e.ContainerdVersion != "2.3.5" {
+		t.Errorf("版本事实没带过去: %+v", e)
+	}
+	if len(e.Health) != 1 || len(e.Notes) != 1 {
+		t.Errorf("人读字段丢失: health=%v notes=%v", e.Health, e.Notes)
+	}
+}
+
+// TestEntryFromDistinguishesProxyNotNeededFromProxyBroken 是这条契约最容易读错的地方：
+// 控制面与坏掉的计算节点，proxyUpstreams 都是空的。只有 hasLocalProxy 能把两者分开。
+func TestEntryFromDistinguishesProxyNotNeededFromProxyBroken(t *testing.T) {
+	cp := NodeStatus{NodeName: "cp", NodeIP: "192.0.2.21"}
+	cp.Facts.Env.ProxyManifest = false // 控制面：本来就不该有代理
+	cp.Facts.ProxyUpstreams = nil
+
+	worker := NodeStatus{NodeName: "worker", NodeIP: "192.0.2.50"}
+	worker.Facts.Env.ProxyManifest = true // 计算节点：该有代理，但 upstream 读不出来
+	worker.Facts.ProxyUpstreams = nil
+
+	ec, ew := EntryFrom(cp), EntryFrom(worker)
+	if len(ec.ProxyUpstreams) != 0 || len(ew.ProxyUpstreams) != 0 {
+		t.Fatal("前置条件：两者 upstream 都应为空")
+	}
+	if ec.HasLocalProxy {
+		t.Error("控制面的 hasLocalProxy 应为 false（不需要代理）")
+	}
+	if !ew.HasLocalProxy {
+		t.Error("计算节点的 hasLocalProxy 应为 true（该有代理，upstream 为空是故障）")
+	}
+}
+
+// TestNodeEntryContractKeysAreFrozen 冻结 status 报告的字段集。
+//
+// 字段**只增不改**：协调器会按这些名字取值，改个名字就是破坏性变更。
+// 这条测试失败时，要么你加字段（请同时更新 docs/ferry/contract.md），
+// 要么你改了名字（请先确认契约版本策略）。
+//
+// 注意空值字段带 omitempty 不会出现，因此这里用**填满的**条目来测字段集，
+// 并单独验证"失败项必须带 error"——那不是可选字段，是留痕要求。
+func TestNodeEntryContractKeysAreFrozen(t *testing.T) {
+	st := NodeStatus{
+		NodeName: "n", NodeIP: "192.0.2.50", CollectedAt: time.Now(),
+		Cluster: "c", ClusterKind: "member",
+		Health: []string{"h"}, Notes: []string{"n"},
+	}
+	// 每个事实都给非零值：零值带 omitempty 不出现，那样测不到完整 schema。
+	st.Facts.CAFingerprint = "fp"
+	st.Facts.KubeletState = "active"
+	st.Facts.KubeletConf = true
+	st.Facts.BootstrapKubeletConf = true
+	st.Facts.ClientCertCN = "cn"
+	st.Facts.CertDaysLeft = 339
+	st.Facts.ProxyUpstreams = []string{"192.0.2.31"}
+	st.Facts.KubeletServer = "https://localhost:6443"
+	st.Facts.KubeletVersion = "v1.36.4"
+	st.Facts.ContainerdVersion = "2.3.5"
+	st.Facts.Env.ProxyManifest = true
+	st.Facts.GPU.Devices = 4
+
+	got := jsonKeys(t, EntryFrom(st))
+	want := []string{
+		"node", "nodeIP", "collectedAt",
+		"cluster", "clusterKind", "caFingerprint",
+		"kubeletState", "kubeletConf", "bootstrapKubeletConf", "clientCertCN", "certDaysLeft",
+		"hasLocalProxy", "proxyUpstreams", "kubeletServer",
+		"kubeletVersion", "containerdVersion", "gpuDevices",
+		"health", "notes",
+	}
+	assertSameKeys(t, got, want)
+
+	// 零值事实必须省略：缺省即 false/0，不该体现成"采到了、值就是假"。
+	zeroKeys := jsonKeys(t, EntryFrom(NodeStatus{NodeName: "n", NodeIP: "192.0.2.50"}))
+	assertSameKeys(t, zeroKeys, []string{"node", "nodeIP"})
+
+	// 采集失败项：必须带 node 与 error，且**不得**夹带零值事实——"没采到"不能被读成
+	// "采到了、hasLocalProxy=false"。否则一台失联的计算节点会被读成"不需要代理"。
+	errKeys := jsonKeys(t, NodeErrorEntry("cn-9", errors.New("连不上")))
+	assertSameKeys(t, errKeys, []string{"node", "error"})
+}
+
+func jsonKeys(t *testing.T, v any) []string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func assertSameKeys(t *testing.T, got, want []string) {
+	t.Helper()
+	sort.Strings(want)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("字段集不一致\n  实际: %v\n  期望: %v", got, want)
 	}
 }

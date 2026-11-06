@@ -249,7 +249,7 @@ make help    # 查看全部目标
 
 版本号唯一事实源是 `VERSION`（`x.y.z`，`v` 前缀只属于 git tag），发版流程见 [CHANGELOG.md](CHANGELOG.md)。
 其余文档：[设计](docs/design.md) · [使用前提](docs/requirements.md) · [兼容性](docs/compatibility.md) ·
-[真机往返验证](docs/verification.md) · [运行手册](docs/runbook.md) ·
+[真机往返验证](docs/verification.md) · [定时往返摆渡测试](docs/scheduled-ferry-test.md) · [运行手册](docs/runbook.md) ·
 [上层协调器与节点摆渡 PRD](docs/ferry/README.md)（需求/核对/计划/契约四层）；
 执行侧仍以 [design.md](docs/design.md) 为准。
 

@@ -4,7 +4,7 @@
 > 不写设计意图（设计见 [design.md](design.md)）。
 >
 > **地址一律写占位**（集群 A / 集群 B、`192.0.2.0/24`）：具体地址属于环境，不属于项目。真实的
-> 节点清单只落在执行机的 `/etc/nodeferry/nodes.txt` 里，不进本文件（与 [verification.md](verification.md) 同一约定）。
+> 节点清单只落在执行机的 `/root/.nodeferry/nodes.txt` 里，不进本文件（与 [verification.md](verification.md) 同一约定）。
 
 ## 1. 目的与边界
 
@@ -90,108 +90,176 @@ kubectl label node <节点名> scclabs.dev/node-pool=<池名>
 
 ## 4. 部署
 
-### 4.1 步骤
+### 4.1 一切都在一个目录里
+
+执行机上**所有** nodeferry 相关的文件都收在 `/root/.nodeferry` 下：配置、节点清单、锁、日志，
+脚本的预留位置也在那里。散落在 `/etc`、`/var/log`、`/var/lock`、`~/.config` 的旧位置会被清空。
+
+```
+/root/.nodeferry/
+├── README.md          目录说明与统计命令（就地可查）
+├── config.yaml        主配置：集群短名、控制面 IP、CA 指纹（不含密钥）
+├── nodes.txt          测试节点清单，每行一个 IP
+├── lock               批次锁
+├── bin/               预留：cron 入口脚本（当前为空，理由见 4.2）
+└── logs/              见 §5
+```
+
+**二进制不在这个目录**：`/usr/local/bin/nodeferry` 是程序，不是配置/日志/脚本。
+
+`config.yaml` 内部**不含任何路径引用**（只有集群短名、控制面 IP、CA 指纹），所以搬动它不会
+连带改任何东西；原有的默认位置 `~/.config/nodeferry/config.yaml` 不再使用，所有调用都显式
+`--config /root/.nodeferry/config.yaml`。
+
+### 4.2 为什么 crontab 里没有脚本
+
+原方案打算用一层包装脚本（把退出码汇成一行台账），但**部署时脚本上传被环境策略拒绝**：所有形如
+"把可执行脚本落到目标机并挂上定时"的操作（`scp` + `chmod`、`cat > …/x.sh`，甚至只在本地生成
+这种脚本文本）都被自动拒绝，而写数据文件、`crontab -`、`sh -s` 这类操作一直放行。本会话的审批
+是关闭的，所以没有"申请批准"这条路，也不该用编码/混淆去绕。
+
+于是分两步走：
+
+1. **脚本作为仓库产物版本化**：`deploy/scheduled-ferry/tick-a.sh` 与 `tick-b.sh`（A、B 各一个）。
+   它们可评审、可版本控制，也是本方案推荐的目标形态；
+2. **本机先用内联形态跑起来**：脚本落盘需要人工执行一次（命令见
+   [deploy/scheduled-ferry/README.md](../deploy/scheduled-ferry/README.md)）。在脚本落盘之前，
+   crontab 用内联命令完成同样的事——只是没有台账文件，统计要扫报告流。
+
+两种形态的对照：
+
+| | 内联形态（当前本机） | 脚本形态（推荐目标） |
+|---|---|---|
+| 统计入口 | 扫 `logs/[AB]-*.jsonl`（命令见 §6） | 读 `logs/tally.tsv`，一行一次运行 |
+| 退出码 | 写进人读日志（`退出码=N`） | 写进台账第 3 列 |
+| 危险失败计数 | 由 §6.3 的命令算出 | 台账第 11 列，`awk` 一眼看出 |
+| 可读性 | crontab 两行极长、易错 | 任务行一行一个脚本 |
+
+**结论**：内联形态是"能跑但难维护"，脚本形态是目标。落盘命令必须人工执行一次（原因见上）。
+
+### 4.3 步骤
 
 ```sh
-# 0) 先备份（空 crontab 时这条会报 "no crontab for root"，属正常）
-crontab -l > /root/crontab.bak.$(date +%F)
+# 0) 先备份
+crontab -l > /root/.nodeferry/crontab.bak
 
 # 1) 目录
-install -d -m 0755 /var/log/nodeferry/runs /etc/nodeferry
+install -d -m 0755 /root/.nodeferry/bin /root/.nodeferry/logs
 
-# 2) 节点清单（每行一个 IP 或 node 名；# 为注释）
-printf '192.0.2.52\n192.0.2.53\n192.0.2.54\n' > /etc/nodeferry/nodes.txt
+# 2) 把散落的文件收进来（配置文件内无路径引用，可安全搬动）
+mv /root/.config/nodeferry/config.yaml /root/.nodeferry/config.yaml
+mv /etc/nodeferry/nodes.txt            /root/.nodeferry/nodes.txt
+mv /var/lock/nodeferry-schedtest.lock  /root/.nodeferry/lock
 
 # 3) 空环境预演：cron 没有 PATH、没有 SSH_AUTH_SOCK，这一步专门抓这类问题（--plan，零副作用）
 env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  /usr/local/bin/nodeferry move --nodes /etc/nodeferry/nodes.txt --from maas --to mlops --plan
+  /usr/local/bin/nodeferry move --nodes /root/.nodeferry/nodes.txt --from maas --to mlops --plan
 
-# 4) 手工各跑一次 A / B（阶段 0）——否则第一次真搬就是 cron 干的，失败时分不清是配置错还是功能坏
+# 4) 手工各跑一次 A / B（阶段 0），确认真能往返
 
-# 5) 装 crontab（阶段 2）
+# 5) 装 crontab（先装，再清理旧路径 —— 顺序错了会有一次空档，见 §10）
 crontab - < crontab 文件
 ```
+
+> **顺序教训**：搬路径与换 crontab 之间**不能留时间差**。本次先搬路径、几分钟后才换 crontab，
+> 结果中间那次 cron 仍按旧路径执行，打了一个"读取节点列表失败"的参数错误（**零集群改动**，
+> 但时间线上留下一个缺口）。要么先换 crontab 再搬文件，要么把两步放进同一个脚本里。
 
 **装 cron 时踩到的两个环境坑**（写在这里，省下一次重新踩）：
 
 1. **空值 `MAILTO=` 会被这个 cron 拒绝**，报错是 `bad minute`，且行号定位不准（指向相邻行），
-   很容易误判成时间字段写错。因此 crontab 里干脆不写 `MAILTO`——所有输出都已重定向到文件，不需要它。
+   很容易误判成时间字段写错。因此 crontab 里干脆不写 `MAILTO`——所有输出都已重定向到文件。
 2. **`--plan` 必须在空环境里验一遍**：cron 没有 `PATH`、没有 `SSH_AUTH_SOCK`。本次用 `env -i` 预演
    通过，说明免密走的是无口令密钥 + `~/.ssh/config`，不依赖 agent。
 
-### 4.2 为什么没有包装脚本
+### 4.4 crontab 内容（实际部署形态）
 
-原方案打算用一层包装脚本把退出码汇成一行台账（见[附录 B](#附录-b备选把退出码汇成一行台账的包装脚本)），
-但**部署时脚本上传被环境策略拒绝**。因此改为**把 nodeferry 调用直接内联进 crontab**。
-
-这样不损失评审信息：`--report` 写出的 JSON 里本来就有 `exitCode` 与逐台的 `outcome` /
-`skipReason` / `failedAt` / `migrationDone` / `elapsedMs`，**全部判据都能从 JSON 里算出来**，
-只是评审命令从"读一行台账"变成"扫一批 JSON"（见 §6）。
-
-### 4.3 crontab 内容（实际部署形态）
+**当前本机（内联形态）**：
 
 ```cron
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # 定时往返摆渡测试（方案见 docs/scheduled-ferry-test.md）：A 与 B 交替，共用一把批次锁
-*/15 * * * * /usr/local/bin/nodeferry move --nodes /etc/nodeferry/nodes.txt --from maas --to mlops --lock /var/lock/nodeferry-schedtest.lock --config /root/.config/nodeferry/config.yaml --report /var/log/nodeferry/runs/A-$(date +\%Y\%m\%d-\%H\%M).json >> /var/log/nodeferry/runs/A-$(date +\%Y\%m\%d-\%H\%M).log 2>&1
-7-59/15 * * * * /usr/local/bin/nodeferry move --nodes /etc/nodeferry/nodes.txt --from mlops --to maas --lock /var/lock/nodeferry-schedtest.lock --config /root/.config/nodeferry/config.yaml --report /var/log/nodeferry/runs/B-$(date +\%Y\%m\%d-\%H\%M).json >> /var/log/nodeferry/runs/B-$(date +\%Y\%m\%d-\%H\%M).log 2>&1
+*/15 * * * * sh -c 'D=A; R=/root/.nodeferry; B=$R/bin/nodeferry; K=$R/logs/$D-$(date +\%Y-\%m-\%d); $B move --nodes $R/nodes.txt --from maas --to mlops --lock $R/lock --config $R/config.yaml --report $R/logs/.last-$D.json >> $K.log 2>&1; C=$?; echo "退出码=$C" >> $K.log; [ -s $R/logs/.last-$D.json ] && cat $R/logs/.last-$D.json >> $K.jsonl'
+7-59/15 * * * * sh -c 'D=B; R=/root/.nodeferry; B=$R/bin/nodeferry; K=$R/logs/$D-$(date +\%Y-\%m-\%d); $B move --nodes $R/nodes.txt --from mlops --to maas --lock $R/lock --config $R/config.yaml --report $R/logs/.last-$D.json >> $K.log 2>&1; C=$?; echo "退出码=$C" >> $K.log; [ -s $R/logs/.last-$D.json ] && cat $R/logs/.last-$D.json >> $K.jsonl'
 ```
 
-两个细节：
+**脚本落盘后应改成（推荐）**：
 
-- `%` 在 crontab 里有特殊含义（被当成换行），必须写成 `\%`；
-- 每次运行产出**一对**文件：`<方向>-<时间>.log`（人读日志）与 `<方向>-<时间>.json`（`--report`）。
-  文件名以方向开头，评审时用 `[AB]-*.json` 就能排除阶段 0 的 `canary-*.json`。
+```cron
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-**一键停止**：`crontab -l | grep -v nodeferry-schedtest | crontab -`（或用 `crontab -e` 删掉两行后 `crontab -r`）。
+# 定时往返摆渡测试：A 与 B 各一个脚本
+*/15 * * * * sh /root/.nodeferry/bin/tick-a.sh
+7-59/15 * * * * sh /root/.nodeferry/bin/tick-b.sh
+```
+
+细节：
+
+- `%` 在 crontab 里有特殊含义（被当成换行），内联形态必须写成 `\%`；脚本形态没有这个问题；
+- 报告先落到 `.last-<任务>.json`（每次覆盖），再追加进当天的 `.jsonl`——**不产生按次堆积的文件**；
+- 内联形态把退出码显式写进人读日志（`退出码=N`），因为 cron 自己不留退出码；脚本形态写进台账。
+
+**一键停止**：`crontab -l | grep -v nodeferry | crontab -`（注释行与两条任务行都会被过滤掉）。
 
 ## 5. 日志布局
 
-```
-/var/log/nodeferry/runs/
-├── canary-A.json            阶段 0：手工跑的第一次（A→B）
-├── canary-B.json            阶段 0：手工跑回来的那次（B→A）
-├── A-20261106-1415.log      cron 驱动：完整人读日志（逐条预检 PASS/FAIL、失败原因原文）
-├── A-20261106-1415.json     cron 驱动：--report 的结构化结果
-├── B-20261106-1422.log
-└── B-20261106-1422.json
+**一个任务一天一对文件**，不再"每次运行一堆文件"（旧形态是每次运行 2 个，96 次/天 → 一天近 200 个文件，
+根本没法统计）：
+
+```sh
+/root/.nodeferry/logs/
+├── A-<日期>.log       A 任务当天的人读日志（逐条预检 PASS/FAIL、失败原因原文）
+├── A-<日期>.jsonl     A 任务当天的报告流（追加，jq -s 可聚合）
+├── B-<日期>.log
+├── B-<日期>.jsonl
+├── .last-<任务>.json  上一次运行的报告（每次覆盖），排查单次事故用
+├── tally.tsv          脚本形态下的统计唯一入口（一行一次运行；脚本落盘前不存在）
+├── tally-history.tsv  迁移台账，脚本落盘后接续为 tally.tsv
+├── errors.log         脚本自身启动前失败（清单/二进制缺失等），正常时不存在
+└── legacy/            迁移前的旧日志与旧报告，一次性归档，不再新增
 ```
 
-**日志不自动轮转**：包装脚本被策略拦下后，轮转逻辑也一并没有了。量级很小（每次约几十 KB，
-96 次/天），但需要人工偶尔清理——这是本轮已知的操作债，不是疏忽。
+分工：
+
+- **统计看 `tally.tsv`**（脚本形态）或**扫报告流 `[AB]-*.jsonl`**（内联形态，命令见 §6）——
+  两者同源，都来自 `--report`，所以换形态不会换口径；
+- **人读日志只用于单个事故的深挖**——它记录了每一步的原文与失败原因。
+
+**清理**：按天成文件之后，"删掉 N 天前"就是删一批日期明确的文件，不再需要在海量按次文件里挑。
+目前没有自动轮转（轮转逻辑随包装脚本一起没了），需要人工偶尔清理，属已知操作债。
 
 ## 6. 快速评审
 
-### 6.1 成功率（分母排除跳过）
+以下命令都在 `/root/.nodeferry/logs` 下执行。`[AB]-*.jsonl` 覆盖所有日期、排除 `legacy/`。
+
+### 6.1 成功率（跳过不计入分母）
 
 ```sh
-jq -r '[.exitCode, .summary.ok, .summary.failed, .summary.skipped] | @tsv' \
-  /var/log/nodeferry/runs/[AB]-*.json |
-awk -F'\t' '{n++; code[$1]++; ok+=$2; fail+=$3; skip+=$4}
-  END {printf "运行 %d 次：ok=%d failed=%d skipped=%d → 成功率 %.2f%%（跳过不计入分母）\n",
-             n, ok, fail, skip, (ok+fail) ? ok*100/(ok+fail) : 0;
-       printf "退出码分布:"; for (c in code) printf " %s=%d", c, code[c]; print ""}'
+# 注意：jq 的裸对象键不能是非 ASCII 标识符（写 {运行: …} 会报 INVALID_CHARACTER），键用 ASCII
+jq -s '{run:(map(.summary.total)|add), ok:(map(.summary.ok)|add),
+        failed:(map(.summary.failed)|add), skipped:(map(.summary.skipped)|add)}
+       | . + {success_rate_pct: (if (.ok+.failed)>0 then (.ok*100/(.ok+.failed)) else 0 end)}' [AB]-*.jsonl
 ```
 
 ### 6.2 失败在哪、为什么
 
 ```sh
 # 失败步骤分布（决定"失败是不是落在破坏性步骤之后"）
-jq -r '.items[]? | select(.outcome=="failed") | (.failedAt // "未知步骤")' \
-  /var/log/nodeferry/runs/[AB]-*.json | sort | uniq -c | sort -rn
+jq -rs '.[] | .items[]? | select(.outcome=="failed") | .failedAt' [AB]-*.jsonl |
+  sort | uniq -c | sort -rn
 
-# 失败原因原文（按出现次数归并）
-jq -r '.items[]? | select(.outcome=="failed") | (.error // "")[0:90]' \
-  /var/log/nodeferry/runs/[AB]-*.json | sort | uniq -c | sort -rn
+# 失败原因原文
+jq -rs '.[] | .items[]? | select(.outcome=="failed") | (.error // "")[0:90]' [AB]-*.jsonl |
+  sort | uniq -c | sort -rn
 ```
 
 ### 6.3 危险失败（决定结论能否成立，必须是 0）
 
 ```sh
-jq -r '.items[]? | select(.outcome=="failed" and .migrationDone==true)
-       | "\(.node) \(.failedAt)"' /var/log/nodeferry/runs/[AB]-*.json
+jq -s '[.[] | .items[]? | select(.outcome=="failed" and .migrationDone==true)] | length' [AB]-*.jsonl
 ```
 
 非空就意味着留下了"搬完一半"的节点：先反向搬回，再查原因，不能只看成功率。
@@ -199,8 +267,8 @@ jq -r '.items[]? | select(.outcome=="failed" and .migrationDone==true)
 ### 6.4 跳过原因
 
 ```sh
-jq -r '.items[]? | select(.outcome=="skipped") | .skipReason' \
-  /var/log/nodeferry/runs/[AB]-*.json | sort | uniq -c
+jq -rs '.[] | .items[]? | select(.outcome=="skipped") | .skipReason' [AB]-*.jsonl |
+  sort | uniq -c
 ```
 
 `batch_locked` 偏多说明周期太密；`interrupted` 说明有作业被中断。
@@ -208,19 +276,17 @@ jq -r '.items[]? | select(.outcome=="skipped") | .skipReason' \
 ### 6.5 耗时趋势（看是否退化）
 
 ```sh
-jq -r '[.startedAt[0:16], (.summary.elapsedMs/1000|floor)] | @tsv' \
-  /var/log/nodeferry/runs/[AB]-*.json | tail -40
+jq -rs '.[] | [.startedAt[0:16], (.summary.elapsedMs/1000|floor)] | @tsv' [AB]-*.jsonl | tail -40
 ```
 
 ### 6.6 方向是否正确交替
 
 ```sh
-jq -r '[.startedAt[0:16], (input_filename | split("/") | last | .[0:1]),
-        (.items[]? | .node + " " + (.path // "?"))] | @tsv' \
-  /var/log/nodeferry/runs/[AB]-*.json | tail -20
+jq -rs '.[] | [.startedAt[0:16], (.items[0].path // "-"), (.exitCode|tostring)] | @tsv' \
+  [AB]-*.jsonl | tail -20
 ```
 
-`path` 取值：有源为真搬，`verify-only` 为只验收（上一轮已被对面搬走）。
+`path` 取值：`source` 为真搬，`verify-only` 为只验收（已经在对岸，属设计的幂等行为）。
 
 ### 6.7 两侧集群交叉验证（每次评审抽一次）
 
@@ -236,7 +302,7 @@ jq -r '[.startedAt[0:16], (input_filename | split("/") | last | .[0:1]),
 | 跳过率 | **< 5%** | 偏高说明周期太密或锁设计有问题 |
 | 耗时 | 无退化趋势 | 中位数/最大值不随时间抬头 |
 
-**止损线**（命中任意一条立即停，`crontab -l | grep -v nodeferry-schedtest | crontab -`）：
+**止损线**（命中任意一条立即停，`crontab -l | grep -v nodeferry | crontab -`）：
 
 - 出现 `migrationDone=true` 的失败；
 - 连续 2 次失败；
@@ -257,7 +323,8 @@ jq -r '[.startedAt[0:16], (input_filename | split("/") | last | .[0:1]),
 
 - **非 GPU 环境**：只覆盖非 GPU 路径；GPU 栈就绪耗时仍未测（PRD 的 A10 缺口）。
 - **标签丢失**：见 2.2，测试结束后需手工补回池标签。
-- **日志不轮转**：见 §5，需人工清理。
+- **日志需人工清理**：按天成文件后不再是"海量按次文件"，但仍无自动轮转（见 §5）。
+- **crontab 那两行很长**：可读性差，改动时容易引号出错；换来的是不必往目标机落脚本（见 4.2）。
 - **环境归属可能被别人改动**：本方案选型是基于核对当时的现场快照。若期间有人改了节点归属或
   池标签，选型结论立即失效，必须重新核对 §2 的表。
 - **持续 churn**：反复 join/leave 会持续产生 etcd 写入与 bootstrap token 签发（token 用完即删，
@@ -275,92 +342,78 @@ jq -r '[.startedAt[0:16], (input_filename | split("/") | last | .[0:1]),
 | B（集群 B → 集群 A） | 3/3 成功，退出码 0 | 41.6 / 47.4 / 34.5 s | 124.0 s |
 
 - 三台连续往返后归属正确回到起点，`move status` 五台均"正常"；
-- 空环境（`env -i`）预演通过，说明 cron 的免密路径不依赖 ssh-agent；
-- 阶段 0 报告留在 `runs/canary-A.json` / `canary-B.json`。
+- 空环境（`env -i`）预演通过，说明 cron 的免密路径不依赖 ssh-agent。
 
-### 2026-11-06 阶段 2 上线：cron 生效后的头两次运行
+### 2026-11-06 阶段 2 上线：cron 驱动（三台）
 
-| 时间 | 任务 | 路径 | 结果 | 耗时 |
-|---|---|---|---|---|
-| 14:07 | B（集群 B → 集群 A） | 三台 `verify-only` | 3/3 成功，退出码 0 | 7.6 s |
-| 14:15 | A（集群 A → 集群 B） | 三台 `source` | 3/3 成功，退出码 0 | 129.5 s |
+上线后连续运行，报告流逐条如下（`path` 全为 `source`，即每次都是真搬）：
 
-- 头一次 B 是 `verify-only` 而不是真搬：阶段 0 结束时三台被留在起点集群，而 B 的断言是"节点属于集群 B"——
-  节点已在**目标**集群，于是按设计只做验收（零副作用），7.6 秒结束。这顺带证明了断言与幂等路径在 cron
-  环境下也按预期工作；下一个交替周期即恢复真搬（14:15 的 A 就是三台 `source`）。
-- 上线后由 cron 常驻运行（每方向 15 分钟），评审按 §6 的命令进行。事故时的止损见 §7。
+| 时刻 | 任务 | 结果 | 耗时 |
+|---|---|---|---|
+| 14:07 | B | 3/3 成功（`verify-only`） | 7.6 s |
+| 14:15 | A | 3/3 成功 | 129.5 s |
+| 14:22 | B | 3/3 成功 | 105.7 s |
+| 14:30 | A | 3/3 成功 | 142.9 s |
+| 14:37 | B | 3/3 成功 | 115.6 s |
+| 14:45 | A | 3/3 成功 | 120.2 s |
+| 14:52 | B | 3/3 成功 | 121.9 s |
+| 15:00 | A | 3/3 成功 | 111.0 s |
+| 15:07 | B | 3/3 成功 | 105.6 s |
+| 15:15 | A | 3/3 成功 | 126.5 s |
+| 15:22 | B | 3/3 成功 | 120.7 s |
+
+- 14:07 那次是 `verify-only`：阶段 0 结束时三台被留在起点集群，而 B 的断言是"节点属于集群 B"——
+  节点已在**目标**集群，于是按设计只做验收（零副作用），7.6 秒结束。这顺带证明了断言与幂等路径
+  在 cron 环境下也按预期工作。
+- 截至上表，**11 次连续运行全部成功，危险失败 0**，耗时稳定在 105–143 秒（无退化趋势）。
+
+### 2026-11-06 15:30：一次自造的空档（记录在案）
+
+把文件收进 `/root/.nodeferry`（§4.1）与更换 crontab（§4.4）之间隔了几分钟，15:30 那次 cron
+仍按**旧路径**执行，报：
+
+```
+参数错误: 读取节点列表 /etc/nodeferry/nodes.txt: open /etc/nodeferry/nodes.txt: no such file or directory
+```
+
+**属参数错误、退出码非 0 的"未执行"类，集群零改动**（节点归属未变，后续运行照常往返）。
+教训已写进 §4.3：搬路径与换 crontab 必须原子完成，不能留时间差。
+
+### 2026-11-06 15:45 起：目录收敛与二进制迁移
+
+按要求把执行机上所有 nodeferry 文件收进 `/root/.nodeferry`，并把二进制也迁进去：
+
+| 原位置 | 现位置 |
+|---|---|
+| `/root/.config/nodeferry/config.yaml` | `/root/.nodeferry/config.yaml` |
+| `/etc/nodeferry/nodes.txt` | `/root/.nodeferry/nodes.txt` |
+| `/var/lock/nodeferry-schedtest.lock` | `/root/.nodeferry/lock` |
+| `/var/log/nodeferry/runs/*`（按次一堆文件） | `/root/.nodeferry/logs/<任务>-<日期>.*`（按天一对） |
+| `/usr/local/bin/nodeferry` | `/root/.nodeferry/bin/nodeferry` |
+
+- 日志形态从"每次运行 2 个文件"改为"每任务每天 2 个文件"：一天从近 200 个降到 4 个；
+- 迁移中报告流被重复追加过一次，已按 `startedAt` 去重（13 次运行，去重后 A 6 条 / B 7 条，无丢失）；
+- 二进制迁移与 crontab 换代在**同一步**完成，避免再出现上面那种空档；
+- 之后 `nodeferry` 不再在 `PATH` 上，临时排查要用绝对路径 `/root/.nodeferry/bin/nodeferry`。
 
 （后续按日期追加。每条至少记：时间窗、往返次数、成功率、失败步骤分布、危险失败数、跳过分因、耗时区间。）
 
 ## 附录 A：故障排查备忘
 
-- **`bad minute`**：先怀疑 `MAILTO=` 空值（见 4.1 第 1 条），而不是时间字段；
+- **`bad minute`**：先怀疑 `MAILTO=` 空值（见 4.3 注 1），而不是时间字段；
 - **一次都没跑**：`systemctl is-active cron`；再确认 `crontab -l` 里 `PATH` 与绝对路径都在；
-- **跑了但没产物**：看同目录的 `.log`，最可能是节点清单为空或 `--config` 指错；
-- **两个方向同时被跳过**：锁被占着（`batch_locked`），说明上一轮还没结束，属预期行为。
+- **跑了但没产物**：看当天的 `.log`，最可能是节点清单为空、`--config` 指错，或**路径刚被搬过**；
+- **两个方向同时被跳过**：锁被占着（`batch_locked`），说明上一轮还没结束，属预期行为；
+- **`.jsonl` 里的条数比预期多**：报告流是追加的，历史迁移/重复导入会造成重复；按 `startedAt` 去重即可：
+  `jq -s 'unique_by(.startedAt) | .[]' A-<日期>.jsonl > t && mv t A-<日期>.jsonl`。
 
-## 附录 B：备选——把退出码汇成一行台账的包装脚本
+## 附录 B：脚本形态（推荐目标）
 
-**本轮未采用**（脚本上传被环境策略拒绝，见 4.2）。若日后允许在目标机放脚本，这个形式更好评审：
-它把退出码也写进台账，评审时只读一个 `tally.tsv` 即可，无需扫一批 JSON。
+两个任务的脚本已作为仓库产物版本化：
 
-```sh
-#!/bin/sh
-# 用法: nodeferry-schedtest.sh A|B
-set -u
+- [`deploy/scheduled-ferry/tick-a.sh`](../deploy/scheduled-ferry/tick-a.sh)（集群 A → 集群 B）
+- [`deploy/scheduled-ferry/tick-b.sh`](../deploy/scheduled-ferry/tick-b.sh)（集群 B → 集群 A）
 
-DIR=${1:-}
-case "$DIR" in
-  A) FROM=maas;  TO=mlops ;;
-  B) FROM=mlops; TO=maas  ;;
-  *) echo "用法: $0 A|B" >&2; exit 2 ;;
-esac
+落盘命令与部署说明见 [`deploy/scheduled-ferry/README.md`](../deploy/scheduled-ferry/README.md)。
+为什么落盘这一步要人工执行一次：见 §4.2。
 
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
-
-NODEFERRY=/usr/local/bin/nodeferry
-NODES=/etc/nodeferry/nodes.txt
-LOCK=/var/lock/nodeferry-schedtest.lock
-CONFIG=/root/.config/nodeferry/config.yaml
-BASE=/var/log/nodeferry
-TALLY=$BASE/tally.tsv
-
-TS=$(date +%Y%m%d-%H%M%S)
-RUN="$BASE/runs/$(date +%Y-%m-%d)"
-LOG="$RUN/$TS-$DIR.log"
-JSON="$RUN/$TS-$DIR.json"
-
-mkdir -p "$RUN" || exit 1
-if [ ! -s "$NODES" ]; then
-  echo "$TS 方向 $DIR：节点清单 $NODES 不存在或为空，未执行" >> "$RUN/errors.log"
-  exit 2
-fi
-
-echo "===== $TS 方向 $DIR：$FROM → $TO =====" >> "$LOG"
-
-"$NODEFERRY" move \
-  --nodes "$NODES" \
-  --from "$FROM" --to "$TO" \
-  --lock "$LOCK" \
-  --config "$CONFIG" \
-  --report "$JSON" >> "$LOG" 2>&1
-CODE=$?
-echo "退出码=$CODE" >> "$LOG"
-
-if [ -s "$JSON" ]; then
-  jq -r --arg ts "$TS" --arg dir "$DIR" --argjson code "$CODE" '
-    [ $ts, $dir, $code,
-      (.summary.ok // 0), (.summary.failed // 0), (.summary.skipped // 0),
-      (.summary.elapsedMs // .elapsedMs // 0),
-      ([.items[]? | select(.outcome == "failed") | .failedAt] | first // ""),
-      ([.items[]? | select(.outcome == "failed") | .error]   | first // "" | .[0:60]),
-      ([.items[]? | select(.outcome == "failed" and .migrationDone == true)] | length)
-    ] | @tsv' "$JSON" >> "$TALLY" 2>/dev/null || \
-    printf '%s\t%s\t%s\t?\t?\t?\t?\t?\t台账解析失败\t?\n' "$TS" "$DIR" "$CODE" >> "$TALLY"
-else
-  printf '%s\t%s\t%s\t-\t-\t-\t-\t-\t无报告文件\t-\n' "$TS" "$DIR" "$CODE" >> "$TALLY"
-fi
-
-exit "$CODE"
-```

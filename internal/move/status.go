@@ -109,8 +109,11 @@ func RunStatus(ctx context.Context, opts StatusOptions, cfg config.Config, reg *
 		}
 		if err := verifyFinal(ctx, vs); err != nil {
 			st.Health = append(st.Health, fmt.Sprintf("%s 里落地未通过验收: %v", c.Name, err))
-		} else {
+		} else if usesLocalProxy(facts) {
 			st.Notes = append(st.Notes, fmt.Sprintf("落地验收：%s 里 Ready、地址块在 IPAM 池内、代理指向该集群、cilium-agent 就绪", c.Name))
+		} else {
+			// 说明"少核对了一项以及为什么"：不写出来，读的人会以为漏了检查。
+			st.Notes = append(st.Notes, fmt.Sprintf("落地验收：%s 里 Ready、地址块在 IPAM 池内、cilium-agent 就绪；本机是控制面（自带 apiserver、无 nginx-proxy），代理 upstream 无需核对", c.Name))
 		}
 	}
 	return st, nil

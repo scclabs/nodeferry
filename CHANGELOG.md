@@ -62,6 +62,17 @@
   只是本机监听地址，配置项的真值是 `localhost`，两种写法混用会让"按 `127.0.0.1` 匹配"的排查思路留在文档里。
 
 ### Fixed
+- **控制面节点不再被 `status` 误报成"落地未通过验收"**：验收里的「代理 upstream 必须等于目标控制面」
+  这条判据假定的是**计算节点**布局（nginx-proxy 静态 Pod + `kubelet.conf` 指向 `localhost:6443`）；
+  控制面自带 apiserver、kubelet 直连自己的 `:6443`，本来就没有也不需要 nginx-proxy。原先对控制面
+  也套用这条判据，于是读 `/etc/nginx/nginx.conf` 失败 → 报 `maas 里落地未通过验收: 读取 … 的
+  nginx upstream 失败` → **退出码 1**，把一台完全健康的机器报成异常（真机实测：2026-11-06，
+  192.168.3.21 控制面无 nginx-proxy.yml、`kubelet.conf` server 指向自身 IP；192.168.3.52 计算节点
+  有 nginx-proxy.yml、指向 localhost）。现在判据先问"这台机器该不该有本地代理"（取 nginx-proxy
+  清单在不在，**不**取 kubelet.conf 是否写 localhost——那样会把"代理没起来"误判成"不需要代理"），
+  控制面跳过核对并在报告里写明跳过了什么。`verifyCutover` 是搬运流程内部步骤、必然跑在计算节点上，
+  保持严格核对不放松。同一次一并把 upstream 比较拆成 `checkUpstreams` 以便单测穷举
+  （这条判据原先只能靠改坏活节点上的 nginx 才能验证）。
 - **verify 不再把"取不到目标控制面 CA"误报成"CA 不一致"**：节点 → 控制面的第二跳 SSH 没打通
   （known_hosts 冲突 / 免密未建立 / 22 被拦）时，节点侧自检原本会打印 `[FAIL] … 与 MASTER=… 的
   集群 CA 不一致（?）` 并以退出码 1 结束——而 join 门禁与节点侧硬判据都已通过，等于把一次成功的

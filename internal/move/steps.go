@@ -490,17 +490,44 @@ func renderProxyToTarget(ctx context.Context, s *Session) error {
 	return nil
 }
 
+// usesLocalProxy 回答"这台机器是否依赖本地 nginx-proxy 才能连上 apiserver"。
+//
+// 判据取"代理清单在不在"（nginx-proxy 是静态 Pod，清单在 = 这台机器靠它连控制面）。
+// 刻意不看 kubelet.conf 的 server 是否写着 localhost：那只在代理真的起来时才成立，
+// 而这里问的是"该不该有代理"——用它当判据，会把"代理没起来"误判成"不需要代理"，
+// 于是漏掉一个真问题。
+//
+// 只给 verifyFinal 用：那条路径会被 status 在**任意**节点上调用。verifyCutover 是搬运
+// 流程内部的步骤，跑的时候必然是计算节点，保持严格核对（不放松）。
+func usesLocalProxy(f nodefacts.Facts) bool { return f.Env.ProxyManifest }
+
+// checkUpstreams 核对节点代理的 upstream 是否恰好等于目标集群控制面清单。
+//
+// 单独成函数（而不是内联）只为一件事：这条判据要能**被单测直接钉住**。
+// 它必须在真机上靠"改坏 nginx 配置"才能验证，而那是拿活节点做破坏性实验——
+// 代价太高，于是容易永远没人验。拆出来后用表驱动测试就能穷举各种不一致。
+//
+// 用集合比较（排序后逐项比）而不是逐字符比：节点上的 upstream 顺序不该影响判定。
+func checkUpstreams(got, want []string) error {
+	g := append([]string(nil), got...)
+	w := append([]string(nil), want...)
+	sort.Strings(g)
+	sort.Strings(w)
+	if strings.Join(g, ",") != strings.Join(w, ",") {
+		return fmt.Errorf("节点代理 upstream=%s ≠ 目标集群控制面 %s（会连错集群）",
+			strings.Join(g, ","), strings.Join(w, ","))
+	}
+	return nil
+}
+
 // verifyProxyUpstreams 确认节点代理的 upstream 恰好等于目标集群控制面清单。
 func verifyProxyUpstreams(ctx context.Context, s *Session) error {
 	got, err := proxyUpstreams(ctx, s, s.NodeIP)
 	if err != nil {
 		return err
 	}
-	want := append([]string(nil), s.To.ControlPlanes...)
-	sort.Strings(want)
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		return fmt.Errorf("节点代理 upstream=%s ≠ 目标集群控制面 %s（会连错集群）",
-			strings.Join(got, ","), strings.Join(want, ","))
+	if err := checkUpstreams(got, s.To.ControlPlanes); err != nil {
+		return err
 	}
 	s.Log.Info("门禁：代理 upstream 指向目标集群控制面", "upstreams", strings.Join(got, ","))
 	return nil
@@ -775,20 +802,33 @@ func verifyFinal(ctx context.Context, s *Session) error {
 		return err
 	}
 
-	ups, err := proxyUpstreams(ctx, s, s.NodeIP)
-	if err != nil {
-		return err
-	}
-	sort.Strings(ups)
-	want := append([]string(nil), s.To.ControlPlanes...)
-	sort.Strings(want)
-	if strings.Join(ups, ",") != strings.Join(want, ",") {
-		return fmt.Errorf("代理 upstream=%s ≠ 目标控制面 %s", strings.Join(ups, ","), strings.Join(want, ","))
-	}
+	// 事实先收集：代理 upstream 的判据要从"这台机器需不需要本地代理"出发（见下）。
 	facts, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP)
 	if err != nil {
 		return err
 	}
+
+	// 代理 upstream 只在**该有代理**的节点上核对。
+	//
+	// 控制面自带 apiserver，kubelet 直连自己的 :6443，本来就没有也不需要 nginx-proxy
+	// （真机核对：控制面 /etc/kubernetes/manifests 里只有 apiserver/controller-manager/
+	// scheduler/kube-vip，kubelet.conf 的 server 是它自己的 IP；worker 才有 nginx-proxy.yml
+	// 且 kubelet.conf 指向 localhost:6443）。
+	// 对控制面套用 worker 的判据会得到"读取 nginx upstream 失败"的**假告警**，
+	// 而假告警会让人开始怀疑一台完全健康的机器——这比漏报更伤。
+	if usesLocalProxy(facts) {
+		ups, err := proxyUpstreams(ctx, s, s.NodeIP)
+		if err != nil {
+			return err
+		}
+		if err := checkUpstreams(ups, s.To.ControlPlanes); err != nil {
+			return err
+		}
+	} else {
+		s.Log.Info("该节点不需要本地代理（控制面自带 apiserver），跳过 upstream 核对",
+			"node", s.NodeName, "kubeletServer", facts.KubeletServer)
+	}
+
 	if facts.KubeletState != "active" {
 		return fmt.Errorf("kubelet 状态为 %s（应为 active）", facts.KubeletState)
 	}

@@ -3,10 +3,14 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -38,6 +42,97 @@ func TestIsUsageErr(t *testing.T) {
 		if isUsageErr(errors.New(msg)) {
 			t.Errorf("%q 不应被判定为用法错误", msg)
 		}
+	}
+}
+
+// TestWriteReportStdoutSuppressesHumanOutput 锁定 `--report -` 的两件事：
+// 报告进 stdout 且是合法 JSON；同时人读输出被抑制（否则输出里 JSON 与表格混在一起，
+// 连 jq 都读不了）。
+func TestWriteReportStdoutSuppressesHumanOutput(t *testing.T) {
+	app := NewApp()
+	var out, errOut bytes.Buffer
+	app.Out, app.ErrOut = &out, &errOut
+
+	rep := move.NewReport(move.ReportKindApply, "9.9.9", "cluster-b", false, time.Now())
+	rep.AddItems([]move.BatchItem{{Node: "192.0.2.54", Result: &move.Result{Path: move.PathSource}}})
+	rep.SetExitCode(rep.EffectiveExitCode())
+	app.writeReport(reportStdout, rep)
+
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatalf("stdout 应当是合法 JSON: %v\n%s", err, out.String())
+	}
+	if raw["schema"] != move.ReportSchema {
+		t.Errorf("schema = %v，期望 %v", raw["schema"], move.ReportSchema)
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("写 stdout 不该往 stderr 写东西: %q", errOut.String())
+	}
+	if !quietForReport(reportStdout) {
+		t.Error("--report - 必须抑制人读输出")
+	}
+}
+
+// TestWriteReportToFile 锁定写文件的路径：父目录按需创建，内容是合法 JSON。
+func TestWriteReportToFile(t *testing.T) {
+	app := NewApp()
+	var out, errOut bytes.Buffer
+	app.Out, app.ErrOut = &out, &errOut
+
+	path := filepath.Join(t.TempDir(), "nested", "report.json")
+	rep := move.NewReport(move.ReportKindApply, "9.9.9", "cluster-b", false, time.Now())
+	rep.AddItems([]move.BatchItem{{Node: "a", Skipped: true, SkipReason: move.SkipBusy}})
+	rep.SetExitCode(rep.EffectiveExitCode())
+	app.writeReport(path, rep)
+
+	if errOut.Len() != 0 {
+		t.Fatalf("写报告不该报错: %q", errOut.String())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("报告文件应当存在: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("报告文件应当是合法 JSON: %v", err)
+	}
+	if raw["exitCode"].(float64) != 3 {
+		t.Errorf("exitCode = %v，期望 3", raw["exitCode"])
+	}
+	if out.Len() != 0 {
+		t.Errorf("写文件不该动 stdout: %q", out.String())
+	}
+	if quietForReport(path) {
+		t.Error("写文件时不该抑制人读输出")
+	}
+}
+
+// TestWriteReportIsNoopWithoutSpecOrResult 锁定两个静默分支：
+// 没给 --report、或压根没有结果可写，都不该产生任何输出——报告永远不改变行为。
+func TestWriteReportIsNoopWithoutSpecOrResult(t *testing.T) {
+	app := NewApp()
+	var out, errOut bytes.Buffer
+	app.Out, app.ErrOut = &out, &errOut
+
+	app.writeReport("", move.NewReport(move.ReportKindApply, "9.9.9", "x", false, time.Now()))
+	app.writeReport(filepath.Join(t.TempDir(), "r.json"), nil)
+	if out.Len() != 0 || errOut.Len() != 0 {
+		t.Fatalf("no-op 分支不该有输出: out=%q err=%q", out.String(), errOut.String())
+	}
+}
+
+// TestReportFlagIsRegistered 锁定 --report 存在且默认空（不写报告是默认行为）。
+func TestReportFlagIsRegistered(t *testing.T) {
+	mv := findMoveCmd(t, NewApp().NewRootCmd())
+	f := mv.InheritedFlags().Lookup("report")
+	if f == nil {
+		f = mv.Flags().Lookup("report")
+	}
+	if f == nil {
+		t.Fatal("move 应当有 --report 旗标")
+	}
+	if f.DefValue != "" {
+		t.Fatalf("--report 默认值必须为空，实际 %q", f.DefValue)
 	}
 }
 

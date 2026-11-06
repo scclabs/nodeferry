@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -51,6 +52,12 @@ func (in nodeInput) resolve(cmd *cobra.Command) ([]string, error) {
 	return nodes, nil
 }
 
+// reportStdout 是 `--report` 的特殊取值：报告写 stdout。
+//
+// 写 stdout 时**抑制人读输出**（结果表等），否则报告会与表格混在一起、连 jq 都读不了。
+// 错误提示仍走 stderr：它是给人看的诊断，不属于报告的机器可读契约。
+const reportStdout = "-"
+
 func (a *App) newMoveCmd() *cobra.Command {
 	var (
 		in                nodeInput
@@ -65,6 +72,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
 		lockFile          string
+		reportFile        string
 	)
 	opts := func(node string) move.Options {
 		return move.Options{
@@ -98,7 +106,15 @@ func (a *App) newMoveCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		started := time.Now()
 		res, err := move.Run(cmd.Context(), opts(node), a.Cfg, reg, client, a.Log)
+		// 与批量同源：报告是这一次运行的事实快照，失败也要留下（含 limbo 判据）。
+		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
+		rep.AddItem(node, res, err, time.Since(started))
+		rep.BatchLockFile = lockFile
+		rep.SetExitCode(rep.EffectiveExitCode())
+		a.writeReport(reportFile, rep)
+
 		if err != nil {
 			if res != nil {
 				for _, h := range failureHints(res) {
@@ -107,7 +123,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 			}
 			return err
 		}
-		if res.Path == move.PathVerifyOnly {
+		if res.Path == move.PathVerifyOnly && !quietForReport(reportFile) {
 			fmt.Fprintf(a.Out, "\n节点已经是 %s 的成员：本次只做验收（无任何改动）\n", res.To)
 		}
 		return nil
@@ -126,10 +142,23 @@ func (a *App) newMoveCmd() *cobra.Command {
 		if plan {
 			what = "预检"
 		}
-		fmt.Fprintf(a.Out, "批量%s %d 台 → %s（顺序执行，一台一台进不可逆窗口）\n",
-			what, len(nodes), to)
+		if !quietForReport(reportFile) {
+			fmt.Fprintf(a.Out, "批量%s %d 台 → %s（顺序执行，一台一台进不可逆窗口）\n",
+				what, len(nodes), to)
+		}
+		started := time.Now()
 		items, err := move.RunBatch(cmd.Context(), opts(""), nodes, a.Cfg, reg, client, a.Log)
-		a.printBatchTable(items, to)
+		if !quietForReport(reportFile) {
+			a.printBatchTable(items, to)
+		}
+		// 报告在**判定退出码之前**生成：报告是这一次运行的事实快照，
+		// 无论成败都要留下（cron 场景下它就是唯一的结构化凭据）。
+		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
+		rep.AddItems(items)
+		rep.BatchLockFile = lockFile
+		rep.SetExitCode(rep.EffectiveExitCode())
+		a.writeReport(reportFile, rep)
+
 		if err != nil {
 			// 中断：剩下的节点没有被动过（表里已标出），已做的部分重跑同一份列表即可接着走。
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -209,6 +238,9 @@ A→B 与 B→A 走的是同一条命令。`,
 	// status 也用得到（只读查询与正在跑的作业互斥时，宁可报"跳过"也别给半截现状）。
 	// 不设默认值：不写就是不取锁——交互式手动搬运不该被一把自动作业的锁挡住。
 	pf.StringVar(&lockFile, "lock", "", "批次锁文件：取不到就跳过（退出码 3）；不写则不取锁")
+	// 报告是**纯输出物**：写文件或 stdout，不落任何工具状态，也不改变退出码。
+	// 挂持久标志，status（只读）也能用同一套 schema 输出。
+	pf.StringVar(&reportFile, "report", "", "把机器可读结果写成 JSON 到该文件（`-` = 写 stdout，此时抑制表格）")
 
 	// 目标集群必填交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
 	// 并且被 isUsageErr 认成用法错误（退出码 2），不会伪装成业务失败。
@@ -217,14 +249,52 @@ A→B 与 B→A 走的是同一条命令。`,
 		panic(err)
 	}
 
-	a.addStatusCmd(cmd, &in, &nodes, &from)
+	a.addStatusCmd(cmd, &in, &nodes, &from, &reportFile)
 	return cmd
 }
+
+// writeReport 输出机器可读报告。
+//
+// 两条硬约束：
+//   - **不改变退出码**。写失败只提示、不把一次成功的搬运翻成失败（假红灯），
+//     否则告警会引导操作者去撤销一次本来就成功的搬迁。
+//   - **只写这一个出口**。`-` 走 stdout，其余当路径（目录不存在时按 0700 建好）。
+//
+// 其余情况（--report 没给、没有结果可写）都是静默 no-op。
+func (a *App) writeReport(spec string, rep *move.Report) {
+	if spec == "" || rep == nil {
+		return
+	}
+	if spec == reportStdout {
+		if err := rep.WriteJSONTo(a.Out); err != nil {
+			fmt.Fprintf(a.ErrOut, "写报告到 stdout 失败: %v\n", err)
+		}
+		return
+	}
+	if dir := filepath.Dir(spec); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			fmt.Fprintf(a.ErrOut, "创建报告目录 %s 失败: %v\n", dir, err)
+			return
+		}
+	}
+	f, err := os.Create(spec)
+	if err != nil {
+		fmt.Fprintf(a.ErrOut, "写报告 %s 失败: %v\n", spec, err)
+		return
+	}
+	defer f.Close()
+	if err := rep.WriteJSONTo(f); err != nil {
+		fmt.Fprintf(a.ErrOut, "写报告 %s 失败: %v\n", spec, err)
+	}
+}
+
+// quietForReport 报告写 stdout 时抑制人读输出（表格、汇总、提示）。
+func quietForReport(spec string) bool { return spec == reportStdout }
 
 // addStatusCmd 挂上唯一的作业侧子命令：只读的现状剖面。
 //
 // 不提供列表类命令：工具不存状态，现状用 status 现算现报。
-func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, from *string) {
+func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, from *string, reportFile *string) {
 	cmd.AddCommand(&cobra.Command{
 		Use:   "status",
 		Short: "只读报告节点现状（属于谁 / 落脚是否完好）",
@@ -255,18 +325,54 @@ func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, f
 				return err
 			}
 			if len(*nodes) == 1 {
+				started := time.Now()
 				st, err := move.RunStatus(c.Context(), move.StatusOptions{Node: (*nodes)[0], From: *from},
 					a.Cfg, reg, client, a.Log)
+				// 只读路径也用同一份报告 schema：status 报告用 nodes，不带执行语义字段。
+				rep := move.NewReport(move.ReportKindStatus, Version, "", false, started)
+				if err != nil {
+					rep.AddNodeError((*nodes)[0], err)
+				} else {
+					rep.AddNodes([]move.NodeStatus{*st})
+				}
+				if err == nil && !st.OK() {
+					rep.SetExitCode(1)
+				}
+				a.writeReport(*reportFile, rep)
 				if err != nil {
 					return err
 				}
-				a.printNodeStatus(st)
+				if !quietForReport(*reportFile) {
+					a.printNodeStatus(st)
+				}
 				if !st.OK() {
 					return fmt.Errorf("节点 %s 有 %d 项异常", st.NodeName, len(st.Health))
 				}
 				return nil
 			}
-			return a.printBatchStatus(c, *nodes, *from, reg, client)
+			rows, err := a.collectStatus(c, *nodes, *from, reg, client)
+			if !quietForReport(*reportFile) {
+				a.printStatusTable(rows)
+			}
+			rep := move.NewReport(move.ReportKindStatus, Version, "", false, time.Now())
+			for _, r := range rows {
+				if r.err != nil || r.st == nil {
+					rep.AddNodeError(r.node, r.err)
+					continue
+				}
+				rep.AddNodes([]move.NodeStatus{*r.st})
+			}
+			if bad := countBadStatus(rows); bad > 0 {
+				rep.SetExitCode(1)
+			}
+			a.writeReport(*reportFile, rep)
+			if err != nil {
+				return err
+			}
+			if bad := countBadStatus(rows); bad > 0 {
+				return fmt.Errorf("%d 台有异常（明细见上表；单台完整剖面用 nodeferry move status --node <IP>）", bad)
+			}
+			return nil
 		},
 	})
 }
@@ -278,44 +384,60 @@ type statusRow struct {
 	err  error
 }
 
-// printBatchStatus 逐台只读收集，再打印汇总表。
+// collectStatus 逐台只读收集现状。
 //
 // 一台查不动（SSH 不通）不影响其余：批量看现状本来就是为了先发现"哪几台有问题"。
-func (a *App) printBatchStatus(cmd *cobra.Command, nodes []string, from string,
-	reg *registry.Registry, client *sshx.Client) error {
+// 收集与呈现分开：报告（机器可读）与表格（人读）都从这一份 rows 派生，口径不会分叉。
+func (a *App) collectStatus(cmd *cobra.Command, nodes []string, from string,
+	reg *registry.Registry, client *sshx.Client) ([]statusRow, error) {
 
 	rows := make([]statusRow, 0, len(nodes))
 	for _, n := range nodes {
 		if err := cmd.Context().Err(); err != nil {
-			return err
+			return nil, err
 		}
 		st, err := move.RunStatus(cmd.Context(), move.StatusOptions{Node: n, From: from}, a.Cfg, reg, client, a.Log)
 		rows = append(rows, statusRow{node: n, st: st, err: err})
 	}
-	table := make([][]string, 0, len(rows))
+	return rows, nil
+}
+
+// badStatus 判定一行是否属于"有异常"：采集失败与落地健康问题都算。
+func badStatus(r statusRow) bool {
+	if r.err != nil || r.st == nil {
+		return true
+	}
+	return !r.st.OK()
+}
+
+// countBadStatus 统计有异常的台数（供退出码与汇总共用同一个口径）。
+func countBadStatus(rows []statusRow) int {
 	bad := 0
+	for _, r := range rows {
+		if badStatus(r) {
+			bad++
+		}
+	}
+	return bad
+}
+
+// printStatusTable 打印人读汇总表。
+func (a *App) printStatusTable(rows []statusRow) {
+	table := make([][]string, 0, len(rows))
 	for _, r := range rows {
 		switch {
 		case r.err != nil:
-			bad++
 			table = append(table, []string{r.node, "-", "查询失败", truncate(r.err.Error(), 90)})
 		case r.st == nil:
-			bad++
 			table = append(table, []string{r.node, "-", "查询失败", "-"})
 		default:
-			if !r.st.OK() {
-				bad++
-			}
 			table = append(table, []string{r.node, ownership(r.st), statusWord(r.st), firstProblem(r.st)})
 		}
 	}
+	bad := countBadStatus(rows)
 	fmt.Fprintln(a.Out)
 	writeTable(a.Out, []string{"节点", "归属", "状态", "说明"}, table)
 	fmt.Fprintf(a.Out, "\n共 %d 台：正常 %d，异常 %d\n", len(rows), len(rows)-bad, bad)
-	if bad > 0 {
-		return fmt.Errorf("%d 台有异常（明细见上表；单台完整剖面用 nodeferry move status --node <IP>）", bad)
-	}
-	return nil
 }
 
 // ownership 把"属于谁 + 身份完不完整"合成一列。

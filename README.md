@@ -154,6 +154,30 @@ clusters:
 
 日志走 stderr，报告走 stdout；`--log-format json` 便于接日志系统，脚本判成败看退出码。
 
+## 机器可读结果（`--report`）
+
+退出码只回答"这次整体怎么样"；要看**每一台**的判定与结论，用 `--report`：
+
+```sh
+nodeferry move --nodes nodes.txt --to maas --report /var/log/nodeferry/last.json
+nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {node, path, outcome}'
+```
+
+报告是**纯输出物**：写文件或 stdout，不落任何工具状态，也不改变退出码（写失败只提示，
+不会把一次成功的搬运翻成失败）。`--report -` 写 stdout 时会抑制表格等人类可读输出，
+保证整份 stdout 就是一份 JSON。`move status` 用同一套 schema，改用 `nodes` 字段。
+
+关键字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `schema` | 格式版本（当前 `nodeferry.report/v1`）；字段只增不改语义，改语义换版本 |
+| `exitCode` | 与进程退出码同源（0/1/3），只拿到文件的消费方也能判定 |
+| `items[].outcome` | `ok` / `failed` / `skipped` / `planned` 四者互斥 |
+| `items[].skipReason` | 仅 `skipped` 有值：`busy`（节点被占）/ `batch_locked`（批次锁被占）/ `interrupted`（整批被中断） |
+| `items[].migrationDone` | 失败发生在所有破坏性步骤之后（搬迁动作已走完、只剩验收）；据此决定重跑验收还是反向搬 |
+| `summary` | 逐项计数；**跳过单独计数，不并进 `failed`** |
+
 ## 定时执行（crontab）
 
 `move` 幂等、门禁不过就拒绝、顺序执行、退出码可判，"定时"用系统 crontab 就够，不需要新组件。
@@ -163,13 +187,13 @@ clusters:
 # 每天 08:00 mlops -> maas
 0 8 * * * /usr/local/bin/nodeferry move \
   --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
-  --lock /var/lock/nodeferry.lock \
+  --lock /var/lock/nodeferry.lock --report /var/log/nodeferry/last-0800.json \
   --from mlops --to maas >> /var/log/nodeferry/$(date +\%F).log 2>&1
 
 # 每天 19:00 maas -> mlops
 0 19 * * * /usr/local/bin/nodeferry move \
   --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
-  --lock /var/lock/nodeferry.lock \
+  --lock /var/lock/nodeferry.lock --report /var/log/nodeferry/last-1900.json \
   --from maas --to mlops >> /var/log/nodeferry/$(date +\%F).log 2>&1
 ```
 
@@ -185,8 +209,10 @@ clusters:
   `~/.ssh/config` 里的 `IdentityFile`**；命令、`--config`、节点列表一律写绝对路径。用哪个用户的 crontab，
   就必须是哪个用户的 SSH 互信与配置。
 
-`/var/log/nodeferry` 要先 `install -d`（cron 不建目录）。cron 会把输出当邮件发给你，要接告警就解析
-`--log-format json` 或看退出码。只有需要"关机漏跑要补跑"或用 journald 收日志时才值得换
+`/var/log/nodeferry` 要先 `install -d`（cron 不建目录）。cron 会把输出当邮件发给你；要接告警，
+先看**退出码**（0 成功 / 1 失败 / 3 跳过），要看每台的细节就用 `jq` 读 `--report` 写出的那份 JSON
+——它比解析日志文本稳，字段名与语义有 `schema` 版本管着。只有需要"关机漏跑要补跑"或用 journald
+收日志时才值得换
 `systemd timer`——对不可逆的定向搬迁，crontab 默认不补跑通常反而更合适。
 
 ## 开发与文档

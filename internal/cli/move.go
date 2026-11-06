@@ -303,7 +303,9 @@ func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, f
 
 单台（--node）打印完整剖面；多台（--nodes <列表文件>）打印一张汇总表——只读，可以放心先跑一遍。
 
-退出码：0 = 未发现问题；1 = 有异常（便于放进脚本/告警）。`,
+退出码：0 = 未发现问题；1 = 有异常（便于放进脚本/告警）。
+
+--report <文件> 用与 move 相同的 schema 输出结构化结果（给 "-" 则写 stdout，此时抑制表格）。`,
 		Args: func(c *cobra.Command, args []string) error {
 			if err := noArgs(c, args); err != nil {
 				return err

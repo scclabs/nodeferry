@@ -101,11 +101,12 @@ kubectl label node <节点名> scclabs.dev/node-pool=<池名>
 ├── config.yaml        主配置：集群短名、控制面 IP、CA 指纹（不含密钥）
 ├── nodes.txt          测试节点清单，每行一个 IP
 ├── lock               批次锁
-├── bin/               预留：cron 入口脚本（当前为空，理由见 4.2）
+├── bin/               二进制 nodeferry + 任务脚本 tick-a.sh / tick-b.sh（脚本待人工落盘，见 4.2）
 └── logs/              见 §5
 ```
 
-**二进制不在这个目录**：`/usr/local/bin/nodeferry` 是程序，不是配置/日志/脚本。
+`nodeferry` 二进制**也在 `bin/` 里**（按要求从 `/usr/local/bin/nodeferry` 迁入），因此它不再在
+`PATH` 上——临时排查要用绝对路径 `/root/.nodeferry/bin/nodeferry`。
 
 `config.yaml` 内部**不含任何路径引用**（只有集群短名、控制面 IP、CA 指纹），所以搬动它不会
 连带改任何东西；原有的默认位置 `~/.config/nodeferry/config.yaml` 不再使用，所有调用都显式
@@ -216,8 +217,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ├── B-<日期>.log
 ├── B-<日期>.jsonl
 ├── .last-<任务>.json  上一次运行的报告（每次覆盖），排查单次事故用
-├── tally.tsv          脚本形态下的统计唯一入口（一行一次运行；脚本落盘前不存在）
-├── tally-history.tsv  迁移台账，脚本落盘后接续为 tally.tsv
+├── tally.tsv          统计唯一入口（一行一次运行）；脚本落盘前不进新行，只存迁移接续的 13 行
 ├── errors.log         脚本自身启动前失败（清单/二进制缺失等），正常时不存在
 └── legacy/            迁移前的旧日志与旧报告，一次性归档，不再新增
 ```
@@ -394,7 +394,9 @@ jq -rs '.[] | [.startedAt[0:16], (.items[0].path // "-"), (.exitCode|tostring)] 
 - 日志形态从"每次运行 2 个文件"改为"每任务每天 2 个文件"：一天从近 200 个降到 4 个；
 - 迁移中报告流被重复追加过一次，已按 `startedAt` 去重（13 次运行，去重后 A 6 条 / B 7 条，无丢失）；
 - 二进制迁移与 crontab 换代在**同一步**完成，避免再出现上面那种空档；
-- 之后 `nodeferry` 不再在 `PATH` 上，临时排查要用绝对路径 `/root/.nodeferry/bin/nodeferry`。
+- 之后 `nodeferry` 不再在 `PATH` 上，临时排查要用绝对路径 `/root/.nodeferry/bin/nodeferry`；
+- 迁移后台账接续为 `logs/tally.tsv`（13 行历史，12 列），二进制新路径经 **15:45 的 A 运行实测生效**
+  （3/3 成功，退出码 0，50.6 / 41.3 / 32.2 s）；截至 15:47 共 15 次运行、45 个节点次、失败 0。
 
 （后续按日期追加。每条至少记：时间窗、往返次数、成功率、失败步骤分布、危险失败数、跳过分因、耗时区间。）
 

@@ -71,18 +71,26 @@ func (a *App) newMoveCmd() *cobra.Command {
 		reset             bool
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
+		stepTimeout       time.Duration
 		lockFile          string
 		reportFile        string
 	)
-	opts := func(node string) move.Options {
-		return move.Options{
+	// opts 组装一次执行的选项。
+	//
+	// 超时类旗标采用"**显式写过才覆盖配置**"：它们的默认值只是给人看的提示，
+	// 不写就以配置为准。此前无条件传旗标默认值，等于把配置里的 move.readyTimeout
+	// 变成死配置（旗标默认 5m 永远 > 0，move.Run 的"<=0 才取配置"永远不触发）。
+	opts := func(cmd *cobra.Command, node string) move.Options {
+		o := move.Options{
 			Node: node, From: from, To: to,
 			Plan: plan, Force: force, Reset: reset,
 			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift,
-			ReadyTimeout: readyTimeout, TokenTTL: tokenTTL,
 			// 批次锁：把关的是"整批"粒度，与单台节点锁叠加。空值 = 不取。
 			LockFile: lockFile,
 		}
+		o.ReadyTimeout, o.TokenTTL, o.StepTimeout = resolveTimeouts(
+			cmd.Flags().Changed, readyTimeout, tokenTTL, stepTimeout)
+		return o
 	}
 	args := func(cmd *cobra.Command, args []string) error {
 		if err := noArgs(cmd, args); err != nil {
@@ -107,7 +115,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 			return err
 		}
 		started := time.Now()
-		res, err := move.Run(cmd.Context(), opts(node), a.Cfg, reg, client, a.Log)
+		res, err := move.Run(cmd.Context(), opts(cmd, node), a.Cfg, reg, client, a.Log)
 		// 与批量同源：报告是这一次运行的事实快照，失败也要留下（含 limbo 判据）。
 		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
 		rep.AddItem(node, res, err, time.Since(started))
@@ -147,7 +155,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 				what, len(nodes), to)
 		}
 		started := time.Now()
-		items, err := move.RunBatch(cmd.Context(), opts(""), nodes, a.Cfg, reg, client, a.Log)
+		items, err := move.RunBatch(cmd.Context(), opts(cmd, ""), nodes, a.Cfg, reg, client, a.Log)
 		if !quietForReport(reportFile) {
 			a.printBatchTable(items, to)
 		}
@@ -232,8 +240,9 @@ A→B 与 B→A 走的是同一条命令。`,
 	pf.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
 	pf.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
 	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：删除后重做（不留副本；不清则拒绝执行）")
-	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限")
-	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期")
+	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限（不写则取配置 move.readyTimeout）")
+	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期（不写则 24h）")
+	f.DurationVar(&stepTimeout, "step-timeout", 0, "单个搬运步骤的超时上限（0=不限；不写则取配置 move.stepTimeout，其默认也是 0=不限）")
 	// 批次锁是**跨调用**的协调原语，所以在持久标志上：批量（--nodes）与单台（--node）都能用，
 	// status 也用得到（只读查询与正在跑的作业互斥时，宁可报"跳过"也别给半截现状）。
 	// 不设默认值：不写就是不取锁——交互式手动搬运不该被一把自动作业的锁挡住。
@@ -659,4 +668,27 @@ func failureHints(res *move.Result) []string {
 		hints = append(hints, hint)
 	}
 	return append(hints, fmt.Sprintf("现状: nodeferry move status --node %s", node))
+}
+
+// resolveTimeouts 决定三个超时的最终取值：**只有命令行显式给过才覆盖配置**。
+//
+// changed 通常就是 cmd.Flags().Changed。没给过的项返回零值（StepTimeout 返回 nil），
+// 由 move.Run / runStepLimited 回落到配置。判据必须是"有没有给过"而不是"值是不是零"：
+//   - --ready-timeout 的旗标默认值是 5m，非零；拿"值非零"当判据就等于永远覆盖配置，
+//     配置里的 move.readyTimeout 会变成死配置。
+//   - --step-timeout 的 0 本身就有意义（不限），拿 0 当"没给"就没法表达"明确不限"。
+func resolveTimeouts(changed func(string) bool, readyTimeout, tokenTTL, stepTimeout time.Duration) (time.Duration, time.Duration, *time.Duration) {
+	var ready, ttl time.Duration
+	if changed("ready-timeout") {
+		ready = readyTimeout
+	}
+	if changed("token-ttl") {
+		ttl = tokenTTL
+	}
+	var step *time.Duration
+	if changed("step-timeout") {
+		v := stepTimeout // 取地址前先落变量，避免把循环/共享变量交出去
+		step = &v
+	}
+	return ready, ttl, step
 }

@@ -41,6 +41,13 @@ type Options struct {
 	ReadyTimeout      time.Duration
 	TokenTTL          time.Duration
 
+	// StepTimeout 是单步超时上限。用指针是为了把"没指定"与"明确不限"分开：
+	//   nil  = 没指定 → 取配置 move.stepTimeout（其默认 0 = 不限）
+	//   &0   = 明确不限（可用来覆盖配置里的上限）
+	//   &10m = 上限 10 分钟
+	// 用 0 当"没指定"的哨兵是不行的——0 在这里本身就是一个有意义的值。
+	StepTimeout *time.Duration
+
 	// LockFile 是**批次锁**文件的路径；空表示不取批次锁（单台交互式搬运与 `--plan` 的默认行为）。
 	//
 	// 它挡的是"同一台执行机上两个批量作业对撞"，与节点锁（挡同一台机器被两次搬运）是
@@ -291,12 +298,19 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 	return res, nil
 }
 
-// runStepLimited 按配置的单步超时执行。stepTimeout <= 0 表示不限制。
+// runStepLimited 按单步超时执行。limit <= 0 表示不限制。
+//
+// 取值优先级：命令行 --step-timeout（写了才生效）> 配置 move.stepTimeout（默认 0 = 不限）。
 //
 // 注意：verify 步要等节点 Ready + cilium-agent 收敛，天然可能超过 readyTimeout；
-// 因此默认值是不限制，只有显式配置了才施加超时。
+// 因此默认值是不限制，只有显式指定了才施加超时。
 func (s *Session) runStepLimited(ctx context.Context, st Step) error {
+	// 在这里解析而不是在 Run 里归一化：这是 StepTimeout 唯一的消费点，
+	// 就地解析保证"直接构造 Session"的调用方拿到的行为与走 Run 的一致。
 	limit := s.Cfg.Move.StepTimeout.Std()
+	if s.Opts.StepTimeout != nil {
+		limit = *s.Opts.StepTimeout // 显式给了就用它（含显式 0 = 不限）
+	}
 	if limit <= 0 {
 		return s.runStep(ctx, st)
 	}

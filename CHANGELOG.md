@@ -21,6 +21,17 @@
 ## [Unreleased]
 
 ### Added
+- **`--step-timeout` 旗标**：单步超时上限（0=不限）。此前只有配置项 `move.stepTimeout`，
+  没有旗标——另两个超时（`--ready-timeout` / `--token-ttl`）都有，只这一项例外会被读成"没实现"。
+  优先级：命令行 > 配置 > 默认（0=不限）。`--step-timeout 0` 是"明确不限"，可用来关掉配置里的上限。
+- **`move status` 的事实结构化**：`nodes[]` 里现在逐字段给出 `caFingerprint` / `kubeletState` /
+  `kubeletConf` / `bootstrapKubeletConf` / `clientCertCN` / `certDaysLeft` / `hasLocalProxy` /
+  `proxyUpstreams` / `kubeletServer` / `kubeletVersion` / `containerdVersion` / `gpuDevices`，
+  不必再解析 `notes` 里的人读文本。`hasLocalProxy` 与 `proxyUpstreams` 要成对看：控制面
+  （不需要代理）与坏掉的计算节点（该有代理但读不出）upstream 都是空的，只有前者能把两者分开。
+  字段只增不改；零值事实带 `omitempty`，缺省即 false/0；`error` 非空时其余事实一律缺省
+  （"没采到"不得读成"采到了、值就是假"）。
+
 - **新增 `docs/ferry/` 主题区（上层协调器 / `ferryctl`）**：按仓库已有的 `docs/research/` 做法
   组织为「子目录 + `README.md` 索引」，文件名统一英文 kebab 命名，四份文档分层：需求层 `prd.md`
   （要什么）、核对层 `p0-checklist.md`（现状差多少，逐条附代码判据）、执行层 `dev-plan.md`
@@ -62,6 +73,13 @@
   只是本机监听地址，配置项的真值是 `localhost`，两种写法混用会让"按 `127.0.0.1` 匹配"的排查思路留在文档里。
 
 ### Fixed
+- **配置里的 `move.readyTimeout` 其实是死配置**：`move.Run` 的规则是"选项值 <= 0 才取配置"，
+  而 `--ready-timeout` 的旗标默认值是 `5m`（非零），于是**不写旗标时也永远压过配置**——
+  配置里改了 `readyTimeout` 完全不生效，而 `--help` 只字未提还有个配置。现在改成
+  **只有命令行显式给过才覆盖配置**（判据是"有没有给过"，不是"值是不是零"），
+  `--help` 也写明了回落关系。这个判据对 `--step-timeout` 尤其必要：它的 `0` 本身有意义（不限），
+  拿 0 当"没给"就没法表达"明确不限"。
+
 - **控制面节点不再被 `status` 误报成"落地未通过验收"**：验收里的「代理 upstream 必须等于目标控制面」
   这条判据假定的是**计算节点**布局（nginx-proxy 静态 Pod + `kubelet.conf` 指向 `localhost:6443`）；
   控制面自带 apiserver、kubelet 直连自己的 `:6443`，本来就没有也不需要 nginx-proxy。原先对控制面

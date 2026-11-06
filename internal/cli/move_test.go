@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestNodeInputRejectedBeforeConfigLoad：节点输入的错误必须发生在加载配置之前，
@@ -114,5 +115,123 @@ func TestDisplayWidthAlignment(t *testing.T) {
 	}
 	if strings.HasSuffix(lines[1], " ") {
 		t.Fatalf("行尾不该有多余空格: %q", lines[1])
+	}
+}
+
+// TestTimeoutFlagsAreVisibleAndConsistent：A5 的验收是"配置与旗标行为一致，--help 与实际一致"。
+// 这里钉住三件事：三个超时旗标都在、默认值是真的、help 里写明了缺省取配置。
+//
+// 之所以要测 help 文案：先前 --ready-timeout 的默认值会在不写旗标时无条件压过配置，
+// 而 help 只字未提配置——读 help 的人会以为"默认 5m"就是全部事实。
+func TestTimeoutFlagsAreVisibleAndConsistent(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	moveCmd, _, err := root.Find([]string{"move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := moveCmd.Flags()
+
+	for _, name := range []string{"ready-timeout", "token-ttl", "step-timeout"} {
+		if f.Lookup(name) == nil {
+			t.Fatalf("缺少 --%s 旗标", name)
+		}
+	}
+	// step-timeout 的默认值必须是 0：0 在这里是"不限"而非"没给"，
+	// "没给"由 cobra 的 Changed 判定，不靠默认值。
+	if got := f.Lookup("step-timeout").DefValue; got != "0s" {
+		t.Errorf("--step-timeout 默认值 = %q，期望 0s", got)
+	}
+
+	var buf bytes.Buffer
+	moveCmd.SetOut(&buf)
+	moveCmd.SetErr(&buf)
+	if err := moveCmd.Help(); err != nil {
+		t.Fatal(err)
+	}
+	help := buf.String()
+	for _, want := range []string{"step-timeout", "move.stepTimeout", "move.readyTimeout"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("move --help 里应当出现 %q，否则读 help 的人不知道还有个配置在起作用\n%s", want, help)
+		}
+	}
+}
+
+// TestStepTimeoutRejectsGarbage：旗标值不合法时应当是用法错误（退出码 2），
+// 而不是被当成 0 悄悄放过去——那会让"我明明设了超时"变成没超时。
+func TestStepTimeoutRejectsGarbage(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	root.SetArgs([]string{"move", "--node", "192.0.2.54", "--to", "cluster-b", "--step-timeout", "abc"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("非法时长应当报错")
+	}
+	if !strings.Contains(err.Error(), "step-timeout") {
+		t.Fatalf("报错应点名 --step-timeout，实际: %v", err)
+	}
+}
+
+// TestResolveTimeoutsOnlyExplicitFlagsWin：超时的覆盖优先级只有一条规则——
+// **命令行显式给过才压过配置**。这条规则此前是错的：旗标默认值（--ready-timeout 5m）
+// 被无条件当成"用户给了值"，于是配置里的 move.readyTimeout 永远不生效。
+//
+// 判据必须是"有没给过"而不是"值是不是零"，因为 5m 非零、而 --step-timeout 的 0
+// 又是一个有意义的值（不限）。
+func TestResolveTimeoutsOnlyExplicitFlagsWin(t *testing.T) {
+	const (
+		flagReady = 5 * time.Minute
+		flagTTL   = 24 * time.Hour
+		flagStep  = 0
+	)
+	cases := []struct {
+		name          string
+		given         []string
+		wantReady     time.Duration
+		wantTTL       time.Duration
+		wantStepIsNil bool
+		wantStep      time.Duration
+	}{
+		{name: "一个都没给 → 全回落配置", wantReady: 0, wantTTL: 0, wantStepIsNil: true},
+		{name: "只给 ready", given: []string{"ready-timeout"}, wantReady: flagReady, wantStepIsNil: true},
+		{name: "只给 ttl", given: []string{"token-ttl"}, wantTTL: flagTTL, wantStepIsNil: true},
+		{
+			name:  "给了 step-timeout 0（明确不限，必须传出去而不是回落配置）",
+			given: []string{"step-timeout"}, wantStepIsNil: false, wantStep: 0,
+		},
+		{
+			name:      "三个都给",
+			given:     []string{"ready-timeout", "token-ttl", "step-timeout"},
+			wantReady: flagReady, wantTTL: flagTTL, wantStepIsNil: false, wantStep: flagStep,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			changed := func(name string) bool {
+				for _, g := range c.given {
+					if g == name {
+						return true
+					}
+				}
+				return false
+			}
+			ready, ttl, step := resolveTimeouts(changed, flagReady, flagTTL, flagStep)
+			if ready != c.wantReady {
+				t.Errorf("readyTimeout = %v，期望 %v", ready, c.wantReady)
+			}
+			if ttl != c.wantTTL {
+				t.Errorf("tokenTTL = %v，期望 %v", ttl, c.wantTTL)
+			}
+			if c.wantStepIsNil {
+				if step != nil {
+					t.Errorf("stepTimeout 应为 nil（回落配置），实际 %v", *step)
+				}
+				return
+			}
+			if step == nil {
+				t.Fatal("stepTimeout 不该为 nil：用户显式给过")
+			}
+			if *step != c.wantStep {
+				t.Errorf("stepTimeout = %v，期望 %v", *step, c.wantStep)
+			}
+		})
 	}
 }

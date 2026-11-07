@@ -235,7 +235,25 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 ## 6. 快速评审
 
-以下命令都在 `/root/.nodeferry/logs` 下执行。`[AB]-*.jsonl` 覆盖所有日期、排除 `legacy/`。
+首选 `deploy/scheduled-ferry/summarize.sh`：只读日志目录，输出一份九段式终端报告，末尾按 §7 的判据
+直接给出 ✅ / ⚠ / ❌，并把不达标的判据原文列出来。
+
+```sh
+# 放在执行机上（唯一要人做的一步，理由见 deploy/scheduled-ferry/README.md）
+scp deploy/scheduled-ferry/summarize.sh root@<执行机>:/root/.nodeferry/bin/
+ssh root@<执行机> 'chmod 0755 /root/.nodeferry/bin/summarize.sh &&
+  /root/.nodeferry/bin/summarize.sh --list | tee /root/.nodeferry/logs/summary.txt'
+```
+
+常用参数：`--days N`（默认 7）、`--since/--until`、`--dir-filter A|B`、`--node <IP>`、
+`--exclude-verify`（只看真搬）、`--list`（逐次明细）、`--explain <时刻>`（打印该次的人读日志片段）。
+
+脚本覆盖下面 6.1–6.6 的全部口径，并额外给出往返配对、时序缺口、数据质量三类判据。以下的 jq 命令
+保留作**手工复核口径**：脚本给了数字、要复核时用它们对一遍。注意任何数字都不应来自人读日志
+（`--explain` 是唯一读 `.log` 的入口）。
+
+> 在拷出来的副本上跑（`--dir <副本目录>`）时，口径不变，只有"数据新鲜度"按分析机时钟判断。
+> 以下命令都在 `/root/.nodeferry/logs` 下执行。`[AB]-*.jsonl` 覆盖所有日期、排除 `legacy/`。
 
 ### 6.1 成功率（跳过不计入分母）
 
@@ -403,6 +421,29 @@ jq -rs '.[] | [.startedAt[0:16], (.items[0].path // "-"), (.exitCode|tostring)] 
   （退出码 0，3/3 成功，130.2 s，台账新增一行、12 列不变），再把 crontab 切成脚本形态；此后由 cron 驱动。
   切换前后产物同源，台账连续。
 
+### 2026-11-07 统计脚本上线，并首次全量复核
+
+[`deploy/scheduled-ferry/summarize.sh`](../deploy/scheduled-ferry/summarize.sh) 落盘到
+`/root/.nodeferry/bin/`（0755，sha256 与仓库一致）。首次全量复核（窗口 11-01 → 11-07，`--list`）：
+
+| 指标 | 数值 |
+|---|---|
+| 运行次数 | 109（真搬 106 / 仅验收 3） |
+| 台次 | 327（ok 327 / failed 0 / skipped 0） |
+| 运行成功率 | 100.00%，危险失败 0 |
+| 完整往返 | 53 次；连续同向 0 次；末尾悬挂 1（最后是 B） |
+| 耗时 | 运行级 p50 125.4 s / p90 143.9 s / max 158.0 s；台次级 p50 41.8 s |
+| 耗时趋势 | 前半 p50 124.1 s → 后半 126.7 s（+2.1%，无退化） |
+| 时序缺口 | 2 处：A 方向 14:00 与 15:30（后者是本节上面那次自造空档） |
+| 数据质量 | 按 方向+秒 去重 13 条（legacy 与报告流重叠）；台账比报告少 3 条（内联形态那段，属已知） |
+| 判决 | ⚠ 通过（告警：2 处缺口待解释 + 台账覆盖差） |
+
+- **独立复核**：在同一份日志快照上（截到 11-07T03:07）用 jq 手工重算、不经过脚本逻辑，得到
+  107 次运行 / 321 台次 / 104 真搬 / 3 仅验收 / 危险失败 0 / 真搬耗时 max 158.0 s，与脚本输出逐项一致。
+- 缺口按 900 秒时间网格算（A 锚 :00、B 锚 :07），**不按行数**，因此"既没台账也没报告"的运行也会现形——
+  15:30 那次正是如此被发现的。
+- 可靠性等级：报告流（逐台、契约冻结）> 台账（只有汇总）> 人读日志（措辞会在每台节点上重复，不参与计数）。
+
 （后续按日期追加。每条至少记：时间窗、往返次数、成功率、失败步骤分布、危险失败数、跳过分因、耗时区间。）
 
 ## 附录 A：故障排查备忘
@@ -420,6 +461,7 @@ jq -rs '.[] | [.startedAt[0:16], (.items[0].path // "-"), (.exitCode|tostring)] 
 
 - [`deploy/scheduled-ferry/tick-a.sh`](../deploy/scheduled-ferry/tick-a.sh)（集群 A → 集群 B）
 - [`deploy/scheduled-ferry/tick-b.sh`](../deploy/scheduled-ferry/tick-b.sh)（集群 B → 集群 A）
+- [`deploy/scheduled-ferry/summarize.sh`](../deploy/scheduled-ferry/summarize.sh)（日志统计与评审，见 §6）
 
 落盘命令与部署说明见 [`deploy/scheduled-ferry/README.md`](../deploy/scheduled-ferry/README.md)。
 为什么落盘这一步要人工执行一次：见 §4.2。

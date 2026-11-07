@@ -57,6 +57,42 @@ ssh root@<执行机> 'sh /root/.nodeferry/bin/tick-a.sh; echo "退出码=$?";
 > 两个任务共用一把批次锁（`/root/.nodeferry/lock`）。手工验证若与 cron 撞上，落后的那个会以
 > 退出码 3「未执行」收场并在台账里留痕——这是设计的，不是故障。
 
+## 统计与评审：`summarize.sh`
+
+日志按天分文件后，评审不必再手工拼 jq。`summarize.sh` 只读日志目录，出一份终端文本报告：
+
+```sh
+scp deploy/scheduled-ferry/summarize.sh root@<执行机>:/root/.nodeferry/bin/
+
+ssh root@<执行机> 'chmod 0755 /root/.nodeferry/bin/summarize.sh &&
+  /root/.nodeferry/bin/summarize.sh --list | tee /root/.nodeferry/logs/summary.txt'
+```
+
+| 参数 | 作用 |
+| --- | --- |
+| `--days N` | 统计最近 N 天（默认 7） |
+| `--since` / `--until` | 指定日期窗口（`YYYY-MM-DD`） |
+| `--dir-filter A\|B` | 只看一个方向 |
+| `--node <IP>` | 只看某台节点（只影响台次级统计） |
+| `--exclude-verify` | 只统计真搬（`path=source`），排除"已在目标侧"的幂等空跑 |
+| `--list` | 附逐次运行明细 |
+| `--explain <时刻>` | 打印该次运行的人读日志片段 |
+
+报告九段：总览 / 往返完整性 / 耗时 / 失败与跳过 / 时序与缺口 / 逐节点 / 数据质量 / 判决。
+判决按 `docs/scheduled-ferry-test.md` §7 的判据给 ✅ / ⚠ / ❌，并把每条不达标判据原文列出。
+退出码只有 0（正常）和 2（用法错误、窗口内无数据），**判决结果不影响退出码**，便于直接
+`cron`/`tee` 收集。
+
+口径与实现要点：
+
+- 主源是 `logs/<A|B>-<日期>.jsonl` 报告流；`legacy/*.json` 与它重叠，按 `方向+startedAt` 去重；
+  台账 `tally.tsv` 只用于交叉校验、并暴露"有退出码却没有报告的运行"。
+- 运行成功率 = `ok/(ok+failed)`，跳过不进分母；危险失败 = `migrationDone=true` 且 `outcome=failed`。
+- 读文件时若正撞上半条记录，先截到最后一条完整的 `}` 再解析，并把该文件记入"尾部不完整"
+  （直接 `jq` 整个文件会因半条而丢弃**全部**记录，已用真实数据复现）。
+- 除 `--explain` 外不读人读日志：`.log` 的措辞会重复（同一行在多台节点上各出现一次），据此计数会翻倍。
+- 时序缺口按 900 秒时间网格算（A 锚 :00、B 锚 :07），**不按行数**——什么都没留下的运行只在这里现形。
+
 ## 脚本依赖的本机布局
 
 配置、节点清单、锁、日志、二进制都在 `/root/.nodeferry` 下，二进制是

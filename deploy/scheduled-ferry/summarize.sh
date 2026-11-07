@@ -32,6 +32,7 @@ NODE=""
 EXCLUDE_VERIFY=0
 LIST=0
 EXPLAIN=""
+KNOWN_GAPS=""
 
 TH_SUCCESS=99.0
 TH_SKIP=5.0
@@ -54,6 +55,7 @@ $PROG $VERSION — nodeferry 定时摆渡日志汇总
   --exclude-verify   只统计真搬（path=source）
   --list             附逐次运行明细表
   --explain <时刻>   打印该次运行的人读日志片段（如 2026-11-06T15:45）
+  --known-gaps <文件> 已解释缺口的登记文件（默认 <日志目录>/known-gaps.txt）
   -h, --help         显示本帮助
 
 退出码: 0 正常 ｜ 2 用法错误或窗口内没有运行记录
@@ -74,6 +76,7 @@ while [ $# -gt 0 ]; do
 		--exclude-verify) EXCLUDE_VERIFY=1; shift ;;
 		--list)           LIST=1; shift ;;
 		--explain)        [ $# -ge 2 ] || die "--explain 缺少参数"; EXPLAIN=$2; shift 2 ;;
+		--known-gaps)     [ $# -ge 2 ] || die "--known-gaps 缺少参数"; KNOWN_GAPS=$2; shift 2 ;;
 		-h|--help)        usage; exit 0 ;;
 		*)                usage >&2; die "未知参数: $1" ;;
 	esac
@@ -393,7 +396,28 @@ RT=$(sort -k1,1n "$TMP/runs2.tsv" | awk -F'\t' '
 printf '%s\n' "$RT" >"$TMP/rt.txt"
 
 # 缺口：按时间网格算（什么都没留下的运行只在这里现形）
+# 第一个输入文件是"已解释缺口"登记表（一行一条：<方向 A|B|*> <时隙 ISO> [说明]），
+# 不存在时用 /dev/null 占位，这样 ARGV[1] 恒定是登记表。登记表用空格分列，不是 tab。
+GAPS_FILE=/dev/null
+GAPS_SHOW="未找到 $DIR/known-gaps.txt"
+if [ -n "$KNOWN_GAPS" ]; then GAPS_FILE=$KNOWN_GAPS; GAPS_SHOW=$KNOWN_GAPS
+elif [ -f "$DIR/known-gaps.txt" ]; then GAPS_FILE=$DIR/known-gaps.txt; GAPS_SHOW=$GAPS_FILE; fi
+
 GAP=$(awk -F'\t' "$AWKLIB"'
+	FILENAME == ARGV[1] {
+		sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "")
+		if ($0 == "" || $0 ~ /^#/) next
+		split($0, a, /[ \t]+/)
+		kd = a[1]; kts = a[2]
+		if (kts == "" || kts !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$/) {
+			printf "known-gaps: 忽略无法解析的行: %s\n", $0 > "/dev/stderr"
+			next
+		}
+		if (kd == "*") { expl["A", kts] = 1; expl["B", kts] = 1 }
+		else expl[kd, kts] = 1
+		nreg++
+		next
+	}
 	function slotbase(d, e) { return (d == "B") ? int((e - 420) / 900) * 900 + 420 : int(e / 900) * 900 }
 	{
 		d = $4; e = $1
@@ -412,12 +436,16 @@ GAP=$(awk -F'\t' "$AWKLIB"'
 				else { fill[dd, sl] = 1; nfilled++ }
 			}
 			nslots = 0; miss = 0; misslist = ""
+			nexpl = 0; expllist = ""
 			for (s = base; s <= last[dd]; s += 900) {
 				nslots++
-				if (!((dd, s) in fill)) { miss++; if (miss <= 8) misslist = misslist " " iso_of(s) }
+				if (!((dd, s) in fill)) {
+					if ((dd, iso_of(s)) in expl) { nexpl++; if (nexpl <= 8) expllist = expllist " " iso_of(s) }
+					else { miss++; if (miss <= 8) misslist = misslist " " iso_of(s) }
+				}
 			}
-			printf "gap_dir\t%s\t%d\t%d\t%d\t%s\n", dd, nslots, cnt[dd], miss, misslist
-			tot_exp += nslots; tot_miss += miss
+			printf "gap_dir\t%s\t%d\t%d\t%d\t%s\t%d\t%s\n", dd, nslots, cnt[dd], miss, misslist, nexpl, expllist
+			tot_exp += nslots; tot_miss += miss; tot_expl += nexpl
 			for (i = 1; i <= on[dd]; i++) {
 				sl = slotbase(dd, obs[dd, i])
 				if (obs[dd, i] - sl > 450) sl += 900
@@ -425,10 +453,10 @@ GAP=$(awk -F'\t' "$AWKLIB"'
 				if (dev > 120) { un++; if (un <= 5) unlist = unlist " " iso_of(obs[dd, i]) "/" dd "(偏" dev "s)" }
 			}
 		}
-		printf "gap_total\t%d\ngap_exp\t%d\ngap_filled\t%d\ngap_extra\t%d\nunaligned\t%d\nunaligned_list\t%s\n",
-			tot_miss+0, tot_exp+0, nfilled+0, extra+0, un+0, unlist
+		printf "gap_total\t%d\ngap_explained\t%d\ngap_explained_list\t%s\ngap_exp\t%d\ngap_filled\t%d\ngap_extra\t%d\nunaligned\t%d\nunaligned_list\t%s\n",
+			tot_miss+0, tot_expl+0, expllist, tot_exp+0, nfilled+0, extra+0, un+0, unlist
 	}
-' "$TMP/runs2.tsv")
+' "$GAPS_FILE" "$TMP/runs2.tsv")
 printf '%s\n' "$GAP" >"$TMP/gap.txt"
 
 # 台账交叉校验（归一化到秒后比对：台账是秒，报告是纳秒+Z）
@@ -570,8 +598,9 @@ kv "危险失败" "$([ "$DANG" = 0 ] && echo 无 || printf '%s 处%s' "$DANG" "$
 
 sec "时序与缺口"
 kv "期望时隙" "$(val gap_exp "$TMP/gap.txt") 次（以首末次运行为区间；A :00/:15/:30/:45，B :07/:22/:37/:52）"
-awk -F'\t' '$1=="gap_dir"{printf "      %s 方向：期望 %s，实际 %s，缺口 %s%s\n", $2, $3, $4, $5, ($5>0 ? "　←"$6 : "")}' "$TMP/gap.txt"
-kv "缺口合计" "$GAP_TOTAL 处"
+awk -F'\t' '$1=="gap_dir"{printf "      %s 方向：期望 %s，实际 %s，缺口 %s%s%s\n", $2, $3, $4, $5, ($5>0 ? "　←"$6 : ""), ($7>0 ? "　(另有 " $7 " 处已解释：" $8 ")" : "")}' "$TMP/gap.txt"
+kv "缺口合计" "$GAP_TOTAL 处（未解释）"
+kv "已登记缺口" "$(val gap_explained "$TMP/gap.txt") 处（$GAPS_FILE，不计入判决）$(vals gap_explained_list "$TMP/gap.txt")"
 kv "时隙对账" "期望 $(val gap_exp "$TMP/gap.txt") = 被占用 $(val gap_filled "$TMP/gap.txt") + 缺口 $GAP_TOTAL；实际运行比被占用多 $(val gap_extra "$TMP/gap.txt") 次（挤在同一时隙的手工/补跑）"
 kv "未对齐运行" "$(val unaligned "$TMP/gap.txt") 次（偏离期望时隙超过 ${ALIGN_SEC}s）$(vals unaligned_list "$TMP/gap.txt")"
 
@@ -607,9 +636,9 @@ printf '%s' "$TREND" | awk -v t="$TH_DEGRADE" '
 if [ "$TREND_N" -gt 0 ] && { [ "$(printf '%s' "$TREND" | awk '{print $2+0}')" -lt 20 ] || [ "$(printf '%s' "$TREND" | awk '{print $3+0}')" -lt 20 ]; }; then
 	warn="$warn ｜ 耗时趋势半段样本不足 20 次，只作参考、不参与判决"
 fi
-[ "$GAP_TOTAL" != 0 ] && warn="$warn ｜ 缺口 $GAP_TOTAL 处（需确认是漏跑还是计划内停止）"
+[ "$GAP_TOTAL" != 0 ] && warn="$warn ｜ 缺口 $GAP_TOTAL 处（确认是漏跑还是计划内停止，登记进 $GAPS_SHOW 后不再计入）"
 [ "$TORN_FILES" != 0 ] && warn="$warn ｜ 有 $TORN_FILES 个报告文件尾部不完整（可能正在写入）"
-[ "$REPORT_ONLY" != 0 ] && warn="$warn ｜ 台账比报告少 $REPORT_ONLY 条（覆盖差，属已知）"
+[ "$TALLY_ONLY" != 0 ] && warn="$warn ｜ 台账有 $TALLY_ONLY 条运行没有对应报告（值得查）"
 [ "$BADFIELD" != 0 ] && warn="$warn ｜ 有 $BADFIELD 条记录缺 startedAt"
 
 if [ -n "$fail" ]; then

@@ -18,13 +18,20 @@ scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 生成后**自己再看一眼控制面列表**（少写一台 = 少一个 apiserver 入口；`verify` 会拿它核对节点）。
 已存在的文件不会被覆盖：要重来就删掉它，或让 `--config <路径>` 指向别处（逃生门，例如在别的机器上试跑）。
 
-1. 部署二进制到控制面（推荐在**目标集群**的控制面上执行平移）：
+1. 部署二进制到控制面（推荐在**目标集群**的控制面上执行平移）。控制面上没有 Go 工具链，所以在
+   本机构建、把产物连同仓库根的 [install.sh](../install.sh) 一起送过去，由脚本校验并落盘
+   （把 Release 附带的 `.sha256` 一起送过去，脚本就会自动校验）：
 
    ```bash
    make build-linux
-   scp bin/nodeferry-linux-amd64 root@192.0.2.21:/usr/local/bin/nodeferry
-   ssh root@192.0.2.21 'chmod +x /usr/local/bin/nodeferry'
+   scp install.sh bin/nodeferry-linux-amd64 bin/nodeferry-linux-amd64.sha256 root@192.0.2.21:/root/
+   ssh root@192.0.2.21 'cd /root && sh install.sh install'
    ```
+
+   升级 `sh install.sh update`（旧二进制备份成 `nodeferry.bak`），卸载 `sh install.sh uninstall`。
+   默认装到 `/usr/local/bin/nodeferry`；要换目录（例如统一收进 `/root/.nodeferry/bin`）用环境变量
+   `NODEFERRY_BIN_DIR`。脚本做的就是"校验 → 写临时文件 → 原子改名 → 跑一次 `version` 自检"，
+   所以不用它、手工 `scp` 到 `/usr/local/bin/nodeferry` 再 `chmod +x` 也等价。
 
 2. 写配置：`~/.config/nodeferry/config.yaml`（`nodeferry config init` 生成，或复制 `examples/nodeferry.yaml` 后改）。
 3. 确认 SSH 互信（**使用前提**，工具不做这件事）：执行机能免密登录每个控制面与计算节点，

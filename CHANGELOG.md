@@ -20,6 +20,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `install.sh`：控制面上的安装 / 更新 / 卸载三动作脚本（`install` / `update` / `uninstall`，
+  没有其他选项）。产物取自脚本同目录（`nodeferry-linux-amd64`，找不到就取 `nodeferry`），
+  同名 `.sha256` 存在即校验；落盘用"同目录临时文件 + 原子改名"，更新前把旧二进制备份成
+  `nodeferry.bak`，装完自动跑一次 `version` 自检。目标已存在时 `install` 不覆盖而是提示改用
+  `update`。默认装到 `/usr/local/bin`，用环境变量 `NODEFERRY_BIN_DIR` 换目录。
+  不联网下载：Release 资产的下载域名在实验网里不可达，产物与脚本一起送过去。
+
 ## [0.4.0] - 2026-11-06
 
 > **升级须知（行为变更）**：本次新增退出码 **3**，表示"本次未执行（跳过）"。此前"跳过"与"真失败"

@@ -18,6 +18,22 @@
 
 ## 安装
 
+**控制面（没有 Go 工具链）**：把仓库根的 [install.sh](install.sh) 与产物放在同一个目录，它只有三个动作：
+
+```bash
+sh install.sh install      # 安装到 /usr/local/bin/nodeferry
+sh install.sh update       # 更新（旧二进制备份为 nodeferry.bak）
+sh install.sh uninstall    # 卸载（连同备份一起删）
+```
+
+产物取同目录下的 `nodeferry-linux-amd64`（找不到就取 `nodeferry`），同名 `.sha256` 存在即校验、
+不存在只警告。落盘走"临时文件 + 原子改名"，装完自动跑一次 `version` 自检；目标已存在时 `install`
+不覆盖，而是提示改用 `update`。默认装到 `/usr/local/bin`，换目录用环境变量 `NODEFERRY_BIN_DIR`
+（例如 `NODEFERRY_BIN_DIR=/root/.nodeferry/bin sh install.sh install`）。**它不联网下载**——
+Release 资产的下载域名在实验网里不可达，请把产物与脚本一起送过去。
+
+**从源码（开发机，需要 Go）**：
+
 ```bash
 make build          # 本机 → bin/nodeferry
 make build-linux    # 交叉编译 linux/amd64、arm64

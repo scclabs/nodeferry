@@ -60,7 +60,7 @@ k8s v1.36.4｜containerd 2.3.5｜runc 1.4.3｜Pod CIDR 与 Cilium 池 `10.244.0.
 | --- | --- |
 | 交叉编译 | `CGO_ENABLED=0 GOOS=linux GOARCH=amd64`（另含 arm64） |
 | 产物 | 静态链接 ELF（`file` 判定 statically linked），45 MB |
-| 部署位置 | `192.0.2.21:/usr/local/bin/nodeferry`、`192.0.2.31:/usr/local/bin/nodeferry`（sha256 `3ba91b04dfe74014…`） |
+| 部署位置 | `192.0.2.21:/usr/local/bin/nodeferry`、`192.0.2.31:/usr/local/bin/nodeferry`（sha256 `3ba91b04dfe74014…`）。本次验证时的部署位置就是这个；此后项目约定统一到 `/root/.nodeferry/bin/nodeferry`，见 [install.sh](../install.sh) 与 `docs/runbook.md` §0 |
 | 就地运行 | 两台控制面上 `nodeferry version` 正常，`move --plan` 就地执行成功 |
 
 ## 2. 发现的控制面信任问题

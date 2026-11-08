@@ -26,8 +26,12 @@
   没有其他选项）。产物取自脚本同目录（`nodeferry-linux-amd64`，找不到就取 `nodeferry`），
   同名 `.sha256` 存在即校验；落盘用"同目录临时文件 + 原子改名"，更新前把旧二进制备份成
   `nodeferry.bak`，装完自动跑一次 `version` 自检。目标已存在时 `install` 不覆盖而是提示改用
-  `update`。默认装到 `/usr/local/bin`，用环境变量 `NODEFERRY_BIN_DIR` 换目录。
+  `update`。默认装到 `/root/.nodeferry/bin`：项目约定所有相关内容都在 `/root/.nodeferry/` 下
+  （二进制、`config.yaml`、`nodes.txt`、`lock`、`logs/`、脚本同处一处），因此它不在 `PATH` 上，调用
+  走绝对路径；只有临时验证才用 `NODEFERRY_BIN_DIR` 换目录。
   不联网下载：Release 资产的下载域名在实验网里不可达，产物与脚本一起送过去。
+- 项目约定收敛：`make install`、README 的 crontab 示例与 `docs/runbook.md` §0 的部署位置一并
+  改到 `/root/.nodeferry/`（此前是 `/usr/local/bin` 与 `/var/log/nodeferry`）。
 
 ## [0.4.0] - 2026-11-06
 

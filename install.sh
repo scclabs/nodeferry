@@ -11,20 +11,22 @@
 #   故意不做"联网下载"：GitHub Release 资产的下载域名在实验网里不可达，而这条路也无法在
 #   本地被真实验证。要装新版本，就把产物与本脚本放在一起。
 #
-# 装到哪：默认 /usr/local/bin/nodeferry（kubespray 的 bin_dir，在 PATH 上）。
-#   想换目录用环境变量，不需要命令行参数：
-#     NODEFERRY_BIN_DIR=/root/.nodeferry/bin sh install.sh install
+# 装到哪：默认 /root/.nodeferry/bin/nodeferry。项目约定所有相关内容都收在这一个目录下
+#   （config.yaml、nodes.txt、lock、logs/、脚本与二进制同处 /root/.nodeferry/）。
+#   注意它**不在 PATH 上**——调用一律走绝对路径，cron 与 tick 脚本都是这么写的。
+#   要装到别处（例如临时目录做验证）用环境变量，不需要命令行参数：
+#     NODEFERRY_BIN_DIR=/tmp/nf-verify/bin sh install.sh install
 #
 # 退出码：0 成功 ｜ 1 校验或安装失败 ｜ 2 用法错误、权限不足或状态不匹配
 #
-# 边界：只动 /usr/local/bin 下的这一个文件（及其 .bak）。不碰集群、不装 kubectl、
-# 不配 SSH 互信、不写 systemd、不改 crontab。
+# 边界：只动 /root/.nodeferry/bin 下的这一个文件（及其 .bak）。不碰集群、不装 kubectl、
+# 不配 SSH 互信、不写 systemd、不改 crontab，也不碰同目录的 config.yaml 与 logs/。
 set -u
 LC_ALL=C
 export LC_ALL
 
 PROG=${0##*/}
-BIN_DIR=${NODEFERRY_BIN_DIR:-/usr/local/bin}
+BIN_DIR=${NODEFERRY_BIN_DIR:-/root/.nodeferry/bin}
 BIN=$BIN_DIR/nodeferry
 BAK=$BIN_DIR/nodeferry.bak
 SRC_DIR=$(dirname "$0")
@@ -41,7 +43,8 @@ $PROG — nodeferry 安装脚本（三个动作，无其他选项）
   uninstall   卸载二进制与备份；本来没装也返回 0。
 
 目标路径: $BIN
-           换目录用环境变量 NODEFERRY_BIN_DIR（不需要命令行参数）。
+           项目约定所有相关内容都在 /root/.nodeferry/ 下；这个位置**不在 PATH 上**，
+           调用走绝对路径。只是临时验证想换目录，用 NODEFERRY_BIN_DIR=/tmp/nf/bin。
 安装产物: 取脚本所在目录里的 nodeferry-linux-amd64，或 nodeferry；同名 .sha256 存在即校验。
 
 退出码: 0 成功 ｜ 1 校验或安装失败 ｜ 2 用法错误、权限不足或状态不匹配

@@ -21,15 +21,16 @@
 **控制面（没有 Go 工具链）**：把仓库根的 [install.sh](install.sh) 与产物放在同一个目录，它只有三个动作：
 
 ```bash
-sh install.sh install      # 安装到 /usr/local/bin/nodeferry
+sh install.sh install      # 安装到 /root/.nodeferry/bin/nodeferry
 sh install.sh update       # 更新（旧二进制备份为 nodeferry.bak）
 sh install.sh uninstall    # 卸载（连同备份一起删）
 ```
 
 产物取同目录下的 `nodeferry-linux-amd64`（找不到就取 `nodeferry`），同名 `.sha256` 存在即校验、
 不存在只警告。落盘走"临时文件 + 原子改名"，装完自动跑一次 `version` 自检；目标已存在时 `install`
-不覆盖，而是提示改用 `update`。默认装到 `/usr/local/bin`，换目录用环境变量 `NODEFERRY_BIN_DIR`
-（例如 `NODEFERRY_BIN_DIR=/root/.nodeferry/bin sh install.sh install`）。**它不联网下载**——
+不覆盖，而是提示改用 `update`。默认装到 `/root/.nodeferry/bin`——项目约定所有相关内容都收在
+`/root/.nodeferry/` 下（配置、节点清单、锁、日志、脚本与二进制同处一处）；这个位置**不在 PATH 上**，
+调用一律走绝对路径。只有临时验证想换目录时才用 `NODEFERRY_BIN_DIR`。**它不联网下载**——
 Release 资产的下载域名在实验网里不可达，请把产物与脚本一起送过去。
 
 **从源码（开发机，需要 Go）**：
@@ -37,7 +38,7 @@ Release 资产的下载域名在实验网里不可达，请把产物与脚本一
 ```bash
 make build          # 本机 → bin/nodeferry
 make build-linux    # 交叉编译 linux/amd64、arm64
-make install        # 安装到 /usr/local/bin
+make install        # 安装到 /root/.nodeferry/bin
 ```
 
 也可以在 [Releases](https://github.com/scclabs/nodeferry/releases) 取 `nodeferry-linux-amd64` 与同名 `.sha256`，校验后再用。
@@ -175,7 +176,7 @@ clusters:
 退出码只回答"这次整体怎么样"；要看**每一台**的判定与结论，用 `--report`：
 
 ```sh
-nodeferry move --nodes nodes.txt --to maas --report /var/log/nodeferry/last.json
+nodeferry move --nodes nodes.txt --to maas --report /root/.nodeferry/logs/last.json
 nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {node, path, outcome}'
 ```
 
@@ -220,16 +221,16 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
 
 ```cron
 # 每天 08:00 mlops -> maas
-0 8 * * * /usr/local/bin/nodeferry move \
-  --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
-  --lock /var/lock/nodeferry.lock --report /var/log/nodeferry/last-0800.json \
-  --from mlops --to maas >> /var/log/nodeferry/$(date +\%F).log 2>&1
+0 8 * * * /root/.nodeferry/bin/nodeferry move \
+  --config /root/.nodeferry/config.yaml --nodes /root/.nodeferry/nodes.txt \
+  --lock /root/.nodeferry/lock --report /root/.nodeferry/logs/last-0800.json \
+  --from mlops --to maas >> /root/.nodeferry/logs/$(date +\%F).log 2>&1
 
 # 每天 19:00 maas -> mlops
-0 19 * * * /usr/local/bin/nodeferry move \
-  --config /etc/nodeferry/config.yaml --nodes /etc/nodeferry/nodes.txt \
-  --lock /var/lock/nodeferry.lock --report /var/log/nodeferry/last-1900.json \
-  --from maas --to mlops >> /var/log/nodeferry/$(date +\%F).log 2>&1
+0 19 * * * /root/.nodeferry/bin/nodeferry move \
+  --config /root/.nodeferry/config.yaml --nodes /root/.nodeferry/nodes.txt \
+  --lock /root/.nodeferry/lock --report /root/.nodeferry/logs/last-1900.json \
+  --from maas --to mlops >> /root/.nodeferry/logs/$(date +\%F).log 2>&1
 ```
 
 - **两条共用同一把批次锁**（`--lock`）：抢不到就立刻放弃——08:00 那次没跑完，19:00 不会插进来，
@@ -250,7 +251,7 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
   `~/.ssh/config` 里的 `IdentityFile`**；命令、`--config`、节点列表一律写绝对路径。用哪个用户的 crontab，
   就必须是哪个用户的 SSH 互信与配置。
 
-`/var/log/nodeferry` 要先 `install -d`（cron 不建目录）。cron 会把输出当邮件发给你；要接告警，
+`/root/.nodeferry/logs` 要先 `install -d`（cron 不建目录）。cron 会把输出当邮件发给你；要接告警，
 先看**退出码**（0 成功 / 1 失败 / 3 跳过），要看每台的细节就用 `jq` 读 `--report` 写出的那份 JSON
 ——它比解析日志文本稳，字段名与语义有 `schema` 版本管着。只有需要"关机漏跑要补跑"或用 journald
 收日志时才值得换

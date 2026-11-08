@@ -29,9 +29,10 @@ scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
    ```
 
    升级 `sh install.sh update`（旧二进制备份成 `nodeferry.bak`），卸载 `sh install.sh uninstall`。
-   默认装到 `/usr/local/bin/nodeferry`；要换目录（例如统一收进 `/root/.nodeferry/bin`）用环境变量
-   `NODEFERRY_BIN_DIR`。脚本做的就是"校验 → 写临时文件 → 原子改名 → 跑一次 `version` 自检"，
-   所以不用它、手工 `scp` 到 `/usr/local/bin/nodeferry` 再 `chmod +x` 也等价。
+   默认装到 `/root/.nodeferry/bin/nodeferry`：项目约定**所有相关内容都在 `/root/.nodeferry/` 下**
+   （二进制、`config.yaml`、`nodes.txt`、`lock`、`logs/`、脚本都收在这一处），所以它**不在 `PATH` 上**
+   ——命令、`--config`、节点清单一律写绝对路径。脚本做的就是"校验 → 写临时文件 → 原子改名 → 跑一次
+   `version` 自检"；不用它、手工 `scp` 到同一个绝对路径再 `chmod +x` 也等价。
 
 2. 写配置：`~/.config/nodeferry/config.yaml`（`nodeferry config init` 生成，或复制 `examples/nodeferry.yaml` 后改）。
 3. 确认 SSH 互信（**使用前提**，工具不做这件事）：执行机能免密登录每个控制面与计算节点，

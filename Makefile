@@ -5,7 +5,7 @@
 #   make build-linux    交叉编译 linux/amd64 与 arm64（部署到控制面）
 #   make ci             格式检查 + vet + 单测(-race) + 文档一致性 + 构建（CI 与本地同一套）
 #   make docs-check     文档一致性：链接可达 / 表格列数一致 / 报告字段都冻进了契约
-#   make install        安装到 /usr/local/bin
+#   make install        安装到 /root/.nodeferry/bin
 #   make version        打印当前版本号（来源于仓库根的 VERSION 文件）
 #   make tag            发版：给当前提交打 v<版本号> 标签（不自动推送）
 SHELL := /bin/bash
@@ -100,8 +100,9 @@ ci: verify-version fmt-check vet test-race docs-check build ## 本地即 CI
 	@echo "CI 通过：$(VERSION) ($(COMMIT))"
 
 .PHONY: install
-install: build ## 安装到 /usr/local/bin
-	install -m 0755 $(BIN) /usr/local/bin/nodeferry
+install: build ## 安装到 /root/.nodeferry/bin（项目约定：所有相关内容都在该目录下）
+	install -d /root/.nodeferry/bin
+	install -m 0755 $(BIN) /root/.nodeferry/bin/nodeferry
 
 .PHONY: clean
 clean: ## 清理构建产物

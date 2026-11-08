@@ -33,6 +33,16 @@
 - 项目约定收敛：`make install`、README 的 crontab 示例与 `docs/runbook.md` §0 的部署位置一并
   改到 `/root/.nodeferry/`（此前是 `/usr/local/bin` 与 `/var/log/nodeferry`）。
 
+### Changed
+
+- **配置默认位置改为 `~/.nodeferry/config.yaml`**（原来是 `~/.config/nodeferry/config.yaml`）。
+  项目约定：与 nodeferry 相关的一切都收在 `~/.nodeferry/` 下——对 root 就是 `/root/.nodeferry/`，
+  二进制、配置、节点清单、锁、日志、脚本同处一处。位置仍然**只有一个、没有搜索顺序**，
+  `--config <路径>` 仍是显式逃生门。
+  **升级**：把旧配置搬过去即可（`install -d ~/.nodeferry && mv ~/.config/nodeferry/config.yaml ~/.nodeferry/`），
+  或重跑 `nodeferry config init <kubeconfig>...`（现在会写到新位置）；也可以继续用
+  `--config ~/.config/nodeferry/config.yaml` 指向旧文件。
+
 ## [0.4.0] - 2026-11-06
 
 > **升级须知（行为变更）**：本次新增退出码 **3**，表示"本次未执行（跳过）"。此前"跳过"与"真失败"

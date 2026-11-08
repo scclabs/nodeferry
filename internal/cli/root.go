@@ -92,7 +92,7 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
 
 命令：
   move      把节点搬到指定集群（--node 单台 / --nodes 列表批量；自动判定它当前在哪）
-  config    从 kubeconfig 生成集群注册表（~/.config/nodeferry/config.yaml）
+  config    从 kubeconfig 生成集群注册表（~/.nodeferry/config.yaml）
   version   版本信息
 
 节点当前属于哪套集群由工具自动判定（依据节点上的 CA 指纹与身份文件），不需要先选命令、
@@ -114,7 +114,7 @@ known_hosts 或校验策略。
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usagef("%v", err) })
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&a.Flags.configPath, "config", "", "配置文件路径（默认 ~/.config/nodeferry/config.yaml）")
+	pf.StringVar(&a.Flags.configPath, "config", "", "配置文件路径（默认 ~/.nodeferry/config.yaml）")
 	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖配置文件）")
 	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖配置文件）")
 	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上日志")
@@ -306,7 +306,7 @@ func (a *App) Registry() (*registry.Registry, error) {
 	}
 	if reg.Len() == 0 {
 		return nil, errors.New("未配置任何集群：先跑 `nodeferry config init <kubeconfig>...`" +
-			"（配置只有一个位置：~/.config/nodeferry/config.yaml）")
+			"（配置只有一个位置：~/.nodeferry/config.yaml）")
 	}
 	a.reg = reg
 	return reg, nil

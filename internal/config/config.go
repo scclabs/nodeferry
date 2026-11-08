@@ -112,7 +112,7 @@ type Options struct {
 //
 // 只有一个位置，就没有搜索顺序：不用猜"我改的那份为什么没生效"，也不会出现"机器 A 读 /etc、
 // 机器 B 读当前目录"这种同一条命令行为不同的事。要换位置就换用户，或改这里的常量。
-var searchPaths = []string{"~/.config/nodeferry/config.yaml"}
+var searchPaths = []string{"~/.nodeferry/config.yaml"}
 
 // ConfigPath 返回配置文件的真实路径（展开 ~）。取不到主目录就报错——"取不到值 = 失败"。
 func ConfigPath() (string, error) {

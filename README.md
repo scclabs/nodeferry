@@ -108,7 +108,7 @@ IP）的先决准备见 [`docs/runbook.md` §3.6](docs/runbook.md)。
 
 优先级 **命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**。配置**严格解析**：未知键
 （拼错的键名、旧版本删掉的配置段）会直接报错并点名。配置**默认只有一个位置**：
-`~/.config/nodeferry/config.yaml`；`--config <路径>` 可以显式指向别处（逃生门），但**没有搜索顺序**、
+`~/.nodeferry/config.yaml`；`--config <路径>` 可以显式指向别处（逃生门），但**没有搜索顺序**、
 没有环境变量——省掉"我改的那份为什么没生效"。
 
 **不用手写**：`nodeferry config init ~/.kube/a.conf ~/.kube/b.conf`——输入只有 kubeconfig

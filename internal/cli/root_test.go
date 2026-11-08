@@ -205,7 +205,7 @@ func TestArgValidators(t *testing.T) {
 // TestMoveRequiresTo 锁住两件事：漏写 --to 必须是**用法错误**（走 isUsageErr，退出码 2），
 // 而不是加载配置、连上集群之后才回报的业务失败；同时 status 不该被 --to 连累（它只回答现状）。
 func TestMoveRequiresTo(t *testing.T) {
-	// 配置写在唯一位置（$HOME/.config/nodeferry/config.yaml）：这条命令要在"配置完全正常"的
+	// 配置写在唯一位置（$HOME/.nodeferry/config.yaml）：这条命令要在"配置完全正常"的
 	// 前提下报用法错误，而不是因为找不到配置才失败。
 	writeHomeConfig(t, "logLevel: info\n"+anyClusterYAML)
 

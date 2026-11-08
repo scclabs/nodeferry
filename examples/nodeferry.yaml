@@ -1,7 +1,7 @@
 # nodeferry 配置示例
 #
-# 用法：cp examples/nodeferry.yaml ~/.config/nodeferry/config.yaml 后按实际环境修改。
-# 位置：~/.config/nodeferry/config.yaml（默认位置；--config <路径> 可指向别处，但没有搜索顺序）
+# 用法：cp examples/nodeferry.yaml ~/.nodeferry/config.yaml 后按实际环境修改。
+# 位置：~/.nodeferry/config.yaml（默认位置；--config <路径> 可指向别处，但没有搜索顺序）
 # 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
 # 注意：环境变量只覆盖下面这几个键，**不是每个键都有**——
 #   NODEFERRY_LOG_LEVEL / NODEFERRY_LOG_FORMAT / NODEFERRY_TOOLS_DIR

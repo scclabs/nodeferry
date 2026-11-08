@@ -288,7 +288,7 @@ func Render(resolved []Resolved) string {
 	b.WriteString("# nodeferry 配置（由 nodeferry config init 生成，可以直接编辑）\n")
 	b.WriteString("#\n")
 	b.WriteString("# 本文件不含任何密钥：只有集群短名、控制面 IP 与 CA 指纹（公钥的 sha256，公开信息）。\n")
-	b.WriteString("# 位置：~/.config/nodeferry/config.yaml（默认位置；--config <路径> 可指向别处）\n")
+	b.WriteString("# 位置：~/.nodeferry/config.yaml（默认位置；--config <路径> 可指向别处）\n")
 	b.WriteString("# 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值\n")
 	b.WriteString("# 严格解析：未知键会直接报错并点名，不会被静默忽略\n")
 	b.WriteString("#\n")

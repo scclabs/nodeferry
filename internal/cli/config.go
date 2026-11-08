@@ -19,7 +19,7 @@ func (a *App) newConfigCmd() *cobra.Command {
 		Use:   "config",
 		Short: "配置工具（从 kubeconfig 生成集群注册表）",
 		Long: `从 kubeconfig 推导集群注册表，生成一份可以直接用的配置文件
-（~/.config/nodeferry/config.yaml —— 工具只读这一个位置）。
+（~/.nodeferry/config.yaml —— 工具只读这一个位置）。
 
 工具负责所有能算出来的东西：集群短名、CA 指纹、完整控制面列表、apiServer。你只需要给出
 kubeconfig——集群名与地址始终来自你的输入，工具不预设任何集群，也不会替某一套环境写死地址。`,
@@ -53,7 +53,7 @@ func (a *App) newConfigInitCmd() *cobra.Command {
 手边没有 kubeconfig 时，先从任一控制面取一份（工具运行期本来就依赖这条 SSH 通路）：
   scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 
-生成到配置的唯一位置 ~/.config/nodeferry/config.yaml（目录会自动创建），文件不含任何密钥
+生成到配置的唯一位置 ~/.nodeferry/config.yaml（目录会自动创建），文件不含任何密钥
 （只有集群名、控制面 IP、CA 指纹），已存在时拒绝覆盖——要重来就先删掉它。`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {

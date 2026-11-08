@@ -43,8 +43,8 @@ func write(t *testing.T, content string) string {
 // TestConfigPathIsTheOnlyLocation：配置只有一个位置，没有搜索顺序、没有环境变量、没有 --config。
 // 这个测试阻止"再顺手加一个搜索路径"——每多一个位置，就多一类"我改的那份为什么没生效"。
 func TestConfigPathIsTheOnlyLocation(t *testing.T) {
-	if len(searchPaths) != 1 || searchPaths[0] != "~/.config/nodeferry/config.yaml" {
-		t.Fatalf("配置位置应当唯一且为 ~/.config/nodeferry/config.yaml，实际 %v", searchPaths)
+	if len(searchPaths) != 1 || searchPaths[0] != "~/.nodeferry/config.yaml" {
+		t.Fatalf("配置位置应当唯一且为 ~/.nodeferry/config.yaml，实际 %v", searchPaths)
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -52,7 +52,7 @@ func TestConfigPathIsTheOnlyLocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(home, ".config", "nodeferry", "config.yaml"); got != want {
+	if want := filepath.Join(home, ".nodeferry", "config.yaml"); got != want {
 		t.Fatalf("ConfigPath() = %q，期望 %q", got, want)
 	}
 }
@@ -64,7 +64,7 @@ func TestMissingConfigSaysWhatToDo(t *testing.T) {
 	if err == nil {
 		t.Fatal("没有集群应当报错")
 	}
-	for _, want := range []string{"config init", "~/.config/nodeferry/config.yaml"} {
+	for _, want := range []string{"config init", "~/.nodeferry/config.yaml"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("报错里应当出现 %q：%v", want, err)
 		}
@@ -76,7 +76,7 @@ func TestMissingConfigSaysWhatToDo(t *testing.T) {
 func TestOnlyCanonicalConfigIsRead(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	dir := filepath.Join(home, ".config", "nodeferry")
+	dir := filepath.Join(home, ".nodeferry")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestOnlyCanonicalConfigIsRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.LogLevel != "warn" {
-		t.Fatalf("应当只读 ~/.config/nodeferry/config.yaml，得到 logLevel=%q", cfg.LogLevel)
+		t.Fatalf("应当只读 ~/.nodeferry/config.yaml，得到 logLevel=%q", cfg.LogLevel)
 	}
 }
 

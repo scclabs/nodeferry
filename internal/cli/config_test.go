@@ -91,13 +91,13 @@ clusters:
     caFingerprint: 1111111111111111111111111111111111111111111111111111111111111111
 `
 
-// writeHomeConfig 把配置写到**唯一位置**（$HOME/.config/nodeferry/config.yaml），
+// writeHomeConfig 把配置写到**唯一位置**（$HOME/.nodeferry/config.yaml），
 // 并把 HOME 指向临时目录：命令行已经没有 --config 了，测试也走真实路径。
 func writeHomeConfig(t *testing.T, content string) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	dir := filepath.Join(home, ".config", "nodeferry")
+	dir := filepath.Join(home, ".nodeferry")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

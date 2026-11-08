@@ -110,7 +110,8 @@ kubectl label node <节点名> scclabs.dev/node-pool=<池名>
 
 `config.yaml` 内部**不含任何路径引用**（只有集群短名、控制面 IP、CA 指纹），所以搬动它不会
 连带改任何东西；原有的默认位置 `~/.config/nodeferry/config.yaml` 不再使用，所有调用都显式
-`--config /root/.nodeferry/config.yaml`。
+`--config /root/.nodeferry/config.yaml`。（后来工具的默认位置也改成了 `~/.nodeferry/config.yaml`
+——对 root 就是这个路径，不带 `--config` 也能读到；定时脚本仍显式指定，不吃默认值。）
 
 ### 4.2 脚本为什么在仓库里、落盘要人做一次
 

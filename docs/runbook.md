@@ -3,7 +3,7 @@
 ## 0. 一次性准备
 
 **生成配置**（一次性）：给工具 kubeconfig，它推导出集群名、CA 指纹与完整控制面列表，
-写成 `~/.config/nodeferry/config.yaml`（只有集群名、控制面 IP、CA 指纹，不含任何密钥）：
+写成 `~/.nodeferry/config.yaml`（只有集群名、控制面 IP、CA 指纹，不含任何密钥）：
 
 ```bash
 nodeferry config init ~/.kube/a.conf ~/.kube/b.conf
@@ -34,7 +34,7 @@ scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
    ——命令、`--config`、节点清单一律写绝对路径。脚本做的就是"校验 → 写临时文件 → 原子改名 → 跑一次
    `version` 自检"；不用它、手工 `scp` 到同一个绝对路径再 `chmod +x` 也等价。
 
-2. 写配置：`~/.config/nodeferry/config.yaml`（`nodeferry config init` 生成，或复制 `examples/nodeferry.yaml` 后改）。
+2. 写配置：`~/.nodeferry/config.yaml`（`nodeferry config init` 生成，或复制 `examples/nodeferry.yaml` 后改）。
 3. 确认 SSH 互信（**使用前提**，工具不做这件事）：执行机能免密登录每个控制面与计算节点，
    且这些主机都已在 `known_hosts` 里。复用你们既有的运维流程即可；本工具只调用系统 `ssh`，
    `~/.ssh/config`、ssh-agent、ProxyJump、主机别名都直接生效。自检：

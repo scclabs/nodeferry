@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-09
+
 ### Added
 
 - `install.sh`：控制面上的安装 / 更新 / 卸载三动作脚本（`install` / `update` / `uninstall`，

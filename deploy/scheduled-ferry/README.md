@@ -107,6 +107,7 @@ A 2026-11-06T15:30:00  自造空档：旧绝对路径被替换的那一步
 
 ## 脚本依赖的本机布局
 
-配置、节点清单、锁、日志、二进制都在 `/root/.nodeferry` 下，二进制是
-`/root/.nodeferry/bin/nodeferry`（**不在 `PATH` 上**，一律用绝对路径调用）。
+配置、节点清单、锁、日志、二进制、安装脚本都在 `/root/.nodeferry` 下，二进制是
+`/root/.nodeferry/bin/nodeferry`（**不在 `PATH` 上**，一律用绝对路径调用）。升级就是在该目录里跑
+仓库根的 `install.sh update`（把新产物与同名 `.sha256` 先放进该目录）。
 布局细节与统计命令见执行机上的 `/root/.nodeferry/README.md`。

@@ -98,15 +98,19 @@ kubectl label node <节点名> scclabs.dev/node-pool=<池名>
 ```
 /root/.nodeferry/
 ├── README.md          目录说明与统计命令（就地可查）
+├── install.sh         安装 / 更新 / 卸载二进制的脚本（留在该目录，升级就地执行）
 ├── config.yaml        主配置：集群短名、控制面 IP、CA 指纹（不含密钥）
 ├── nodes.txt          测试节点清单，每行一个 IP
 ├── lock               批次锁
-├── bin/               二进制 nodeferry + 任务脚本 tick-a.sh / tick-b.sh（脚本待人工落盘，见 4.2）
+├── crontab.bak        改 crontab 之前的那一份（要回退就 crontab crontab.bak）
+├── bin/               nodeferry 二进制（旧版备份 nodeferry.bak）+ tick-a.sh / tick-b.sh + summarize.sh
 └── logs/              见 §5
 ```
 
 `nodeferry` 二进制**也在 `bin/` 里**（按要求从 `/usr/local/bin/nodeferry` 迁入），因此它不再在
-`PATH` 上——临时排查要用绝对路径 `/root/.nodeferry/bin/nodeferry`。
+`PATH` 上——临时排查要用绝对路径 `/root/.nodeferry/bin/nodeferry`。升级：把新产物与同名 `.sha256`
+放进 `/root/.nodeferry/`，然后 `cd /root/.nodeferry && sh install.sh update`（旧版自动备份成
+`bin/nodeferry.bak`），装完脚本会自己跑一次 `version` 自检。
 
 `config.yaml` 内部**不含任何路径引用**（只有集群短名、控制面 IP、CA 指纹），所以搬动它不会
 连带改任何东西；原有的默认位置 `~/.config/nodeferry/config.yaml` 不再使用，所有调用都显式

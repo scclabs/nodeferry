@@ -523,6 +523,12 @@ jq -rs '.[] | [.startedAt[0:16], (.items[0].path // "-"), (.exitCode|tostring)] 
 
 - **时区**：执行机原为 `Etc/UTC`，而窗口语义是北京时间 → `timedatectl set-timezone Asia/Shanghai`
   （不改的话整张时间表偏 8 小时：`0 7` 会在北京时间 15:00 触发）；
+- **时区切换的连带影响（已核对）**：`OnCalendar` 按本地墙钟的 systemd 定时器会整体挪 8 小时。核对结果：
+  主机上除这两条 cron 外**没有别的 nodeferry 自动化**；`/etc/crontab` 里的 anacron 日/周/月与
+  `sysstat`、`apt-daily` 等都是 OS 维护（本地墙钟语义，挪动无害）；唯一与节点状态相关的是
+  `mc01-node-audit.timer`（每日 06:10 + 最多 10 分钟随机、**只读**巡检），现在跑在 07:00 摆渡前
+  约 50 分钟，不冲突，反而可作为独立旁证。另：切换瞬间 `logrotate` 与 `dpkg-db-backup`（目标 = 本地
+  00:00）立刻各触发过一次（日志里能看到），无害。
 - **crontab**：摘掉 `*/15` + `7-59/15` 两条，换成 `0 7` / `0 20` 两条 `sh /root/.nodeferry/bin/tick-win.sh`
   （旧 crontab 备份在 `crontab.bak-20261110T195840`）；
 - **脚本**：`tick-win.sh` 落盘（方向由"时刻 + 日历"算出；`→ maas` 加 `--force`、`→ mlops` 不加），

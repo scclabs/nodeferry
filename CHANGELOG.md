@@ -77,6 +77,11 @@
   后返回的是 `context.DeadlineExceeded`，而那时只在 `Wait` 之后判超时，于是把“时间不够”说成了
   “命令/ssh 有问题”——排查方向直接被带偏（`make ci` 并行跑 `-race` 时这条路径真的会走到，
   表现为 `sshx` 的超时用例随机失败）。现在只要到点了，不管卡在启动还是卡在命令，都统一报超时。
+- **示例配置里的 `caFingerprint` 抄错了一位**：`examples/nodeferry.yaml` 里 cluster-a 那枚只有 63 位，
+  而抬头写着“cp 到 `~/.nodeferry/config.yaml` 后按实际环境修改”——照抄的第一步就会被严格校验
+  拒掉（`caFingerprint 必须是 64 位小写十六进制`）。从 0.3.1 起一直没人发现。现在补成 64 位，
+  并新增用例 `TestExampleConfigIsLoadable`：示例必须能被**真实加载器**完整校验通过，
+  免得文档里的假值再偷偷退化成“照抄就报错”。
 
 ## [0.5.0] - 2026-11-09
 

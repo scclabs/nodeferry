@@ -367,3 +367,16 @@ func TestToolsDirShape(t *testing.T) {
 		}
 	}
 }
+
+// TestExampleConfigIsLoadable：示例文件的抬头写着“cp examples/nodeferry.yaml ~/.nodeferry/config.yaml
+// 后按实际环境修改”——那它至少得能被**真实加载器**接受，否则照抄的第一步就报错。
+//
+// 真机上就踩过：cluster-a 的 caFingerprint 手抄时少了一位（63 位），而从 0.3.1 一直没人发现，
+// 直到有人真去 cp。指纹是“这台机器属于哪套集群”的唯一判据，形状全靠校验拦——
+// 所以这里直接让示例过一遍完整校验（含集群、地址、指纹、可选段）。
+func TestExampleConfigIsLoadable(t *testing.T) {
+	// Env 传空函数：本机环境变量不能影响这份“照抄即可用”的断言。
+	if _, err := Load(Options{Path: "../../examples/nodeferry.yaml", Env: func(string) string { return "" }}); err != nil {
+		t.Fatalf("examples/nodeferry.yaml 应当是一份合法配置（照抄即可用）: %v", err)
+	}
+}

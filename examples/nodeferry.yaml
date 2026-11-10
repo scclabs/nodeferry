@@ -26,7 +26,7 @@ clusters:
     # ↑ 工具 SSH 的目标，也是节点侧 nginx-proxy upstream 的期望值：**必须写全**，
     #   少写一台就等于少一个 apiserver 入口（verify 会拿这个列表核对节点）。
     # apiServer: 192.0.2.31   # 可省：默认取 controlPlanes 的第一个
-    caFingerprint: 1f0c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e9a7
+    caFingerprint: 1f0c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e9a8b
   - name: cluster-b
     controlPlanes: [192.0.2.21, 192.0.2.22, 192.0.2.23]
     caFingerprint: 2a1b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809

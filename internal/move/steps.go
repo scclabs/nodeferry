@@ -222,19 +222,29 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 			facts.KubeletVersion, vf.APIServer, vf.APIServerSource, supportedRangeText())
 	}
 
-	drift, skipped := checkRuntimeDrift(ctx, s)
+	drift, benign, skipped := checkRuntimeDrift(ctx, s)
 	switch {
 	case drift != nil && s.Opts.AllowRuntimeDrift:
 		s.Log.Warn("运行时文件存在差异（--allow-runtime-drift 放行）", "detail", drift.Error())
 	case drift != nil:
 		fail("运行时文件与目标控制面不一致：%v（确认可接受后加 --allow-runtime-drift）", drift)
-	case len(skipped) == 0:
+	case len(benign) == 0 && len(skipped) == 0:
 		ok("containerd 配置与 CNI/runc 文件与目标控制面一致")
 	default:
-		// 两侧都不存在的文件无法核对：显式说明，绝不静默当成"一致"。
-		s.Log.Warn("部分运行时文件在节点与目标控制面上都不存在，未参与核对",
-			"files", strings.Join(skipped, ", "))
-		ok("运行时文件核对完成（%d 项两侧均缺失，已跳过）", len(skipped))
+		// 按预期可忽略的注入（GPU Operator）：字节确实不同，但差异是确定性的，不该逼操作者
+		// 每次加旗标；仍然明说忽略了什么，绝不静默当成"一致"。
+		for _, b := range benign {
+			s.Log.Info("运行时文件差异按预期忽略（GPU Operator 的标准注入）", "detail", b)
+		}
+		if len(benign) > 0 {
+			ok("运行时文件：除按预期忽略的注入外与目标控制面一致（%s）", strings.Join(benign, "；"))
+		}
+		if len(skipped) > 0 {
+			// 两侧都不存在的文件无法核对：显式说明，绝不静默当成"一致"。
+			s.Log.Warn("部分运行时文件在节点与目标控制面上都不存在，未参与核对",
+				"files", strings.Join(skipped, ", "))
+			ok("运行时文件核对完成（%d 项两侧均缺失，已跳过）", len(skipped))
+		}
 	}
 
 	// GPU 栈：只探测并告知，不阻断（见 docs/requirements.md §H）。
@@ -302,18 +312,24 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 	}
 
 	// 2a) 运行时配置对照：只推送小体积配置到 staging，不静默覆盖节点现网文件。
-	driftErr, skipped := checkRuntimeDrift(ctx, s)
+	driftErr, benign, skipped := checkRuntimeDrift(ctx, s)
 	if len(skipped) > 0 {
 		s.Log.Warn("以下运行时文件在节点与目标控制面上都不存在，未参与核对",
 			"files", strings.Join(skipped, ", "))
 	}
-	if driftErr == nil {
-		s.Log.Info("运行时配置与目标一致，无需推送 staging")
-	} else {
+	for _, b := range benign {
+		s.Log.Info("运行时配置差异按预期忽略（GPU Operator 的标准注入）", "detail", b)
+	}
+	switch {
+	case driftErr != nil:
 		s.Log.Warn("运行时配置存在差异，将差异文件推送到节点 staging 供人工核对（不自动覆盖）", "detail", driftErr.Error())
 		if err := pushRuntimeConfigToStaging(ctx, s); err != nil {
 			return err
 		}
+	case len(benign) > 0:
+		s.Log.Info("除按预期忽略的注入外，运行时配置与目标一致，无需推送 staging")
+	default:
+		s.Log.Info("运行时配置与目标一致，无需推送 staging")
 	}
 
 	// 2b) join token（必须在破坏性步骤之前准备好）
@@ -1004,26 +1020,53 @@ func (d fileDigest) String() string {
 
 // checkRuntimeDrift 对比节点与目标控制面的运行时文件。
 //
-// 两类结论严格分开，绝不合并：
+// 三类结论严格分开，绝不合并：
 //   - drift 非空：确实不一致（或一侧缺失），需要 --allow-runtime-drift 放行；
+//   - benign 非空：字节确实不同，但差异**只**落在按预期可忽略的注入上（GPU Operator 的
+//     nvidia 运行时 / conf.d imports，见 runtimeconfig.go）——不拦，但要说清忽略了什么；
 //   - skipped 非空：两侧都不存在，无法核对。**显式**报出来，而不是当成"一致"。
-func checkRuntimeDrift(ctx context.Context, s *Session) (drift error, skipped []string) {
-	paths := []string{"/etc/containerd/config.toml", "/usr/local/bin/runc"}
+func checkRuntimeDrift(ctx context.Context, s *Session) (drift error, benign, skipped []string) {
+	paths := []string{containerdConfigPath, runcPath}
 	var diffs []string
 	for _, p := range paths {
 		node, err := fileSHA256(ctx, s.SSH, s.NodeIP, p)
 		if err != nil {
-			return err, nil
+			return err, nil, nil
 		}
 		master, err := fileSHA256(ctx, s.SSH, s.To.APIServer, p)
 		if err != nil {
-			return err, nil
+			return err, nil, nil
 		}
 		switch {
 		case node.Exists && master.Exists:
-			if node.SHA256 != master.SHA256 {
-				diffs = append(diffs, fmt.Sprintf("%s（节点 %s ≠ 目标 %s）", p, node, master))
+			if node.SHA256 == master.SHA256 {
+				continue
 			}
+			// 哈希只说"字节不同"，说不清差在哪。config.toml 是文本，把两份取回来做语义判定：
+			// 确定性注入（GPU Operator）忽略；其余差异连**差异行**一起报出来，好让人直接判断。
+			if p == containerdConfigPath {
+				nodeText, exists, err := fileText(ctx, s.SSH, s.NodeIP, p)
+				if err != nil || !exists {
+					return err, nil, nil
+				}
+				cpText, exists, err := fileText(ctx, s.SSH, s.To.APIServer, p)
+				if err != nil || !exists {
+					return err, nil, nil
+				}
+				ok, ignored, detail := classifyContainerdDrift(nodeText, cpText)
+				if ok {
+					benign = append(benign, fmt.Sprintf("%s（%s）", p, ignored))
+					continue
+				}
+				if ignored != "" {
+					// 混合情形：真有差异，同时也摘掉了注入。两个事实都要说，
+					// 否则操作者会以为「nvidia 那段怎么没被提」而重新猜一遍。
+					detail = fmt.Sprintf("%s；另已按预期忽略：%s", detail, ignored)
+				}
+				diffs = append(diffs, fmt.Sprintf("%s（%s；节点 %s ≠ 目标 %s）", p, detail, node, master))
+				continue
+			}
+			diffs = append(diffs, fmt.Sprintf("%s（节点 %s ≠ 目标 %s）", p, node, master))
 		case node.Exists != master.Exists:
 			diffs = append(diffs, fmt.Sprintf("%s（节点 %s，目标 %s）", p, node, master))
 		default:
@@ -1031,9 +1074,9 @@ func checkRuntimeDrift(ctx context.Context, s *Session) (drift error, skipped []
 		}
 	}
 	if len(diffs) > 0 {
-		return errors.New(strings.Join(diffs, "; ")), skipped
+		return errors.New(strings.Join(diffs, "; ")), benign, skipped
 	}
-	return nil, skipped
+	return nil, benign, skipped
 }
 
 func pushRuntimeConfigToStaging(ctx context.Context, s *Session) error {

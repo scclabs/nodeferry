@@ -70,7 +70,7 @@ nodeferry move --node <ip|name> --from A --to B --plan    # 零副作用预检
 | 目标集群有同名对象，且是**这台机器的死记录** | 无需操作：工具自动清理后按全新节点加入（日志会写明清理了什么） |
 | 目标集群有同名节点，且是**活的成员或归属不明** | 工具拒绝执行并说明原因：先人工弄清这个名字到底属于哪个集群，处理后再跑 |
 | 版本不一致 | 对齐版本，或确认可互换后加 `--allow-skew` |
-| 运行时文件（containerd 配置/runc）不一致 | 确认可接受后加 `--allow-runtime-drift`，并人工核对 staging 里的差异文件。`move` 路径**不会**用 staging 覆盖节点现网文件（只有新节点上线时手工执行脚本的 `prepare` 才会，且先备份）：所以这一项要确认的是“节点带着源集群的运行时配置去连目标集群”可不可以，而不是“即将被改掉”。注意这条比的是**整文件 sha256**：TOML 的键顺序/缩进/显式零值差异也会命中，而语义可能完全相同（真机上常见的唯一语义差异是 GPU Operator 写进节点 config.toml 的 `imports = ["/etc/containerd/conf.d/*.toml"]`）——拿 `diff -u` 或 `containerd config dump` 看过再决定 |
+| 运行时文件（containerd 配置/runc）不一致 | **形式差异与两类确定性注入默认不再拦**。“形式差异”指注释/空行/缩进/**键序/表序**/引号写法——真机上 GPU Operator 会用 `containerd config dump` 风格整份重写节点 `config.toml`（键按字母序、子表挤到父表标量之后），节点 vs 目标控制面必是这种形态，而语义可能只差一行；“两类注入”指 `imports = ["/etc/containerd/conf.d/*.toml"]` 与 `runtimes.nvidia` 那段（真实运行时配置落在 `conf.d/99-nvidia.toml`，本就不参与比对）。两个理由：这条比的是**节点 vs 目标控制面**这两个**不同类别**的机器，GPU 节点上必然命中；而且目标集群同样装了 GPU Operator 时，它的 toolkit 一上来就会按目标集群的口味重写这些文件（见 `docs/research/nodeferry-gpu-node-migration-nvidia-stack.md` §5.4）。逼着每次加旗标就变成了例行操作。其余差异照旧拒绝，错误里直接给出**差异行**（如 `sandbox_image` 不同、`imports` 带了 conf.d 之外的路径、键被挪进另一张表；`runc` 比整文件 sha256）——确认可接受后加 `--allow-runtime-drift`，并人工核对 staging 里的差异文件。`move` 路径**不会**用 staging 覆盖节点现网文件（只有新节点上线时手工执行脚本的 `prepare` 才会，且先备份）：所以这一项要确认的是“节点带着源集群的运行时配置去连目标集群”可不可以，而不是“即将被改掉”。拿不准时用 `diff -u` 或 `containerd config dump` 看过再决定 |
 | 运行时文件在节点与目标控制面上都不存在 | 不算通过（工具会 WARN 说明"未参与核对"）：先确认该组件是否本来就没有这个文件 |
 | 控制面 CA 与注册表不一致 | CA 轮换过：先更新注册表里的 `caFingerprint` |
 

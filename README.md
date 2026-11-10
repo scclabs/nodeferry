@@ -235,6 +235,24 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
 
 执行机上操作，以 root、装在 `/root/.nodeferry/` 为例。
 
+**生产形态：按时间窗自动切换**（工作日 07:00–20:00 在 maas、其余时间——含节假日与调休——在 mlops）。
+照 [`deploy/scheduled-ferry/README.md`](deploy/scheduled-ferry/README.md) 落 `tick-win.sh` 与 `calendar.tsv`，
+crontab 只有两行：
+
+```cron
+0 7  * * * sh /root/.nodeferry/bin/tick-win.sh
+0 20 * * * sh /root/.nodeferry/bin/tick-win.sh
+```
+
+cron **每天都要触发**：调休可能落在周末、假日可能落在工作日；非窗口时刻的触发会退化成只读验收，
+不改动任何东西。验收判据是"危险失败 = 0"（台账第 11 列，列序见上面那份 README）；
+日历文件每年要更新一次，缺了或过期脚本会拒搬并告警，不会猜。
+
+### 测试形态：15 分钟往返压测（历史，别当生产用）
+
+它每 7 分钟真搬一次（一天近百次），用来压稳定性与台账口径；**生产环境不要照抄**。下面几步保留给
+**新环境 / 重装**参考。
+
 **1. 备好目录与文件**
 
 ```sh
@@ -295,7 +313,7 @@ crontab -e
 ## 开发与文档
 
 ```bash
-make ci      # 格式检查 + go vet + go test -race + 构建（与 CI 完全一致）
+make ci      # 格式检查 + go vet + go test -race + 文档/脚本一致性 + 构建（与 CI 完全一致）
 make badges  # 改完 VERSION / go.mod 后重写 README 页头徽章（漏跑会被 docs-check 拦下）
 make help    # 查看全部目标
 ```

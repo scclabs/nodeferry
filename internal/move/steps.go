@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -94,16 +96,23 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		switch {
 		case err != nil:
 			fail("检查节点负载失败: %v", err)
+		// 这一条（错误信息）刻意不缩水：要不要加 --force，取决于**被打算断的到底是哪些 Pod**，
+		// 列全了操作者才有判断依据。日志侧才做预览（见下面）。
 		case len(gate.Interrupting) > 0 && !s.Opts.Force:
 			fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(gate.Interrupting, ", "))
 		case len(gate.Interrupting) > 0:
-			s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行", "pods", strings.Join(gate.Interrupting, ", "))
+			s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行",
+				"pods", listPreview(gate.Interrupting), "count", len(gate.Interrupting))
+			s.logFullList("会被打断的 Pod", gate.Interrupting)
 		default:
 			ok("节点上只有 DaemonSet / 镜像 Pod")
 		}
 		// 已终结的（Job 跑完留下的）不算打断，但也不静默吞掉：列出来，免得读者以为漏判。
+		// 数量不受本工具控制（GPU Operator 能在一台机器上留几十个），所以日志里只给前几项 + 总数，
+		// 全量落到 debug——要看就有，不看就不吵（见 listPreview / logFullList）。
 		if len(gate.Finished) > 0 {
-			ok("非 DaemonSet 但已终结的 Pod 不计入打断: %s", strings.Join(gate.Finished, ", "))
+			ok("非 DaemonSet 但已终结的 Pod 不计入打断: %s", listPreview(gate.Finished))
+			s.logFullList("已终结的 Pod（不计入打断）", gate.Finished)
 		}
 	}
 	// 4) 目标集群同名对象：按集群事实判定，不需要操作者预先授权（见 residue.go）
@@ -627,17 +636,94 @@ func (s *Session) runNodeScript(ctx context.Context, script, label, sub string, 
 
 // logScriptOutput 把节点脚本的标准输出逐行转成工具日志（前缀=子命令名）。
 //
-// 两件事在这里一次做完：
+// 四件事在这里一次做完：
 //   - 剥掉 ANSI 控制码。脚本本身已不再输出颜色，但节点上可能还留着旧副本、
 //     手动改过的副本，或将来某个子命令又带上了颜色——日志不该被这些字节糊住。
 //   - 丢掉空行。脚本的 step() 前后各留一个空行，若原样透传，日志里就会刷出
 //     成片的 "join: " 空消息（曾经就是这样）。
+//   - 按行首标记定级别（见 scriptLineLevel）：脚本用 [WARN]/[FAIL] 表达判定，
+//     kubeadm 用行首的 W/E 表达级别，一律当 INFO 搬进来等于把"警告"和"通过"抹平。
+//   - 把 journal 原文（见 journalLine）请到 debug：那是第三方日志原文，值里带 klog
+//     自己的反斜杠转义，默认铺一屏只会把结论挤没；默认改留一行提示，说明有多少行、怎么看。
 func (s *Session) logScriptOutput(label, out string) {
+	journal := 0
 	for _, line := range strings.Split(out, "\n") {
-		if line = strings.TrimSpace(logging.StripANSI(line)); line != "" {
-			s.Log.Info(label + ": " + line)
+		line = strings.TrimSpace(logging.StripANSI(line))
+		if line == "" {
+			continue
+		}
+		if journalLine.MatchString(line) {
+			s.Log.Debug(label + ": " + line)
+			journal++
+			continue
+		}
+		// 这里刻意用 context.Background()，而不是把上游 ctx 传进来：ctx 被取消（超时、Ctrl-C）
+		// 恰恰是最需要这些诊断信息的时刻，日志不该跟着一起消失。
+		s.Log.Log(context.Background(), scriptLineLevel(line), label+": "+line)
+	}
+	if journal > 0 {
+		s.Log.Info(fmt.Sprintf("%s: %d 行 journal 原文只在 debug 输出（kubelet/klog 自带反斜杠转义）：加 --log-level debug 看", label, journal))
+	}
+}
+
+// journalLine 匹配 journalctl 的短格式行：`Nov 10 14:55:21 g0008 kubelet[1817170]: …`。
+//
+// 这一类行是**第三方原文**：节点脚本 verify 用 `journalctl -u kubelet | tail -10` 取回近期错误
+// 作为证据，而 kubelet/klog 会在自己的 `key="…"` 字段里带上 Go 风格转义
+// （`err="… desc = \"transport: …\""`），于是日志里出现成片的 `\"`。那些反斜杠是原文自带的，
+// 不是本工具加的——就地解码等于改写第三方日志，所以这里只把它们从默认输出里请出去：
+// 证据一行不丢，加 `--log-level debug` 就有。
+//
+// 只认 journalctl 的短格式（月 日 时:分:秒 主机 标签[pid]: ），不会误伤 kubeadm 自己打到 stdout
+// 的 `I/W/E1110 …` 行——那是命令输出本身，仍在默认级别显示。
+var journalLine = regexp.MustCompile(`^[A-Z][a-z]{2} [ 0-9]\d \d{2}:\d{2}:\d{2} \S+ \S+(\[[0-9]+\])?: `)
+
+// klogLine 匹配 kubeadm/klog 的日志行：`I1110 14:54:26.716091 1816834 remote_runtime.go:97] …`。
+// 行首那个字母就是级别（I/W/E/F），这也是 kubeadm 输出里唯一可用的级别信号。
+var klogLine = regexp.MustCompile(`^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d+ `)
+
+// scriptLineLevel 决定一条远端输出行该以什么级别落日志。
+//
+// 只认**行首**标记：`PASS=8  WARN=2  FAIL=0` 这种汇总行里同样含 `WARN=`/`FAIL=`，
+// 用包含匹配会把汇总行误标成警告——那就成了"看起来有信号、其实是噪声"。
+func scriptLineLevel(line string) slog.Level {
+	switch {
+	case strings.HasPrefix(line, "[FAIL]"), strings.HasPrefix(line, "[ERROR]"):
+		return slog.LevelError
+	case strings.HasPrefix(line, "[WARN]"):
+		return slog.LevelWarn
+	case klogLine.MatchString(line):
+		switch line[0] {
+		case 'W':
+			return slog.LevelWarn
+		case 'E', 'F':
+			return slog.LevelError
 		}
 	}
+	return slog.LevelInfo
+}
+
+// listPreviewMax 是日志里逐项列出的清单上限，多出来的只报总数、全量走 debug。
+// 与错误摘要的上限（scriptFailSummaryMax）取同一个数：读日志的人只需要记一个数。
+const listPreviewMax = 5
+
+// listPreview 把清单压成日志里的一行：前 listPreviewMax 项，超出时附上总数。
+//
+// 为什么需要：清单长度不受本工具控制——GPU Operator 会在一台机器上留下几十个已终结的
+// Pod，一行 2.5KB 的 INFO 会把真正的结论（"不计入打断"）挤出屏幕。全量并不丢，见 logFullList。
+func listPreview(list []string) string {
+	if len(list) <= listPreviewMax {
+		return strings.Join(list, ", ")
+	}
+	return fmt.Sprintf("%s …（共 %d 个）", strings.Join(list[:listPreviewMax], ", "), len(list))
+}
+
+// logFullList 把被 listPreview 省掉的那部分清单落到 debug：信息不丢，只是默认不吵。
+func (s *Session) logFullList(what string, list []string) {
+	if len(list) <= listPreviewMax {
+		return
+	}
+	s.Log.Debug(what+"：全量清单", "count", len(list), "items", strings.Join(list, ", "))
 }
 
 // plainText 把远端原文整理成适合放进日志/错误信息的单段文本：
@@ -941,7 +1027,7 @@ func ciliumAgentReady(ctx context.Context, s *Session) error {
 			return err
 		case ready:
 			if last != "" {
-				s.Log.Info("cilium-agent 已就绪", "状态", state)
+				s.Log.Info("cilium-agent 已就绪", "state", state)
 			}
 			return nil
 		default:

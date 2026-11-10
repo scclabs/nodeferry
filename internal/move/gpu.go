@@ -27,7 +27,10 @@ func checkGPUStack(ctx context.Context, s *Session, f nodefacts.Facts, ok func(s
 	if err != nil {
 		s.Log.Warn("读不到目标集群节点的 GPU 可分配量", "err", err)
 	}
-	findings := gpuFindings(f, append(providers, capacity...))
+	// 供给方清单也可能不短（chart 就是几个 DaemonSet，再叠加容量节点），与 Pod 清单同一个规矩：
+	// 结论里给预览，全量落到 debug（见 listPreview / logFullList）。
+	suppliers := append(providers, capacity...)
+	findings := gpuFindings(f, suppliers)
 	if len(findings) == 0 {
 		ok("未发现 GPU 设备，跳过 GPU 栈检查")
 		return
@@ -39,6 +42,7 @@ func checkGPUStack(ctx context.Context, s *Session, f nodefacts.Facts, ok func(s
 		}
 		ok("GPU 栈: " + fd.Text)
 	}
+	s.logFullList("目标集群的 GPU 供给方", suppliers)
 }
 
 // gpuFinding 是一条 GPU 相关结论：Warn 为真表示需要警惕，否则只是说明。
@@ -81,7 +85,7 @@ func gpuFindings(f nodefacts.Facts, providers []string) []gpuFinding {
 	if len(providers) == 0 {
 		add(true, "目标集群没有 GPU 供给方（没有任何 GPU 相关 DaemonSet，也没有节点在 allocatable 里卖 nvidia.com/gpu）：平移后 nvidia.com/gpu 不会恢复，节点会静默降级为无 GPU")
 	} else {
-		add(false, "目标集群的 GPU 供给方：%s（nvidia.com/gpu 会在插件重新注册后恢复）", strings.Join(providers, ", "))
+		add(false, "目标集群的 GPU 供给方：%s（nvidia.com/gpu 会在插件重新注册后恢复）", listPreview(providers))
 	}
 
 	if g.MIGInstances > 0 {

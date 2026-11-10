@@ -181,6 +181,13 @@ clusters:
 
 日志走 stderr，报告走 stdout；`--log-format json` 便于接日志系统，脚本判成败看退出码。
 
+text 格式（缺省）是 `time=… level=… 属性… msg=<原文到最后>`：属性在前、**msg 在最后且不加引号**，
+所以远端原文（kubeadm 那种成对引号的输出）原样保留，`msg=` 之后整段就是消息。远端输出按行首标记
+定级别（`[WARN]`/`W` → WARN，`[FAIL]`/`[ERROR]`/`E` → ERROR）；超长清单（例如已终结的 Pod）在
+INFO 里只列前 5 项 + 总数，完整清单加 `--log-level debug` 看。kubelet 的 journal 原文
+（`journalctl` 取回的近期错误，值里带 klog 自己写的反斜杠转义）同样不进默认输出，默认只报行数，
+加 `--log-level debug` 看原文——**那些 `\"` 是 kubelet/klog 原文自带的，不是本工具加的**。
+
 ## 机器可读结果（`--report`）
 
 退出码只回答"这次整体怎么样"；要看**每一台**的判定与结论，用 `--report`：

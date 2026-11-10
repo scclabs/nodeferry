@@ -8,13 +8,23 @@
 //   - 产生文本的地方（节点脚本）不再输出颜色；
 //   - 消费远端文本的地方（日志、错误信息）统一过 StripANSI 兜底，
 //     老节点上残留的旧脚本、第三方命令将来的着色都不会再污染日志。
+//
+// text 格式（`--log-format` 缺省即它）的约定：`time=… level=… 属性… msg=<原文到最后>`——
+// **msg 放最后且不加引号**。slog 自带的 TextHandler 把 msg 放在第三位，凡是带空格的消息都要
+// 加引号，消息里本来就有的 `"` 还会被转义成 `\"`；而本工具的消息大量抄自远端原文（kubeadm 的
+// 输出里满是 `"Connecting to runtime service" endpoint="…"`），于是日志里出现成片的 `\"`。
+// 详见 textHandler 的注释。
 package logging
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"unicode"
 )
 
 // esc 是 ANSI 转义序列的起始字节（ESC，0x1b）。
@@ -42,23 +52,170 @@ func StripANSI(s string) string {
 	return ansiPattern.ReplaceAllString(s, "")
 }
 
-// New 构造日志器：format=json 走 JSONHandler，其余走 TextHandler。
+// New 构造日志器：format=json 走 JSONHandler，其余走本项目自己的 text 处理器。
 //
-// 与直接调 slog 的差别只有一条：消息与字符串属性先过 StripANSI。
-// 这样即便某个调用方忘了清理远端原文，日志里也不会再出现控制码；
-// 剥离只作用于字符串，时间、级别、数值等结构化字段不受影响。
+// 两种格式的差别不只是排版：
+//   - text（给人看）：time/level/属性在前，msg 在最后且不加引号——远端原文里的 `"` 因此原样
+//     保留，日志里不会再出现 `\"`；
+//   - json（给日志系统）：msg 仍在原位，转义交给 JSON。那是机器格式，转义是它的本分。
+//
+// 两者共同的一条：消息与字符串属性先过 StripANSI。即便某个调用方忘了清理远端原文，
+// 日志里也不会出现控制码；剥离只作用于字符串，时间、级别、数值等结构化字段不受影响。
 func New(w io.Writer, format string, level slog.Level) *slog.Logger {
-	opts := &slog.HandlerOptions{
-		Level: level,
-		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
-			if a.Value.Kind() == slog.KindString {
-				a.Value = slog.StringValue(StripANSI(a.Value.String()))
-			}
-			return a
-		},
-	}
 	if format == "json" {
-		return slog.New(slog.NewJSONHandler(w, opts))
+		return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+			Level:       level,
+			ReplaceAttr: stripANSI,
+		}))
 	}
-	return slog.New(slog.NewTextHandler(w, opts))
+	return slog.New(newTextHandler(w, level))
+}
+
+// stripANSI 是 JSON 处理器的 ReplaceAttr：把字符串属性里的控制码去掉。
+func stripANSI(_ []string, a slog.Attr) slog.Attr {
+	if a.Value.Kind() == slog.KindString {
+		a.Value = slog.StringValue(StripANSI(a.Value.String()))
+	}
+	return a
+}
+
+// timeFormat 与 slog 自带 TextHandler 一致（RFC3339 + 毫秒）。
+// 刻意跟着它走：时间戳一改，按时间排序/对齐的既有习惯就全失效了，而这次要改的只是 msg 的位置。
+const timeFormat = "2006-01-02T15:04:05.000Z07:00"
+
+// msgSep 是属性与消息之间的分隔：`msg=` 之后的全部字节就是消息原文。
+const msgSep = " msg="
+
+// textHandler 是本项目自己的 text 格式处理器：属性在前、msg 在最后且**不加引号**。
+//
+// 为什么不用 slog.TextHandler：它把 msg 放在第三位，于是凡是带空格的消息都要加引号，
+// 消息里本来就有的 `"` 还会被转义成 `\"`。而本工具的消息大量来自远端原文——kubeadm 的输出里
+// 满是 `"Connecting to runtime service" endpoint="unix:///…"` 这种成对的引号——于是日志里
+// 出现成片的 `\"`：既难看，又让"把命令行原样贴回去"变成要手工去转义。
+// 把 msg 放到最后，它就不需要引号：`msg=` 之后的所有字节就是消息本身。
+// 属性仍按 logfmt 规则加引号并转义（它们在前，必须能被解析出来）。
+type textHandler struct {
+	mu    *sync.Mutex // WithAttrs/WithGroup 返回的副本共用同一把锁
+	w     io.Writer
+	level slog.Level
+	attrs []slog.Attr
+	group string // 组前缀，形如 `a.b.`
+}
+
+func newTextHandler(w io.Writer, level slog.Level) *textHandler {
+	return &textHandler{mu: new(sync.Mutex), w: w, level: level}
+}
+
+func (h *textHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.level }
+
+func (h *textHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	if len(as) == 0 {
+		return h
+	}
+	next := *h
+	// 组前缀在此刻固化进键名（与 slog 自带处理器一致）：否则"先进组、后加属性"与
+	// "先加属性、后进组"会互相串位——先加的属性会被后进的组连累着加上前缀。
+	next.attrs = append(append([]slog.Attr(nil), h.attrs...), withPrefix(h.group, as)...)
+	return &next
+}
+
+func (h *textHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	next := *h
+	next.group += name + "."
+	return &next
+}
+
+// withPrefix 给一组属性加上当前组前缀（形如 `gpu.`）：前缀在这里固化进键名，
+// 之后 Handle 就不必再区分"属性是进组之前加的还是之后加的"。前缀为空时原样返回。
+func withPrefix(prefix string, as []slog.Attr) []slog.Attr {
+	if prefix == "" {
+		return as
+	}
+	out := make([]slog.Attr, len(as))
+	for i, a := range as {
+		a.Key = prefix + a.Key
+		out[i] = a
+	}
+	return out
+}
+
+// Handle 组装一整条记录：`time=… level=… 属性… msg=原文` + 换行。
+//
+// 一次 Write 写完整条：并发下逐段写会让两条记录互相咬进对方的行里。
+func (h *textHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	b.WriteString("time=")
+	b.WriteString(r.Time.Format(timeFormat))
+	b.WriteString(" level=")
+	b.WriteString(r.Level.String())
+	for _, a := range h.attrs {
+		h.appendAttrAt(&b, "", a) // 前缀已在 WithAttrs 里固化进键名
+	}
+	r.Attrs(func(a slog.Attr) bool {
+		h.appendAttrAt(&b, h.group, a)
+		return true
+	})
+	b.WriteString(msgSep)
+	b.WriteString(escapeMsg(r.Message))
+	b.WriteByte('\n')
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, err := io.WriteString(h.w, b.String())
+	return err
+}
+
+// appendAttrAt 写一个属性（含组）：` 前缀键=值`；空属性跳过。
+func (h *textHandler) appendAttrAt(b *strings.Builder, prefix string, a slog.Attr) {
+	a.Value = a.Value.Resolve()
+	if a.Equal(slog.Attr{}) {
+		return
+	}
+	if a.Value.Kind() == slog.KindGroup {
+		for _, ga := range a.Value.Group() {
+			h.appendAttrAt(b, prefix+a.Key+".", ga)
+		}
+		return
+	}
+	b.WriteByte(' ')
+	b.WriteString(prefix + a.Key)
+	b.WriteByte('=')
+	b.WriteString(quoteAttrValue(a.Value))
+}
+
+// quoteAttrValue 按 logfmt 规则渲染属性值：需要时才加引号并转义（msg 不走这里）。
+func quoteAttrValue(v slog.Value) string {
+	s := StripANSI(v.String())
+	if !needsQuoting(s) {
+		return s
+	}
+	return strconv.Quote(s)
+}
+
+// needsQuoting 判断属性值是否必须加引号：空串、含空格/等号/引号/反斜杠、或含不可打印
+// 字符时必须——不加就会被解析成别的字段。
+func needsQuoting(s string) bool {
+	if s == "" {
+		return true
+	}
+	for _, r := range s {
+		if r == ' ' || r == '=' || r == '"' || r == '\\' || !unicode.IsPrint(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeMsg 剥掉消息里的控制码，并把换行转义成 `\n`/`\r`——一条记录占一行是日志的基本前提。
+//
+// 引号刻意**不**转义：那正是这个 text 格式存在的理由（见 textHandler 的注释）。
+func escapeMsg(s string) string {
+	s = StripANSI(s)
+	if !strings.ContainsAny(s, "\n\r") {
+		return s
+	}
+	return strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(s)
 }

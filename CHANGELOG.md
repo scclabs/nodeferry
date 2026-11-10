@@ -29,6 +29,37 @@
   `#dd4343`，宽度 118 / 330 / 138px）——居中那一行因此格外杂乱，且看上去像仓库坏了。现在改成
   **静态**徽章（值写在 URL 里、不回源），配色沿用原动态徽章的取值：版本 `#ea7233`、
   Go `#007ec6`、许可证 `#67ac09`。
+- **text 日志里的 `\"` 转义没有了**。`--log-format` 缺省的 text 格式此前走 `slog.TextHandler`：
+  msg 在第三位，带空格就要加引号，消息里本来就有的 `"` 还要转义成 `\"`。而本工具的消息大量
+  抄自远端原文——kubeadm 的输出里满是 `"Connecting to runtime service" endpoint="unix:///…"`
+  这种成对引号——于是日志里出现成片的 `\"`，`join: …` 段尤其难读，想把命令行原样贴回去还得
+  手工去转义。现在 text 格式改成"属性在前、msg 在最后且不加引号"（`internal/logging` 的
+  `textHandler`）：`msg=` 之后的所有字节就是原文，引号原样保留；属性仍在 msg 之前按 logfmt
+  加引号/转义（它们必须能被解析）。消息里的换行仍转义成 `\n`，一条记录占一行不破。
+  时间戳格式（RFC3339 + 毫秒）与 `--log-format json` 一律不变——JSON 是给日志系统的机器格式，
+  转义本来就是它该做的事。
+- **日志键名 `状态=` 改成 `state=`**：唯一的非 ASCII 键名会让 `grep`/解析多切一次输入法，
+  也与其余键（host/node/step/ca…）不一致；该是中文的**值**仍是中文。
+- **远端输出的级别归位**。节点脚本用行首 `[WARN]`/`[FAIL]` 表达判定，kubeadm 用行首的
+  `W/E/F` 表达级别；这些行此前一律按 INFO 搬进日志，等于把"警告"和"通过"抹平——
+  `--log-level warn` 一条警告都看不到，人只能肉眼在几百行里找。现在按行首标记定级别
+  （`scriptLineLevel`）：`[FAIL]`/`[ERROR]` 与 klog 的 `E`/`F` 走 ERROR，`[WARN]` 与 `W` 走 WARN，
+  其余仍是 INFO。只认行首：`PASS=8  WARN=2  FAIL=0` 这种汇总行里也含 `WARN=`/`FAIL=`，
+  按包含匹配会把汇总行误标成警告。副作用要知道：`--quiet`/`--log-level warn` 从此能看到
+  kubeadm 自己的警告（例如 `bindAddress` 那条），那本来就是警告。
+- **超长清单不再刷屏**。GPU Operator 会在一台机器上留几十个已终结的 Pod，此前那一行是
+  2.5KB 的 INFO，真正的结论（"不计入打断"）反而被挤出屏幕。现在这类清单只列前 5 项 + 总数
+  （`…（共 49 个）`），**全量以 debug 写出**（`--log-level debug`）——信息不丢，只是默认不吵。
+  同一规矩用于：已终结的 Pod、`--force` 放行时会被打断的 Pod、目标集群的 GPU 供给方。
+  不加 `--force` 时的**错误信息**刻意不缩水：要不要放行得看被打算断的到底是哪些 Pod。
+- **journal 原文不再铺满默认输出**。节点脚本 `verify` 用 `journalctl -u kubelet | tail -10` 取回近期
+  错误当证据，那些行是 kubelet/klog 的原文，值里带 klog 自己的 Go 风格转义
+  （`err="… desc = \"transport: …\""`），日志里因此残留成片的 `\"`。**那些反斜杠是原文自带的，
+  不是本工具加的**：同一行里非字段的引号（`"GenericPLEG: Unable to retrieve pods"`）并没有被转义，
+  `textHandler` 对引号也一个字节都不动。就地解码等于改写第三方日志，所以只把它们从默认输出里请
+  出去：默认留一行 `N 行 journal 原文只在 debug 输出（kubelet/klog 自带反斜杠转义）：加
+  --log-level debug 看`，原文一行不丢。kubeadm 自己打到 stdout 的 `I/W/E1110 …` 行不受影响
+  （那是命令输出本身，仍在默认级别显示）。
 
 ### Added
 

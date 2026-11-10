@@ -149,6 +149,23 @@ func TestTimeout(t *testing.T) {
 	}
 }
 
+// TestTimeoutBeforeStartStillReportsTimeout：“到点了”不管卡在哪一步，都必须报超时。
+//
+// 超时预算极短时，`proc.Start()` 会先返回 `context.DeadlineExceeded`（预算在 ssh 启动完成前
+// 就用光了）。如果只在 `Wait` 之后判超时，用户拿到的是“启动 ssh 失败：context deadline exceeded”——
+// 把“时间不够”报成“命令有问题”，排查方向直接被带偏。
+//
+// 真机上这条路径是会走到的：`make ci` 并行跑 `-race` 时，命令超时预算可能真的比 fork/exec 还短，
+// TestTimeout 就会随机地报“期望超时错误，实际 启动 ssh 失败”。
+func TestTimeoutBeforeStartStillReportsTimeout(t *testing.T) {
+	c := newTestClient(t, fakeSSH(t, `sleep 5 & wait`))
+	c.cfg.CommandTimeout = time.Nanosecond // 到点必然早于、或正好在 ssh 启动那一刻
+	_, err := c.Run(context.Background(), "h1", "sleep", "5")
+	if err == nil || !strings.Contains(err.Error(), "超时") {
+		t.Fatalf("不管卡在启动还是卡在命令，都应报超时，实际 %v", err)
+	}
+}
+
 func TestTransportHints(t *testing.T) {
 	cases := []struct{ stderr, want string }{
 		{"Host key verification failed.", "known_hosts"},

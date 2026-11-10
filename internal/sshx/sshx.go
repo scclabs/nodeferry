@@ -231,6 +231,12 @@ func (c *Client) exec(ctx context.Context, host string, stdin io.Reader, cmd com
 	proc.Stdout, proc.Stderr = &stdout, &stderr
 
 	if err := proc.Start(); err != nil {
+		// 预算在 ssh 启动完成前就用光了：这时 Start 返回的是 context.DeadlineExceeded。
+		// 报成“启动 ssh 失败”会把“时间不够”说成“命令/ssh 有问题”，排查方向直接被带偏
+		// （超时预算比一次 fork/exec 还短时可稳定复现）。
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return res, fmt.Errorf("命令在 %s 上超时（%s，ssh 尚未启动完成）: %s", host, timeout, res.Desc)
+		}
 		return res, fmt.Errorf("启动 ssh 失败（%s）: %w", c.sshPath, err)
 	}
 	// 看门狗：只负责"到点杀整组"，正常退出时它什么都不做。

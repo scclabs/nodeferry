@@ -136,6 +136,9 @@ MODE=""
 [ "$DRY_RUN" = 1 ] && { set -- "$@" --plan; MODE="（dry-run）"; }
 
 echo "===== $TS 任务 ${DIR}：$SOURCE → $DESIRED$MODE =====" >> "$LOG"
+# 记下真正执行的那条命令：边界核对时最想知道的就是"这次带没带 --force"（--force 只出现在
+# 期望 maas 的方向上）。不记的话日志里翻不出来，只能靠读代码推断。
+echo "执令：$NODEFERRY move $*" >> "$LOG"
 "$NODEFERRY" move "$@" >> "$LOG" 2>&1
 CODE=$?
 echo "退出码=$CODE" >> "$LOG"

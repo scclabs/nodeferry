@@ -4,7 +4,7 @@
 #   make build          本机构建到 bin/nodeferry
 #   make build-linux    交叉编译 linux/amd64 与 arm64（部署到控制面）
 #   make ci             格式检查 + vet + 单测(-race) + 文档一致性 + 构建（CI 与本地同一套）
-#   make docs-check     文档一致性：链接可达 / 表格列数一致 / 报告字段都冻进了契约 / 页头徽章
+#   make docs-check     一致性：链接可达 / 表格列数 / 报告字段冻进契约 / 页头徽章 / 三份脚本的台账列相同
 #   make badges         按 VERSION 与 go.mod 重写 README 页头的静态徽章
 #   make install        安装到 /root/.nodeferry/bin
 #   make version        打印当前版本号（来源于仓库根的 VERSION 文件）
@@ -117,7 +117,7 @@ fmt-check: ## 检查格式（有差异即失败）
 	@out=$$($(GOFMT) -l cmd internal tools); if [ -n "$$out" ]; then echo "以下文件未格式化:"; echo "$$out"; exit 1; fi
 
 .PHONY: docs-check
-docs-check: ## 文档一致性（链接可达 / 表格列数 / 报告字段 / 页头徽章）
+docs-check: ## 一致性（链接可达 / 表格列数 / 报告字段 / 页头徽章 / 台账列契约）
 	$(GO) run ./tools/docscheck
 
 # README 页头那三个徽章是**静态**的：私有仓库里 shields 的 github/* 动态徽章取不到数据，

@@ -86,8 +86,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 			Node: node, From: from, To: to,
 			Plan: plan, Force: force, Reset: reset,
 			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift,
-			// 批次锁：把关的是"整批"粒度，与单台节点锁叠加。空值 = 不取。
-			LockFile: lockFile,
+			// 批次锁不在这里设：只有批量路径取它，由 runOne / runBatch 各自补上（见 batchLock）。
 		}
 		o.ReadyTimeout, o.TokenTTL, o.StepTimeout = resolveTimeouts(
 			cmd.Flags().Changed, readyTimeout, tokenTTL, stepTimeout)
@@ -117,11 +116,19 @@ func (a *App) newMoveCmd() *cobra.Command {
 			return err
 		}
 		started := time.Now()
-		res, err := move.Run(cmd.Context(), opts(cmd, node), a.Cfg, reg, client, a.Log)
+		o := opts(cmd, node)
+		// 批次锁只在批量路径里取：单台是交互式手动搬运。给了 --lock 就明说"本次没取"，
+		// 不静默忽略——否则人会以为手动这一刻不会被定时作业插进来。
+		lock, notice := batchLock(false, lockFile)
+		if notice != "" {
+			fmt.Fprintf(a.ErrOut, "提示：%s\n", notice)
+		}
+		o.LockFile = lock
+		res, err := move.Run(cmd.Context(), o, a.Cfg, reg, client, a.Log)
 		// 与批量同源：报告是这一次运行的事实快照，失败也要留下（含 limbo 判据）。
 		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
 		rep.AddItem(node, res, err, time.Since(started))
-		rep.BatchLockFile = lockFile
+		// 不写 BatchLockFile：这条路径没取批次锁，写了就是谎报（契约里"空 = 没取锁"）。
 		rep.SetExitCode(rep.EffectiveExitCode())
 		a.writeReport(reportFile, rep)
 
@@ -157,7 +164,10 @@ func (a *App) newMoveCmd() *cobra.Command {
 				what, len(nodes), to)
 		}
 		started := time.Now()
-		items, err := move.RunBatch(cmd.Context(), opts(cmd, ""), nodes, a.Cfg, reg, client, a.Log)
+		bo := opts(cmd, "")
+		lock, _ := batchLock(true, lockFile)
+		bo.LockFile = lock
+		items, err := move.RunBatch(cmd.Context(), bo, nodes, a.Cfg, reg, client, a.Log)
 		if !quietForReport(reportFile) {
 			a.printBatchTable(items, to)
 		}
@@ -165,7 +175,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		// 无论成败都要留下（cron 场景下它就是唯一的结构化凭据）。
 		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
 		rep.AddItems(items)
-		rep.BatchLockFile = lockFile
+		rep.BatchLockFile = lock
 		rep.SetExitCode(rep.EffectiveExitCode())
 		a.writeReport(reportFile, rep)
 
@@ -247,8 +257,9 @@ A→B 与 B→A 走的是同一条命令。`,
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限（不写则取配置 move.readyTimeout）")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期（不写则 24h）")
 	f.DurationVar(&stepTimeout, "step-timeout", 0, "单个搬运步骤的超时上限（0=不限；不写则取配置 move.stepTimeout，其默认也是 0=不限）")
-	// 批次锁是 move 的本地标志，但它跨**调用**生效：--nodes 批量与 --node 单台都会取，
-	// 关的是"同一台执行机上两个搬迁作业对撞"。
+	// 批次锁是 move 的本地标志，但它跨**调用**生效：只有批量路径（`--nodes <文件>`，文件里
+	// 只有一台也算批量）会取它；`--node` 是单台交互路径、不取锁，给了 `--lock` 会明确提示而不是
+	// 静默忽略。它关的是"同一台执行机上两个搬迁作业对撞"。
 	// status 不取它：只读查询没有不可逆窗口，不需要互斥；而搬迁进行中恰恰是最该能查现状的
 	// 时候，让查询"跳过"反而是坏掉的能力。挂成持久标志只会变成"接受了却什么都不做"。
 	// 不设默认值：不写就是不取锁——交互式手动搬运不该被一把自动作业的锁挡住。
@@ -674,6 +685,21 @@ func failureHints(res *move.Result) []string {
 		hints = append(hints, hint)
 	}
 	return append(hints, fmt.Sprintf("现状: nodeferry move status --node %s", node))
+}
+
+// batchLock 决定这条路径实际取不取批次锁，以及要不要给人一句提示。
+//
+// 批次锁只在**批量路径**（`--nodes <文件>`，文件里只有一台也算批量）里取：单台 `--node` 是交互式
+// 手动搬运，不该被一把自动作业的锁挡住。这里把"给了 `--lock` 却不取"显式转成一句提示——旗标被
+// 静默忽略、报告里又写着取了一把没取的锁，比拒绝更糟：人会以为手动这一刻不会被定时作业插进来。
+func batchLock(batch bool, lockFile string) (lock, notice string) {
+	if batch {
+		return lockFile, ""
+	}
+	if lockFile == "" {
+		return "", ""
+	}
+	return "", "本路径不取批次锁：--lock 只在 --nodes 批量路径生效（单台 --node 是交互式搬运），本次未取锁"
 }
 
 // resolveTimeouts 决定三个超时的最终取值：**只有命令行显式给过才覆盖配置**。

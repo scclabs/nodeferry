@@ -394,3 +394,35 @@ func grepLine(s, sub string) string {
 	}
 	return "(未找到)"
 }
+
+// TestBatchLockOnlyOnBatchPath：批次锁只在批量路径里取。单台 --node 给了 --lock 不取锁，但必须
+// **明说**——静默忽略会让人以为手动这一刻不会被定时作业插进来；报告字段 batchLockFile 也随之留空
+// （契约 docs/ferry/contract.md：空 = 没取锁）。
+func TestBatchLockOnlyOnBatchPath(t *testing.T) {
+	cases := []struct {
+		name       string
+		batch      bool
+		lockFile   string
+		wantLock   string
+		wantNotice bool
+	}{
+		{name: "批量路径取锁", batch: true, lockFile: "/var/lock/nodeferry.lock", wantLock: "/var/lock/nodeferry.lock"},
+		{name: "批量路径没给锁", batch: true},
+		{name: "单台路径给了锁：不取，且要提示", batch: false, lockFile: "/var/lock/nodeferry.lock", wantNotice: true},
+		{name: "单台路径没给锁：连提示都不用", batch: false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			lock, notice := batchLock(c.batch, c.lockFile)
+			if lock != c.wantLock {
+				t.Errorf("要取的锁 = %q，期望 %q", lock, c.wantLock)
+			}
+			if (notice != "") != c.wantNotice {
+				t.Fatalf("提示 = %q，期望有无 = %v", notice, c.wantNotice)
+			}
+			if notice != "" && !strings.Contains(notice, "--nodes") {
+				t.Errorf("提示要说清走哪条路径才生效（--nodes）：%q", notice)
+			}
+		})
+	}
+}

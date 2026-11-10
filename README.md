@@ -233,46 +233,64 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
 
 ## 定时执行（crontab）
 
-`move` 幂等、门禁不过就拒绝、顺序执行、退出码可判，"定时"用系统 crontab 就够，不需要新组件。
-下面是"每天 08:00 `mlops → maas`、19:00 搬回"的双向示例：
+执行机上操作，以 root、装在 `/root/.nodeferry/` 为例。
 
-```cron
-# 每天 08:00 mlops -> maas
-0 8 * * * /root/.nodeferry/bin/nodeferry move \
-  --config /root/.nodeferry/config.yaml --nodes /root/.nodeferry/nodes.txt \
-  --lock /root/.nodeferry/lock --report /root/.nodeferry/logs/last-0800.json \
-  --from mlops --to maas >> /root/.nodeferry/logs/$(date +\%F).log 2>&1
+**1. 备好目录与文件**
 
-# 每天 19:00 maas -> mlops
-0 19 * * * /root/.nodeferry/bin/nodeferry move \
-  --config /root/.nodeferry/config.yaml --nodes /root/.nodeferry/nodes.txt \
-  --lock /root/.nodeferry/lock --report /root/.nodeferry/logs/last-1900.json \
-  --from maas --to mlops >> /root/.nodeferry/logs/$(date +\%F).log 2>&1
+```sh
+install -d -m 0755 /root/.nodeferry/bin /root/.nodeferry/logs
+sh install.sh install        # 装二进制（见上文）
+ls /root/.nodeferry/bin/nodeferry /root/.nodeferry/config.yaml /root/.nodeferry/nodes.txt
 ```
 
-- **两条共用同一把批次锁**（`--lock`）：抢不到就立刻放弃——08:00 那次没跑完，19:00 不会插进来，
-  两个方向不会对撞。工具自己的节点锁是**逐节点**的（同机生效，跨执行机挡不住），所以"整批不重叠"
-  要靠这把批次锁；**被跳过那次退出码是 3**（不是 1），告警侧可以直接据此把"没执行"与"真失败"分开。
-  用外层 `flock -n` 也能互斥，但那样进程根本没启动，退出码无从表达——所以推荐用 `--lock`。
-- **`--from` 写全**（它是断言）：身份与声明的源集群不符就拒绝，并给出下一步——位置不明、上次 `join`
-  半途而废时会明确告诉你"去掉 `--from` 重跑"，而不是在错的身份上继续搬。反向情形不必担心：
-  节点**已经**在目标集群时断言会被忽略、本次只做验收（纯只读），所以重跑、或上一班已搬完都不会误搬。
-- **超时要按"最慢的那台 + 收敛时间"留余量**：`--step-timeout` 是单个搬运步骤的上限
-  （默认 0 = 不限，取配置 `move.stepTimeout`），`--ready-timeout` 是等节点在目标集群
-  `Ready` 的上限（默认 5m，取配置 `move.readyTimeout`），`--token-ttl` 是 bootstrap token
-  的有效期（默认 24h）。**配得太小会把健康但收敛慢的集群判成超时失败**——那是一次本来会成功、
-  却被工具自己掐断的搬迁。这里刻意保留"不限"作默认值：宁可慢，也不要误判。三个旗标都只在
-  **显式写了**的时候覆盖配置，所以配置文件里设的值真的会生效。
-- **cron 的环境不是登录环境**：有 `HOME`（来自 passwd），但没有 `PATH`、也没有 `SSH_AUTH_SOCK`。
-  工具调系统 `ssh` 且固定 `BatchMode=yes`，所以靠 ssh-agent 的免密在这里直接失效——改用**无口令密钥 +
-  `~/.ssh/config` 里的 `IdentityFile`**；命令、`--config`、节点列表一律写绝对路径。用哪个用户的 crontab，
-  就必须是哪个用户的 SSH 互信与配置。
+**2. 落脚本**（在检出仓库的机器上跑，`<执行机>` 换成实际主机）
 
-`/root/.nodeferry/logs` 要先 `install -d`（cron 不建目录）。cron 会把输出当邮件发给你；要接告警，
-先看**退出码**（0 成功 / 1 失败 / 3 跳过），要看每台的细节就用 `jq` 读 `--report` 写出的那份 JSON
-——它比解析日志文本稳，字段名与语义有 `schema` 版本管着。只有需要"关机漏跑要补跑"或用 journald
-收日志时才值得换
-`systemd timer`——对不可逆的定向搬迁，crontab 默认不补跑通常反而更合适。
+```sh
+scp deploy/scheduled-ferry/tick-a.sh deploy/scheduled-ferry/tick-b.sh \
+    deploy/scheduled-ferry/summarize.sh root@<执行机>:/root/.nodeferry/bin/
+ssh root@<执行机> 'chmod 0755 /root/.nodeferry/bin/*.sh &&
+  sh -n /root/.nodeferry/bin/tick-a.sh && sh -n /root/.nodeferry/bin/tick-b.sh && echo 语法自检通过'
+```
+
+**3. 改两个脚本顶部的变量**
+
+| 变量 | tick-a.sh | tick-b.sh |
+|---|---|---|
+| `FROM` / `TO` | 源集群 → 目标集群（名字同 `config.yaml`） | 反过来 |
+| `DIR` | `A`（日志前缀） | `B` |
+| `ROOT` | `/root/.nodeferry`（装到别处才改） | 同左 |
+
+**4. 验证（两条都要过）**
+
+先空环境预演（零副作用），`--from` / `--to` 用第 3 步填的那对集群名：
+
+```sh
+env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  /root/.nodeferry/bin/nodeferry move --nodes /root/.nodeferry/nodes.txt --from maas --to mlops --plan
+```
+
+再手工各跑一次：
+
+```sh
+ssh root@<执行机> 'sh /root/.nodeferry/bin/tick-a.sh; echo "退出码=$?"; tail -1 /root/.nodeferry/logs/tally.tsv'
+ssh root@<执行机> 'sh /root/.nodeferry/bin/tick-b.sh; echo "退出码=$?"; tail -1 /root/.nodeferry/logs/tally.tsv'
+```
+
+退出码 `0`、台账末行第 3 列为 `0`，即成功。
+
+**5. 装 crontab**
+
+```sh
+crontab -e
+```
+
+```cron
+*/15 * * * * sh /root/.nodeferry/bin/tick-a.sh
+7-59/15 * * * * sh /root/.nodeferry/bin/tick-b.sh
+```
+
+产物在 `/root/.nodeferry/logs/`：`A-<日期>.log`、`A-<日期>.jsonl`、`tally.tsv`（每轮新增一行）。
+统计：`/root/.nodeferry/bin/summarize.sh --list`。判据与排查见 [定时往返摆渡测试](docs/scheduled-ferry-test.md)。
 
 ## 开发与文档
 

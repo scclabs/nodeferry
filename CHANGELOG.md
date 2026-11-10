@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-10
+
 ### Fixed
 
 - **`config init`：kubeconfig 里的 cluster 没有名字时不再生成失败**。kubeconfig 里 `name` 键缺失、

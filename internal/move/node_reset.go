@@ -38,7 +38,11 @@ func stepNodePrep(ctx context.Context, s *Session) error {
 	if !s.Opts.Reset && !hasResidue(facts) {
 		s.Log.Info("节点干净，无需清理")
 	} else {
-		script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, s.Cfg.ToolsDir)
+		toolsDir, err := s.nodeToolsDir(ctx)
+		if err != nil {
+			return err
+		}
+		script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, toolsDir)
 		if err != nil {
 			return err
 		}

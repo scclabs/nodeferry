@@ -186,7 +186,7 @@ nodeferry move status --node <ip|name>                 # 执行后看现状
 
 1. **用 kubespray 把这台机器部署成节点**（项目基线就是 kubespray v2.32.0 的产物）；
 2. **搬一份运行时资产过去**：把 `containerd` 配置、`certs.d` 镜像加速、`/opt/cni/bin` 与
-   `runc`（实测约 123M）放到该节点的 `/root/tools/staging`，再执行内嵌脚本的 `prepare`
+   `runc`（实测约 123M）放到该节点的 `~/.nodeferry/tools/staging`，再执行内嵌脚本的 `prepare`
    子命令——它铺内核参数与目录、同步这些资产；节点上没有暂存目录时它会改为直接去控制面拉取。
 
 注意：`prepare`/`check` 这两个子命令 **Go 流程从不调用**（见 `docs/requirements.md` §I）——
@@ -207,7 +207,8 @@ Cilium 分配的地址块落在目标集群 IPAM 池内、cilium-agent 就绪、
 >
 > 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；验收会轮询等待。
 
-清理建议：节点 `/root/tools/staging` 与 `/root/tools/backup`（每次下发代理前对 `nginx.conf` /
-`nginx-proxy.yml` 做的备份，见 `internal/move/steps.go` 的代理渲染步骤）都会随作业累积，可定期清理。
-`/root/tools/jobs` 是旧版本留下的台账残留（当前版本不再写入），可以直接删除。
+清理建议：节点 `~/.nodeferry/tools/staging` 与 `~/.nodeferry/tools/backup`（每次下发代理前对
+`nginx.conf` / `nginx-proxy.yml` 做的备份，见 `internal/move/steps.go` 的代理渲染步骤）都会随作业累积，
+可定期清理。`~` 指该主机自己的 `$HOME`（默认 root 即 `/root/.nodeferry/tools`）；
+旧版本的 `/root/tools` 与 `/root/tools/jobs`（台账残留，当前版本不再写入）已不再使用，可以直接删除。
 

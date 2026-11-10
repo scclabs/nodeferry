@@ -162,12 +162,28 @@ func checkTargetReady(ctx context.Context, s *Session, ok, fail func(string, ...
 		ok("目标集群 %s apiserver /readyz=ok", s.To.Name)
 	}
 
-	facts, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP)
+	// 远端工作目录在这里就定下来：配置可能是 `~/.nodeferry/tools`，而 `~` 只有远端知道
+	// 展开成什么。放在零副作用的预检里有两个好处：`--plan` 能提前告诉操作者文件会落到哪里，
+	// 展开失败（取不到 $HOME）也挡在动任何东西之前。
+	nodeTools, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		fail("%v", err)
+		return
+	}
+	cpTools, err := s.targetCPToolsDir(ctx)
+	if err != nil {
+		fail("%v", err)
+		return
+	}
+	ok("节点 %s 的工作目录 %s", s.NodeIP, nodeTools)
+	ok("目标控制面 %s 的工作目录 %s", s.To.APIServer, cpTools)
+
+	facts, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP, nodeTools)
 	if err != nil {
 		fail("采集节点 %s 的事实失败: %v", s.NodeIP, err)
 		return
 	}
-	masterFacts, err := nodefacts.Collect(ctx, s.SSH, s.To.APIServer)
+	masterFacts, err := nodefacts.Collect(ctx, s.SSH, s.To.APIServer, cpTools)
 	if err != nil {
 		fail("采集目标控制面 %s 的事实失败: %v", s.To.APIServer, err)
 		return
@@ -301,6 +317,13 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 	}
 
 	// 2b) join token（必须在破坏性步骤之前准备好）
+	//
+	// 先把 join-env 的落点定下来再签 token：`~` 的展开要问远端（预检已经问过一次，这里是
+	// 缓存命中），万一取不到主目录，也不该先签出一个随后必须善后的 bootstrap token。
+	toolsDir, err := s.targetCPToolsDir(ctx)
+	if err != nil {
+		return err
+	}
 	token, hash, err := createJoinToken(ctx, s)
 	if err != nil {
 		return err
@@ -320,7 +343,7 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 		token, hash, s.To.APIServer)
 	// 文件名按**节点**而不是作业：工具不再有作业 ID，而且同一个节点重复执行时
 	// 覆盖的是同一个文件（dropJoinEnv 必删），不在控制面上积累凭据残留。
-	path := joinEnvRemotePath(s.Cfg.ToolsDir, s.NodeName)
+	path := joinEnvRemotePath(toolsDir, s.NodeName)
 	remote := joinEnvWriteScript(path)
 	res, err := s.SSH.RunScriptStdin(ctx, s.To.APIServer, strings.NewReader(env), s.SSH.CommandTimeout(), remote)
 	if err != nil {
@@ -376,7 +399,11 @@ func verifyTargetPrep(ctx context.Context, s *Session) error {
 //	④ 代理指向目标控制面——join 走 localhost:6443，代理不先改就 join 会落到源集群；排在 ③
 //	   之后，节点即使重启也不会出现"拿着源集群证书、代理却指向目标"的怪状态。
 func stepCutover(ctx context.Context, s *Session) error {
-	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, s.Cfg.ToolsDir)
+	toolsDir, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		return err
+	}
+	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, toolsDir)
 	if err != nil {
 		return err
 	}
@@ -496,7 +523,11 @@ func renderProxyToTarget(ctx context.Context, s *Session) error {
 	sum := sha256.Sum256([]byte(conf))
 	pod := renderNginxPod(image, hex.EncodeToString(sum[:]))
 
-	backup := fmt.Sprintf("%s/backup/proxy-%s", strings.TrimRight(s.Cfg.ToolsDir, "/"), time.Now().Format("20060102-150405"))
+	toolsDir, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		return err
+	}
+	backup := fmt.Sprintf("%s/backup/proxy-%s", strings.TrimRight(toolsDir, "/"), time.Now().Format("20060102-150405"))
 	prep := fmt.Sprintf("mkdir -p %s /etc/nginx /etc/kubernetes/manifests; for f in /etc/nginx/nginx.conf /etc/kubernetes/manifests/nginx-proxy.yml; do [ -f $f ] && cp -a $f %s/; done; echo BACKED_UP",
 		sshx.ShellQuote(backup), sshx.ShellQuote(backup))
 	if _, err := s.SSH.RunScript(ctx, s.NodeIP, prep); err != nil {
@@ -661,7 +692,11 @@ func stepJoin(ctx context.Context, s *Session) error {
 	var nodeEnvFile string
 	defer func() { s.dropJoinEnv(ctx, nodeEnvFile) }()
 
-	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, s.Cfg.ToolsDir)
+	toolsDir, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		return err
+	}
+	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, toolsDir)
 	if err != nil {
 		return err
 	}
@@ -674,7 +709,7 @@ func stepJoin(ctx context.Context, s *Session) error {
 	if err != nil {
 		return fmt.Errorf("解码 join-env 失败: %w", err)
 	}
-	remoteEnv := fmt.Sprintf("%s/.join-env-%s.sh", strings.TrimRight(s.Cfg.ToolsDir, "/"), sanitize(s.NodeName))
+	remoteEnv := fmt.Sprintf("%s/.join-env-%s.sh", strings.TrimRight(toolsDir, "/"), sanitize(s.NodeName))
 	nodeEnvFile = remoteEnv
 	push := fmt.Sprintf("umask 077; cat > %s && chmod 600 %s", sshx.ShellQuote(remoteEnv), sshx.ShellQuote(remoteEnv))
 	if _, err := s.SSH.RunScriptStdin(ctx, s.NodeIP, strings.NewReader(string(envBytes)), s.SSH.CommandTimeout(), push); err != nil {
@@ -761,7 +796,11 @@ func stepVerify(ctx context.Context, s *Session) error {
 	if err := waitNodeReady(ctx, s, s.Opts.ReadyTimeout); err != nil {
 		return err
 	}
-	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, s.Cfg.ToolsDir)
+	toolsDir, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		return err
+	}
+	script, err := EnsureNodeScript(ctx, s.SSH, s.NodeIP, toolsDir)
 	if err != nil {
 		return err
 	}
@@ -828,7 +867,11 @@ func verifyFinal(ctx context.Context, s *Session) error {
 	}
 
 	// 事实先收集：代理 upstream 的判据要从"这台机器需不需要本地代理"出发（见下）。
-	facts, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP)
+	toolsDir, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		return err
+	}
+	facts, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP, toolsDir)
 	if err != nil {
 		return err
 	}
@@ -994,7 +1037,11 @@ func checkRuntimeDrift(ctx context.Context, s *Session) (drift error, skipped []
 }
 
 func pushRuntimeConfigToStaging(ctx context.Context, s *Session) error {
-	staging := strings.TrimRight(s.Cfg.ToolsDir, "/") + "/staging"
+	toolsDir, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		return err
+	}
+	staging := strings.TrimRight(toolsDir, "/") + "/staging"
 	res, err := s.SSH.Run(ctx, s.To.APIServer, "tar", "-C", "/", "-cf", "-", "etc/containerd/config.toml", "etc/containerd/certs.d")
 	if err != nil {
 		return fmt.Errorf("在目标控制面打包运行时配置失败: %w", err)

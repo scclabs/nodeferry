@@ -139,7 +139,7 @@ kv() { printf '%s\t%s\n' "$1" "$2"; }
 kv hostname "$(hostname 2>/dev/null)"
 kv kubelet_state "$(systemctl is-active kubelet 2>/dev/null || true)"
 kv disk_free_mb "$(df -Pm / 2>/dev/null | awk 'NR==2{print $4}')"
-kv staging_mb "$(du -sm /root/tools/staging 2>/dev/null | cut -f1)"
+kv staging_mb "$(du -sm __TOOLS_STAGING__ 2>/dev/null | cut -f1)"
 kv identities "$(ls /etc/kubernetes-identities 2>/dev/null | tr '\n' ',')"
 kv ca_b64 "$(b64 /etc/kubernetes/ssl/ca.crt)"
 # 身份文件是否完整，是“算不算已搬完”的判据（见 internal/move/locate.go）：只看 CA 不够。
@@ -201,9 +201,41 @@ kv cdi_dirs "$([ -d /etc/cdi ] && printf '%s,' /etc/cdi; [ -d /var/run/cdi ] && 
 exit 0
 `
 
+// toolsStagingPlaceholder 是采集脚本里 staging 目录的占位符，由 collectScriptFor 替换。
+//
+// 为什么不在脚本里写死 /root/tools：工作目录现在由配置决定（默认 ~/.nodeferry/tools），
+// 而且 `~` 只有远端自己知道该展开成什么。脚本是内嵌常量、不带参数，所以留一个占位符。
+const toolsStagingPlaceholder = "__TOOLS_STAGING__"
+
+// validateToolsDir 是 Collect 的入口门禁（纯函数，便于单测）：未展开的 `~` 直接拒绝。
+//
+// 放行的话后果很隐蔽：`du -sm '~/.nodeferry/tools/staging'` 只是量不到目录，
+// staging_mb 变成 0，报告里看不出任何异常。
+func validateToolsDir(toolsDir string) error {
+	if toolsDir == "~" || strings.HasPrefix(toolsDir, "~/") {
+		return fmt.Errorf("toolsDir %q 还是未展开的 `~`：应先按该主机的 $HOME 展开再采集事实", toolsDir)
+	}
+	return nil
+}
+
+// collectScriptFor 生成真正下发的采集脚本（纯函数，便于单测）。
+//
+// staging 路径来自配置，可能含空格或引号，一律 ShellQuote 后再拼进 `du -sm`；
+// 空路径退化成 "/staging"（du 失败 → staging_mb 记 0），不会误报占用。
+func collectScriptFor(toolsDir string) string {
+	staging := strings.TrimRight(toolsDir, "/") + "/staging"
+	return strings.Replace(collectScript, toolsStagingPlaceholder, sshx.ShellQuote(staging), 1)
+}
+
 // Collect 采集一台节点的事实。
-func Collect(ctx context.Context, ex Executor, host string) (Facts, error) {
-	res, err := ex.RunScript(ctx, host, collectScript)
+//
+// toolsDir 是**已解析**的远端工作目录（配置里的 `~` 已按该主机的 $HOME 展开，见
+// internal/move/toolsdir.go）：它只用于报告 staging 占用。
+func Collect(ctx context.Context, ex Executor, host, toolsDir string) (Facts, error) {
+	if err := validateToolsDir(toolsDir); err != nil {
+		return Facts{}, err
+	}
+	res, err := ex.RunScript(ctx, host, collectScriptFor(toolsDir))
 	if err != nil {
 		return Facts{}, err
 	}

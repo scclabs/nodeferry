@@ -117,6 +117,10 @@ IP）的先决准备见 [`docs/runbook.md` §3.6](docs/runbook.md)。
 `~/.nodeferry/config.yaml`；`--config <路径>` 可以显式指向别处（逃生门），但**没有搜索顺序**、
 没有环境变量——省掉"我改的那份为什么没生效"。
 
+远端工作目录（`toolsDir`）默认 **`~/.nodeferry/tools`**：节点脚本、join-env、staging、
+日志与代理备份都落在那儿（与执行机上的 `~/.nodeferry/bin` 同属一套约定）。`~` 按**各主机自己的
+`$HOME` 展开**（默认 root 即 `/root/.nodeferry/tools`）；要固定位置就写绝对路径，例如 `toolsDir: /srv/nodeferry`。
+
 **不用手写**：`nodeferry config init ~/.kube/a.conf ~/.kube/b.conf`——输入只有 kubeconfig
 （一个文件里有多个集群也行），其余全部推导：
 

@@ -79,7 +79,10 @@ func Default() Config {
 	return Config{
 		LogLevel:  "info",
 		LogFormat: "text",
-		ToolsDir:  "/root/tools",
+		// 项目约定：工具相关的一切都收在 ~/.nodeferry/ 下（执行机上装的是 ~/.nodeferry/bin/nodeferry，
+		// 这里是**远端**节点/控制面上的工作目录）。`~` 由每台主机自己的 $HOME 展开——展开跟的是
+		// 远端登录用户，写死 /root 就等于把它钉死；展开在 internal/move（问远端要 $HOME）。
+		ToolsDir: "~/.nodeferry/tools",
 		SSH: SSH{
 			User:           "root",
 			Port:           22,
@@ -254,8 +257,18 @@ func (c Config) ValidateShape() error {
 	default:
 		errs = append(errs, fmt.Errorf("logFormat %q 非法（text/json）", c.LogFormat))
 	}
-	if strings.TrimSpace(c.ToolsDir) == "" {
+	// toolsDir 必须是"绝对路径"或"~/ 开头"：相对路径会被各主机按各自的工作目录解释，
+	// 同一份配置在不同主机上落到不同地方，而且报错时看不出是路径写错了。
+	// 这里不展开 `~`（那是每台远端主机自己的事，见 internal/move.Session.toolsDirOn）。
+	switch {
+	case strings.TrimSpace(c.ToolsDir) == "":
 		errs = append(errs, errors.New("toolsDir 不能为空"))
+	case c.ToolsDir == "~" || strings.HasPrefix(c.ToolsDir, "~/"):
+		// OK：交给远端展开
+	case strings.HasPrefix(c.ToolsDir, "/"):
+		// OK：绝对路径，各主机一致
+	default:
+		errs = append(errs, fmt.Errorf("toolsDir %q 必须是绝对路径或以 ~/ 开头（相对路径会在各主机上落到不同位置）", c.ToolsDir))
 	}
 	// user 留空、port 为 0 都表示"不传 -l/-p"，交给执行机的 ~/.ssh/config。
 	if c.SSH.Port < 0 || c.SSH.Port > 65535 {

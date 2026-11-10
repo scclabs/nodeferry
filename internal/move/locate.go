@@ -138,7 +138,11 @@ func (s *Session) nodeFacts(ctx context.Context) (nodefacts.Facts, error) {
 	if s.facts != nil {
 		return *s.facts, nil
 	}
-	f, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP)
+	toolsDir, err := s.nodeToolsDir(ctx)
+	if err != nil {
+		return nodefacts.Facts{}, err
+	}
+	f, err := nodefacts.Collect(ctx, s.SSH, s.NodeIP, toolsDir)
 	if err != nil {
 		return nodefacts.Facts{}, fmt.Errorf("无法采集节点 %s 的事实: %w", s.NodeIP, err)
 	}

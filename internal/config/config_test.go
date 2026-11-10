@@ -196,10 +196,11 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		"非法日志级别": "logLevel: verbose\n",
 		"非法端口":   "ssh: {port: 70000}\n",
 
-		"时长非法":       "ssh: {connectTimeout: 3x}\n",
-		"集群指纹非法":     "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: zz}]\n",
-		"两套集群共用 CA":  "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.5, controlPlanes: [1.2.3.5], caFingerprint: " + fp64 + "}]\n",
-		"控制面被两套集群共用": "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64b + "}]\n",
+		"时长非法":          "ssh: {connectTimeout: 3x}\n",
+		"toolsDir 相对路径": "toolsDir: tools\n", // 相对路径会在各主机上落到不同位置
+		"集群指纹非法":        "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: zz}]\n",
+		"两套集群共用 CA":     "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.5, controlPlanes: [1.2.3.5], caFingerprint: " + fp64 + "}]\n",
+		"控制面被两套集群共用":    "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64b + "}]\n",
 	}
 	for name, y := range cases {
 		if _, err := Load(Options{Path: write(t, y)}); err == nil {
@@ -318,5 +319,51 @@ func TestExpand(t *testing.T) {
 	}
 	if got := Expand(""); got != "" {
 		t.Fatalf("空路径应原样返回，得到 %q", got)
+	}
+}
+
+// TestToolsDirDefaultIsUnderNodeferry：远端工作目录的默认值必须符合项目约定
+// （工具相关的东西都收在 `~/.nodeferry/` 下），而且它只在文档里写对是不够的——
+// 运维是照着 README/示例找文件的，两边必须一致。
+func TestToolsDirDefaultIsUnderNodeferry(t *testing.T) {
+	def := Default().ToolsDir
+	if def != "~/.nodeferry/tools" {
+		t.Fatalf("toolsDir 默认值 = %q，期望 ~/.nodeferry/tools", def)
+	}
+	// 默认值本身必须过校验（否则 `config init` 生成的配置一加载就报错）。
+	if err := Default().ValidateShape(); err != nil {
+		t.Errorf("默认配置应当通过形态校验: %v", err)
+	}
+	for _, doc := range []string{"../../README.md", "../../examples/nodeferry.yaml", "../../docs/runbook.md"} {
+		data, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatalf("读不到 %s: %v", doc, err)
+		}
+		if !strings.Contains(string(data), def) {
+			t.Errorf("%s 里没有出现默认工作目录 %q（代码与文档必须一致）", doc, def)
+		}
+	}
+}
+
+// TestToolsDirShape：只允许绝对路径或 `~/` 开头。
+//
+// `~` 的展开是**每台主机自己的事**（见 internal/move/toolsdir.go），配置层既不展开也不猜；
+// 但相对路径必须在这里就拒掉——同一份配置在节点与目标控制面上会落到不同目录。
+func TestToolsDirShape(t *testing.T) {
+	ok := []string{"~/.nodeferry/tools", "~", "/root/tools", "/srv/nodeferry"}
+	for _, dir := range ok {
+		c := Default()
+		c.ToolsDir = dir
+		if err := c.ValidateShape(); err != nil {
+			t.Errorf("toolsDir %q 应当合法: %v", dir, err)
+		}
+	}
+	bad := []string{"", "   ", "tools", "./tools", "tools/sub"}
+	for _, dir := range bad {
+		c := Default()
+		c.ToolsDir = dir
+		if err := c.ValidateShape(); err == nil {
+			t.Errorf("toolsDir %q 应当被拒绝", dir)
+		}
 	}
 }

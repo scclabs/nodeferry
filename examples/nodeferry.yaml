@@ -38,7 +38,9 @@ clusters:
 
 # ——— 以下是可选覆盖项，默认值都能直接用 ———
 #
-# toolsDir: /root/tools     # 远端工作目录：脚本、日志、备份都放这里
+# toolsDir: ~/.nodeferry/tools   # 远端工作目录（默认值）：脚本、日志、staging、备份都放这里；
+#                               # `~` 按**各主机自己的 $HOME** 展开（默认 root 即 /root/.nodeferry/tools），
+#                               # 想固定位置就写绝对路径（例如 /srv/nodeferry）
 # logLevel: info            # debug | info | warn | error
 # logFormat: text           # text | json
 #

@@ -254,3 +254,46 @@ func TestParseGPUFactsOnPlainNode(t *testing.T) {
 		t.Fatalf("普通节点不应有 GPU 痕迹: %#v", g)
 	}
 }
+
+// TestCollectScriptForEmbedsStagingPath：staging 占用要量的是**配置的工作目录**，
+// 不是写死的 /root/tools——否则换了默认值以后报告里永远是 0，还看不出异常。
+func TestCollectScriptForEmbedsStagingPath(t *testing.T) {
+	script := collectScriptFor("/root/.nodeferry/tools")
+	if strings.Contains(script, toolsStagingPlaceholder) {
+		t.Fatalf("占位符没有被替换：%s", script)
+	}
+	// ShellQuote 只在必要时加引号：安全路径保持裸写（可读性更好），所以这里比对裸写形式。
+	if !strings.Contains(script, `du -sm /root/.nodeferry/tools/staging`) {
+		t.Errorf("staging 路径应嵌进 du：%s", script)
+	}
+	// 模板本身必须保持可执行形状（其余字段都在），替换只动了一处。
+	if strings.Count(script, "kv ") != strings.Count(collectScript, "kv ") {
+		t.Errorf("替换不应增删采集字段")
+	}
+}
+
+// TestCollectScriptForQuotesPaths：toolsDir 来自配置，可能带空格/引号；拼进 shell 必须被引号包住。
+func TestCollectScriptForQuotesPaths(t *testing.T) {
+	script := collectScriptFor("/srv/my tools")
+	if !strings.Contains(script, `'/srv/my tools/staging'`) {
+		t.Errorf("带空格的 staging 路径必须被引号包住：%s", script)
+	}
+	if strings.Contains(script, "du -sm /srv/my tools/staging") {
+		t.Errorf("未加引号的路径会被 shell 拆词：%s", script)
+	}
+}
+
+// TestValidateToolsDirRejectsUnresolvedTilde：未展开的 `~` 会让 du 静默量不到目录
+// （staging_mb=0，报告里看不出问题），必须在入口拒掉。
+func TestValidateToolsDirRejectsUnresolvedTilde(t *testing.T) {
+	for _, bad := range []string{"~", "~/.nodeferry/tools"} {
+		if err := validateToolsDir(bad); err == nil {
+			t.Errorf("validateToolsDir(%q) 应当报错", bad)
+		}
+	}
+	for _, good := range []string{"/root/.nodeferry/tools", "/srv/nodeferry", ""} {
+		if err := validateToolsDir(good); err != nil {
+			t.Errorf("validateToolsDir(%q) 不应报错: %v", good, err)
+		}
+	}
+}

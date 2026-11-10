@@ -104,6 +104,10 @@ type Session struct {
 	nodeCA     string
 	nginxImage string
 
+	// toolsDirByHost 缓存每台主机上已展开的远端工作目录（配置默认 `~/.nodeferry/tools`，
+	// `~` 只能由远端展开，见 toolsdir.go）。按主机缓存是因为节点与目标控制面是两个 $HOME。
+	toolsDirByHost map[string]string
+
 	// path 是本次走哪条路，由 resolve 阶段的归属判定得出（见 locate.go）。
 	path Path
 

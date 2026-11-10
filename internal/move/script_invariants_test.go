@@ -364,3 +364,90 @@ func TestCrossCheckReadsMasterFPThroughGlobal(t *testing.T) {
 		t.Error("crosscheck_master_ca 应从 MASTER_FP_OUT 取结果（配合直接调用 master_ca_fp）")
 	}
 }
+
+// TestJoinUsesThreeStateCACheck 锁住 cmd_join 里两处 CA 核对的形态。
+//
+// 为什么值得锁：真机上撞到的是"节点无法 SSH 到目标控制面"，而旧写法在取不到控制面 CA 时
+// 会照样打印 ok「已存在的 ca.crt 与集群一致」「CA hash 与控制面一致」——把"根本没核对"
+// 报成"核对通过"。这与本仓库"取不到值不算通过"的原则相反，也和 verify 那边已经修好的
+// 三态语义不一致（同一件事的两种说法会让人以为 join 真的核对过了）。
+func TestJoinUsesThreeStateCACheck(t *testing.T) {
+	join := shellFunc(t, "cmd_join")
+	if n := strings.Count(join, "master_ca_agreement"); n != 2 {
+		t.Errorf("cmd_join 里两处 CA 核对（已存在的 ca.crt、JOIN_TOKEN_CACERT_HASH）都要走三态 helper，实际 %d 处", n)
+	}
+	if strings.Contains(join, "$(master_ca_fp)") || strings.Contains(join, "mfp2") {
+		t.Error("cmd_join 不能再自己取控制面 CA 指纹：$(...) 是子 shell，取不到时的原因会丢，而且会被报成一致")
+	}
+	if strings.Contains(nodeJoinScript, `ok "已存在的 ca.crt 与集群一致"`) {
+		t.Error("不许再出现「已存在的 ca.crt 与集群一致」这种无条件 ok：取不到控制面 CA 时它并不成立")
+	}
+}
+
+// TestMasterCAAgreementThreeStates 用真 bash 跑一遍 master_ca_agreement 的三态。
+//
+// 三个计数器是 join 退出码的来源：第二跳不通只能 WARN（这条核对本来就是冗余的——硬判据是
+// kubeadm 的 CA hash 与 apiserver 实测），但绝不能算 PASS；真不一致必须 FAIL 并给出处置建议。
+func TestMasterCAAgreementThreeStates(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("环境里没有 bash：跳过行为用例（文本不变量由 TestJoinUsesThreeStateCACheck 守着）")
+	}
+	script, err := filepath.Abs(filepath.Join("scripts", NodeJoinScriptName))
+	if err != nil {
+		t.Fatalf("定位内嵌脚本失败: %v", err)
+	}
+	const localFP = "9b36ca802de5c1f0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	harness := `exit() { :; }
+source "$1" >/dev/null 2>&1 || true
+master_ca_fp() { MASTER_FP_OUT="$STUB_MFP"; MASTER_FP_ERR="${STUB_ERR:-}"; }
+MASTER=192.168.3.21
+master_ca_agreement "$LOCAL_FP" "已存在的 ca.crt" "先 purge"
+printf 'RESULT PASS=%d WARN=%d FAIL=%d\n' "$PASS_N" "$WARN_N" "$FAIL_N"`
+	cases := []struct {
+		name                         string
+		mfp, errText                 string
+		wantPASS, wantWARN, wantFAIL int
+		wantOut, wantAlso            string
+		wantDie                      bool   // 不一致时必须走 die（join 要停），而不是只记一个 bad
+		why                          string // 这一行的语义，失败时好读
+	}{
+		// die 与 bad 的区别：die 打 [ERROR] 并 exit 1（harness 里 exit 被打桩，所以 FAIL_N 不增），
+		// 这正是 join 想要的——不一致就不能继续往目标集群 join。
+		{"取不到控制面 CA（第二跳不通）", "", "Permission denied (publickey).", 0, 1, 0,
+			"未核对已存在的 ca.crt", "Permission denied (publickey).", false,
+			"取不到 ≠ 一致：只能是 WARN，不能算 PASS"},
+		{"与集群 CA 一致", localFP, "", 1, 0, 0,
+			"已存在的 ca.crt与 MASTER=192.168.3.21 的集群 CA 一致", "", false,
+			"真核对上了才允许报一致"},
+		{"与集群 CA 不一致", "deadbeef1234c1f0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", 0, 0, 0,
+			"先 purge", "不一致", true,
+			"不一致必须 [ERROR] 中止，并给出处置建议"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cmd := exec.Command(bash, "-c", harness, "harness", script)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(),
+				"STUB_MFP="+c.mfp, "STUB_ERR="+c.errText, "LOCAL_FP="+localFP)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("harness 执行失败: %v\n%s", err, out)
+			}
+			got := string(out)
+			want := fmt.Sprintf("RESULT PASS=%d WARN=%d FAIL=%d", c.wantPASS, c.wantWARN, c.wantFAIL)
+			if !strings.Contains(got, want) {
+				t.Errorf("三态结果不对：期望 %q\n实际输出:\n%s", want, got)
+			}
+			if !strings.Contains(got, c.wantOut) {
+				t.Errorf("输出里应包含 %q\n实际输出:\n%s", c.wantOut, got)
+			}
+			if c.wantAlso != "" && !strings.Contains(got, c.wantAlso) {
+				t.Errorf("输出里应包含 %q\n实际输出:\n%s", c.wantAlso, got)
+			}
+			if die := strings.Contains(got, "[ERROR]"); die != c.wantDie {
+				t.Errorf("%s：期望 wantDie=%v，实际 %v\n%s", c.why, c.wantDie, die, got)
+			}
+		})
+	}
+}

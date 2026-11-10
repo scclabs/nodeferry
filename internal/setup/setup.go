@@ -111,7 +111,7 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 			}
 			resolved = append(resolved, Resolved{
 				Cluster: registry.Cluster{Name: name, ControlPlanes: planes, CAFingerprint: c.CAFingerprint()},
-				From:    fmt.Sprintf("%s：用%s（cluster %s）", path, how, clusterName),
+				From:    fromLine(path, how, clusterName),
 			})
 			log.Info("集群身份已推导",
 				"cluster", name, "controlPlanes", strings.Join(planes, ","),
@@ -124,9 +124,25 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 	}
 	// 与运行期同一套校验：宁可在这里报错，也不要生成一份"能读但会串集群"的配置。
 	if _, err := registry.New(clusters); err != nil {
-		return nil, err
+		// 校验错误按配置里的下标点名（clusters[0]），而人手里拿的是文件：把下标对回来源，
+		// 否则"clusters[0] 是哪个文件"还得自己数一遍（曾经的实例：kubeconfig 里 cluster 没名字
+		// → "clusters[0] (): name 不能为空"，看不出是哪个文件）。
+		var from strings.Builder
+		for i, r := range resolved {
+			fmt.Fprintf(&from, "\n  clusters[%d] ← %s", i, r.From)
+		}
+		return nil, fmt.Errorf("%w（集群身份来源：%s）", err, from.String())
 	}
 	return resolved, nil
+}
+
+// fromLine 写"这份身份是怎么来的"：名字缺失时就直说没有名字，不要在抬头里留一个空的
+// "（cluster ）"——那是排查时最碍眼的一处。
+func fromLine(path, how, clusterName string) string {
+	if strings.TrimSpace(clusterName) == "" {
+		return fmt.Sprintf("%s：用%s（kubeconfig 里的 cluster 没有名字）", path, how)
+	}
+	return fmt.Sprintf("%s：用%s（cluster %s）", path, how, clusterName)
 }
 
 // clientFor 用 kubeconfig 里**指定**的 cluster 构造客户端。
@@ -211,8 +227,9 @@ func internalIP(n corev1.Node) string {
 }
 
 // namePicker 决定集群短名，并且**总是**能给出一个：先用 kubeconfig 里的 cluster 名，
-// 撞车（多套 kubespray 集群的 cluster 名都叫 cluster.local）时改用文件路径推导，
-// 再撞车就加序号。取名依据会写进生成文件的抬头——自动决定不等于不透明。
+// 缺失/空白、撞车（多套 kubespray 集群的 cluster 名都叫 cluster.local）、或名字本身运行期
+// 校验过不了时，改用文件路径推导，再撞车就加序号。取名依据会写进生成文件的抬头——
+// 自动决定不等于不透明。
 type namePicker struct {
 	taken map[string]bool
 	log   *slog.Logger
@@ -224,20 +241,46 @@ func newNamePicker(log *slog.Logger) *namePicker {
 
 // take 返回集群名与"名字是怎么来的"。
 func (p *namePicker) take(clusterName, path string) (name, how string) {
-	if !genericNames[strings.ToLower(clusterName)] && !p.taken[clusterName] {
-		p.taken[clusterName] = true
-		return clusterName, "kubeconfig 里的 cluster 名"
+	why := unusableName(clusterName)
+	if why == "" {
+		if !p.taken[clusterName] {
+			p.taken[clusterName] = true
+			return clusterName, "kubeconfig 里的 cluster 名"
+		}
+		why = "与已登记的集群名重复"
 	}
 	base, from := fromPath(path), "文件路径"
 	candidate := base
+	// 这里只判"撞车/通用名"，不判 unusableName：带空格的名字换多少次序号都仍带空格，
+	// 把它写进循环条件会变成死循环。路径名本身带空格属于另一件事，交给运行期校验点名。
 	for i := 2; p.taken[candidate] || genericNames[strings.ToLower(candidate)]; i++ {
 		candidate = fmt.Sprintf("%s-%d", base, i)
 		from = "文件路径 + 序号"
 	}
-	p.log.Info("kubeconfig 里的集群名不能用或已重复，改用路径推导",
-		"cluster", clusterName, "name", candidate, "how", from, "path", path)
+	p.log.Info("kubeconfig 里的集群名不能用，改用路径推导",
+		"cluster", clusterName, "why", why, "name", candidate, "how", from, "path", path)
 	p.taken[candidate] = true
 	return candidate, from
+}
+
+// unusableName 判定 kubeconfig 里的 cluster 名能不能直接当集群短名：能用返回空串，
+// 不能用则返回一句原因（写进日志，让人知道名字为什么被换掉）。
+//
+// 空名是真实存在的输入：kubeconfig 里 name 键缺失、写空串、写 null，clientcmd 都会解析成
+// 一个键为 "" 的 cluster，且不报任何错。它不是"合法但难看的名字"，而是**没有名字**——
+// 必须像通用名一样回退到文件路径，否则会一路走到 registry 校验，最后报一句
+// "clusters[0] (): name 不能为空"，既看不出是哪个文件，也浪费了工具本来就能推出来的名字。
+// 带空格/制表/斜杠的名字运行期校验（registry.Cluster.validate）本来就会拒绝，同样回退。
+func unusableName(clusterName string) string {
+	switch {
+	case strings.TrimSpace(clusterName) == "":
+		return "cluster 名为空（kubeconfig 里 name 缺失或为空串）"
+	case strings.ContainsAny(clusterName, " \t/"):
+		return "cluster 名含空格或斜杠"
+	case genericNames[strings.ToLower(clusterName)]:
+		return "cluster 名过于通用"
+	}
+	return ""
 }
 
 // fromPath 从文件路径推导集群名：文件名（剥掉扩展名）优先，通用名（admin.conf/config）则

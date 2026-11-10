@@ -289,6 +289,13 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 		stepErr := s.runStepLimited(ctx, st)
 		if stepErr != nil {
 			res.FailedAt, res.Err = st.ID, stepErr
+			// 失败也要收尾**凭据**：target-prep 一签发，token 就能在目标集群里换到 kubelet 身份；
+			// 而这次搬运没走完（重跑会重新签发，不需要复用）。不放在 target-prep 里面是因为
+			// 切换/join 失败同样会把它留在集群里直到 TTL。
+			if s.joinTokenSecret != "" {
+				s.Log.Warn("步骤失败，先删掉已签发的 bootstrap token（不让它活到 TTL）", "step", st.ID)
+				s.dropBootstrapToken(context.WithoutCancel(ctx))
+			}
 			log.Error("步骤失败", "step", st.ID, "err", stepErr, "elapsed", time.Since(start).Round(time.Millisecond))
 			return res, fmt.Errorf("步骤 %s 失败: %w", st.ID, stepErr)
 		}

@@ -11,9 +11,20 @@ export GOCACHE="$PWD/.cache/go-build"
 # GOPATH 变了之后 GOMODCACHE 会跟着变成 $GOPATH/pkg/mod，这里显式写出便于排查。
 export GOMODCACHE="$GOPATH/pkg/mod"
 
-# 注意：如果系统导出了 GOROOT 且它指向的 Go 版本低于 go.mod 要求的版本，
-# 会出现 "compile: version ... does not match go tool version ..."。
-# 这种情况下先 `unset GOROOT`，让 go 使用与 go.mod 匹配的工具链。
+# GOROOT 自纠：官方 pkg 安装器会把 `export GOROOT="/usr/local/go"` 写进 shell 配置，那里可能是
+# 一套旧 Go（例如 1.23），而 go.mod 要求 1.27.3。这种混用会让构建喷出上百行
+#   compile: version "go1.23.0" does not match go tool version "go1.27.3"
+#   asm: flag provided but not defined: -std
+# 而真正的修法就是一行 `unset GOROOT`；既然这个文件就是为“让构建跑起来”存在，就不只提醒，直接做。
 if [ -n "${GOROOT:-}" ]; then
-	printf '.goenv: 已导出 GOROOT=%s；若构建报版本不匹配，请先 unset GOROOT\n' "$GOROOT" >&2
+	_goenv_req=$(awk '$1 == "go" { print $2; exit }' go.mod 2>/dev/null)
+	_goenv_tv=$(awk 'NR == 1 { sub(/^go/, ""); print }' "$GOROOT/VERSION" 2>/dev/null)
+	if [ -n "$_goenv_req" ] && [ -n "$_goenv_tv" ] && [ "$_goenv_tv" != "$_goenv_req" ]; then
+		printf '.goenv: GOROOT=%s 是 go%s，go.mod 要求 go%s —— 已 unset GOROOT，改用匹配的工具链\n' \
+			"$GOROOT" "$_goenv_tv" "$_goenv_req" >&2
+		unset GOROOT
+	else
+		printf '.goenv: 保留已导出的 GOROOT=%s\n' "$GOROOT" >&2
+	fi
+	unset _goenv_req _goenv_tv
 fi

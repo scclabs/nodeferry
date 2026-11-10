@@ -42,7 +42,13 @@ make install        # 安装到 /root/.nodeferry/bin
 ```
 
 也可以在 [Releases](https://github.com/scclabs/nodeferry/releases) 取 `nodeferry-linux-amd64` 与同名 `.sha256`，校验后再用。
-工具链版本以 `go.mod` 为准；受限环境（不能写全局 GOPATH）先 `source ./.goenv`。
+工具链版本以 `go.mod` 为准；受限环境（不能写全局 GOPATH）先 `source ./.goenv`（它会把
+GOROOT 与 `go.mod` 要求对不上时直接 `unset`，见下）。
+
+构建前会自检 `go` 与它使用的 `GOROOT` 是否同一套安装（`make verify-toolchain`）。两者混用时
+（典型：官方 pkg 安装器写进 shell 配置的 `export GOROOT="/usr/local/go"` 是一套旧 Go，而 `go`
+来自另一套），构建会喷出上百行 `compile: version ... does not match go tool version ...`，
+单上看像是代码或依赖坏了；现在只给一句 `unset GOROOT` 的提示。
 
 ## 快速开始
 
@@ -116,7 +122,7 @@ IP）的先决准备见 [`docs/runbook.md` §3.6](docs/runbook.md)。
 
 | 推导项 | 来源 |
 | --- | --- |
-| 集群短名 | kubeconfig 里的 cluster 名（重复或过于通用时用文件路径推导） |
+| 集群短名 | kubeconfig 里的 cluster 名（缺失、重复或过于通用时用文件路径推导） |
 | `caFingerprint` | kubeconfig 的 CA 公钥 DER 的 sha256（离线算出，不碰集群） |
 | `controlPlanes` | API 里带控制面角色的节点 InternalIP——**完整列表**，节点代理 upstream 的期望值 |
 | `apiServer` | 控制面列表的第一个 |

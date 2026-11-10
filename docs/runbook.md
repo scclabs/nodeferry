@@ -66,11 +66,11 @@ nodeferry move --node <ip|name> --from A --to B --plan    # 零副作用预检
 | --- | --- |
 | 节点 CA 既不属于 A 也不属于 B（写了 `--from` 时） | 位置不明：先人工确认它到底在哪套集群；若确实是待接入的机器，去掉 `--from` 走无源路径 |
 | 节点上有**完整的**旧身份（CA + `kubelet.conf`，即它正活在另一套集群里） | 直接接入会串集群，因此默认拒绝：确认要复用就加 `--reset`（旧身份会被直接删除，节点上不留副本） |
-| 源集群里有非 DaemonSet 负载 | 与业务确认可中断，或先驱逐；确认后加 `--force` |
+| 源集群里有非 DaemonSet 负载 | 与业务确认可中断，或先驱逐；确认后加 `--force`。**已终结**（Succeeded/Failed）的 Pod 不算：GPU Operator 的 `nvidia-cuda-validator` 是一次性 Job，跑完就留在节点上，拿它拦人等于永远拦下去（日志会把这类 Pod 单独列一行） |
 | 目标集群有同名对象，且是**这台机器的死记录** | 无需操作：工具自动清理后按全新节点加入（日志会写明清理了什么） |
 | 目标集群有同名节点，且是**活的成员或归属不明** | 工具拒绝执行并说明原因：先人工弄清这个名字到底属于哪个集群，处理后再跑 |
 | 版本不一致 | 对齐版本，或确认可互换后加 `--allow-skew` |
-| 运行时文件（containerd 配置/runc）不一致 | 确认可接受后加 `--allow-runtime-drift`，并人工核对 staging 里的差异文件 |
+| 运行时文件（containerd 配置/runc）不一致 | 确认可接受后加 `--allow-runtime-drift`，并人工核对 staging 里的差异文件。`move` 路径**不会**用 staging 覆盖节点现网文件（只有新节点上线时手工执行脚本的 `prepare` 才会，且先备份）：所以这一项要确认的是“节点带着源集群的运行时配置去连目标集群”可不可以，而不是“即将被改掉”。注意这条比的是**整文件 sha256**：TOML 的键顺序/缩进/显式零值差异也会命中，而语义可能完全相同（真机上常见的唯一语义差异是 GPU Operator 写进节点 config.toml 的 `imports = ["/etc/containerd/conf.d/*.toml"]`）——拿 `diff -u` 或 `containerd config dump` 看过再决定 |
 | 运行时文件在节点与目标控制面上都不存在 | 不算通过（工具会 WARN 说明"未参与核对"）：先确认该组件是否本来就没有这个文件 |
 | 控制面 CA 与注册表不一致 | CA 轮换过：先更新注册表里的 `caFingerprint` |
 

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -158,22 +159,65 @@ func (c *Client) ServerVersion() (string, error) {
 	return info.GitVersion, nil
 }
 
-// GPUProviderDaemonSets 返回目标集群里可能提供 GPU 资源的 DaemonSet 名字
-// （GPU Operator 的 device plugin、裸 nvidia-device-plugin、DCGM 等）。
+// GPUProviderDaemonSets 返回目标集群里可能提供 GPU 资源的 DaemonSet（`命名空间/名字`：
+// GPU Operator 的 device plugin、裸 nvidia-device-plugin、DCGM 等）。
 // 只读探测：它决定“平移后 nvidia.com/gpu 会不会回来”。
+//
+// 必须扫**全部**命名空间：NVIDIA GPU Operator 的 chart 默认装在自己的 `gpu-operator`
+// 命名空间（真机上 `gpu-operator/nvidia-cuda-validator` 就是这么来的），只看 kube-system
+// 会把“目标集群明明有供给方”读成“没有供给方”——那是一条风险告知，说反了直接影响
+// “要不要把 GPU 节点搬过去”的判断（设计意图见
+// docs/research/nodeferry-gpu-node-migration-nvidia-stack.md §10 第 2 条）。
 func (c *Client) GPUProviderDaemonSets(ctx context.Context) ([]string, error) {
-	list, err := c.typed.AppsV1().DaemonSets("kube-system").List(ctx, metav1.ListOptions{})
+	list, err := c.typed.AppsV1().DaemonSets("").List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("列出 kube-system 的 DaemonSet 失败: %w", err)
+		return nil, fmt.Errorf("列出集群的 DaemonSet 失败: %w", err)
 	}
+	return gpuProviderDSNames(list.Items), nil
+}
+
+// gpuProviderDSNames 从 DaemonSet 列表里挑出 GPU 供给方（`命名空间/名字`）。纯函数，便于单测。
+//
+// 不按命名空间筛：GPU Operator 默认在 `gpu-operator`，裸 device plugin 常在 `kube-system`，
+// 两者都是供给方（名字里带 nvidia/gpu/dcgm 即可，见 nameMatchesGPU）。
+func gpuProviderDSNames(dss []appsv1.DaemonSet) []string {
 	var out []string
-	for _, ds := range list.Items {
+	for _, ds := range dss {
 		if nameMatchesGPU(ds.Name) {
-			out = append(out, ds.Name)
+			out = append(out, ds.Namespace+"/"+ds.Name)
 		}
 	}
 	sort.Strings(out)
-	return out, nil
+	return out
+}
+
+// gpuResourceName 是 device plugin 向 kubelet 注册的资源名。
+const gpuResourceName = corev1.ResourceName("nvidia.com/gpu")
+
+// GPUCapacityNodes 返回目标集群里**已经在卖** GPU 的节点（`节点名(nvidia.com/gpu=N)`）。
+//
+// 这是比 DaemonSet 名单更硬的一条证据：kubelet 的 allocatable 里有这个资源，说明确实
+// 有 device plugin 注册成功了（见 Kubernetes Device Plugins 文档）。供给方用别的名字、
+// 或不以 DaemonSet 形式部署时由它兜底，与上面那份研究文档里的两种探测方式是同一件事。
+func (c *Client) GPUCapacityNodes(ctx context.Context) ([]string, error) {
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return gpuCapacityNodeNames(nodes), nil
+}
+
+// gpuCapacityNodeNames 从节点列表里挑出 allocatable 里**真在卖** nvidia.com/gpu 的（纯函数）。
+// 资源名存在但数量为 0 不算：那只是插件注册过、现在没有可用设备。
+func gpuCapacityNodeNames(nodes []corev1.Node) []string {
+	var out []string
+	for _, n := range nodes {
+		if q, ok := n.Status.Allocatable[gpuResourceName]; ok && !q.IsZero() {
+			out = append(out, fmt.Sprintf("%s(nvidia.com/gpu=%s)", n.Name, q.String()))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // nameMatchesGPU 判断 DaemonSet 名字是否与 GPU 相关。

@@ -39,7 +39,7 @@ func (a *App) newConfigInitCmd() *cobra.Command {
 一个文件里有多个集群也能用，合并过的 ~/.kube/config 直接给它就行）。
 
 工具替你推导全部其余信息：
-  集群短名      ← kubeconfig 里的 cluster 名（重复或过于通用时用文件路径推导，仍冲突则加序号）
+  集群短名      ← kubeconfig 里的 cluster 名（缺失、重复或过于通用时用文件路径推导，仍冲突则加序号）
   caFingerprint ← kubeconfig 的 CA 公钥 DER 的 sha256（离线算出，不碰集群）
   controlPlanes ← API 里带控制面角色的节点 InternalIP（**完整列表**，节点代理 upstream 的期望值）
   apiServer     ← 控制面列表的第一个

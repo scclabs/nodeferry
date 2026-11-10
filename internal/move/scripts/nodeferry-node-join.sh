@@ -157,6 +157,26 @@ crosscheck_master_ca() {   # $1 = 本机 CA 指纹（调用方保证非空）
     bad "  与 MASTER=${MASTER} 的集群 CA 不一致（本机 ${want:0:12}… / 控制面 ${mfp:0:12}…）"
   fi
 }
+# master_ca_agreement 把"节点侧某份 CA 凭据"与 MASTER 那套集群的 CA 核对成三态。
+#
+# 与 crosscheck_master_ca 同一套语义：**取不到 ≠ 一致**。旧写法在第二跳 SSH 不通时照样打印
+# "已存在的 ca.crt 与集群一致" / "CA hash 与控制面一致"——把"根本没核对"报成"核对通过"，
+# 与本仓库"取不到值不算通过"的原则相反（而第二跳不通在真机上并不罕见）。
+#
+# 参数：$1 = 本机 CA 指纹；$2 = 被核对的东西（进日志）；$3 = 不一致时的处置建议。
+master_ca_agreement() {
+  local want="${1:-}" what="${2:-本机 CA}" remedy="${3:-先 purge}" mfp
+  master_ca_fp >/dev/null   # 直接调用：命令替换会丢掉 MASTER_FP_ERR（见 master_ca_fp 注释）
+  mfp="$MASTER_FP_OUT"
+  if [[ -z "$mfp" ]]; then
+    warn "  取不到 MASTER=${MASTER} 的 CA 指纹（节点→控制面第二跳 SSH 未打通${MASTER_FP_ERR:+：${MASTER_FP_ERR}}）→ 未核对${what}"
+  elif [[ "$want" == "$mfp" ]]; then
+    ok "  ${what}与 MASTER=${MASTER} 的集群 CA 一致"
+  else
+    die "${what}与 MASTER=${MASTER} 的集群 CA 不一致（本机 ${want:0:12}… / 控制面 ${mfp:0:12}…） → ${remedy}"
+  fi
+}
+
 expected_fp() { printf '%s' "${JOIN_TOKEN_CACERT_HASH#sha256:}" | tr 'A-F' 'a-f'; }
 
 kubeconfig_ca_fp() {   # 从 kubeconfig 推断它信任的 CA 指纹（内嵌 data 或外链文件）
@@ -682,15 +702,10 @@ cmd_join() {
     ok "无残留 kubelet.conf"
   fi
   if [[ -e "${CERT_DIR}/ca.crt" ]]; then
-    local cfp mfp
-    cfp="$(ca_fp "${CERT_DIR}/ca.crt")"; mfp="$(master_ca_fp)"
-    if [[ -n "$mfp" && "$cfp" != "$mfp" ]]; then die "${CERT_DIR}/ca.crt 与集群 CA 不一致 → 先 purge"; fi
-    ok "已存在的 ca.crt 与集群一致"
+    master_ca_agreement "$(ca_fp "${CERT_DIR}/ca.crt")" "已存在的 ca.crt" "先 purge"
   fi
   if [[ -n "$(expected_fp)" ]]; then
-    local mfp2; mfp2="$(master_ca_fp)"
-    if [[ -n "$mfp2" && "$(expected_fp)" != "$mfp2" ]]; then die "JOIN_TOKEN_CACERT_HASH 与控制面 CA 不符（token 可能来自别的集群）"; fi
-    ok "CA hash 与控制面一致"
+    master_ca_agreement "$(expected_fp)" "JOIN_TOKEN_CACERT_HASH" "重新签发 token（token 可能来自别的集群）"
   else
     warn "未提供 JOIN_TOKEN_CACERT_HASH（建议提供，避免中间人）"
   fi

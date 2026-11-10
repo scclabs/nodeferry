@@ -90,16 +90,20 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		} else {
 			ok("源集群存在 node 对象 %s", s.NodeName)
 		}
-		busy, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
+		gate, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
 		switch {
 		case err != nil:
 			fail("检查节点负载失败: %v", err)
-		case len(busy) > 0 && !s.Opts.Force:
-			fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(busy, ", "))
-		case len(busy) > 0:
-			s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行", "pods", strings.Join(busy, ", "))
+		case len(gate.Interrupting) > 0 && !s.Opts.Force:
+			fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(gate.Interrupting, ", "))
+		case len(gate.Interrupting) > 0:
+			s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行", "pods", strings.Join(gate.Interrupting, ", "))
 		default:
 			ok("节点上只有 DaemonSet / 镜像 Pod")
+		}
+		// 已终结的（Job 跑完留下的）不算打断，但也不静默吞掉：列出来，免得读者以为漏判。
+		if len(gate.Finished) > 0 {
+			ok("非 DaemonSet 但已终结的 Pod 不计入打断: %s", strings.Join(gate.Finished, ", "))
 		}
 	}
 	// 4) 目标集群同名对象：按集群事实判定，不需要操作者预先授权（见 residue.go）
@@ -301,6 +305,10 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 	if err != nil {
 		return err
 	}
+	// 签发之后**立刻**记住 token 对应的 Secret：后面任何一步失败（算 CA hash、写 join-env、
+	// 切换、join）都要能把它删掉——token 一旦签发就能在目标集群里换到 kubelet 身份，
+	// 不能因为中途故障而留在集群里活到 TTL 到期。形状异常时为空串，直接用跳过。
+	s.joinTokenSecret = bootstrapTokenSecretName(token)
 	caHash, err := controlPlaneCACertHash(ctx, s, s.To.APIServer)
 	if err != nil {
 		return fmt.Errorf("计算目标集群 CA cert hash 失败: %w", err)
@@ -312,21 +320,35 @@ func stepTargetPrep(ctx context.Context, s *Session) error {
 		token, hash, s.To.APIServer)
 	// 文件名按**节点**而不是作业：工具不再有作业 ID，而且同一个节点重复执行时
 	// 覆盖的是同一个文件（dropJoinEnv 必删），不在控制面上积累凭据残留。
-	path := strings.TrimRight(s.Cfg.ToolsDir, "/") + "/join-env-" + sanitize(s.NodeName) + ".sh"
-	remote := fmt.Sprintf("umask 077; cat > %s && chmod 600 %s && sha256sum %s | cut -d' ' -f1",
-		sshx.ShellQuote(path), sshx.ShellQuote(path), sshx.ShellQuote(path))
+	path := joinEnvRemotePath(s.Cfg.ToolsDir, s.NodeName)
+	remote := joinEnvWriteScript(path)
 	res, err := s.SSH.RunScriptStdin(ctx, s.To.APIServer, strings.NewReader(env), s.SSH.CommandTimeout(), remote)
 	if err != nil {
 		return fmt.Errorf("在目标控制面写入 join-env 失败: %w", err)
 	}
 	_ = res
 	s.joinEnvRemote = path
-	// 记住 token 对应的 Secret 名：join 成功后由 dropBootstrapToken 删掉，避免"日志里出现过
-	// 的 token 继续有效 24h"。形状异常时为空串，那边会直接跳过。
-	s.joinTokenSecret = bootstrapTokenSecretName(token)
 	s.Log.Info("token 已生成并校验（明文只存在于控制面 0600 文件，不落日志）",
 		"caHash", short(hash), "env", path)
 	return nil
+}
+
+// joinEnvRemotePath 是 join-env 在目标控制面上的落点（纯函数，便于单测）。
+func joinEnvRemotePath(toolsDir, nodeName string) string {
+	return strings.TrimRight(toolsDir, "/") + "/join-env-" + sanitize(nodeName) + ".sh"
+}
+
+// joinEnvWriteScript 生成把 join-env 落到控制面的远端脚本（纯函数，便于单测）。
+//
+// **必须先 mkdir -p**：工具只在**节点**上建过 toolsDir（下放节点脚本时建），目标控制面上
+// 不一定存在。原来的写法直接 `cat > /root/tools/join-env-X.sh`，在没建过目录的控制面上会以
+// `bash: line 1: /root/tools/join-env-g0008.sh: No such file or directory` 失败——报错看上去
+// 像“文件写不进去”，完全指不到“目录不存在”这个真因。
+// umask 077 在 mkdir 之前生效，目录因此是 0700（里面是明文 bootstrap token）。
+func joinEnvWriteScript(path string) string {
+	dir := path[:strings.LastIndex(path, "/")]
+	return fmt.Sprintf("umask 077; mkdir -p %s && cat > %s && chmod 600 %s && sha256sum %s | cut -d' ' -f1",
+		sshx.ShellQuote(dir), sshx.ShellQuote(path), sshx.ShellQuote(path), sshx.ShellQuote(path))
 }
 
 func verifyTargetPrep(ctx context.Context, s *Session) error {
@@ -709,12 +731,15 @@ func (s *Session) dropBootstrapToken(ctx context.Context) {
 			"secret", secret, "ttl", s.Opts.TokenTTL.String(), "hint", hint)
 		return
 	}
-	// join 已经成功，收尾不该被 Ctrl-C / 步骤超时打断。
+	// 收尾不该被 Ctrl-C / 步骤超时打断（也适用于“步骤失败后的兜底清理”）。
 	if err := s.toClient.DeleteSecret(context.WithoutCancel(ctx), "kube-system", s.joinTokenSecret); err != nil {
 		s.Log.Warn("删除 bootstrap token Secret 失败：它会一直有效到 TTL 到期，建议手工删除",
 			"secret", secret, "ttl", s.Opts.TokenTTL.String(), "err", err, "hint", hint)
 		return
 	}
+	// 删干净了就把记下的名字清掉：成功路径与失败兜底路径可能都调到过这里，
+	// 留着它会让第二次调用又去删一次（幂等，但会多打一行“已删除”）。
+	s.joinTokenSecret = ""
 	s.Log.Info("bootstrap token 已删除（用完即删，不留一个 TTL 内有效的准入凭据）", "secret", secret)
 }
 
@@ -1118,29 +1143,60 @@ func proxyUpstreams(ctx context.Context, s *Session, host string) ([]string, err
 	return out, nil
 }
 
-func nonDaemonSetWorkloads(ctx context.Context, s *Session, nodeName string) ([]string, error) {
+// nodePodGate 是"节点上还有哪些活会因平移被打断"的判定结果。纯数据，便于单测。
+type nodePodGate struct {
+	// Interrupting 是会被打断的非 DaemonSet / 非静态 Pod。
+	Interrupting []string
+	// Finished 是非 DaemonSet 但已经终结（Succeeded/Failed）的 Pod：它们不会被打断，
+	// 单独列出来是因为"不拦"与"没看见"必须能分出来。
+	Finished []string
+}
+
+func nonDaemonSetWorkloads(ctx context.Context, s *Session, nodeName string) (nodePodGate, error) {
 	pods, err := s.fromClient.PodsOnNode(ctx, nodeName)
 	if err != nil {
-		return nil, err
+		return nodePodGate{}, err
 	}
-	var out []string
+	return classifyNodePods(pods), nil
+}
+
+// classifyNodePods 挑出"平移会打断"的 Pod（这道门禁的纯函数部分）。
+//
+// 三类不算打断：
+//   - DaemonSet / 静态 Pod（owner 是 Node）：本来就跟着节点走；
+//   - kube-system/nginx-proxy*：本工具自己下发的节点代理；
+//   - **已终结**（Succeeded/Failed）的 Pod：Job 跑完留下来的空壳根本不会被打断。
+//
+// 最后一条是真机上撞到的：GPU Operator 的 nvidia-cuda-validator 是**一次性 Job**，
+// 跑完 Completed 后 Pod 会一直挂在节点上（见 docs/research/nvidia-k8s-compat-research.md），
+// 把它算成"会被打断的负载"，这台机器就**永远**过不了这道门禁——"--force"于是从
+// "确认风险"退化成"习惯动作"，门禁也就白设了。
+func classifyNodePods(pods []corev1.Pod) nodePodGate {
+	var g nodePodGate
 	for _, p := range pods {
 		if p.Namespace == "kube-system" && strings.HasPrefix(p.Name, "nginx-proxy") {
 			continue
 		}
-		skip := false
+		owned := false
 		for _, o := range p.OwnerReferences {
 			if o.Kind == "DaemonSet" || o.Kind == "Node" {
-				skip = true
+				owned = true
 				break
 			}
 		}
-		if !skip {
-			out = append(out, p.Namespace+"/"+p.Name)
+		if owned {
+			continue
 		}
+		name := p.Namespace + "/" + p.Name
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			g.Finished = append(g.Finished, name)
+			continue
+		}
+		g.Interrupting = append(g.Interrupting, name)
 	}
-	sort.Strings(out)
-	return out, nil
+	sort.Strings(g.Interrupting)
+	sort.Strings(g.Finished)
+	return g
 }
 func deleteNodeCSRs(ctx context.Context, s *Session) (int, error) {
 	csrs, err := s.fromClient.CSRs(ctx)

@@ -20,6 +20,48 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **`config init`：kubeconfig 里的 cluster 没有名字时不再生成失败**。kubeconfig 里 `name` 键缺失、
+  写空串或写 `null`，clientcmd 都会解析出一个键为 `""` 的 cluster 而且不报错；取名器此前把这个空串
+  当成合法集群名收下，于是一路走到运行期校验才报 `clusters[0] (): name 不能为空`——既看不出是哪个
+  文件，也浪费了工具本来就能从文件名推出的名字（`sd1-maas.yaml` → `sd1-maas`）。现在空名（含纯空白）
+  与含空格/斜杠的名字都按“不能用”处理，回退到文件路径推导，并把原因（日志里的 `why`）一并写出来。
+- **校验报错把 `clusters[i]` 对回来源文件**：`registry` 按下标点名，而人手里拿的是文件。校验失败时
+  错误信息尾巴上现在附一份 `clusters[0] ← <文件>：用…`，不用自己数下标。
+- **“非 DaemonSet 负载”门禁不再把已终结的 Pod 算成会被打断的负载**：GPU Operator 的
+  `nvidia-cuda-validator` 是**一次性 Job**（见 `docs/research/nvidia-k8s-compat-research.md`），
+  跑完 Completed 后 Pod 一直挂在节点上。此前它会让预检永远报“节点上有非 DaemonSet 负载”，
+  `--force` 于是从“确认可接受”退化成“习惯动作”。现在判据看 Pod phase：Succeeded/Failed 不拦，
+  但会在日志里单独列一行（“不拦”与“没看见”必须能分出来）。
+- **目标集群 GPU 供给方探测不再漏 `gpu-operator` 命名空间**：`cluster.GPUProviderDaemonSets()`
+  原先只扫 `kube-system`（`apps/v1` 的 `DaemonSets("kube-system")`），而 GPU Operator 的 chart
+  默认装在自己的 `gpu-operator` 命名空间——于是“目标集群明明有供给方”会被读成“没有供给方”，
+  把一条风险告知说反。现在扫全部命名空间并带上命名空间前缀，并补上第二条证据
+  `cluster.GPUCapacityNodes()`（有没有节点在 `allocatable` 里真在卖 `nvidia.com/gpu`），
+  与设计意图对齐（`docs/research/nodeferry-gpu-node-migration-nvidia-stack.md` §10 第 2 条）。
+- **`join` 的 CA 交叉核对不再把“没核对”报成“核对通过”**：节点 → 目标控制面的第二跳 SSH 不通时
+  （真机上很常见：免密未建 / known_hosts 冲突 / 22 被拦），旧写法照样 `ok "已存在的 ca.crt 与
+  集群一致"`、`ok "CA hash 与控制面一致"`。取不到值 ≠ 一致：现在两处都走三态 helper
+  `master_ca_agreement`（取不到 → WARN 并带上 ssh 给的原因；不一致 → `die` 中止并给出处置建议），
+  与 `verify` 的交叉校验语义一致。
+- **`target-prep` 在目标控制面上写 join-env 不再因“目录不存在”而失败**：工具只在**节点**上
+  建过 `toolsDir`（下发节点脚本时），目标控制面上不一定有；旧写法直接
+  `cat > /root/tools/join-env-X.sh`，会以
+  `bash: line 1: /root/tools/join-env-g0008.sh: No such file or directory` 失败，而报错看上去
+  像“文件写不进去”，完全指不到真因——整个搬运停在第二步。现在与节点侧一致：
+  `umask 077; mkdir -p <toolsDir> && cat > …`（目录 0700，里面是明文 token）。
+- **搬运中途失败不再把 bootstrap token 留在目标集群里**：以前只在 join 成功路径删除，
+  于是 target-prep / cutover / join 任一失败都会留下一个 TTL（默认 24h）内可用的准入凭据，
+  重跑还会不断累积。现在 token 一签发就记下 Secret 名，任何步骤失败都由步骤循环兜底删除。
+- **构建前自检 `go` 与 `GOROOT` 是否同源**（`make verify-toolchain`，`Makefile` 的
+  `build`/`build-linux-*` 都依赖它）：两套 Go 混用时，构建会喷出上百行
+  `compile: version "go1.23.0" does not match go tool version "go1.27.3"` 与
+  `asm: flag provided but not defined: -std`，每一行都指向标准库，看上去像代码或依赖坏了，
+  真因却是“编译器来自 `GOROOT`、驱动是另一套”（对比 `-goversion` 与 `runtime.Version()`）。
+  现在只给一句话与两条修法。另：`.goenv` 不再只提醒——发现 `GOROOT/VERSION` 与 `go.mod`
+  要求不一致时直接 `unset GOROOT`（本文件本就是为“让构建跑起来”存在的）。
+
 ## [0.5.0] - 2026-11-09
 
 ### Added

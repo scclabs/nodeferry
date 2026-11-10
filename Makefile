@@ -57,18 +57,40 @@ tag: verify-version ## 给当前提交打注释标签（发版用，不自动推
 	git tag -a "v$(VERSION)" -m "nodeferry v$(VERSION)"
 	@echo "已打标签 v$(VERSION)；推送：git push origin v$(VERSION)"
 
+# 工具链自检：`go` 与它实际使用的 GOROOT 必须来自同一套安装。
+#
+# 为什么要单独一道（真机上的报错原话）：官方 pkg 安装器会把 `export GOROOT="/usr/local/go"`
+# 写进 shell 配置（那里可能是 Go 1.23 的树），而 PATH 里的 `go` 来自另一套（例如
+# GOTOOLCHAIN 下载的 1.27.3）。此时构建会喷出上百行
+#   compile: version "go1.23.0" does not match go tool version "go1.27.3"
+#   asm: flag provided but not defined: -std
+# 每一行都指向标准库，看上去像代码或依赖坏了，真因却是两套 Go 混用（编译器来自 GOROOT、
+# 驱动是另一套，对比 `-goversion` 与 `runtime.Version()`）。这里把它变成一句能照做的话。
+.PHONY: verify-toolchain
+verify-toolchain:
+	@gov=$$($(GO) version 2>/dev/null | awk '{print $$3}'); \
+	root=$$($(GO) env GOROOT 2>/dev/null); \
+	if [ -z "$${gov}" ] || [ -z "$${root}" ]; then \
+		echo "工具链自检失败：读不到 $(GO) 的版本或 GOROOT" >&2; exit 1; fi; \
+	tv=$$(head -1 "$${root}/VERSION" 2>/dev/null); \
+	if [ -n "$${tv}" ] && [ "$${tv}" != "$${gov}" ]; then \
+		echo "工具链自检失败：go 是 [$${gov}]，但它使用的 GOROOT=$${root} 是 [$${tv}]（两套 Go 混用）" >&2; \
+		echo "  修法一：unset GOROOT（推荐；持久化请删掉 shell 配置里的 export GOROOT 那一行）" >&2; \
+		echo "  修法二：让 GOROOT 与 go 同源：ls -l \$$(command -v go) 看它属于哪套安装，再指向同一棵树的根" >&2; \
+		exit 1; fi
+
 .PHONY: build
-build: verify-version ## 构建本机二进制
+build: verify-version verify-toolchain ## 构建本机二进制
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/nodeferry
 .PHONY: build-linux
 build-linux: build-linux-amd64 build-linux-arm64 ## 交叉编译 linux/amd64 与 arm64
 
 .PHONY: build-linux-amd64
-build-linux-amd64: verify-version ## 交叉编译 linux/amd64（发布产物，release 工作流用它）
+build-linux-amd64: verify-version verify-toolchain ## 交叉编译 linux/amd64（发布产物，release 工作流用它）
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-amd64 ./cmd/nodeferry
 
 .PHONY: build-linux-arm64
-build-linux-arm64: verify-version ## 交叉编译 linux/arm64
+build-linux-arm64: verify-version verify-toolchain ## 交叉编译 linux/arm64
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-arm64 ./cmd/nodeferry
 
 .PHONY: test

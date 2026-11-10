@@ -158,7 +158,9 @@ vm.panic_on_oom                        0
 拦住平移并不能解决那些问题，只会把可用路径堵死。**风险必须人工看过并确认**。
 
 这些探测全部在 `nodefacts` 的只读采集脚本里一次拿完（`gpu_*` / `device_plugins` / `cdi_dirs`），
-目标集群那一侧的供给方在 `cluster.GPUProviderDaemonSets()` 里查。
+目标集群那一侧的供给方由 `cluster.GPUProviderDaemonSets()`（**全部命名空间**，GPU Operator 默认在
+`gpu-operator`、裸 device plugin 常在 `kube-system`）与 `cluster.GPUCapacityNodes()`（有没有节点在
+`allocatable` 里真在卖 `nvidia.com/gpu`）两条证据一起判：任一命中就算有供给方。
 
 ## I 已知缺口（不影响机制成立）
 

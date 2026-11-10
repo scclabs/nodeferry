@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -90,6 +91,58 @@ func TestNameFallsBackToPath(t *testing.T) {
 	}
 }
 
+// TestNameFallsBackWhenClusterNameUnusable：kubeconfig 里的 cluster 名"没有名字"时（name 缺失、
+// 空串、纯空白——clientcmd 一律解析成键为 "" 的 cluster，而且不报任何错）必须像通用名一样
+// 回退到文件路径。真机形态：/root/.nodeferry/sd1-maas.yaml 里的 cluster 没有名字，config init
+// 报 "clusters[0] (): name 不能为空"——而工具本来就能从文件名推出 sd1-maas。
+func TestNameFallsBackWhenClusterNameUnusable(t *testing.T) {
+	cases := []struct {
+		why     string
+		cluster string
+		path    string
+		want    string
+	}{
+		{"空串（name: \"\"）", "", "/root/.nodeferry/sd1-maas.yaml", "sd1-maas"},
+		{"单空格", " ", "/inv/mlops/artifacts/admin.conf", "mlops"},
+		{"纯制表符", "\t", "/inv/mlops/artifacts/admin.conf", "mlops"},
+		{"含空格（运行期校验本来也会拒绝）", "bad name", "/x/sd1-dev1.yaml", "sd1-dev1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.why, func(t *testing.T) {
+			// 每条用例一个取名器：名字都会被登记，共用一个会算成"重复"。
+			p := newNamePicker(slog.New(slog.DiscardHandler))
+			got, how := p.take(tc.cluster, tc.path)
+			if got != tc.want || how != "文件路径" {
+				t.Fatalf("take(%q, %q) = (%q, %q)，期望 (%q, 文件路径)", tc.cluster, tc.path, got, how, tc.want)
+			}
+		})
+	}
+}
+
+// TestResolveEmptyClusterNameFallsBackToPath：端到端跑一遍——一个 cluster 没有名字的 kubeconfig
+// 不该生成失败，而应推出可读的名字（sd1-maas.yaml → sd1-maas），并且抬头写清名字从哪来。
+func TestResolveEmptyClusterNameFallsBackToPath(t *testing.T) {
+	api := newFakeAPI(t, []corev1.Node{node("cp-1", "192.0.2.31", true)})
+	path := filepath.Join(t.TempDir(), "sd1-maas.yaml")
+	writeKubeconfigAt(t, path, "", api)
+
+	resolved, err := Resolve(context.Background(), Options{Timeout: 5 * time.Second}, []string{path})
+	if err != nil {
+		t.Fatalf("cluster 没有名字时应回退到路径推导，而不是走到校验才报错: %v", err)
+	}
+	got := resolved[0]
+	if got.Cluster.Name != "sd1-maas" {
+		t.Fatalf("应从文件名推出 sd1-maas，得到 %q", got.Cluster.Name)
+	}
+	// 抬头是排查时的第一现场：既要写清"从路径推的"，也不能留一个空的"（cluster ）"。
+	if !strings.Contains(got.From, "用文件路径") || !strings.Contains(got.From, "没有名字") {
+		t.Fatalf("身份来源应写明名字是从路径推的、且原名缺失，得到 %q", got.From)
+	}
+	if strings.Join(got.Cluster.ControlPlanes, ",") != "192.0.2.31" {
+		t.Fatalf("控制面 = %v", got.Cluster.ControlPlanes)
+	}
+}
+
 // TestResolveMergedKubeconfig：合并过的 kubeconfig（一个文件多套集群）也能用，
 // 且每套集群连的是它自己的 server（不能全用 current-context）。
 func TestResolveMergedKubeconfig(t *testing.T) {
@@ -143,6 +196,10 @@ func TestResolveRejectsSharedCA(t *testing.T) {
 	_, err := Resolve(context.Background(), Options{Timeout: 5 * time.Second}, []string{pathA, pathB})
 	if err == nil || !strings.Contains(err.Error(), "不能共用 CA") {
 		t.Fatalf("共用 CA 应被拦下，实际 %v", err)
+	}
+	// 校验错误按配置下标点名，得同时把下标对回文件——否则还得自己去数 clusters[0] 是哪个文件。
+	if !strings.Contains(err.Error(), "集群身份来源") || !strings.Contains(err.Error(), pathA) {
+		t.Fatalf("校验错误应把 clusters[i] 对回来源文件，实际 %v", err)
 	}
 }
 

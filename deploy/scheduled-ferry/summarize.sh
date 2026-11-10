@@ -39,6 +39,7 @@ TH_SKIP=5.0
 TH_DEGRADE=20.0
 TH_FRESH_MIN=30
 ALIGN_SEC=120
+TOL_SEC=2      # 台账与报告配对容差（秒）：台账 TS 在启动 nodeferry 之前取，跨秒会差 1 秒
 
 usage() {
 	cat <<EOF
@@ -83,12 +84,41 @@ while [ $# -gt 0 ]; do
 done
 
 case "$DIRFILTER" in ""|A|B) ;; *) die "--dir-filter 只能是 A 或 B" ;; esac
-case "$DAYS" in ''|*[!0-9]*) die "--days 必须是正整数" ;; esac
+# --days 只接受 ^[1-9][0-9]*$：`0` 会让 date -v-0d 失败、`08` 会被 sh 当成八进制报错，
+# 两者此前都落进"无法计算日期窗口，改为扫描全部文件"，把窗口静默扩到 0000-01-01 且退出码仍为 0。
+case "$DAYS" in
+	[1-9]|[1-9][0-9]*) ;;
+	*) die "--days 必须是正整数（不接受 0 与前导零）: $DAYS" ;;
+esac
 
 [ -d "$DIR" ] || die "目录不存在: $DIR"
 command -v jq >/dev/null 2>&1 || die "需要 jq"
 
-# ── 时间窗口 ────────────────────────────────────────────────────────────
+# ── 时间窗口与时间域 ────────────────────────────────────────────────────
+# 脚本里有两套时间域，必须分清（执行机时区由 UTC 改成 Asia/Shanghai 时混过一次）：
+#   * 墙钟域：运行当时**那台机器**的本地墙钟。报告 startedAt 去掉时区偏移后就是它
+#     （Go 的 time.Now() 带本机偏移：UTC 时期写 "Z"，现在是 "+08:00"），台账第 1 列同理。
+#     "哪一天"这类日历问题一律在这个域里做——窗口筛选（--since/--until/--days）、
+#     缺口时隙、台账↔报告配对。它与文件名日期同源，所以跨时区切换前后的历史数据
+#     也不会被整体平移（这是与"一律换算成真 epoch"的关键区别，已用真实产物实测）。
+#   * 真 epoch 域：只用于和"现在"比（数据新鲜度）。报告 startedAt 自带偏移，减掉它才是真 epoch；
+#     没有偏移的墙钟（台账第 1 列、万一缺偏移的 startedAt）用本机偏移 OFF 兜底。
+# OFF = 本机相对 UTC 的秒数（东八区 = 28800）。解析不出来就按 0 并告警，不静默。
+TZOFF_RAW=$(date +%z 2>/dev/null || :)
+OFF=$(awk -v z="$TZOFF_RAW" 'BEGIN{
+	if (z == "" || z == "Z" || z == "z" || z ~ /^[Uu][Tt][Cc]$/) { print 0; exit }
+	if (z !~ /^[+-][0-9][0-9](:?[0-9][0-9])?$/) { print "?"; exit }
+	s = (substr(z, 1, 1) == "-") ? -1 : 1
+	h = substr(z, 2, 2) + 0
+	m = (length(z) >= 5) ? substr(z, length(z) - 1, 2) + 0 : 0
+	print s * (h * 3600 + m * 60)
+}')
+case "$OFF" in
+	'') OFF=0 ;;
+	'?') printf '%s: 警告：无法解析本机时区偏移（date +%%z = "%s"），按 UTC（+0000）处理；新鲜度与不带偏移的时间可能整体偏移\n' "$PROG" "$TZOFF_RAW" >&2
+	     OFF=0 ;;
+esac
+
 TODAY=$(date +%Y-%m-%d)
 if [ -z "$SINCE" ]; then
 	if t=$(date -d "$((DAYS - 1)) days ago" +%Y-%m-%d 2>/dev/null); then
@@ -107,7 +137,7 @@ fi
 TMP=$(mktemp -d) || die "无法创建临时目录"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
-# awk 公共库：公历 ↔ epoch（UTC，无外部依赖）
+# awk 公共库：公历 ↔ epoch（纯算术，无外部依赖）
 cat >"$TMP/lib.awk" <<'AWKLIB'
 function days_from_civil(y, m, d,   era, yoe, doy, doe) {
 	y = y - (m <= 2)
@@ -123,6 +153,37 @@ function iso2ep(s,   y, m, d, H, M, S) {
 	y = substr(s,1,4)+0; m = substr(s,6,2)+0; d = substr(s,9,2)+0
 	H = substr(s,12,2)+0; M = substr(s,15,2)+0; S = substr(s,18,2)+0
 	return ep_of(y, m, d, H, M, S)
+}
+# RFC3339 字符串自带时区相对 UTC 的秒数；旁边的全局 offbad=1 表示"没有可用的时区"。
+function tzoff_of(s,   rest, i, p, c, o, body, sign, hh, mm) {
+	offbad = 0
+	rest = substr(s, 20)                 # 19 个字符之后：小数秒 +（Z 或 ±HH:MM）
+	p = 0
+	for (i = length(rest); i >= 1; i--) {
+		c = substr(rest, i, 1)
+		if (c == "+" || c == "-") { p = i; break }
+	}
+	if (p > 0) {
+		o = substr(rest, p); body = substr(o, 2)
+		if (body ~ /^[0-9][0-9](:?[0-9][0-9])?$/) {
+			sign = (substr(o, 1, 1) == "-") ? -1 : 1
+			hh = substr(body, 1, 2) + 0
+			mm = (length(body) >= 4) ? substr(body, length(body) - 1, 2) + 0 : 0
+			return sign * (hh * 3600 + mm * 60)
+		}
+	}
+	if (rest ~ /^(\.[0-9]+)?[Zz]$/) return 0
+	offbad = 1
+	return 0
+}
+# 真 epoch；没有可用时区时用本机偏移 locoff 把墙钟兜底（调用方看 offbad 决定是否告警）。
+function true_ep(s, locoff,   w, off) {
+	if (length(s) < 19) { offbad = 0; return -1 }
+	w = iso2ep(s)
+	if (w < 0) { offbad = 0; return -1 }
+	off = tzoff_of(s)
+	if (offbad) return w - locoff
+	return w - off
 }
 function date2ep(s,   y, m, d) {
 	if (length(s) < 10) return -1
@@ -170,7 +231,10 @@ if [ -n "$EXPLAIN" ]; then
 fi
 
 # ── 选文件 ──────────────────────────────────────────────────────────────
-FILES=""
+# 清单写进临时文件、用 while-read 迭代：`for f in $FILES` 会按空白分词，--dir 含空格时
+# 每条路径都被拆成两个不存在的路径（实测：报"没有运行记录"并 exit 2）。
+: >"$TMP/rep_files.list"
+: >"$TMP/legacy_files.list"
 for f in "$DIR"/[AB]-[0-9]*.jsonl; do
 	[ -f "$f" ] || continue
 	base=${f##*/}
@@ -182,10 +246,9 @@ for f in "$DIR"/[AB]-[0-9]*.jsonl; do
 	esac
 	[ -n "$DIRFILTER" ] && [ "$ddir" != "$DIRFILTER" ] && continue
 	if [ "$ddate" \< "$SINCE" ] || [ "$ddate" \> "$UNTIL" ]; then continue; fi
-	FILES="$FILES $f"
+	printf '%s\n' "$f" >>"$TMP/rep_files.list"
 done
 
-LEGACY=""
 for f in "$DIR"/legacy/*.json; do
 	[ -f "$f" ] || continue
 	ldir=${f##*/}
@@ -195,11 +258,11 @@ for f in "$DIR"/legacy/*.json; do
 		*) ldir="?" ;;
 	esac
 	[ -n "$DIRFILTER" ] && [ "$ldir" != "$DIRFILTER" ] && continue
-	LEGACY="$LEGACY $f"
+	printf '%s\n' "$f" >>"$TMP/legacy_files.list"
 done
 
-NFILES=0
-for f in $FILES $LEGACY; do NFILES=$((NFILES + 1)); done
+cat "$TMP/rep_files.list" "$TMP/legacy_files.list" >"$TMP/all_files.list"
+NFILES=$(awk 'END{print NR+0}' "$TMP/all_files.list")
 
 # ── 解析报告 → 统一 TSV ─────────────────────────────────────────────────
 # 报告流是 --report 的 pretty-print 原样追加：每条以单独一行的 "}" 结束。
@@ -209,7 +272,7 @@ for f in $FILES $LEGACY; do NFILES=$((NFILES + 1)); done
 TORN_FILES=0
 BADJSON_FILES=0
 
-for f in $FILES $LEGACY; do
+while IFS= read -r f; do
 	[ -s "$f" ] || continue
 	base=${f##*/}
 	case "$base" in
@@ -225,12 +288,12 @@ for f in $FILES $LEGACY; do
 	out=$(awk -v n="$last_ok" 'NR<=n' "$f" | jq -rc --arg d "$rdir" '
 		try (
 			. as $r
-			| ( [ "R", ($r.startedAt[0:19]), $d, (($r.exitCode // 0) | tostring),
+			| ( [ "R", ($r.startedAt), $d, (($r.exitCode // 0) | tostring),
 			      (($r.summary.total // 0) | tostring), (($r.summary.ok // 0) | tostring),
 			      (($r.summary.failed // 0) | tostring), (($r.summary.skipped // 0) | tostring),
 			      (($r.summary.elapsedMs // 0) | tostring), (($r.to // "")), (($r.kind // "")),
 			      (($r.version // "")), (if $r.plan then "1" else "0" end) ] | @tsv ),
-			  ( $r.items[]? | [ "N", ($r.startedAt[0:19]), $d, (.node // ""), (.path // ""),
+			  ( $r.items[]? | [ "N", ($r.startedAt), $d, (.node // ""), (.path // ""),
 			      (.outcome // ""), (.skipReason // ""), (if .migrationDone then "1" else "0" end),
 			      (.failedAt // ""), ((.elapsedMs // 0) | tostring), (.error // "") ] | @tsv )
 		) catch "PARSE_FAIL"
@@ -243,19 +306,31 @@ for f in $FILES $LEGACY; do
 	fi
 	[ -n "$out" ] || continue
 	printf '%s\n' "$out" >>"$TMP/all.tsv"
-done
+done <"$TMP/all_files.list"
 
 # epoch + 窗口 + 去重（同一 方向+秒 只算一次；legacy 与报告流的重叠在这里消掉）
-awk -F'\t' "$AWKLIB"'
+# 列 1 是**墙钟域** epoch（报告自己写的本地时间），窗口筛选/去重/缺口网格都用它；
+# 真 epoch（减掉 startedAt 自带的时区偏移）另存到 utc_of.tsv，只给"数据新鲜度"用。
+: >"$TMP/utc_of.tsv"
+awk -F'\t' -v utcout="$TMP/utc_of.tsv" -v locoff="$OFF" "$AWKLIB"'
+	BEGIN { OFS = "\t" }
 	{
 		if ($1 == "PARSE_FAIL") { pf++; next }
 		ep = iso2ep($2)
 		if (ep < 0) { bad++; next }
+		uep = true_ep($2, locoff)
+		if (offbad && !($2 in offwarn)) {
+			offwarn[$2] = 1
+			printf "%s: 警告：startedAt 缺少可解析的时区偏移（%s），按本机墙钟（偏移 %d 秒）处理\n", "'"$PROG"'", $2, locoff > "/dev/stderr"
+		}
+		if (uep < 0) uep = ep
+		$2 = substr($2, 1, 19)               # 下游只认墙钟的 19 个字符
 		key = $3 "|" $2
 		if ($1 == "R") {
 			if (key in seen) { dup++; dupmark[key] = 1; next }
 			seen[key] = 1; dupmark[key] = 0
 			printf "%d\t%s\n", ep, $0
+			print (key "\t" uep) > utcout
 			next
 		}
 		if ((key in dupmark) && dupmark[key] == 1) { next }
@@ -303,6 +378,23 @@ awk -F'\t' '
 	}
 ' "$TMP/nodes_raw.tsv" "$TMP/runs_raw.tsv" >"$TMP/runs2.tsv"
 
+# ── 预演（--plan）排除 ──────────────────────────────────────────────────
+# tick-win.sh 的 DRY_RUN=1 走 --plan（历史产物里预演也写报告流）。预演项是 planned：既不计 ok
+# 也不计 failed/skipped，计进来会打破"台次 = ok + failed + skipped"，还会造出假的"连续同向真搬"、
+# 把往返均耗时拉低。运行/台次/往返/耗时一律排除预演；台账对账与缺口网格仍保留预演行
+# （否则预演那条台账会变成"只在台账"的假告警）。
+awk -F'\t' '$14 == "1"{print $4 "|" $3}' "$TMP/runs2.tsv" >"$TMP/plan_keys.txt"
+PLAN_RUNS=$(awk 'END{print NR+0}' "$TMP/plan_keys.txt")
+PLAN_ONLY=$(awk -F'\t' '$14 != "1"{n++} END{print n+0}' "$TMP/runs2.tsv")
+if [ "$PLAN_RUNS" -gt 0 ] && [ "$PLAN_ONLY" -eq 0 ]; then
+	die "窗口 $SINCE → $UNTIL 内只有 $PLAN_RUNS 次预演（--plan），没有可真搬的运行记录"
+fi
+if [ "$PLAN_RUNS" -gt 0 ]; then
+	awk -F'\t' 'NR == FNR{k[$0]=1; next} !(($3 "|" $2) in k)' \
+		"$TMP/plan_keys.txt" "$TMP/nodes_raw.tsv" >"$TMP/nodes_np.tsv"
+	mv "$TMP/nodes_np.tsv" "$TMP/nodes_raw.tsv"
+fi
+
 # 运行内路径不一致（= "一台在对岸、两台在这边"的中间态）
 awk -F'\t' '{k=$3"|"$2; if ((k in p) && $5 != p[k]) mix[k]=1; p[k]=$5}
 	END{for (x in mix) print x}' "$TMP/nodes_raw.tsv" >"$TMP/mixed_path.txt"
@@ -317,12 +409,18 @@ if [ "$EXCLUDE_VERIFY" = 1 ]; then
 fi
 if [ -n "$NODE" ]; then
 	awk -F'\t' -v n="$NODE" '$4==n' "$TMP/nodes_raw.tsv" >"$TMP/nodes3.tsv"
+	# 命中 0 台就停下：台次/危险失败全会是 0，判决却可能给"通过"（止损线的假通过）。
+	[ -s "$TMP/nodes3.tsv" ] || die "--node $NODE 在窗口 $SINCE → $UNTIL 内没有任何台次记录（换窗口/--dir，或去掉 --exclude-verify）"
 	mv "$TMP/nodes3.tsv" "$TMP/nodes_raw.tsv"
 fi
 
 # ── 统计 ────────────────────────────────────────────────────────────────
+# 预演次数按**筛选后**的运行集重算，与真正被排除的条数一致（前面的值还含 --exclude-verify 要丢的）。
+PLAN_RUNS=$(awk -F'\t' '$14 == "1"{n++} END{print n+0}' "$TMP/runs2.tsv")
 NOW=$(date +%s)
 awk -F'\t' -v now="$NOW" '
+	FILENAME == ARGV[1] { uep[$1] = $2 + 0; next }   # utc_of.tsv：dir|墙钟 → 真 epoch
+	$14 == "1" { next }                            # 预演不算运行
 	{
 		n++
 		if ($15 == "source") rs++; else if ($15 == "verify-only") rv++; else ro++
@@ -330,7 +428,9 @@ awk -F'\t' -v now="$NOW" '
 		if (e == 0) c0++; else if (e == 1) c1++; else if (e == 2) c2++; else if (e == 3) c3++; else cx++
 		nr += $6; ok += $7; fl += $8; sk += $9
 		if ($15 == "source") { rok += $7; rfl += $8 }
-		if ($1 > last) { last = $1; lastts = $3; lastdir = $4 }
+		k = $4 "|" $3
+		e = (k in uep) ? uep[k] : $1      # 新鲜度要真 epoch（报告自带偏移）
+		if (e > last) { last = e; lastts = $3; lastdir = $4 }
 		if ($13 != "") ver[$13]++
 	}
 	END {
@@ -344,7 +444,7 @@ awk -F'\t' -v now="$NOW" '
 		printf "last_ts\t%s\nlast_dir\t%s\nlast_ep\t%d\nage_min\t%d\n", lastts, lastdir, last, (now-last)/60
 		for (v in ver) printf "version\t%s=%d\n", v, ver[v]
 	}
-' "$TMP/runs2.tsv" >"$TMP/st_run.txt"
+' "$TMP/utc_of.tsv" "$TMP/runs2.tsv" >"$TMP/st_run.txt"
 
 awk -F'\t' '
 	{
@@ -377,7 +477,7 @@ awk -F'\t' '
 
 # 往返配对（只看真搬；必须先按时间排序，否则按文件顺序配对会得出荒谬结果）
 RT=$(sort -k1,1n "$TMP/runs2.tsv" | awk -F'\t' '
-	$15 != "source" { next }
+	$15 != "source" || $14 == "1" { next }
 	{ n++; dir[n] = $4; ts[n] = $3; nd[n] = $1; el[n] = $10 }
 	END {
 		comp = 0; same = 0
@@ -385,7 +485,7 @@ RT=$(sort -k1,1n "$TMP/runs2.tsv" | awk -F'\t' '
 			if (dir[i] == dir[i+1]) { same++; if (same <= 5) samelist = samelist " " ts[i+1] "/" dir[i+1] }
 			if (dir[i] == "A" && dir[i+1] == "B") {
 				comp++
-				dt = nd[i+1] + el[i+1] - nd[i]
+				dt = (nd[i+1] - nd[i]) * 1000 + el[i+1]   # nd 是秒、el 是毫秒；原来的 nd+el-nd 混了单位
 				if (dt > 0) { m++; s += dt }
 			}
 		}
@@ -398,9 +498,15 @@ printf '%s\n' "$RT" >"$TMP/rt.txt"
 # 缺口：按时间网格算（什么都没留下的运行只在这里现形）
 # 第一个输入文件是"已解释缺口"登记表（一行一条：<方向 A|B|*> <时隙 ISO> [说明]），
 # 不存在时用 /dev/null 占位，这样 ARGV[1] 恒定是登记表。登记表用空格分列，不是 tab。
+# 时隙一律用**墙钟域**（iso_of($1)，即运行当时的本地墙钟），与台账/文件名同一域；
+# 所以登记表里的时刻照抄报告里显示的那一串即可，不要换算成 UTC。
 GAPS_FILE=/dev/null
 GAPS_SHOW="未找到 $DIR/known-gaps.txt"
-if [ -n "$KNOWN_GAPS" ]; then GAPS_FILE=$KNOWN_GAPS; GAPS_SHOW=$KNOWN_GAPS
+if [ -n "$KNOWN_GAPS" ]; then
+	# 显式指定的登记表打不开就停下：awk 打不开只会让该段空白、缺口回 0，缺口判据被静默关掉，
+	# 却仍可能给"通过"（实测 --known-gaps /nonexistent 时退出码为 0）。
+	[ -f "$KNOWN_GAPS" ] && [ -r "$KNOWN_GAPS" ] || die "--known-gaps 指定的文件不存在或不可读: $KNOWN_GAPS"
+	GAPS_FILE=$KNOWN_GAPS; GAPS_SHOW=$KNOWN_GAPS
 elif [ -f "$DIR/known-gaps.txt" ]; then GAPS_FILE=$DIR/known-gaps.txt; GAPS_SHOW=$GAPS_FILE; fi
 
 GAP=$(awk -F'\t' "$AWKLIB"'
@@ -459,25 +565,47 @@ GAP=$(awk -F'\t' "$AWKLIB"'
 ' "$GAPS_FILE" "$TMP/runs2.tsv")
 printf '%s\n' "$GAP" >"$TMP/gap.txt"
 
-# 台账交叉校验（归一化到秒后比对：台账是秒，报告是纳秒+Z）
+# 台账交叉校验：两边都用**墙钟域**——报告 startedAt 的 19 个字符 vs 台账第 1 列，两者都由
+# 同一台执行机的本地时钟产生。台账 TS 在启动 nodeferry 之前取，秒边界上会差 1 秒（真实产物实测
+# 03:59:19 vs 03:59:20），所以按 ±TOL_SEC 容差配对；comm 逐字比对会把每次跨秒都算成一对假的
+# "只在台账 / 只在报告"。也别把台账时间减本机偏移去凑"真 epoch"：台账里跨时区切换前后的行
+# 分属两个墙钟域，减 OFF 会把 UTC 时期那些行整体推错 8 小时（真实产物实测：96 行里 32 行配不上）。
 TALLY="$DIR/tally.tsv"
 : >"$TMP/tally_keys.txt"
 TALLY_ROWS=0
 if [ -f "$TALLY" ]; then
 	awk -F'\t' -v a="$SINCE_EP" -v b="$UNTIL_EP" "$AWKLIB"'
-		{ e = iso2ep(substr($1,1,19)); if (e < a || e > b) next; print $2 "|" substr($1,1,19) }
-	' "$TALLY" | sort >"$TMP/tally_keys.txt"
+		{ w = iso2ep(substr($1,1,19)); if (w < a || w > b) next
+		  printf "%s\t%d\t%s\n", $2, w, substr($1,1,19) }
+	' "$TALLY" | sort -k1,1 -k2,2n >"$TMP/tally_keys.txt"
 	TALLY_ROWS=$(awk 'END{print NR+0}' "$TMP/tally_keys.txt")
 fi
-awk -F'\t' '{print $4 "|" $3}' "$TMP/runs2.tsv" | sort >"$TMP/report_keys.txt"
-TALLY_ONLY=$(comm -23 "$TMP/tally_keys.txt" "$TMP/report_keys.txt" | awk 'END{print NR+0}')
-REPORT_ONLY=$(comm -13 "$TMP/tally_keys.txt" "$TMP/report_keys.txt" | awk 'END{print NR+0}')
-TALLY_ONLY_LIST=$(comm -23 "$TMP/tally_keys.txt" "$TMP/report_keys.txt" | head -4 | tr '\n' ' ')
-REPORT_ONLY_LIST=$(comm -13 "$TMP/tally_keys.txt" "$TMP/report_keys.txt" | head -4 | tr '\n' ' ')
+awk -F'\t' '{printf "%s\t%d\t%s\n", $4, $1, $3}' "$TMP/runs2.tsv" | sort -k1,1 -k2,2n >"$TMP/report_keys.txt"
+awk -F'\t' -v tol="$TOL_SEC" '
+	FILENAME == ARGV[1] { tn++; td[tn] = $1; tw[tn] = $2 + 0; ts[tn] = $3; next }
+	{ rn++; rd[rn] = $1; rw[rn] = $2 + 0; rs[rn] = $3 }
+	END {
+		i = 1; j = 1
+		while (i <= tn && j <= rn) {
+			if (td[i] < rd[j] || (td[i] == rd[j] && tw[i] < rw[j] - tol)) {
+				to++; if (to <= 4) tolist = tolist " " td[i] "|" ts[i]; i++
+			} else if (rd[j] < td[i] || (rd[j] == td[i] && rw[j] < tw[i] - tol)) {
+				ro++; if (ro <= 4) rolist = rolist " " rd[j] "|" rs[j]; j++
+			} else { i++; j++ }
+		}
+		while (i <= tn) { to++; if (to <= 4) tolist = tolist " " td[i] "|" ts[i]; i++ }
+		while (j <= rn) { ro++; if (ro <= 4) rolist = rolist " " rd[j] "|" rs[j]; j++ }
+		printf "tally_only\t%d\ntally_only_list\t%s\nreport_only\t%d\nreport_only_list\t%s\n", to+0, tolist, ro+0, rolist
+	}
+' "$TMP/tally_keys.txt" "$TMP/report_keys.txt" >"$TMP/tally_cmp.txt"
+TALLY_ONLY=$(awk -F'\t' '$1=="tally_only"{print $2+0}' "$TMP/tally_cmp.txt")
+REPORT_ONLY=$(awk -F'\t' '$1=="report_only"{print $2+0}' "$TMP/tally_cmp.txt")
+TALLY_ONLY_LIST=$(awk -F'\t' '$1=="tally_only_list"{print $2}' "$TMP/tally_cmp.txt")
+REPORT_ONLY_LIST=$(awk -F'\t' '$1=="report_only_list"{print $2}' "$TMP/tally_cmp.txt")
 
 # ── 耗时 ────────────────────────────────────────────────────────────────
-awk -F'\t' '$15=="source"{print $10}' "$TMP/runs2.tsv" >"$TMP/e_real.txt"
-awk -F'\t' '$15=="verify-only"{print $10}' "$TMP/runs2.tsv" >"$TMP/e_ver.txt"
+awk -F'\t' '$15=="source" && $14!="1"{print $10}' "$TMP/runs2.tsv" >"$TMP/e_real.txt"
+awk -F'\t' '$15=="verify-only" && $14!="1"{print $10}' "$TMP/runs2.tsv" >"$TMP/e_ver.txt"
 awk -F'\t' '{print $10}' "$TMP/nodes_raw.tsv" >"$TMP/e_node.txt"
 
 pct() {
@@ -496,7 +624,7 @@ E_NODE=$(pct "$TMP/e_node.txt")
 
 # 趋势：真搬运行按**时间中点**对半比 p50。按条数对半会在丢一条报告时整体搬家，
 # 时间中点不会，因此判据更稳。
-TREND=$(sort -k1,1n "$TMP/runs2.tsv" | awk -F'\t' '$15=="source"{print $1"\t"$10}' | awk -F'\t' '
+TREND=$(sort -k1,1n "$TMP/runs2.tsv" | awk -F'\t' '$15=="source" && $14!="1"{print $1"\t"$10}' | awk -F'\t' '
 	function isort(v, n,   i, j, x) {
 		for (i = 2; i <= n; i++) { x = v[i]; j = i - 1; while (j >= 1 && v[j] > x) { v[j+1] = v[j]; j-- } v[j+1] = x }
 	}
@@ -577,7 +705,7 @@ printf '%s' "$TREND" | awk -v t="$TH_DEGRADE" '{
 	if ($1 == 0) printf "  %s：样本不足（真搬 < 8 次，不下结论）\n", "耗时趋势"
 	else printf "  %s：前半 p50 %ss（n=%s）→ 后半 p50 %ss（n=%s）（%+.1f%%，判据 ≤%s%%）\n", "耗时趋势", $4, $2, $5, $3, $6, t
 }'
-SLOW=$(sort -k10,10 -nr "$TMP/runs2.tsv" | awk -F'\t' '$15=="source"{printf "%s %s %.1fs　", $3, $4, $10/1000}' | cut -c1-90)
+SLOW=$(sort -k10,10 -nr "$TMP/runs2.tsv" | awk -F'\t' '$15=="source" && $14!="1"{printf "%s %s %.1fs　", $3, $4, $10/1000}' | cut -c1-90)
 kv "最慢几次" "$SLOW"
 
 sec "失败与跳过"
@@ -611,9 +739,10 @@ awk -F'\t' '$1=="pernode"{printf "  %-16s %6s 台次　成功 %6s　成功率 %6
 sec "数据质量"
 kv "报告去重" "丢弃 $DUP_ROWS 条重复（按 方向+秒 归一化后）"
 kv "解析问题" "不完整尾部的文件 $TORN_FILES 个　／　解析中断 $BADJSON_FILES 个　／　坏行 $PARSEFAIL_LINES 条"
-kv "台账 vs 报告" "台账 $TALLY_ROWS 行　／　报告 $R_RUNS 条"
+kv "台账 vs 报告" "台账 $TALLY_ROWS 行　／　报告 $R_RUNS 条（按 ±${TOL_SEC} 秒容差配对：台账 TS 在启动 nodeferry 之前取，跨秒差 1 秒属正常）"
 kv "  只在台账" "$TALLY_ONLY 条（有退出码但没有报告的运行）$TALLY_ONLY_LIST"
 kv "  只在报告" "$REPORT_ONLY 条（内联形态等没有台账的那一段）$REPORT_ONLY_LIST"
+kv "预演排除" "$PLAN_RUNS 次（--plan 报告不计入运行/台次/往返/耗时；台账对账与缺口网格仍保留）"
 awk -F'\t' '$1=="version"{printf "  报告版本：%s\n", $2}' "$TMP/st_run.txt"
 
 sec "判决"
@@ -628,6 +757,11 @@ if [ "$(printf '%s' "$SKIPRATE" | awk -v t="$TH_SKIP" '{print ($1+0 >= t+0) ? 1 
 fi
 if [ "$AGE" -gt "$TH_FRESH_MIN" ] 2>/dev/null; then
 	fail="$fail ｜ 最近一次运行 $AGE 分钟前 > $TH_FRESH_MIN 分钟"
+fi
+# AGE 为负 = 末次运行时间晚于本机时钟（执行机与分析机不在同一台、时区/时钟不一致时会出现）：
+# 此时"新鲜度"不可信，必须留告警，否则会拿一个无意义的数字去给"通过"。
+if [ "$AGE" -lt -60 ] 2>/dev/null; then
+	warn="$warn ｜ 末次运行时间晚于本机时钟 $((-AGE)) 分钟，新鲜度不可信"
 fi
 TREND_N=$(printf '%s' "$TREND" | awk '{print $1+0}')
 printf '%s' "$TREND" | awk -v t="$TH_DEGRADE" '
@@ -653,8 +787,9 @@ printf '  判据　成功率 %s%% ≥ %s%%　｜　危险失败 %s = 0　｜　�
 
 if [ "$LIST" = 1 ]; then
 	sec "逐次运行"
-	printf '  %-20s %-4s %-9s %-7s %-8s %s\n' "time(UTC)" "dir" "outcome" "nodes" "elapsed" "path / to"
+	printf '  %-20s %-4s %-9s %-7s %-8s %s\n' "time(本地)" "dir" "outcome" "nodes" "elapsed" "path / to"
 	sort -k1,1n "$TMP/runs2.tsv" | awk -F'\t' '
+		$14 == "1" { next }        # 预演不进逐次运行表（表头下方已注明排除了几次）
 		{
 			code = ($5 == 0 ? "ok" : ($5 == 1 ? "FAILED" : ($5 == 2 ? "usage" : ($5 == 3 ? "skipped" : "?"))))
 			printf "  %-20s %-4s %-9s %-7s %-8s %s / %s%s\n", $3, $4, code, $7 "/" $6,

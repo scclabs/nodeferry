@@ -35,15 +35,15 @@ TS=$(date +%Y-%m-%dT%H:%M:%S)
 
 mkdir -p "$LOGS" || exit 1
 if [ ! -s "$ROOT/nodes.txt" ]; then
-  echo "$TS 任务 $DIR：节点清单 $ROOT/nodes.txt 不存在或为空，未执行" >> "$LOGS/errors.log"
+  echo "$TS 任务 ${DIR}：节点清单 $ROOT/nodes.txt 不存在或为空，未执行" >> "$LOGS/errors.log"
   exit 2
 fi
 if [ ! -x "$NODEFERRY" ]; then
-  echo "$TS 任务 $DIR：$NODEFERRY 不存在或不可执行，未执行" >> "$LOGS/errors.log"
+  echo "$TS 任务 ${DIR}：$NODEFERRY 不存在或不可执行，未执行" >> "$LOGS/errors.log"
   exit 2
 fi
 
-echo "===== $TS 任务 $DIR：$FROM → $TO =====" >> "$LOG"
+echo "===== $TS 任务 ${DIR}：$FROM → $TO =====" >> "$LOG"
 
 "$NODEFERRY" move \
   --nodes "$ROOT/nodes.txt" \

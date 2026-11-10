@@ -4,9 +4,9 @@
   <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/github/v/tag/scclabs/nodeferry" alt="最新版本"></a>
-  <img src="https://img.shields.io/github/go-mod/go-version/scclabs/nodeferry" alt="Go 版本">
-  <img src="https://img.shields.io/github/license/scclabs/nodeferry" alt="许可证">
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.5.1-ea7233" alt="最新版本"></a>
+  <img src="https://img.shields.io/badge/Go-1.27.3-007ec6" alt="Go 版本">
+  <img src="https://img.shields.io/badge/许可证-Apache--2.0-67ac09" alt="许可证">
 </p>
 
 在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡物理 GPU 计算节点：节点上的
@@ -271,6 +271,7 @@ nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {n
 
 ```bash
 make ci      # 格式检查 + go vet + go test -race + 构建（与 CI 完全一致）
+make badges  # 改完 VERSION / go.mod 后重写 README 页头徽章（漏跑会被 docs-check 拦下）
 make help    # 查看全部目标
 ```
 
@@ -279,6 +280,10 @@ make help    # 查看全部目标
 [真机往返验证](docs/verification.md) · [定时往返摆渡测试](docs/scheduled-ferry-test.md) · [运行手册](docs/runbook.md) ·
 [上层协调器与节点摆渡 PRD](docs/ferry/README.md)（需求/核对/计划/契约四层）；
 执行侧仍以 [design.md](docs/design.md) 为准。
+
+页头三个徽章是**静态**的（值写在 URL 里）：本仓库是私有仓库，shields.io 的 `github/*` 动态徽章
+回源查不到数据，只会渲染成红色的 `repo not found`。它们的取值由 `make badges` 从 `VERSION` /
+`go.mod` / `LICENSE` 重写，`make docs-check` 负责盯着不让它漂。
 
 ## 许可证
 

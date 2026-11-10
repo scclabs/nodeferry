@@ -6,9 +6,17 @@
 //	A. 相对链接可达（文件真的在，路径没有因为挪目录而失效）
 //	B. 表格列数自洽（同一张表里每行的竖线数一致）
 //	C. 报告契约齐全（`internal/move/report.go` 里每个 JSON 字段都写进了 contract.md）
+//	D. README 页头徽章与事实源一致（版本号 ← VERSION、Go 版本 ← go.mod、许可证名 ← LICENSE）
 //
 // C 是"新增了字段却忘了冻进契约"的守门人：契约是跨层消费面，漏一个字段就意味着
 // 协调器实现者查不到它。
+//
+// D 是“徽章值会不会悄悄过期”的守门人：这三个徽章是 shields 的**静态**徽章，值写在 URL 里、
+// 不回源，所以 VERSION 一改而徽章没跟着改，页面上就会长期显示旧版本号，而且没有任何信号。
+// 它们之所以不能用动态徽章，是因为本仓库是私有仓库：shields 读不到私有仓库的数据，
+// github/v/tag、github/go-mod/go-version、github/license 在页面上一律渲染成红色的
+// “repo not found”（实测文案分别是 tag / go-mod / license 三种报错）。所以这里同时禁止
+// README 用回 github/* 动态徽章——那不是审美取舍，是必然坏。
 //
 // 刻意**不**检查的（都试过，误报压过收益）：
 //
@@ -37,6 +45,14 @@ const contractDoc = "docs/ferry/contract.md"
 // reportSource 是报告结构体的定义处。
 const reportSource = "internal/move/report.go"
 
+// 页头徽章的事实源：README 里的静态徽章值必须等于这三个文件里的东西。
+const (
+	readmeDoc   = "README.md"
+	versionFile = "VERSION"
+	gomodFile   = "go.mod"
+	licenseFile = "LICENSE"
+)
+
 var (
 	// 相对 markdown 链接：](...)
 	linkRe = regexp.MustCompile(`\]\(([^)]+)\)`)
@@ -46,6 +62,10 @@ var (
 	// Go 结构体与其 JSON tag
 	structRe  = regexp.MustCompile(`(?s)type\s+(\w+)\s+struct\s*\{(.*?)\n\}`)
 	jsonTagRe = regexp.MustCompile("`json:\"([^,\"]+)")
+	// VERSION 的格式：与 Makefile 的 verify-version 同一判据（x.y.z 三段数字）。
+	versionRe = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	// go.mod 的 go 指令（例如 `go 1.27.3`）。
+	goDirectiveRe = regexp.MustCompile(`(?m)^go\s+(\S+)`)
 )
 
 func main() {
@@ -68,6 +88,7 @@ func main() {
 		problems = append(problems, checkTables(f, rel)...)
 	}
 	problems = append(problems, checkReportContract(root)...)
+	problems = append(problems, checkBadges(root)...)
 
 	if len(problems) > 0 {
 		fmt.Fprintf(os.Stderr, "文档一致性检查未通过（%d 项）：\n", len(problems))
@@ -77,7 +98,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "\n修完再提交。规则见 tools/docscheck/main.go 的注释。")
 		os.Exit(1)
 	}
-	fmt.Printf("文档一致性检查通过：%d 份文档；链接、表格、报告契约均自洽。\n", len(docs))
+	fmt.Printf("文档一致性检查通过：%d 份文档；链接、表格、报告契约、页头徽章均自洽。\n", len(docs))
 }
 
 // checkLinks 校验相对链接指向的文件存在。
@@ -151,6 +172,98 @@ func cells(line string) int {
 		}
 	}
 	return n - 1
+}
+
+// checkBadges 保证 README 页头的静态徽章与 VERSION / go.mod / LICENSE 一致。
+//
+// 只判定“值对不对”：标签文字与配色属于审美，不查。查的是版本号、Go 版本、许可证名这三个
+// 会随代码变化、却不会自己更新的值——静态徽章不回源，写错就一直显示旧的。
+func checkBadges(root string) []string {
+	data, err := os.ReadFile(filepath.Join(root, readmeDoc))
+	if err != nil {
+		return []string{fmt.Sprintf("读不到 %s: %v", readmeDoc, err)}
+	}
+	ver, err := versionValue(root)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	gover, err := goDirectiveValue(root)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	lic, err := licenseName(root)
+	if err != nil {
+		return []string{err.Error()}
+	}
+
+	doc := string(data)
+	var out []string
+	for _, w := range []struct{ label, value, source string }{
+		{"版本", "v" + ver, versionFile},
+		{"Go", gover, gomodFile},
+		{"许可证", lic, licenseFile},
+	} {
+		// 徽章 URL 里的值是转义过的（字面连字符写成 `--`），末尾那个连字符是“值 → 配色”的
+		// 分隔符，它同时把 1.27.3 与 1.27.30 这种前缀关系分开了。
+		want := "badge/" + w.label + "-" + badgeEscape(w.value) + "-"
+		if !strings.Contains(doc, want) {
+			out = append(out, fmt.Sprintf("%s: 页头徽章与 %s 不一致，应出现 `%s`（%s = %s）",
+				readmeDoc, w.source, want, w.label, w.value))
+		}
+	}
+	// 动态徽章必然失败：shields 读不到私有仓库的数据，页面上会重新出现红色的 repo not found。
+	if strings.Contains(doc, "img.shields.io/github/") {
+		out = append(out, fmt.Sprintf("%s: 不得用回 shields 的 github/* 动态徽章——"+
+			"本仓库私有，shields 查不到，会渲染成 repo not found", readmeDoc))
+	}
+	return out
+}
+
+// versionValue 读 VERSION 并校验 x.y.z：徽章宁可红，也不显示一个格式都不对的版本号。
+func versionValue(root string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(root, versionFile))
+	if err != nil {
+		return "", fmt.Errorf("读不到 %s: %v", versionFile, err)
+	}
+	v := strings.TrimSpace(string(b))
+	if !versionRe.MatchString(v) {
+		return "", fmt.Errorf("%s 里的版本号 %q 不是 x.y.z", versionFile, v)
+	}
+	return v, nil
+}
+
+// goDirectiveValue 读 go.mod 的 go 指令值（例如 1.27.3）。徽章显示的就是它本身，不做规范化：
+// 不一致时人要知道“哪个是真的”，而不是“哪个被加工过”。
+func goDirectiveValue(root string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(root, gomodFile))
+	if err != nil {
+		return "", fmt.Errorf("读不到 %s: %v", gomodFile, err)
+	}
+	m := goDirectiveRe.FindStringSubmatch(string(b))
+	if m == nil {
+		return "", fmt.Errorf("%s 里找不到 go 指令，徽章的值无从判断", gomodFile)
+	}
+	return m[1], nil
+}
+
+// licenseName 判定徽章要显示的许可证名。只认本仓库实际使用的 Apache-2.0：换许可证时这里会失败，
+// 逼着人把这份判定与徽章一起改，而不是让页面继续显示旧名字。
+func licenseName(root string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(root, licenseFile))
+	if err != nil {
+		return "", fmt.Errorf("读不到 %s: %v", licenseFile, err)
+	}
+	s := string(b)
+	if strings.Contains(s, "Apache License") && strings.Contains(s, "Version 2.0") {
+		return "Apache-2.0", nil
+	}
+	return "", fmt.Errorf("%s 不是 Apache-2.0：换许可证后请同步本判定与 README 页头徽章", licenseFile)
+}
+
+// badgeEscape 按 shields 静态徽章的规则把值写进 URL 路径：字面连字符写成 `--`、下划线写成 `__`、
+// 空格写成 `_`——`许可证-Apache--2.0` 里那个双连字符就是这么来的。
+func badgeEscape(s string) string {
+	return strings.NewReplacer("_", "__", "-", "--", " ", "_").Replace(s)
 }
 
 // checkReportContract 保证报告结构体里的每个 JSON 字段都写进了契约文档。

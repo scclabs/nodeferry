@@ -54,6 +54,8 @@ jobs:
           fi
           echo "标签与版本号一致：$tag"
 
+      # make ci 里含 docs-check：README 页头的静态徽章（版本号 / Go 版本 / 许可证）必须与
+      # VERSION、go.mod、LICENSE 一致——漏跑 `make badges` 会在这里被拦下，发布不会带着旧版本号出去。
       - name: 质量门禁（被打标签的提交也必须过）
         run: make ci
 

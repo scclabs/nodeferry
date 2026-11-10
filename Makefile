@@ -4,7 +4,8 @@
 #   make build          本机构建到 bin/nodeferry
 #   make build-linux    交叉编译 linux/amd64 与 arm64（部署到控制面）
 #   make ci             格式检查 + vet + 单测(-race) + 文档一致性 + 构建（CI 与本地同一套）
-#   make docs-check     文档一致性：链接可达 / 表格列数一致 / 报告字段都冻进了契约
+#   make docs-check     文档一致性：链接可达 / 表格列数一致 / 报告字段都冻进了契约 / 页头徽章
+#   make badges         按 VERSION 与 go.mod 重写 README 页头的静态徽章
 #   make install        安装到 /root/.nodeferry/bin
 #   make version        打印当前版本号（来源于仓库根的 VERSION 文件）
 #   make tag            发版：给当前提交打 v<版本号> 标签（不自动推送）
@@ -17,6 +18,8 @@ PKG   := github.com/scclabs/nodeferry
 VERSION := $(shell cat VERSION 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+# Go 版本徽章的取值来源：go.mod 里的 go 指令（版本号的唯一事实源仍是 VERSION）。
+GOVER   := $(shell awk '/^go /{print $$2; exit}' go.mod 2>/dev/null)
 LDFLAGS := -s -w \
 	-X $(PKG)/internal/cli.Version=$(VERSION) \
 	-X $(PKG)/internal/cli.Commit=$(COMMIT) \
@@ -114,8 +117,19 @@ fmt-check: ## 检查格式（有差异即失败）
 	@out=$$($(GOFMT) -l cmd internal tools); if [ -n "$$out" ]; then echo "以下文件未格式化:"; echo "$$out"; exit 1; fi
 
 .PHONY: docs-check
-docs-check: ## 文档一致性（链接可达 / 表格列数 / 报告字段已冻进契约）
+docs-check: ## 文档一致性（链接可达 / 表格列数 / 报告字段 / 页头徽章）
 	$(GO) run ./tools/docscheck
+
+# README 页头那三个徽章是**静态**的：私有仓库里 shields 的 github/* 动态徽章取不到数据，
+# 页面上只会渲染成红色的 repo not found，所以值直接写在 URL 里——也就不会自己更新。
+# 改完 VERSION / go.mod 跑一次这里；漏跑不会静默：docs-check（已并入 make ci）会拦下不一致。
+.PHONY: badges
+badges: verify-version ## 按 VERSION / go.mod 重写 README 页头的静态徽章
+	@set -e; \
+	tmp="$$(mktemp)"; trap 'rm -f "$$tmp"' EXIT; \
+	awk -v ver="v$(VERSION)" -v gover="$(GOVER)" '{ if (sub(/badge\/版本-v[0-9]+\.[0-9]+\.[0-9]+-/, "badge/版本-" ver "-")) nv++; if (sub(/badge\/Go-[0-9][0-9.]*-/, "badge/Go-" gover "-")) ng++; print } END { if (nv == 0 || ng == 0) { print "README 页头里找不到版本号徽章或 Go 徽章（期望出现 badge/版本-v… 与 badge/Go-… 两段）：没有可重写的位置" > "/dev/stderr"; exit 1 } }' README.md > "$$tmp"; \
+	if cmp -s README.md "$$tmp"; then echo "README 页头徽章已是最新：v$(VERSION) / Go $(GOVER)"; \
+	else mv "$$tmp" README.md; echo "已重写 README 页头徽章：v$(VERSION) / Go $(GOVER)"; fi
 
 .PHONY: ci
 ci: verify-version fmt-check vet test-race docs-check build ## 本地即 CI

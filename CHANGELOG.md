@@ -20,6 +20,23 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **README 页头的三个徽章在页面上显示成红色的 `repo not found`**。`github/v/tag`、
+  `github/go-mod/go-version`、`github/license` 都是 shields.io 的**动态**徽章，要回源查 GitHub；
+  本仓库是私有仓库，shields.io 读不到，三个徽章必然失败（实测文案分别是 `tag: repo not found`、
+  `Go: repo not found, branch not found, or go.mod missing`、`license: repo not found`，颜色
+  `#dd4343`，宽度 118 / 330 / 138px）——居中那一行因此格外杂乱，且看上去像仓库坏了。现在改成
+  **静态**徽章（值写在 URL 里、不回源），配色沿用原动态徽章的取值：版本 `#ea7233`、
+  Go `#007ec6`、许可证 `#67ac09`。
+
+### Added
+
+- **`make badges` 与 docs-check 的“页头徽章一致性”门禁**。静态值不会自己更新，所以
+  `tools/docscheck` 多查一件客观可判定的事：README 页头徽章里的版本号必须等于 `VERSION`、
+  Go 版本必须等于 `go.mod` 的 `go` 指令、许可证名必须由 `LICENSE` 判定出来（换成非 Apache-2.0 时
+  该判定直接失败，逼着人把徽章一起改），并且禁止在 README 里用回 shields 的 `github/*` 动态徽章。
+  改完版本号跑一次 `make badges` 重写徽章；漏跑会被 `make ci`（含 release 工作流里的那一次）拦下。
 ## [0.5.1] - 2026-11-10
 
 ### Fixed

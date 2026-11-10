@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-10
+
 ### Fixed
 
 - **README 页头的三个徽章在页面上显示成红色的 `repo not found`**。`github/v/tag`、

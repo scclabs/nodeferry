@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-11
+
 ### Added
 
 - **批量并发 `move`（`--concurrency` / `move.concurrency`，默认 4、上限 16）**：`--nodes` 路径

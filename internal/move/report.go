@@ -50,12 +50,16 @@ type Report struct {
 	Version   string    `json:"version"`
 	Kind      string    `json:"kind"`
 	StartedAt time.Time `json:"startedAt"`
-	ElapsedMS int64     `json:"elapsedMs"`
-	To        string    `json:"to,omitempty"`
-	Plan      bool      `json:"plan"`
+	// ElapsedMS 是**本次实际总耗时**（startedAt 到收尾的真实流逝），不是逐台耗时之和。
+	ElapsedMS int64  `json:"elapsedMs"`
+	To        string `json:"to,omitempty"`
+	Plan      bool   `json:"plan"`
 	// ExitCode 与进程退出码同源（0 成功 / 1 失败 / 3 跳过）。
 	// 放进报告是为了让只拿到文件（比如 cron 重定向）的消费方也能判定结果。
 	ExitCode int `json:"exitCode"`
+	// Concurrency 是本次实际用的并发度（同时处于不可逆窗口的机器数上限）。
+	// 写进报告是为了事后能解释"为什么那天 N 台一起坏"；单台路径与 status 缺省。
+	Concurrency int `json:"concurrency,omitempty"`
 	// BatchLockFile 是本次使用的批次锁路径；空表示没取锁。
 	BatchLockFile string      `json:"batchLockFile,omitempty"`
 	Summary       Summary     `json:"summary"`
@@ -268,7 +272,6 @@ func (r *Report) finish() {
 	s := Summary{}
 	for _, it := range r.Items {
 		s.Total++
-		s.ElapsedMS += it.ElapsedMS
 		switch it.Outcome {
 		case OutcomeOK:
 			s.OK++
@@ -282,6 +285,17 @@ func (r *Report) finish() {
 	}
 	for range r.Nodes {
 		s.Total++
+	}
+	// elapsedMs 是**本次实际总耗时**（StartedAt 到收尾的真实流逝），不是逐台耗时之和：
+	// 串行时二者碰巧相等，并发之后差 N 倍，而契约与消费方要的始终是"这次作业花了多久"。
+	// 逐台耗时仍旧在 items[].elapsedMs 与结果表的"耗时"列里，没有丢。
+	if r.StartedAt.IsZero() {
+		// 兜底：没有起点就算不出流逝（直接构造 Report 的调用方），退回逐台求和。
+		for _, it := range r.Items {
+			s.ElapsedMS += it.ElapsedMS
+		}
+	} else {
+		s.ElapsedMS = time.Since(r.StartedAt).Milliseconds()
 	}
 	r.Summary = s
 	r.ElapsedMS = s.ElapsedMS

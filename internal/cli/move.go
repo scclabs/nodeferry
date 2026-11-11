@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/scclabs/nodeferry/internal/config"
 	"github.com/scclabs/nodeferry/internal/move"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/sshx"
@@ -72,6 +73,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		readyTimeout      time.Duration
 		tokenTTL          time.Duration
 		stepTimeout       time.Duration
+		concurrency       int // --concurrency：只在批量路径生效；0 = 没给 → 取配置
 		lockFile          string
 		reportFile        string
 		fromList          bool // 节点是用 --nodes <列表文件> 给的（哪怕只有一台）
@@ -90,6 +92,8 @@ func (a *App) newMoveCmd() *cobra.Command {
 		}
 		o.ReadyTimeout, o.TokenTTL, o.StepTimeout = resolveTimeouts(
 			cmd.Flags().Changed, readyTimeout, tokenTTL, stepTimeout)
+		// 并发度同理：0 = 没给 → 取配置 move.concurrency。只有批量路径用它，单台路径会明确提示不适用。
+		o.Concurrency = concurrency
 		return o
 	}
 	args := func(cmd *cobra.Command, args []string) error {
@@ -102,6 +106,12 @@ func (a *App) newMoveCmd() *cobra.Command {
 		}
 		nodes = list
 		fromList = in.file != ""
+		// --concurrency 是**用法层面**的取值：趁早拒（退 2），不要等到连上集群才发现。
+		// 上限的理由见 config.MaxConcurrency：这个数字就是"最坏情况下同时处于不可逆窗口的机器数"。
+		if cmd.Flags().Changed("concurrency") && (concurrency < 1 || concurrency > config.MaxConcurrency) {
+			return usagef("--concurrency %d 非法（合法区间 1-%d）：它等于最坏情况下同时处于不可逆窗口的节点数",
+				concurrency, config.MaxConcurrency)
+		}
 		return nil
 	}
 
@@ -124,6 +134,10 @@ func (a *App) newMoveCmd() *cobra.Command {
 			fmt.Fprintf(a.ErrOut, "提示：%s\n", notice)
 		}
 		o.LockFile = lock
+		// 同一个道理：单台路径给了 --concurrency 也要说清本次没生效（不静默忽略）。
+		if n := batchConcurrencyNotice(false, cmd.Flags().Changed("concurrency")); n != "" {
+			fmt.Fprintf(a.ErrOut, "提示：%s\n", n)
+		}
 		res, err := move.Run(cmd.Context(), o, a.Cfg, reg, client, a.Log)
 		// 与批量同源：报告是这一次运行的事实快照，失败也要留下（含 limbo 判据）。
 		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
@@ -159,29 +173,41 @@ func (a *App) newMoveCmd() *cobra.Command {
 		if plan {
 			what = "预检"
 		}
+		bo := opts(cmd, "")
+		// 并发度在这里算一次：既要打印出来（窗口宽度就是这个作业的风险面），也要在报告里留证。
+		conc, err := move.EffectiveConcurrency(bo.Concurrency, a.Cfg.Move.Concurrency, len(nodes))
+		if err != nil {
+			return usagef("%v", err)
+		}
 		if !quietForReport(reportFile) {
-			fmt.Fprintf(a.Out, "批量%s %d 台 → %s（顺序执行，一台一台进不可逆窗口）\n",
-				what, len(nodes), to)
+			fmt.Fprintf(a.Out, "批量%s %d 台 → %s（并发 %d，最坏 %d 台同时处于不可逆窗口）\n",
+				what, len(nodes), to, conc, conc)
 		}
 		started := time.Now()
-		bo := opts(cmd, "")
 		lock, _ := batchLock(true, lockFile)
 		bo.LockFile = lock
 		items, err := move.RunBatch(cmd.Context(), bo, nodes, a.Cfg, reg, client, a.Log)
 		if !quietForReport(reportFile) {
-			a.printBatchTable(items, to)
+			a.printBatchTable(items, to, conc, time.Since(started))
 		}
 		// 报告在**判定退出码之前**生成：报告是这一次运行的事实快照，
 		// 无论成败都要留下（cron 场景下它就是唯一的结构化凭据）。
 		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
 		rep.AddItems(items)
 		rep.BatchLockFile = lock
+		rep.Concurrency = conc
 		rep.SetExitCode(rep.EffectiveExitCode())
 		a.writeReport(reportFile, rep)
 
 		if err != nil {
 			// 中断：剩下的节点没有被动过（表里已标出），已做的部分重跑同一份列表即可接着走。
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				// 但**已经在跑的机器是被碰过的**（可能停在 limbo），它们算失败而不是"未执行"：
+				// 用"整批已中断"把它们盖过去，既与报告里的 exitCode 打架，也会让看表的人
+				// 以为这几台没动过。所以有失败时按失败退（1）——失败优先于跳过。
+				if n := countFailed(items); n > 0 {
+					return fmt.Errorf("%d 台未完成：原因见上表与日志，逐台重跑即可（幂等，只处理那一台）", n)
+				}
 				return skipf(errors.New("批量已中断：未执行的节点没有被动过；重跑同一份列表即可接着走（幂等）"))
 			}
 			return err
@@ -215,7 +241,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 对已完成的节点也成立——批量执行到一半失败、重跑整批是安全的。
 
 批量（--nodes <列表文件>，每行一个 IP 或 node 名，# 注释）：
-  · 顺序执行，一台一台进不可逆窗口，爆炸半径始终是 1 台；
+  · 并发执行：同时最多 --concurrency 台（默认 4，上限 16；1 = 一次一台），这个数字同时就是"最坏情况下同时处于不可逆窗口的机器数"；
   · 一台失败不中断其余（每台都有独立门禁与独立窗口），结尾汇总并以非 0 退出；
   · 先 --plan 预检整批，看一眼每台的判定与门禁结论，再真实执行。
 
@@ -257,6 +283,9 @@ A→B 与 B→A 走的是同一条命令。`,
 	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限（不写则取配置 move.readyTimeout）")
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期（不写则 24h）")
 	f.DurationVar(&stepTimeout, "step-timeout", 0, "单个搬运步骤的超时上限（0=不限；不写则取配置 move.stepTimeout，其默认也是 0=不限）")
+	// 并发度是 move 的本地标志：它只在批量路径（--nodes）生效，而且直接等于"最坏情况下同时处于
+	// 不可逆窗口的机器数"。不写就取配置（默认 4）；上限 16 在 Args 里拦（用法错误退 2）。
+	f.IntVar(&concurrency, "concurrency", 0, "批量同时处理的节点数上限（1-16；不写则取配置 move.concurrency，默认 4）")
 	// 批次锁是 move 的本地标志，但它跨**调用**生效：只有批量路径（`--nodes <文件>`，文件里
 	// 只有一台也算批量）会取它；`--node` 是单台交互路径、不取锁，给了 `--lock` 会明确提示而不是
 	// 静默忽略。它关的是"同一台执行机上两个搬迁作业对撞"。
@@ -498,7 +527,7 @@ func firstProblem(st *move.NodeStatus) string {
 //
 // 表要回答的问题只有一个：**哪几台没成、为什么**。因此失败行的说明必须自带原因，
 // 末尾再给出可以直接照抄的重跑命令——查日志是下一步，不该是理解结果的前提。
-func (a *App) printBatchTable(items []move.BatchItem, to string) {
+func (a *App) printBatchTable(items []move.BatchItem, to string, conc int, elapsed time.Duration) {
 	rows := make([][]string, 0, len(items))
 	ok, failed, skipped := 0, 0, 0
 	for _, it := range items {
@@ -554,6 +583,8 @@ func (a *App) printBatchTable(items []move.BatchItem, to string) {
 			}
 		}
 	}
+	fmt.Fprintln(a.Out)
+	fmt.Fprintf(a.Out, "并发 %d，实际总耗时 %s\n", conc, elapsed.Round(time.Second))
 	fmt.Fprintln(a.Out)
 	// 重跑命令按台给出：批量失败后最需要的是"只处理没成的那几台"，而不是重跑整批。
 	for _, it := range items {
@@ -700,6 +731,18 @@ func batchLock(batch bool, lockFile string) (lock, notice string) {
 		return "", ""
 	}
 	return "", "本路径不取批次锁：--lock 只在 --nodes 批量路径生效（单台 --node 是交互式搬运），本次未取锁"
+}
+
+// batchConcurrencyNotice 决定单台路径要不要为 --concurrency 提示一句。
+//
+// 与 batchLock 同款：并发度只在**批量路径**生效，单台 --node 是交互式搬运、本来就只有一台。
+// 给了却不说，人会以为那一台是按并发搬的（“我设了 4，怎么还是串行”）；但也确实不该让一个
+// 对本次无意义的旗标把命令拒掉。
+func batchConcurrencyNotice(batch, changed bool) string {
+	if batch || !changed {
+		return ""
+	}
+	return "本路径不用并发度：--concurrency 只在 --nodes 批量路径生效（单台 --node 就是 1 台），本次按 1 台执行"
 }
 
 // resolveTimeouts 决定三个超时的最终取值：**只有命令行显式给过才覆盖配置**。

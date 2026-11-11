@@ -426,3 +426,56 @@ func TestBatchLockOnlyOnBatchPath(t *testing.T) {
 		})
 	}
 }
+
+// TestConcurrencyOnlyOnBatchPath：并发度只在批量路径生效。单台 --node 给了 --concurrency 必须
+// **明说本次没生效**——静默忽略会让人以为那台是按并发搬的（“我设了 4，怎么还是串行”）。
+func TestConcurrencyOnlyOnBatchPath(t *testing.T) {
+	cases := []struct {
+		name       string
+		batch      bool
+		changed    bool
+		wantNotice bool
+	}{
+		{name: "批量路径：生效，不提示", batch: true, changed: true},
+		{name: "批量路径没给：不提示", batch: true},
+		{name: "单台路径给了：不生效，要提示", batch: false, changed: true, wantNotice: true},
+		{name: "单台路径没给：连提示都不用", batch: false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			notice := batchConcurrencyNotice(c.batch, c.changed)
+			if (notice != "") != c.wantNotice {
+				t.Fatalf("提示 = %q，期望有无 = %v", notice, c.wantNotice)
+			}
+			if notice != "" && !strings.Contains(notice, "--node") {
+				t.Errorf("提示要说清这是单台路径（--node）：%q", notice)
+			}
+		})
+	}
+}
+
+// TestConcurrencyRangeIsUsageError：并发度超限必须是**用法错误**（退 2），不是钳值。
+// 静默钳到上限会让人以为"我设的 100 生效了"，而这个数字正是最坏情况下同时处于窗口的机器数；
+// 而且它必须发生在连集群之前——手里根本没集群的人也应该立刻看到用法报错。
+func TestConcurrencyRangeIsUsageError(t *testing.T) {
+	list := filepath.Join(t.TempDir(), "nodes.txt")
+	if err := os.WriteFile(list, []byte("192.0.2.54\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"0", "-1", "17", "100"} {
+		t.Run(v, func(t *testing.T) {
+			root := NewApp().NewRootCmd()
+			root.SetArgs([]string{"move", "--nodes", list, "--to", "cluster-b", "--concurrency=" + v})
+			err := root.Execute()
+			if err == nil || !isUsageErr(err) {
+				t.Fatalf("--concurrency=%s 应当是用法错误（退 2），实际 %v", v, err)
+			}
+			if !strings.Contains(err.Error(), "--concurrency") {
+				t.Fatalf("报错要指名 --concurrency 并给出合法区间，实际 %v", err)
+			}
+			if strings.Contains(err.Error(), "还没有配置任何集群") {
+				t.Fatalf("应当发生在加载配置之前：%v", err)
+			}
+		})
+	}
+}

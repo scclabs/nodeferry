@@ -59,7 +59,22 @@ type Move struct {
 	ReadyTimeout Duration `yaml:"readyTimeout"`
 	StepTimeout  Duration `yaml:"stepTimeout"`
 	AllowSkew    bool     `yaml:"allowSkew"`
+	// Concurrency 是批量搬运（--nodes 路径）同时处理的节点数；1 = 一次一台。
+	// 0 不是"不限"而是非法值：这个数字就是同时处于不可逆窗口的机器数，没有"不限"的含义。
+	Concurrency int `yaml:"concurrency"`
 }
+
+// 批量并发度的内置默认值与硬上限。
+//
+// 【上限为什么必须存在】这个数字直接等于"最坏情况下同时处于不可逆窗口的机器数"：
+// 100 台并发 16，意味着理论上可以有 16 台同时停在 limbo。多敲一个零是笔误而不是意图，
+// 因此超限按用法错误拒绝，绝不静默钳值（钳到 16 会让人以为"我设的 100 生效了"）。
+const (
+	// DefaultConcurrency 是并发度的默认值。
+	DefaultConcurrency = 4
+	// MaxConcurrency 是并发度的硬上限。
+	MaxConcurrency = 16
+)
 
 // Config 是完整配置。
 type Config struct {
@@ -94,6 +109,9 @@ func Default() Config {
 			// 0 = 不限制：verify 要等节点 Ready + cilium-agent 收敛，可能超过 readyTimeout，
 			// 因此默认不施加单步超时；需要硬上限时在配置里显式指定。
 			StepTimeout: 0,
+			// 批量并发度：一次同时处理几台。它直接等于"最坏情况下同时处于不可逆窗口的机器数"，
+			// 因此默认保守（见 design.md 的批量一节）。
+			Concurrency: DefaultConcurrency,
 		},
 		source: map[string]string{},
 	}
@@ -282,6 +300,10 @@ func (c Config) ValidateShape() error {
 	}
 	if c.Move.StepTimeout.Std() < 0 {
 		errs = append(errs, errors.New("move.stepTimeout 不能为负（0 表示不限制）"))
+	}
+	if c.Move.Concurrency < 1 || c.Move.Concurrency > MaxConcurrency {
+		errs = append(errs, fmt.Errorf("move.concurrency %d 非法（合法区间 1-%d）：它等于最坏情况下同时处于不可逆窗口的节点数",
+			c.Move.Concurrency, MaxConcurrency))
 	}
 	return errors.Join(errs...)
 }

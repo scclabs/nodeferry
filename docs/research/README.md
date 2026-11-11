@@ -14,6 +14,7 @@
 | `nvidia-gpu-operator-k8s-matrix-and-driver-lifecycle.md` | GPU Operator 的 k8s 支持矩阵与驱动生命周期语义（何时不碰宿主驱动、何时 rmmod 重装） |
 | `nvidia-k8s-compat-research.md` | NVIDIA 各组件与 k8s 版本的兼容性（较早的一次调研，与上面两份有重叠）。**重叠部分以 `nvidia-gpu-operator-k8s-matrix-and-driver-lifecycle.md` 为准**，本文件只作补充 |
 | `nodeferry-ssh-trust-and-high-level-automation.md` | SSH 信任模型与高层自动化的**评估草案**（非证据、未实施）：凭据收敛的三档路线（控制面转 API / 受限命令或短时证书 / 常驻 agent）、定时执行的最小实现、空闲度/优先级迁移的拆分，以及对"管理 k8s + systemd agent + operator + cluster-autoscaler 插件"参考架构的逐条评估 |
+| `nodeferry-concurrent-batch-move.md` | 并发批量搬运（默认 4 台）的**评估草案**（未实施）：逐项并发安全审计（`Session` 隔离 / `sshx` 无状态 / 日志锁 / 两层锁）、索引保序的 worker 池设计、中断与失败的新规则、报告 `elapsedMs` 口径（D1 已定：语义不变、只修实现）、目标控制面每台 6–8 条重复 root SSH 的扇出问题与批次级共享缓存，以及逐条待决策项 |
 
 底稿是"当时查到的"，不是"永远如此"：上游改默认值不会通知我们，
 所以**支持区间与门禁判据以代码为准**（`internal/move/version.go` 是唯一事实源，

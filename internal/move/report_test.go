@@ -410,3 +410,26 @@ func assertSameKeys(t *testing.T, got, want []string) {
 		t.Errorf("字段集不一致\n  实际: %v\n  期望: %v", got, want)
 	}
 }
+
+// TestReportElapsedIsWallClockNotSum 钉住 elapsedMs 的**口径**：它是本次实际总耗时（真实流逝），
+// 不是逐台耗时之和。串行时二者碰巧相等，并发之后差 N 倍，而消费方要的始终是"这次作业花了多久"。
+func TestReportElapsedIsWallClockNotSum(t *testing.T) {
+	rep := NewReport(ReportKindApply, "9.9.9", "cluster-b", false, time.Now().Add(-200*time.Millisecond))
+	rep.AddItems([]BatchItem{
+		{Node: "192.0.2.54", Result: &Result{Path: PathSource}, Elapsed: 200 * time.Millisecond},
+		{Node: "192.0.2.55", Result: &Result{Path: PathSource}, Elapsed: 200 * time.Millisecond},
+		{Node: "192.0.2.56", Result: &Result{Path: PathSource}, Elapsed: 200 * time.Millisecond},
+		{Node: "192.0.2.57", Result: &Result{Path: PathSource}, Elapsed: 200 * time.Millisecond},
+	})
+
+	if rep.ElapsedMS < 150 || rep.ElapsedMS > 400 {
+		t.Fatalf("elapsedMs = %d，期望约 200（真实流逝）而不是 800（逐台求和）", rep.ElapsedMS)
+	}
+	if rep.Summary.ElapsedMS != rep.ElapsedMS {
+		t.Fatalf("summary.elapsedMs = %d 必须与顶层 %d 同源", rep.Summary.ElapsedMS, rep.ElapsedMS)
+	}
+	// 逐台耗时没有丢：它仍然在每一项里（表里的"耗时"列靠它）。
+	if got := rep.Items[0].ElapsedMS; got != 200 {
+		t.Fatalf("逐台耗时不能丢：items[0].elapsedMs = %d，期望 200", got)
+	}
+}

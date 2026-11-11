@@ -53,6 +53,10 @@ type Options struct {
 	// 它挡的是"同一台执行机上两个批量作业对撞"，与节点锁（挡同一台机器被两次搬运）是
 	// 两层粒度。取锁失败的节点/整批会以退出码 3（跳过）报出，详见 internal/move/lock.go。
 	LockFile string
+
+	// Concurrency 是**批量路径**同时处理的节点数；0 = 没指定 → 取配置 move.concurrency。
+	// 单台路径（--node）忽略它。上限与校验见 EffectiveConcurrency。
+	Concurrency int
 }
 
 // Path 是这次执行走哪条路。它由**节点现状**判定，不由用户选择的命令决定。
@@ -234,12 +238,18 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 	if cfg.Move.AllowSkew {
 		opts.AllowSkew = true
 	}
-	s := &Session{Cfg: cfg, Reg: reg, SSH: ssh, Log: log, Opts: opts}
+	// 日志按节点归因：并发批量下几台的输出会交错，而不少日志（如"步骤完成"）本来不带节点，
+	// 串行时靠上下文能读懂，并发时读者无法判断是哪一台。logging 的 textHandler 在 WithAttrs
+	// 派生出的副本之间**共用同一把锁**，因此加属性不会破坏"一条记录一次 Write"的行级原子。
+	s := &Session{Cfg: cfg, Reg: reg, SSH: ssh, Log: log.With("node", strings.TrimSpace(opts.Node)), Opts: opts}
 
 	// 先解析节点身份与两侧集群：步骤表要等路径判定出来才能确定（见 locate.go）。
 	if err := s.resolve(ctx); err != nil {
 		return nil, err
 	}
+	// resolve 之后节点名与 IP 才是权威值（输入可以是 IP 也可以是名字，还能靠 SSH 反查主机名），
+	// 补上这两个属性，后面每一行日志都能直接对应到一台机器，不必回读上下文。
+	s.Log = s.Log.With("nodeName", s.NodeName, "nodeIP", s.NodeIP)
 	steps := stepsFor(s.path)
 	res := &Result{
 		Path: s.path, NodeName: s.NodeName, NodeIP: s.NodeIP,
@@ -255,15 +265,15 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 			res.FailedAt, res.Err = steps[0].ID, err
 			return res, err
 		}
-		log.Info(fmt.Sprintf("计划：%d 步（⚠ 表示破坏性步骤，失败后节点已偏向目标侧）", len(steps)))
+		s.Log.Info(fmt.Sprintf("计划：%d 步（⚠ 表示破坏性步骤，失败后节点已偏向目标侧）", len(steps)))
 		for i, st := range steps {
 			mark := "  "
 			if st.Destructive {
 				mark = "⚠ "
 			}
-			log.Info(fmt.Sprintf("  %d. %s%s  %s", i+1, mark, st.ID, st.Title))
+			s.Log.Info(fmt.Sprintf("  %d. %s%s  %s", i+1, mark, st.ID, st.Title))
 		}
-		log.Info("预检全部通过；未做任何改动（去掉 --plan 即真实执行）")
+		s.Log.Info("预检全部通过；未做任何改动（去掉 --plan 即真实执行）")
 		return res, nil
 	}
 
@@ -282,10 +292,10 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 	if from == "" {
 		from = "-"
 	}
-	log.Info("开始搬运", "node", s.label(), "from", from, "to", s.To.Name,
+	s.Log.Info("开始搬运", "from", from, "to", s.To.Name,
 		"path", string(s.path), "steps", len(steps))
 	if s.path == PathVerifyOnly {
-		log.Info("节点已是目标集群的成员：本次只做验收（纯只读），不执行任何动作")
+		s.Log.Info("节点已是目标集群的成员：本次只做验收（纯只读），不执行任何动作")
 	}
 
 	for _, st := range steps {
@@ -300,12 +310,12 @@ func Run(ctx context.Context, opts Options, cfg config.Config, reg *registry.Reg
 				s.Log.Warn("步骤失败，先删掉已签发的 bootstrap token（不让它活到 TTL）", "step", st.ID)
 				s.dropBootstrapToken(context.WithoutCancel(ctx))
 			}
-			log.Error("步骤失败", "step", st.ID, "err", stepErr, "elapsed", time.Since(start).Round(time.Millisecond))
+			s.Log.Error("步骤失败", "step", st.ID, "err", stepErr, "elapsed", time.Since(start).Round(time.Millisecond))
 			return res, fmt.Errorf("步骤 %s 失败: %w", st.ID, stepErr)
 		}
-		log.Info("步骤完成", "step", st.ID, "elapsed", time.Since(start).Round(time.Millisecond))
+		s.Log.Info("步骤完成", "step", st.ID, "elapsed", time.Since(start).Round(time.Millisecond))
 	}
-	log.Info(doneVerb(s.path)+"完成", "node", s.NodeName, "to", s.To.Name)
+	s.Log.Info(doneVerb(s.path)+"完成", "to", s.To.Name)
 	return res, nil
 }
 

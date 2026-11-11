@@ -11,7 +11,7 @@
 
 在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡物理 GPU 计算节点：节点上的
 "集群身份"只有几处（`kubelet.conf`、`ssl/ca.crt`、客户端证书、代理 upstream），换掉再 `kubeadm join`
-即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 30 秒**。清单与依据见
+即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 40 秒**（0.4.0 真机实测 38.4–43.2 秒/台，非 GPU 环境）。清单与依据见
 [docs/design.md](docs/design.md)。
 
 业务命令只有 `move`（搬节点）与 `version`；`config init` 是一次性动作。
@@ -250,7 +250,7 @@ cron **每天都要触发**：调休可能落在周末、假日可能落在工�
 
 ### 测试形态：15 分钟往返压测（历史，别当生产用）
 
-它每 7 分钟真搬一次（一天近百次），用来压稳定性与台账口径；**生产环境不要照抄**。下面几步保留给
+它每 7.5 分钟真搬一次（每个方向 15 分钟一次；一天约 190 次真搬、96 个完整往返），用来压稳定性与台账口径；**生产环境不要照抄**。下面几步保留给
 **新环境 / 重装**参考。
 
 **1. 备好目录与文件**
@@ -321,7 +321,7 @@ make help    # 查看全部目标
 版本号唯一事实源是 `VERSION`（`x.y.z`，`v` 前缀只属于 git tag），发版流程见 [CHANGELOG.md](CHANGELOG.md)。
 其余文档：[设计](docs/design.md) · [使用前提](docs/requirements.md) · [兼容性](docs/compatibility.md) ·
 [真机往返验证](docs/verification.md) · [定时往返摆渡测试](docs/scheduled-ferry-test.md) · [运行手册](docs/runbook.md) ·
-[上层协调器与节点摆渡 PRD](docs/ferry/README.md)（需求/核对/计划/契约四层）；
+[上层协调器与节点摆渡 PRD](docs/ferry/README.md)（需求/核对/执行/契约/架构提案五层）；
 执行侧仍以 [design.md](docs/design.md) 为准。
 
 页头三个徽章是**静态**的（值写在 URL 里）：本仓库是私有仓库，shields.io 的 `github/*` 动态徽章

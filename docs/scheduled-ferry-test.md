@@ -246,7 +246,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 ## 6. 快速评审
 
-首选 `deploy/scheduled-ferry/summarize.sh`：只读日志目录，输出一份九段式终端报告，末尾按 §7 的判据
+首选 `deploy/scheduled-ferry/summarize.sh`：只读日志目录，输出一份八段式终端报告（加 `--list` 时多一段"逐次运行"，共九段），末尾按 §7 的判据
 直接给出 ✅ / ⚠ / ❌，并把不达标的判据原文列出来。
 
 ```sh
@@ -499,12 +499,14 @@ jq -rs '.[] | [.startedAt[0:16], (.items[0].path // "-"), (.exitCode|tostring)] 
 | 跳过率 | 0.00% | < 5% ✅ |
 | 判决 | **❌ 不通过** | 唯一原因是危险失败 1 ≠ 0 |
 
+> **口径待核对**：清单固定 3 台且 skipped=0 时，台次本应等于运行次数 × 3（819 × 3 = 2457），而实测 2453，差 4 个台次。差异来源尚未定位（报告去重、缺失报告、清单台数变化都有可能）。两个数字均按 `summarize.sh` 的原始输出照抄，定位后请在此补一句口径说明。
+
 危险失败那一次（`A-2026-11-09.jsonl`，台账 `2026-11-09T16:30:01`）：
 
-- 节点 `192.168.3.53`，`path=source`、`failedAt=verify`、`migrationDone=true`；
+- 节点 `192.0.2.53`，`path=source`、`failedAt=verify`、`migrationDone=true`；
 - 错误原文：`步骤 verify 失败: 节点侧自检未通过: … [FAIL] 10250 未监听  PASS=9 WARN=0 FAIL=1`
   —— **搬迁已完成，收尾自检抢在 kubelet 起来之前跑**；
-- 该节点随后恢复：2026-11-11 只读 `move status --node 192.168.3.53` 显示它是 mlops 的完整成员、
+- 该节点随后恢复：2026-11-11 只读 `move status --node 192.0.2.53` 显示它是 mlops 的完整成员、
   Ready、客户端证书剩 364 天、"未发现问题"。
 
 **为什么是"不通过"而不是"通过但有瑕疵"**：§7 把 `migrationDone=true` 的失败定为止损线、判据写的是 = 0，

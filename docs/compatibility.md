@@ -29,16 +29,15 @@ v1beta3 已在 1.37 移除，v1beta2 在 1.27 移除——所以 1.34–1.36 区
 
 ## 支持矩阵
 
-**第一维是 nodeferry 自己的版本**：只承诺 `0.3.x`。更早的 `0.1.x`/`0.2.x` 是内部迭代版本
-（命令面、配置、节点侧行为都还在变），没有对外部署，因此不承诺任何支持范围。
+**第一维是 nodeferry 自己的版本**：只承诺 **0.3.x 起的已发布版本**（当前版本见仓库根 `VERSION`，本文不写死版本号——写死就会每发一版漂一次）。更早的 `0.1.x`/`0.2.x` 是内部迭代版本（命令面、配置、节点侧行为都还在变），没有对外部署，因此不承诺任何支持范围。
 
 | nodeferry | k8s minor | kubespray | containerd | Cilium | GPU 栈 | 状态 |
 |---|---|---|---|---|---|---|
-| 0.3.x | **1.36** | v2.32.0 | 2.3.5 | 1.20.2 | Operator 26.3.x / 26.7.x | **声明支持**（现网这套） |
-| 0.3.x | 1.35 | v2.32.0 | 2.3.5 | 1.20.2 | 同上 | 声明支持（在 kubespray 区间内，机制同构） |
-| 0.3.x | 1.34 | v2.32.0 | 2.3.5 | 1.20.2 | 同上 | **能跑但不承诺**：kubespray 支持，我们没在真机上验证过 |
-| 0.3.x | ≤ 1.33 / ≥ 1.37 | — | — | — | — | 拒绝：超出 kubespray v2.32.0 的断言区间 |
-| 0.3.x | 1.34–1.36 | 其他部署器 | 其他运行时 | Calico + ipvs 等 | 裸 device plugin | 未验证：形态偏离只警告，门禁不拦，后果自负 |
+| 0.3.x 起 | **1.36** | v2.32.0 | 2.3.5 | 1.20.2 | Operator 26.3.x / 26.7.x | **声明支持**（现网这套） |
+| 0.3.x 起 | 1.35 | v2.32.0 | 2.3.5 | 1.20.2 | 同上 | 声明支持（在 kubespray 区间内，机制同构） |
+| 0.3.x 起 | 1.34 | v2.32.0 | 2.3.5 | 1.20.2 | 同上 | **能跑但不承诺**：kubespray 支持，我们没在真机上验证过 |
+| 0.3.x 起 | ≤ 1.33 / ≥ 1.37 | — | — | — | — | 拒绝：超出 kubespray v2.32.0 的断言区间 |
+| 0.3.x 起 | 1.34–1.36 | 其他部署器 | 其他运行时 | Calico + ipvs 等 | 裸 device plugin | 未验证：形态偏离只警告，门禁不拦，后果自负 |
 
 “组件下限”在上一节；这里只回答“哪些组合是被承诺的”。三种状态的含义：
 
@@ -111,5 +110,5 @@ node-feature-discovery 也默认关闭（`node_feature_discovery_enabled: false`
 | kubespray 默认的 Calico + ipvs | 不在基线内；CNI 插件判据按 Cilium 形态写 |
 | 外部 LB 而非节点本地 nginx-proxy | 接入（无源路径）时 nodeferry 会把 `kubelet.conf` 的 server 写回 `localhost:6443`，跟随外部 LB 需要改这一处 |
 | k8s 1.34 | 可以跑，但 kubespray v2.32.0 的默认 minor 是 1.36，且 `failCgroupV1` 从 1.35 才落盘 |
-| nftables 模式的 kube-proxy | kubespray v2.32.0 里没有任何 nftables 用例（无 CI 覆盖） |
+| kube-proxy 非 nftables 模式（ipvs / iptables） | 基线锁定 nftables，其它模式不在支持范围内。注：kubespray v2.32.0 也没有 nftables 用例（无上游 CI 覆盖），我们的基线靠现网验证而非上游 CI |
 | 非 containerd 运行时 | CRI-O 等在 kubespray 里是 experimental，nodeferry 未验证 |

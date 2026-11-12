@@ -34,6 +34,10 @@ CAL=$ROOT/calendar.tsv      # 节假日/调休日历
 HOLD=$ROOT/hold             # 存在即冻结搬运（保持现状），用于临时封禁
 DRY_RUN=${DRY_RUN:-0}       # 1 = 只跑 --plan，零副作用（预演用）
 NOTIFY_CMD=${NOTIFY_CMD:-}  # 预留通知接口：真有台被搬动时调用 <A|B> <退出码>；空 = 不调用
+# 批量并发度：0.6.0 起 `--nodes` 路径默认取 `move.concurrency`（默认 4），也就是"最多 4 台同时进
+# 不可逆窗口"。ferry 只有 3 台、`→ maas` 还带 `--force`，所以这里**显式钉 1**（一次一台），保持
+# "爆炸半径 1 台"。要提速就在 crontab 的环境里显式给 CONCURRENCY，别让它跟着工具默认值漂移。
+CONCURRENCY=${CONCURRENCY:-1}
 
 # cron 的环境是空的：没有 PATH、没有 SSH_AUTH_SOCK。
 # 免密靠无口令密钥 + ~/.ssh/config 里的 IdentityFile，不能靠 ssh-agent。
@@ -59,6 +63,14 @@ fail() {   # fail <方向|-> <退出码> <说明>
 # 时区自检：窗口判定吃的是本机时间，时区不对整张时间表就整体偏移（执行机曾在 UTC 上，差 8 小时）。
 if [ -n "$TZ_EXPECT" ] && [ "$(date +%z)" != "$TZ_EXPECT" ]; then
   fail - 1 "本机时区是 $(date +%z)（要求 $TZ_EXPECT），本格不搬——时间表会整体偏移"
+fi
+
+# 并发度自检：坏值会让每一格都拒搬，所以要早报错（工具本身对越界值也退 2）。
+case "$CONCURRENCY" in
+  ''|*[!0-9]*) fail - 2 "CONCURRENCY=${CONCURRENCY} 不是正整数（工具允许 1-16），本格不搬" ;;
+esac
+if [ "$CONCURRENCY" -lt 1 ] || [ "$CONCURRENCY" -gt 16 ]; then
+  fail - 2 "CONCURRENCY=$CONCURRENCY 超出工具允许的 1-16，本格不搬"
 fi
 
 if [ ! -s "$CAL" ]; then
@@ -130,7 +142,8 @@ fi
 # 不对称强搬：只有 mlops→maas 加 --force（放行源集群上的非 DaemonSet 负载，会让这些 Pod 中断）；
 # maas→mlops 一律不加，门禁不过就留到下一个触发点，绝不打断 maas 上的作业。
 set -- --nodes "$ROOT/nodes.txt" --from "$SOURCE" --to "$DESIRED" \
-       --lock "$ROOT/lock" --config "$ROOT/config.yaml" --report "$REPORT"
+       --lock "$ROOT/lock" --config "$ROOT/config.yaml" --report "$REPORT" \
+       --concurrency "$CONCURRENCY"
 [ "$DESIRED" = "$WORK_CLUSTER" ] && set -- "$@" --force
 MODE=""
 [ "$DRY_RUN" = 1 ] && { set -- "$@" --plan; MODE="（dry-run）"; }

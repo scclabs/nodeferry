@@ -1,0 +1,211 @@
+# U1 契约：动作白名单与参数/结果
+
+> 本文是 [开发计划](dev-plan-by-boundary.md) U1 的契约，**已冻结**（2026-11-13）。
+> 冻结含义：U2 与 U3 据此各自开工，变更需同步改本文并通知双方（见 §6）。
+
+## 0. 设计约束（先立规矩，再定结构）
+
+| 约束 | 含义 |
+|---|---|
+| 参数是**固定结构体**，不是任意 shell | agent 不接受命令字符串；hub 无法让节点执行白名单外的动作 |
+| 每个动作**幂等** | 重发只返回上次结果，不重复执行；这是"hub 超时后不盲目重发"的基础 |
+| 判断只看**节点本地事实** | agent 不依赖 hub 记忆决定做什么；hub 重启后节点仍能做出正确判断 |
+| 凭据生命周期**不跨动作** | 明文 token 只在一次动作的内存里存在；需要跨动作时落 0600 本地文件，动作收尾即删 |
+| 结果**不含凭据** | 所有 result 不得回传 token；hub 日志也据此不可能泄漏 |
+
+## 1. 报文外壳
+
+```go
+// Envelope 是 hub → agent 与 agent → hub 的共同外壳。
+type Envelope struct {
+    ActionID string // 幂等键：同一 ActionID 重发只返回上次结果
+    Action   Action // 白名单枚举：facts / prep / cutover / join / verify / reset
+    Payload  []byte // 上述动作各自的参数结构体（JSON）
+}
+
+type Action string
+
+const (
+    ActionFacts   Action = "facts"
+    ActionPrep    Action = "prep"
+    ActionCutover Action = "cutover"
+    ActionJoin    Action = "join"
+    ActionVerify  Action = "verify"
+    ActionReset   Action = "reset"
+)
+```
+
+**线格式**：上线走 **gRPC + protobuf**；上面的 `Payload []byte` 就是该动作 args message 的 protobuf 序列化体，**不是 JSON 文本**（JSON 只用于本地配置与 `--report` 报告）。RPC 一览、`actionId` 幂等、版本协商与心跳见[身份与协议契约](contract-identity-protocol.md) §1 / §3。
+
+**注意 `hello` / `enroll` / `renew` 不在白名单内**：它们是入网动作，不产生破坏性副作用，走独立的 RPC，不占动作白名单（身份与入网校验见[身份与协议契约](contract-identity-protocol.md) §2）。
+
+**结果结构体是权威签名**：`NodeChannel`（或等价抽象）由本契约的 `XxxArgs` / `XxxResult` 决定；[方案](no-ssh-agent-gpu-batch.md) §3.3 只解释来历，不构成第二份签名。
+
+## 2. 六个动作
+
+### 2.1 `facts` —— 采集节点事实（只读）
+
+| | |
+|---|---|
+| 参数 | `FactsArgs{}`（无参数） |
+| 结果 | `nodefacts.Facts`（现成的字段集，30+ 项：身份、运行时、CNI、网络、kubelet、GPU） |
+| 副作用 | 无。**唯一允许在任意时刻重复执行的动作** |
+| 幂等 | 天然 |
+
+设计要点：`Facts` 是"节点是唯一事实源"的物理载体。归属判定、preflight、幂等判断全部由 hub 拿这批字段**在本地算**——agent 不下判断，只报事实。
+
+### 2.2 `prep` —— 节点侧准备（幂等，可重复）
+
+| | |
+|---|---|
+| 参数 | `PrepArgs{ Runtime *RuntimeConfig }` |
+| 结果 | `PrepResult{ Applied []string, Skipped []string, ContainerdRestarted bool }` |
+| 副作用 | 写 `/etc/modules-load.d/`、sysctl、containerd 配置与 certs.d、nginx-proxy 清单；**重启 containerd** |
+| 幂等 | 是——每一步先比对再写；内容一致则跳过并计入 `Skipped` |
+
+**这是"节点不被改动"阶段的最后一个动作**（只重启运行时，不停 kubelet）。
+`Runtime` 的**来源是现取的**，不存在"副本"这个概念：hub 在 prep 前从**目标集群控制面的原始文件**读一次（只读 Pod：`hostPath: /` → `/host`、`nodeName` 钉住控制面、`--rm` 用完即删、镜像用节点已有的 `busybox`），随即随本动作下发给 agent，**不落盘、不保存、不刷新**。这样配置永远与目标集群当下一致，且没有任何东西需要人维护。
+
+**取用粒度：每批次每个目标集群一次，批次内复用。** 一个批次迁移到同一套集群的 N 个节点，用的是**同一份** `config.toml` + `certs.d`（它们要加入同一套集群，运行时配置必须一致），因此只取一次、放 hub 内存、随各节点的 `prep` 下发。
+
+| 粒度 | Pod 次数 | 评价 |
+|---|---|---|
+| 每节点 | N | 浪费：同一批次内配置本就相同，还把失败面放大 N 倍 |
+| **每批次每目标** | **1** | **采用**——批次本身就是新鲜度的自然单位 |
+| 跨批次缓存 | 1（长期） | 腐烂，等于又变回副本 |
+
+**批次运行期间目标集群配置被改动**不予处理：那是应当避免的运维操作（不该与搬运同时进行），不为它增加机制。这条要写进 runbook，而不是写进代码。
+
+```go
+type RuntimeConfig struct {
+    ConfigTOML []byte            // /etc/containerd/config.toml（现取）
+    CertsD     map[string][]byte // 前缀 → hosts.toml（现取）
+}
+```
+
+**下发时保留目标节点已有的 nvidia 段**（GPU Operator 注入的运行时与 `conf.d` imports）：目标控制面没有 GPU，其 `config.toml` 不含该段，整份覆盖会把 GPU 运行时抹掉。这是唯一需要合并逻辑的地方，且是必需的。
+
+### 2.3 `cutover` —— 打开不可逆窗口（破坏性）
+
+| | |
+|---|---|
+| 参数 | `CutoverArgs{ To *TargetRef, OldCP string, Join *JoinSpec }` |
+| 结果 | `CutoverResult{ OldIdentityRemoved bool, ProxyRepointed bool }` |
+| 副作用 | 停 kubelet → 删源集群记录（**由 hub 做**，见下）→ 销毁旧身份 → 代理指向目标 |
+| 幂等 | **方向性幂等**，见下 |
+
+`JoinSpec` 随本动作一起下发，是把"窗口内只能向前"落到契约上的关键（理由见 §3）。
+
+**hub 与 agent 的职责在此动作上分开**：
+
+- hub 做**集群侧**的事：删源集群的 Node / CiliumNode / CSR（用 API，与节点身份无关）；
+- agent 做**节点侧**的事：停 kubelet、销毁旧身份、改代理指向。
+
+顺序约束（不可调换）：必须先停 kubelet 并确认真停了，hub 才删源记录。kubelet 还在跑时删掉的记录会被它自己注册回来。
+
+**方向性幂等**：agent 用本地事实判断"走到哪了"，而不是看"有没有做过"：
+
+| 本地事实 | 判定 | 动作 |
+|---|---|---|
+| 有旧集群身份、kubelet 在跑 | 窗口未打开 | 执行完整 cutover |
+| 无旧身份、代理仍指旧集群 | 半途（已销毁身份） | 只补做代理改指 |
+| 无旧身份、代理已指目标 | 已完成 | 直接返回成功，不重复动作 |
+
+**绝不能把"旧身份不存在"当成错误**——那正是本动作的正常出口。
+
+### 2.4 `join` —— 加入目标集群（破坏性，关上窗口）
+
+| | |
+|---|---|
+| 参数 | `JoinArgs{ Spec JoinSpec }` |
+| 结果 | `JoinResult{ KubeletConfGenerated bool, NodeRegistered bool }` |
+| 副作用 | `kubeadm join`、重启 kubelet、必要时改写 `kubelet.conf` 的 server |
+| 幂等 | 是——**先判是否已是目标集群完整成员**，是则跳过 |
+
+```go
+type JoinSpec struct {
+    URL          string // https://<控制面IP>:6443
+    Token        string // 明文，仅本动作生命周期内存在
+    CACertHash   string // sha256:…（离线由注册表 CA 指纹算得）
+    ServerOverride string // kubespray worker 约定：localhost:6443；空则不改写
+}
+```
+
+`Token` 不得出现在 `JoinResult`、日志、错误信息中。
+
+### 2.5 `verify` —— 验收（只读，允许异步）
+
+| | |
+|---|---|
+| 参数 | `VerifyArgs{ Expect VerifyExpect }` |
+| 结果 | `VerifyResult{ Checks []CheckResult }` |
+| 副作用 | 无（`PULL_IMAGES` 类可选动作默认关闭） |
+| 幂等 | 天然 |
+
+`VerifyExpect` 由 hub 给出**期望值**（目标集群 CA 指纹、期望的 API 入口），agent 只负责比对并报结论，不做"该不该通过"的决策。
+
+### 2.6 `reset` —— 清理节点身份（破坏性）
+
+| | |
+|---|---|
+| 参数 | `ResetArgs{ Targets []string }`（哪些集群身份要清） |
+| 结果 | `ResetResult{ Removed []string, Remaining []string }` |
+| 副作用 | `kubeadm reset`、清 CNI/运行时残留 |
+| 幂等 | 是——已是干净的则直接返回 |
+
+与 `cutover` 的分界：**`cutover` 是"离开旧集群去新的"，`reset` 是"变干净"**。两者有部分重叠操作（都清身份），但出口状态不同，且 `reset` 不与某个目标集群绑定（例如节点要下线）。
+
+## 3. 为什么 `JoinSpec` 随 `cutover` 下发
+
+这是本契约里最重要的一个决定，理由链：
+
+1. 窗口一开，节点**只能向前**——回退需要重建已删除的身份，代价更高；
+2. 因此 join 需要的一切**必须在窗口内已在本机**，否则节点崩溃后 hub 联系不上，节点就卡死；
+3. 但明文 token 又不能长期驻留；
+4. 所以：**hub 在 cutover 时带上 token，agent 在动作收尾时写入本地状态文件（0600），join 成功后立即删除**。
+
+净效果：凭据的存活范围是"窗口内 + 本地 0600 文件"，而不是"全程"或"永不落地"。这与旧实现（token 落在控制面 0600 文件里、由节点 SSH 去取）相比，**少一跳、少一个宿主**。
+
+## 4. 拍板结论（已定）
+
+| # | 决定 |
+|---|---|
+| 1 | `prep` **下发 containerd 配置**，但内容是**每次从目标控制面现取的原始文件**（不建副本、不存快照、无刷新命令） |
+| 2 | `reset` 与 `cutover` **保持两个动作**（出口状态不同："去新的" vs "变干净"） |
+| 3 | 节点侧判据**两边都调、代码只有一份**（见 §5） |
+| 4 | `facts` **全量返回**（一次取回，避免多轮往返） |
+
+## 5. 判据归属：一份纯函数，两个进程调用
+
+`cutover` 的三个判断（有旧身份吗 / kubelet 在跑吗 / 代理指哪）**hub 与 agent 都要做**：
+
+| 进程 | 何时判 | 决定什么 |
+|---|---|---|
+| hub | 下发动作之前 | 该不该开窗口（集群级决策，需要注册表与两集群视图） |
+| agent | 收到动作、动手之前 | 该往哪走（hub 窗口内失联时的保障） |
+
+两边的答案必须永远一致，因此判据实现为**纯函数**放在共享层，双方调用同一份代码：
+
+```go
+// 纯函数：不含 IO、不读文件、不发请求。
+func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) LocateResult
+
+type LocateResult struct {
+    Path       Path   // 节点当前处于哪个状态
+    NextAction Action // 该做什么
+    Reason     string // 为什么（进日志）
+}
+```
+
+**为什么不能各写一份**：同一问题的两份实现必然漂移，本仓库已发生过——同一身份判据现在散在 `nodefacts/facts.go`（采集）、`move/gates.go`（判定）、`nodeferry-node-join.sh` 的 `chk_identity()`（bash）三处，其中 bash 与 Go 已漂移过（`secondhop_test.go` 就是为钉这类漂移而存在的）。C/S 之后 hub 与 agent 是两个可独立升级的进程，各写一份就只能靠人记。
+
+**为什么不能只在一边**：只在 hub → 窗口内失联时节点无法自决（正是 D3 要消灭的情形）；只在 agent → hub 无法决定该不该开窗口。
+
+**纯函数是硬要求**：agent 崩溃重启后要用**当下采到的事实**重新判一次（不能依赖缓存）；且纯函数可在 U1 阶段用表驱动测试穷举全部状态，不需要任何节点或集群。
+
+## 6. 冻结后的变更规则
+
+1. 六个动作的参数/结果结构体：字段增删改需双方确认
+2. 幂等语义（§2 各表）：改变需同步改 U2 与 U3 的实现与测试
+3. 凭据生命周期（§3）：任何放松都需重新评估"窗口内只能向前"
+4. `Locate` 的状态枚举（§5）：新增状态需同时更新 hub 与 agent 的处理分支

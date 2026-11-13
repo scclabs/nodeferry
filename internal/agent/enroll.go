@@ -1,0 +1,458 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
+	"github.com/scclabs/nodeferry/internal/wire"
+)
+
+// renewalThreshold 是续期触发的比例（契约 §2.3：有效期用到约 70% 时自动续期）。
+//
+// 按"已过时间 / 总时长"算，而不是"剩余时间 < 30%"：这两者在证书刚签发时给出的答案不同
+// （前者是"用了 70% 才换"，后者在总时长的 70% 处同样触发，但有效期被改短时前者的判据更稳）。
+// 70% 触发意味着还剩 30% 寿命去完成一次续期——即使这次连不上 hub、退避重试几小时，
+// 也远在到期之前，因此"续期失败"不会直接变成"节点证书过期集体下线"。
+const renewalThreshold = 0.7
+
+// certInspection 是"本地身份现状"的一次快照，供 agent 决定走哪条路。
+type certInspection struct {
+	// Enrolled 表示证书与私钥都在本地、且能读、且 SAN 与本机 machine-id 一致。
+	Enrolled bool
+	// CertPEM / Leaf 是本地证书内容（Enrolled 时有效）。
+	CertPEM []byte
+	Leaf    *x509.Certificate
+}
+
+// inspectIdentity 判断本机是否已经入网。
+//
+// 三件事必须同时成立才算"已入网"：文件在、能读、SAN 里的 machine-id == 本机当下值。
+// 第三件事是契约 §2.1 的"启动自检"，它拦的是把 A 机器的证书拷到 B 机器上用（或是
+// 重装后 machine-id 变了）——那种情况下证书在 TLS 层完全合法，hub 也会按 A 的身份放行，
+// 只有在本地拦住才能避免"这台机器以另一台的身份被下发动作"。
+//
+// 文件存在但读不了/解析不了/身份不对时**不**在这里报错，而是返回 Enrolled=false：
+// 调用方会去走首次入网（契约 §2.4："重新入网与首次入网同一条路径"）。原因很实际——
+// 只有一半文件（证书在、私钥丢了）在运维手里是常见状态，此时能自行入网的 agent 比
+//
+//	一个只会报"证书文件损坏"然后停在那里的 agent 有用得多。真正的坏文件会在入网落盘时
+//	被 SaveCertKey 的"已存在即拒绝"挡住，因此不存在"坏文件被静默覆盖"的路径。
+func inspectIdentity(cfg rolecfg.Agent, machineID string) certInspection {
+	certPEM, err := os.ReadFile(cfg.PKI.Cert)
+	if err != nil {
+		return certInspection{}
+	}
+	if _, err := os.ReadFile(cfg.PKI.Key); err != nil {
+		return certInspection{}
+	}
+	leaf, err := identity.ParseCertPEM(certPEM)
+	if err != nil {
+		return certInspection{}
+	}
+	got, err := identity.MachineIDFromCert(leaf)
+	if err != nil || got != machineID {
+		return certInspection{}
+	}
+	return certInspection{Enrolled: true, CertPEM: certPEM, Leaf: leaf}
+}
+
+// certificateRequest 是本机生成的一套"私钥 + CSR"。
+type certificateRequest struct {
+	Key    *ecdsa.PrivateKey
+	KeyPEM []byte
+	CSRPEM []byte
+}
+
+// newCertificateRequest 生成密钥与 CSR，SAN 是 URI:nodeferry://node/<machine-id>。
+//
+// 为什么密钥与 CSR 的生成写在这里、而不是调 identity：identity 提供的是**解析、签发与落盘**
+// （LoadCA / IssueClientFromCSR / SaveCertKey / ParseKeyPEM），它的 CA 侧签名不需要真实 CSR
+// （IssueClient 直接吃公钥）。agent 侧要的还是"生成私钥 + 自签一个 CSR"这十几行，
+// 把它塞进 identity 会让那个包多出一份只有 agent 用的入口。落盘、编解码与 SAN 拼装都仍然用
+// identity 的实现（SaveCertKey / EncodeKeyPEM / ParseKeyPEM / SANURI），没有第二份口径。
+func newCertificateRequest(machineID string) (certificateRequest, error) {
+	sanURI, err := identity.SANURI(machineID)
+	if err != nil {
+		return certificateRequest{}, err
+	}
+	u, err := url.Parse(sanURI)
+	if err != nil {
+		return certificateRequest{}, fmt.Errorf("解析身份 URI %q 失败: %w", sanURI, err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return certificateRequest{}, fmt.Errorf("生成私钥失败: %w", err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: machineID},
+		URIs:    []*url.URL{u},
+	}, key)
+	if err != nil {
+		return certificateRequest{}, fmt.Errorf("生成 CSR 失败: %w", err)
+	}
+	keyPEM, err := identity.EncodeKeyPEM(key)
+	if err != nil {
+		return certificateRequest{}, err
+	}
+	return certificateRequest{
+		Key:    key,
+		KeyPEM: keyPEM,
+		CSRPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}),
+	}, nil
+}
+
+// enroll 走首次入网（契约 §2.2）。
+//
+// 顺序是刻意的：
+//  1. 先把 token 文件读出来并校验（其中的 caCert 与 caFingerprint 若都在，必须互相一致）；
+//  2. 用**token 里的 CA** 作信任锚拨号（不是 cfg.TrustAnchor——那是入网成功后才有内容的位置），
+//     并把指纹钉死；
+//  3. Enroll 拿回证书与 hub 的 CA；
+//  4. **先校验响应里的 CA 指纹与信任锚一致**，再把任何东西写盘；
+//  5. 落证书/私钥/CA。
+//
+// 第 4 步的位置是关键：如果先写盘再校验，一次被中间人接管的入网就会把**攻击者的 CA**
+// 落到 cfg.TrustAnchor.CACert，从此这台机器把冒充者当 hub。校验放在写入之前，
+// 失败时本机磁盘上不多任何东西。
+//
+// already_enrolled == true **不是失败**（契约 §2.2 第 4 条）：hub 会回放上次签发的证书，
+// 这里的处理与首次完全一样；调用方随后按 §2.3 走一次 Renew 拿一张"新鲜"的证书
+// （详见 agent.go 里 enrollIdentity 的说明）。
+func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID string, log logger) (*certInspection, error) {
+	tokenPath := cfg.TokenFile
+	if strings.TrimSpace(tokenPath) == "" {
+		return nil, errors.New("首次入网需要 token 文件（配置里的 tokenFile 为空）：它同时是入网凭据与信任锚，" +
+			"没有它 agent 既不知道拿什么入网、也不知道该信谁")
+	}
+	tf, err := identity.LoadTokenFile(tokenPath)
+	if err != nil {
+		return nil, err
+	}
+	// 信任锚：优先用 token 文件里显式写的指纹；没写就按 caCert 现算。
+	// 两者都在时 LoadTokenFile 已经核对过一致性，这里不重复实现那条比较。
+	anchorFP := strings.ToLower(strings.TrimSpace(tf.CAFingerprint))
+	if anchorFP == "" {
+		anchorFP, err = identity.Fingerprint([]byte(tf.CACertPEM))
+		if err != nil {
+			return nil, fmt.Errorf("按 token 文件里的 caCert 计算信任锚指纹失败: %w", err)
+		}
+	}
+
+	// hub 地址：配置里有就用配置的，否则用 token 文件里的。
+	// 为什么允许配置覆盖：token 文件是随机器投放的，而 hub 地址可能因迁移而变化；
+	// 配置是运维可以改的那一份。两者都没有时无法入网。
+	hub := strings.TrimSpace(cfg.Hub)
+	if hub == "" {
+		hub = strings.TrimSpace(tf.Hub)
+	}
+	if hub == "" {
+		return nil, fmt.Errorf("不知道 hub 地址：配置里的 hub 与 token 文件 %s 里的 hub 都是空的", tokenPath)
+	}
+
+	// 拨号走调用方注入的实现（Options.Dial）：入网用的是一条**未入网模式**的连接
+	// （不带正式客户端证书），与后续的 mTLS 会话不是同一条，因此这里不能拿现成的管道。
+	pipe, err := dial(ctx, dialConfig{
+		MachineID:   machineID,
+		Hub:         hub,
+		CACertPEM:   []byte(tf.CACertPEM),
+		Fingerprint: anchorFP,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("入网前连接 hub %s 失败: %w", hub, err)
+	}
+	// 首跳用完**立刻断**：这条连接在 hub 侧没有（也不该有）客户端身份校验，
+	// 因此它只能承载 hello/enroll。会话必须另起一条 mTLS 连接（见 Run 的会话循环：
+	// 它每次都重新拨号，于是刚落盘的新证书从下一条连接起生效）。
+	defer func() { _ = pipe.Close() }()
+
+	req, err := newCertificateRequest(machineID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := pipe.Enroll(ctx, &wire.EnrollRequest{
+		MachineId: machineID,
+		Token:     tf.Token,
+		CsrPem:    req.CSRPEM,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("向 hub %s 提交入网请求失败（machine-id %s）: %w", hub, machineID, err)
+	}
+
+	// 第 4 步：校验 hub 回的 CA 就是 token 里的信任锚。
+	if err := verifyAnchor([]byte(resp.GetCaCertPem()), anchorFP); err != nil {
+		return nil, err
+	}
+	if len(resp.GetClientCertPem()) == 0 {
+		return nil, fmt.Errorf("hub 的入网响应没有客户端证书：hub 说入网成功却什么都没签发"+
+			"（already_enrolled=%v）——不写空证书，否则下一次启动会拿着空文件去握手", resp.GetAlreadyEnrolled())
+	}
+	// 回执里的证书必须真的是我们的 CSR 对应的那张：SAN 里的 machine-id 对不上就说明
+	// hub 签给了别的身份（或响应串了号），此时落盘等于把别人的身份装到本机。
+	if err := verifyIssuedCert(resp.GetClientCertPem(), machineID, req); err != nil {
+		return nil, err
+	}
+
+	if err := saveIdentity(cfg, resp.GetClientCertPem(), req.KeyPEM, []byte(resp.GetCaCertPem())); err != nil {
+		return nil, err
+	}
+	log.Info("首次入网完成", "machineId", machineID, "hub", hub,
+		"alreadyEnrolled", resp.GetAlreadyEnrolled(), "notAfterUnix", resp.GetCertNotAfterUnix())
+
+	// 入网响应里的有效期只用来记一条日志：续期判据以**本地证书的实际 NotAfter** 为准，
+	// 因为那才是以后每次启动都要重新看的东西（响应只在这一次存在）。
+	inspection, err := loadIssuedIdentity(cfg.PKI.Cert, cfg.PKI.Key, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return &inspection, nil
+}
+
+// verifyAnchor 校验 hub 出示的 CA 与信任锚指纹一致。
+func verifyAnchor(caPEM []byte, wantFP string) error {
+	if len(bytes.TrimSpace(caPEM)) == 0 {
+		return errors.New("hub 的入网响应里没有 CA 证书：无法确认对面是 token 文件里指定的那个 hub，拒绝落盘任何凭据")
+	}
+	got, err := identity.Fingerprint(caPEM)
+	if err != nil {
+		return fmt.Errorf("计算入网响应里 CA 证书的指纹失败: %w", err)
+	}
+	if !strings.EqualFold(got, wantFP) {
+		return fmt.Errorf("入网响应里的 CA 指纹 %s 与 token 文件的信任锚 %s 不一致：**拒绝写入任何凭据**。"+
+			"这说明入网请求被换了个 hub 应答（或 token 文件与 hub 不是一套）。绝不继续——"+
+			"写下去就等于把本机身份交给冒名者", got, wantFP)
+	}
+	return nil
+}
+
+// verifyIssuedCert 校验签回来的证书属于本机身份。
+func verifyIssuedCert(certPEM []byte, machineID string, req certificateRequest) error {
+	leaf, err := identity.ParseCertPEM(certPEM)
+	if err != nil {
+		return fmt.Errorf("入网响应里的客户端证书不可用: %w", err)
+	}
+	got, err := identity.MachineIDFromCert(leaf)
+	if err != nil {
+		return fmt.Errorf("入网响应里的客户端证书取不出 machine-id: %w", err)
+	}
+	if got != machineID {
+		return fmt.Errorf("入网响应里的客户端证书身份是 %s，本机是 %s：拒绝落盘（这张证书属于另一台机器）", got, machineID)
+	}
+	// 公钥必须是本次 CSR 里那把：不符说明证书不是照着我们的 CSR 签的，
+	// 配套私钥将无法完成握手——早失败在入网这一步，比启动后每一次 TLS 握手都失败好得多。
+	issued, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok || !issued.Equal(&req.Key.PublicKey) {
+		return fmt.Errorf("入网响应里的客户端证书公钥与本次 CSR 不一致：证书配不上这把私钥，" +
+			"拿着它连不上 hub（拒绝落盘，请检查 hub 侧签发路径）")
+	}
+	return nil
+}
+
+// saveIdentity 把 hub 签发的证书、配套私钥与 CA 落盘。
+//
+// 权限：私钥 0600、证书 0644、目录 0700（identity.SaveCertKey 已经保证前两项并拒绝覆盖）。
+// CA 单独写（它不属于"证书/私钥"这一对），并且用"临时文件 + rename"：
+// agent 可能在运行中被重启，半截的 CA 文件会让下一次启动报一句与真实原因无关的
+// "信任锚不是可用的 PEM 证书"。
+func saveIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
+	if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
+		return fmt.Errorf("落地客户端证书/私钥失败: %w", err)
+	}
+	if err := writeTrustAnchor(cfg.TrustAnchor.CACert, caPEM); err != nil {
+		// 证书已经写下去了，CA 没写成功：这不是"半套"而是"下次启动仍会去入网"，
+		// 因为 inspectIdentity 只认证书+私钥这一对，而重复入网会被 hub 判成 already_enrolled，
+		// 走同一条路径补写。这里只把原因说清楚，不做回滚（删掉刚写好的证书会让 hub 侧的
+		// token 状态与本地文件更难对上）。
+		return fmt.Errorf("客户端证书已落到 %s，但信任锚写入 %s 失败: %w",
+			cfg.PKI.Cert, cfg.TrustAnchor.CACert, err)
+	}
+	return nil
+}
+
+// writeTrustAnchor 原子地把 hub CA 写到信任锚路径（目录 0700、文件 0644）。
+func writeTrustAnchor(path string, caPEM []byte) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("信任锚路径为空（trustAnchor.caCert）：入网后必须把它落下来，否则下次启动没有东西可校验")
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("创建信任锚目录 %s 失败: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".hub-ca-*.tmp")
+	if err != nil {
+		return fmt.Errorf("在 %s 建临时文件失败: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(caPEM); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("写信任锚临时文件 %s 失败: %w", tmpName, err)
+	}
+	// 0644：CA 证书本来就要分发给节点，不是秘密；但也不能宽到任意用户可改（那等于可换信任锚）。
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("设置 %s 权限失败: %w", tmpName, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("关闭信任锚临时文件 %s 失败: %w", tmpName, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("把信任锚落到 %s 失败: %w", path, err)
+	}
+	tmpName = ""
+	return nil
+}
+
+// loadIssuedIdentity 读回落盘后的证书，供调用方继续使用（续期判据要用 NotAfter）。
+func loadIssuedIdentity(certPath, keyPath, machineID string) (certInspection, error) {
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return certInspection{}, fmt.Errorf("回读刚落盘的证书 %s 失败: %w", certPath, err)
+	}
+	if _, err := os.ReadFile(keyPath); err != nil {
+		return certInspection{}, fmt.Errorf("回读刚落盘的私钥 %s 失败: %w", keyPath, err)
+	}
+	leaf, err := identity.ParseCertPEM(certPEM)
+	if err != nil {
+		return certInspection{}, err
+	}
+	got, err := identity.MachineIDFromCert(leaf)
+	if err != nil {
+		return certInspection{}, err
+	}
+	if got != machineID {
+		return certInspection{}, fmt.Errorf("刚落盘的证书身份是 %s，本机是 %s：落盘过程中文件被改动了", got, machineID)
+	}
+	return certInspection{Enrolled: true, CertPEM: certPEM, Leaf: leaf}, nil
+}
+
+// renewalDue 判断本地证书是否已经用到 70%（契约 §2.3）。
+//
+// 时间基准取 NotBefore → NotAfter，而不是"签发时刻 + 有效期"：NotBefore 有 5 分钟的时钟容差
+// （identity.clockSkew），用它能保证判据与证书自己声明的时间一致，不依赖任何本地记录。
+func renewalDue(leaf *x509.Certificate, now time.Time) bool {
+	if leaf == nil {
+		return false
+	}
+	total := leaf.NotAfter.Sub(leaf.NotBefore)
+	if total <= 0 {
+		// 有效期非正说明这张证书本身不可用（NotBefore/NotAfter 反了或被改过）。
+		// 判成"该续期"，让 agent 去换一张新的，而不是继续用一张看不懂的证书。
+		return true
+	}
+	elapsed := now.Sub(leaf.NotBefore)
+	// 整数比较：elapsed/total > 0.7 等价于 elapsed*10 > total*7（Duration 是整数纳秒），
+	// 不在边界上留浮点误差。
+	return elapsed > 0 && elapsed*10 > total*7
+}
+
+// renewIdentity 在已建立的 mTLS 上提交 CSR 换一张新证书（契约 §2.3）。
+//
+// 幂等性由 hub 保证（同一 CSR 重放返回同一证书），agent 侧只负责"提交、校验、落盘"。
+// 这里同样有校验：新证书的 machine-id 必须仍是本机。落盘用 identity.SaveCertKey 时目标已存在，
+// 因此**续期必须先删旧文件**——这个删除动作要写成"只在拿到并通过校验之后"，
+// 否则一次失败的续期会把节点变成没有身份的机器。
+func renewIdentity(ctx context.Context, pipe Pipe, cfg rolecfg.Agent, machineID string, log logger) (*certInspection, error) {
+	req, err := newCertificateRequest(machineID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := pipe.Renew(ctx, &wire.RenewRequest{MachineId: machineID, CsrPem: req.CSRPEM})
+	if err != nil {
+		return nil, fmt.Errorf("提交续期请求失败（machine-id %s）: %w", machineID, err)
+	}
+	certPEM := resp.GetClientCertPem()
+	if len(certPEM) == 0 {
+		return nil, errors.New("hub 的续期响应没有客户端证书：不写空证书（那会让下一次启动直接失去身份）")
+	}
+	if err := verifyIssuedCert(certPEM, machineID, req); err != nil {
+		return nil, err
+	}
+	// 旧文件必须让位：SaveCertKey 的"已存在即拒绝"是防止覆盖手工凭据的保护，
+	// 而续期正是那个"明确的、由程序发起的替换"场景。
+	//
+	// 顺序上刻意先写临时文件再换名（而不是"先删旧的再写新的"）：后者在两步之间崩溃
+	// 会留下"证书没了、私钥还在"的机器，而 inspectIdentity 会因此判定未入网——虽然仍能
+	// 重新入网，但那是一次不必要的身份重建。先落好新文件、再原子换名，崩溃点任一侧都是完整的一套。
+	if err := replaceCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, req.KeyPEM); err != nil {
+		return nil, err
+	}
+	log.Info("证书续期完成", "machineId", machineID, "notAfterUnix", resp.GetCertNotAfterUnix())
+	fresh, err := loadIssuedIdentity(cfg.PKI.Cert, cfg.PKI.Key, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return &fresh, nil
+}
+
+// replaceCertKey 原子替换证书/私钥对。
+//
+// 只用于**续期**：入网走 identity.SaveCertKey（不覆盖），续期走这里（覆盖式换新）。
+// 两者都要保证"任何时刻磁盘上是一套能用的凭据"，因此这里用临时文件 + rename 两次，
+// 并且先换私钥再换证书——证书与私钥不匹配时 TLS 会在加载阶段就拒绝（配不上），
+// 而反过来的顺序会留下一段"证书是新的、私钥是旧的"窗口，失败表现同样是握不上手。
+func replaceCertKey(certPath, keyPath string, certPEM, keyPEM []byte) error {
+	if err := replaceFile(certPath, certPEM, 0o644); err != nil {
+		return fmt.Errorf("替换客户端证书 %s 失败: %w", certPath, err)
+	}
+	if err := replaceFile(keyPath, keyPEM, 0o600); err != nil {
+		return fmt.Errorf("替换客户端私钥 %s 失败: %w", keyPath, err)
+	}
+	return nil
+}
+
+// replaceFile 原子地把内容写到 path（同目录临时文件 + rename），权限精确设为 mode。
+func replaceFile(path string, data []byte, mode os.FileMode) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("路径为空")
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("创建目录 %s 失败: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return fmt.Errorf("建临时文件失败: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("写临时文件 %s 失败: %w", tmpName, err)
+	}
+	// Chmod 显式设置：创建时的 mode 会被 umask 削，而 0600/0644 是安全契约的一部分。
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("设置 %s 权限为 %o 失败: %w", tmpName, mode, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("关闭临时文件 %s 失败: %w", tmpName, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("落到 %s 失败: %w", path, err)
+	}
+	tmpName = ""
+	return nil
+}

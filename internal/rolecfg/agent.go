@@ -18,6 +18,14 @@ const (
 	MaxHeartbeat = 5 * time.Minute
 )
 
+// DefaultToolsDir 是节点工作目录的默认值。
+//
+// 这个字面量必须与 config.yaml 的 toolsDir 默认值**一致**：hub 侧的 staging/备份与 agent
+// 侧的动作（staging 大小、动作日志、窗口内的 join 凭据）必须落在同一个目录，否则
+// facts 报的分区、verify 探的镜像、join 找的凭据都不是一回事——而且是**静默**不一致。
+// 所以两边都用这个默认值；要改就两边一起改（U5 删掉旧配置后这里就是唯一来源）。
+const DefaultToolsDir = "~/.nodeferry/tools"
+
 // Agent 是 agent 角色的配置：节点侧执行所需的全部输入。
 //
 // 它**不含**任何凭据内容：一次性入网凭据在 tokenFile 里（首次入网后由 hub 签发的证书
@@ -31,6 +39,9 @@ type Agent struct {
 	TokenFile string `yaml:"tokenFile"`
 	// StateDir 是本地进度目录：执行结果先落盘、后回执（契约 §3.3）。
 	StateDir string `yaml:"stateDir"`
+	// ToolsDir 是节点工作目录：staging、动作日志、窗口内 join 凭据都收在这里。
+	// `~` 由 agent **自己**展开（它就跑在节点上），不需要像旧流程那样问远端 $HOME。
+	ToolsDir string `yaml:"toolsDir"`
 	// PKI 是入网成功后落地的客户端证书与私钥。
 	PKI AgentPKI `yaml:"pki"`
 	// Heartbeat 是心跳间隔。
@@ -73,6 +84,7 @@ func DefaultAgent() (Agent, error) {
 		TrustAnchor: TrustAnchor{CACert: filepath.Join(pki, "hub-ca.crt")},
 		TokenFile:   enroll,
 		StateDir:    state,
+		ToolsDir:    DefaultToolsDir,
 		PKI: AgentPKI{
 			Cert: filepath.Join(pki, "agent.crt"),
 			Key:  filepath.Join(pki, "agent.key"),
@@ -92,6 +104,7 @@ func (a Agent) Validate() error {
 		{"trustAnchor.caCert", a.TrustAnchor.CACert},
 		{"tokenFile", a.TokenFile},
 		{"stateDir", a.StateDir},
+		{"toolsDir", a.ToolsDir},
 		{"pki.cert", a.PKI.Cert},
 		{"pki.key", a.PKI.Key},
 	} {

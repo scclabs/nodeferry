@@ -1,0 +1,195 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/wire"
+)
+
+// ActionFunc 是一个动作在节点上的实现。
+//
+// 参数是**已经解码好的**领域结构（contract.DecodeArgs 的产物：*PrepArgs、JoinArgs…），
+// 返回的是结果结构（contract.EncodeResult 的输入）。把编解码留在 Dispatcher 里，
+// 是为了让每个动作实现只关心"节点上要做什么"，不必各自记得 payload 是 protobuf。
+//
+// 契约 §1 明确：Payload 是该动作 args message 的 protobuf 序列化体，不是 JSON。
+type ActionFunc func(ctx context.Context, args any) (any, error)
+
+// registry 是"白名单动作 → 实现"的表。
+type registry map[contract.Action]ActionFunc
+
+// Dispatcher 是 agent 侧的动作分发器：它是 contract.ActionHandler 的唯一实现。
+//
+// 它负责四件事，且只负责这四件事（动作怎么实现是上层注入的）：
+//   - 白名单内的动作查注册表；没有实现就回一个**明确的错误**，绝不因此断流
+//     （契约 §3.4/§3.5：一条流上还有后续动作，失败只能体现在回执的 error 字段里）；
+//   - 幂等：同一个 actionId 重复到达只回上次结果，不重复执行（契约 §3.3）；
+//   - 记账：动手前先记 pending、执行时记 running、结果记 succeeded/failed（先落盘、后回执）；
+//   - 编解码：DecodeArgs / EncodeResult（用 contract 的现成 helper，不自己写 proto.Unmarshal）。
+type Dispatcher struct {
+	journal  Journal
+	handlers registry
+	// now 可注入，便于把"落盘时间"钉在测试里（P3 的文件版会按它排序）。
+	now func() time.Time
+}
+
+// NewDispatcher 构造分发器。handlers 里出现白名单之外的动作会当场报错：
+// 那是编程错误（写了也永远不会被下发），早报比留着一个死代码分支好。
+func NewDispatcher(j Journal, handlers map[contract.Action]ActionFunc) (*Dispatcher, error) {
+	if j == nil {
+		return nil, errors.New("动作分发器需要进度账（Journal）：没有它就无法保证「先落盘、后回执」，也无法幂等")
+	}
+	reg := make(registry, len(handlers))
+	for a, fn := range handlers {
+		if !a.Valid() {
+			return nil, fmt.Errorf("注册了不在白名单内的动作 %q：hub 永远不会下发它，这是编程错误", a)
+		}
+		if fn == nil {
+			return nil, fmt.Errorf("动作 %s 的实现是 nil：要么给出实现，要么不要注册", a)
+		}
+		reg[a] = fn
+	}
+	return &Dispatcher{journal: j, handlers: reg, now: time.Now}, nil
+}
+
+// RunAction 是 contract.ActionHandler 的实现。
+//
+// 顺序严格照契约 §3.3："结果先落盘、后回执"。回执由 contract.ServeActionChannel 在
+// RunAction 返回之后发出，因此这里的"落盘"必须发生在返回之前——这正是把 Journal 抽出来的原因：
+// 想知道有没有写反，只需要看 RunAction 里 Write 与 return 的先后。
+func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]byte, error) {
+	fn, ok := d.handlers[req.Action]
+	if !ok {
+		// 没有实现的动作：回明确的错误，**不断流**。
+		// 为什么不是"跳过"：hub 在等这个 actionId 的回执，静默跳过会让它一直等到超时，
+		// 最后记一个"结果未知"——而我们明明知道原因（这台 agent 还没实现这个动作）。
+		return nil, fmt.Errorf("本机没有实现动作 %s：拒绝执行（已注册的动作有 %s）。"+
+			"这不是失败流，后续动作仍会正常执行", req.Action, d.registered())
+	}
+
+	// 幂等：重复下发的 actionId 只回上次结果（契约 §3.3 Z7x 行）。
+	if stated, found, err := d.journal.Lookup(ctx, req.ActionID); err != nil {
+		return nil, fmt.Errorf("查本地进度失败（actionId %s）: %w", req.ActionID, err)
+	} else if found && stated.State.Terminal() {
+		switch stated.State {
+		case contract.StateSucceeded:
+			return stated.Result, nil
+		case contract.StateFailed:
+			// 上次失败过就按失败回：绝不能因为"这次重试了"就把一个失败的动作报成成功。
+			return nil, errors.New(stated.FailureReason())
+		default:
+			// unknown：结果未知且不重做（契约 §3.5）。回一个明确的错误文本，
+			// 让 hub 记"未知"而不是"又跑了一遍"。
+			return nil, fmt.Errorf("动作 %s（actionId %s）上次结果是 unknown：%s。"+
+				"按契约不重做也不当失败，请由 hub 对账收口", req.Action, req.ActionID, stated.FailureReason())
+		}
+	}
+
+	args, err := contract.DecodeArgs(req.Action, req.Payload)
+	if err != nil {
+		// 解不开参数说明 hub 与 agent 对不上（版本/动作错配），是**外壳层**的问题。
+		// 仍然回错误而不是断流：这个动作做不了，但流上别的动作可能没问题。
+		return nil, err
+	}
+
+	// 动手之前先把"已受理"落盘：哪怕执行到一半进程被杀，重启后也知道这件事发生过。
+	if err := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now())); err != nil {
+		return nil, err
+	}
+	if err := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now()).Running(d.now())); err != nil {
+		return nil, err
+	}
+
+	result, runErr := fn(ctx, args)
+	if runErr != nil {
+		// 失败也要落盘：hub 需要的是"这台机器的真实记录"，而不是一句"我不知道"。
+		state := contract.NewActionState(req.ActionID, req.Action, d.now())
+		if ctxErr := ctx.Err(); errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctxErr != nil {
+			// 上下文被取消（进程要停、连接断了）：动作可能已经动过手，
+			// 结果既不能算成功也不能算失败——按契约 §3.5 记 unknown，由 hub 对账。
+			if err := d.record(ctx, state.Unknown(runErr.Error(), d.now())); err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("动作 %s 被中断，结果未知（已按 unknown 落盘）: %w", req.Action, runErr)
+		}
+		if err := d.record(ctx, state.Failed(runErr.Error(), d.now())); err != nil {
+			return nil, err
+		}
+		return nil, runErr
+	}
+
+	payload, err := contract.EncodeResult(req.Action, result)
+	if err != nil {
+		// 结果编不出来 = 动作其实成功了，但我们没法把它讲给 hub 听。
+		// 记 failed 而不是假装成功：hub 拿到 failed 会去对账，拿到"成功但没有 payload"只会更乱。
+		if rerr := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now()).Failed(err.Error(), d.now())); rerr != nil {
+			return nil, rerr
+		}
+		return nil, err
+	}
+	if payload == nil {
+		// 结果为空的动作（如 FactsArgs{} 那类全默认值）在 proto 里序列化出来是 0 字节，
+		// 但 nil 与"空字节切片"在服务端看起来一样；这里统一成非 nil，避免下游把它当成"没结果"。
+		payload = []byte{}
+	}
+	if err := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now()).Succeeded(payload, d.now())); err != nil {
+		// 结果没能落盘就**不能**回成功（契约 §3.3 UEn 行"落盘失败不能回执成功"）。
+		return nil, err
+	}
+	return payload, nil
+}
+
+// record 写一条进度；失败时包一句能照抄的话。
+func (d *Dispatcher) record(ctx context.Context, st contract.ActionState) error {
+	if err := d.journal.Record(ctx, st); err != nil {
+		return fmt.Errorf("动作进度落盘失败（actionId %s，状态 %s）：按契约不回执成功，本动作按未完成处理: %w",
+			st.ActionID, st.State, err)
+	}
+	return nil
+}
+
+// registered 返回已注册动作的清单，供错误信息使用（"我到底会做什么"要能直接照抄）。
+func (d *Dispatcher) registered() string {
+	if len(d.handlers) == 0 {
+		return "还没有任何动作实现"
+	}
+	out := ""
+	for _, a := range contract.AllActions {
+		if _, ok := d.handlers[a]; !ok {
+			continue
+		}
+		if out != "" {
+			out += " / "
+		}
+		out += string(a)
+	}
+	return out
+}
+
+// ServeChannel 在一条动作流上跑分发器（契约 §3.4：串行，一帧一个动作）。
+//
+// 流结束（hub 关流、连接断）时返回 nil 或错误，由调用方决定重连——本函数不重试：
+// 重连要重新 Hello + ReportState，那属于 agent.go 的会话循环，不在这里。
+func (d *Dispatcher) ServeChannel(ctx context.Context, stream contract.Stream) error {
+	return contract.ServeActionChannel(ctx, stream, d)
+}
+
+// streamAdapter 把 wire 生成的双向流适配成 contract.Stream。
+//
+// 为什么需要它：contract.ServeActionChannel 要的是 Stream（它自己的接口，落在进程边界上），
+// 而 gRPC 生成的 BidiStreamingClient[wire.Envelope, wire.Envelope] 方法名是 Send/Recv，
+// 签名与 Stream 完全一致，但 Go 不会自动认账（接口是结构性的，方法名对得上就该能赋值——
+// 这里确实可以直接赋值，之所以仍显式适配，是为了在 wire 换版本、方法签名变化时
+// 编译期就在这一处报错，而不是在 ServeActionChannel 的调用点上出现一句难懂的推断失败）。
+type streamAdapter struct {
+	wire.NodeAgent_ActionChannelClient
+}
+
+func (s streamAdapter) Send(env *wire.Envelope) error {
+	return s.NodeAgent_ActionChannelClient.Send(env)
+}
+func (s streamAdapter) Recv() (*wire.Envelope, error) { return s.NodeAgent_ActionChannelClient.Recv() }

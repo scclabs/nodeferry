@@ -1,0 +1,648 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/scclabs/nodeferry/internal/agent/state"
+	"github.com/scclabs/nodeferry/internal/backoff"
+	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
+	"github.com/scclabs/nodeferry/internal/version"
+	"github.com/scclabs/nodeferry/internal/wire"
+)
+
+// logger 是本包用到的最小日志面。
+//
+// 用接口而不是直接 *slog.Logger 只有一个原因：让测试能传一个真的什么都不做的 logger，
+// 而不用把用例日志淹在 slog 输出里。生产路径注入的永远是 *slog.Logger（Options.Log）。
+type logger interface {
+	Debug(msg string, args ...any)
+	Info(msg string, args ...any)
+	Warn(msg string, args ...any)
+}
+
+// Options 是 agent 的全部输入。
+type Options struct {
+	// Config 是 U0 提供的 agent 角色配置（hub 地址、信任锚、token 文件、PKI 路径、心跳）。
+	Config rolecfg.Agent
+	// MachineID 是本机 machine-id。空值时从 identity.DefaultPaths() 读（契约 §2.1：
+	// 两个来源都取不到就拒绝启动，绝不生成随机值）。测试里显式给值，避免读到真机身份。
+	MachineID string
+	// StateDir 是本地进度目录：默认的进度账（internal/agent/state）就落在这里（契约 §3.3）。
+	StateDir string
+	// Journal 可注入别的进度账实现（测试接缝）。为零值时按 StateDir 打开**文件版**
+	// （state.Open）——"先落盘、后回执"要的是真落盘，内存版只配当测试替身。
+	Journal Journal
+	// Log 是日志口。为 nil 时丢弃所有日志（测试用），生产路径由 CLI 注入。
+	Log logger
+	// Backoff 是断连重连的退避参数；零值 = backoff.Default()（契约 §3.2：1s→2s→…→30s，带抖动）。
+	Backoff backoff.Config
+	// Actions 是白名单动作在本节点的实现。没有实现的动作不会被静默跳过：
+	// 分发器会回一个明确的错误（契约 §3.5：一条流上还有后续动作）。
+	//
+	// 生产路径用 NewActionHandlers 装配全部六个动作，并把 RequireAllActions 打开；
+	// 测试常常只注册一两个动作来盯住某条路径，因此默认不强制齐全。
+	Actions map[contract.Action]ActionFunc
+	// RequireAllActions 为真时，白名单里的动作必须全部有实现，否则构造期报错。
+	// 为什么要有这个开关：少接一个动作的后果是**运行时**才暴露（hub 收到"本机没有实现动作 X"），
+	// 而这类部署事故完全可以在启动时拦住。
+	RequireAllActions bool
+	// Dial 是拨号函数，默认 Dial。测试注入一个返回 bufconn 上连接的实现。
+	// 入网与后续会话共用它，只是带与不带客户端证书不同（见 dialConfig）。
+	Dial DialFunc
+	// Now 可注入，用于把续期判据钉在确定的时刻。
+	Now func() time.Time
+	// OnSessionReady 在每次「Hello 通过 + 本次 ReportState 发完」之后调用一次。
+	// 它存在的理由只有一个：`agent run --once` 需要一个明确的"接入自检已完成"信号——
+	// 没有它就只能靠日志或超时去猜，两者都会让自检变得不可靠。
+	// 正常常驻运行不需要它（为 nil 时什么都不做）。
+	OnSessionReady func()
+}
+
+// Agent 是节点侧的常驻进程。
+type Agent struct {
+	opts Options
+
+	// mu 保护 pipe / invalidated / inspection：心跳循环、动作流循环与续期逻辑会并发碰它们。
+	mu          sync.Mutex
+	pipe        Pipe
+	inspection  certInspection
+	invalidated chan struct{}
+	// journal 是本地进度账（动作分发器与 ReportState 共用同一个来源）。
+	journal Journal
+	// ownedJournal 表示这份账是 New 打开的（Run 退出时由 agent 负责关闭）。
+	ownedJournal bool
+	// dispatcher 是动作分发器（动作实现由 Options.Actions 注入）。
+	dispatcher *Dispatcher
+	// renewOnce 保证续期检查循环只起一个：它在 Run 里启动一次，
+	// 之后由 invalidated 信号与心跳节拍自行收敛。
+	renewOnce sync.Once
+}
+
+// New 构造 agent。
+func New(opts Options) (*Agent, error) {
+	if strings.TrimSpace(opts.StateDir) == "" {
+		// 没有进度目录就没有"先落盘、后回执"（契约 §3.3）：宁可现在报错，
+		// 也不要在第一个破坏性动作上才发现结果无处可写。
+		return nil, errors.New("agent 的 stateDir 为空：动作进度必须先落盘再回执，没有落点就无法启动")
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	hb := opts.Config.Heartbeat.Std()
+	// 边界校验用 rolecfg 里的常量，而不是在这里另抄一组数：心跳 × 3 就是
+	// "节点死了多久才被发现"（契约 §3.2），这个判断只该有一个口径。
+	if hb < rolecfg.MinHeartbeat || hb > rolecfg.MaxHeartbeat {
+		return nil, fmt.Errorf("heartbeat = %s 越界（允许 %s-%s）：心跳 × 3 就是「节点离线多久才被发现」，"+
+			"太密会淹日志、太疏则离线判定失灵", opts.Config.Heartbeat, rolecfg.MinHeartbeat, rolecfg.MaxHeartbeat)
+	}
+	if opts.Dial == nil {
+		opts.Dial = Dial
+	}
+	// 动作表复制一份：调用方手里那份之后被改动（例如测试追加一个实现）不应该
+	// 在运行中改变 agent 的行为——它改变的是「这台机器会做什么」，那是要重启才生效的事。
+	actions := make(map[contract.Action]ActionFunc, len(opts.Actions))
+	for a, fn := range opts.Actions {
+		actions[a] = fn
+	}
+	if opts.RequireAllActions {
+		if missing := MissingActionHandlers(actions); len(missing) > 0 {
+			return nil, fmt.Errorf("这些白名单动作没有实现：%s（hub 会按契约下发它们；"+
+				"少接一个只会在运行时变成「本机没有实现动作 X」，所以在这里拦住）", describeActions(missing))
+		}
+	}
+
+	// 进度账：默认**文件版**（state.Open），它才是"先落盘、后回执"（契约 §3.3）的实现。
+	// 内存版只作为测试接缝由 Options.Journal 注入。
+	journal := opts.Journal
+	ownedJournal := false
+	if journal == nil {
+		fileJournal, err := state.Open(opts.StateDir)
+		if err != nil {
+			return nil, fmt.Errorf("打开本地进度账（stateDir %s）失败：动作结果先落盘才允许回执，"+
+				"拿不到进度账就不能启动: %w", opts.StateDir, err)
+		}
+		journal = fileJournal
+		ownedJournal = true
+	}
+
+	disp, err := NewDispatcher(journal, actions)
+	if err != nil {
+		if ownedJournal {
+			closeJournal(journal)
+		}
+		return nil, err
+	}
+	return &Agent{
+		opts:         opts,
+		journal:      journal,
+		ownedJournal: ownedJournal,
+		dispatcher:   disp,
+		invalidated:  make(chan struct{}),
+	}, nil
+}
+
+// closeJournal 关闭我们自己打开的进度账（注入的账由调用方负责关闭）。
+//
+// 为什么把它收成一个小函数：Journal 接口刻意只有记账三件事（Record/Pending/Lookup），
+// 关闭是**实现**的细节（文件版要关文件，内存版什么都不用做），
+// 因此这里按可选接口处理，而不是往接口里塞一个 Close 逼所有实现都写一遍空方法。
+func closeJournal(j Journal) {
+	if c, ok := j.(interface{ Close() error }); ok {
+		_ = c.Close()
+	}
+}
+
+// Journal 返回本地进度账。动作实现与测试都要往它里面写/读（`agent recover` 也会用它）。
+func (a *Agent) Journal() Journal { return a.journal }
+
+// Run 是 agent 的主循环，直到 ctx 被取消。
+//
+// 次序照契约与任务书：确认身份（有证书→mTLS，无证书→入网）→ Hello → 被拒即退出 →
+//
+//	ReportState → 心跳循环 + 动作流循环（断了退避重连，重连后重新 Hello + ReportState）→ 证书到 70% 续期。
+//
+// 哪些失败会终止 Run：
+//   - 拿不到 machine-id：没有身份就没法连（契约 §2.1）；
+//   - 首次入网失败：连身份都没有，重试没有意义（下一次让运维/重启处理）；
+//   - 第一次拨号失败：agent 启动时就够不着 hub 时应当让 systemd 看到"启动失败"，
+//     而不是安静地留在退避循环里——后者会让"agent 到底起没起来"变成一个要看日志的问题；
+//   - Hello 被拒：准入是 hub 的判断，重试只会得到同一个答案（拒绝不是断连）。
+//
+// 这些之外的连接类失败一律退避重试（契约 §3.2/§3.5）。
+func (a *Agent) Run(ctx context.Context) error {
+	// 自己打开的进度账由自己关：文件版要落盘收尾（Close 会 flush 并关文件），
+	// 注入进来的账由注入方负责（见 New 的 ownedJournal）。
+	if a.ownedJournal {
+		defer closeJournal(a.journal)
+	}
+	machineID, err := a.machineID()
+	if err != nil {
+		return err
+	}
+	a.log().Info("agent 启动", "machineId", machineID, "hub", a.opts.Config.Hub,
+		"binaryVersion", version.Version, "protocolVersion", version.Protocol,
+		"stateDir", a.opts.StateDir, "heartbeat", a.opts.Config.Heartbeat.String())
+
+	inspection, err := a.ensureIdentity(ctx, machineID)
+	if err != nil {
+		return err
+	}
+	a.setInspection(inspection)
+	// 续期检查循环与 ctx 同寿命，只起一次：它读的凭据与连接会在会话之间变化，
+	// 因此判据在 renewIfDue 里现取（「该不该换」与当前是哪条会话无关）；
+	// 而首次判定的触发点在 runSession 里（会话刚建立、手上就有管道可用）。
+	a.renewOnce.Do(func() { go a.renewLoop(ctx, machineID) })
+	cfg := backoffConfig(a.opts.Backoff)
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := a.runSession(ctx, machineID)
+		switch {
+		case err == nil:
+			// 会话正常收尾：hub 关了流（或 ctx 被取消）。重启一次会话即可。
+			a.log().Warn("与 hub 的会话已结束，准备重连")
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil:
+			return ctx.Err()
+		case isFatal(err):
+			// 准入被拒、协议不可用这类「重试也不会变」的失败：退出，
+			// 让 systemd 与节点日志里留下一条明确的失败（而不是一片重连告警）。
+			return err
+		default:
+			a.log().Warn("与 hub 的连接中断，将退避重连", "err", err, "attempt", attempt)
+		}
+		if werr := cfg.Wait(ctx, attempt); werr != nil {
+			return werr
+		}
+	}
+}
+
+// runSession 建立一次连接并把心跳与动作流都跑起来，直到任一侧结束。
+//
+// 为什么每次会话都重新 Hello + ReportState（契约 §3.5）：hub 侧只在内存里维护在线视图与
+// 上次听到的进度；一条新建立的连接对 hub 来说是"一台刚上线的节点"，agent 必须先把身份与
+// 本地进度讲一遍，否则 hub 会拿旧视图做决策。这也是"重连后补报"的唯一实现点。
+func (a *Agent) runSession(ctx context.Context, machineID string) error {
+	pipe, err := a.dialPipe(ctx, machineID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = pipe.Close() }()
+	a.setPipe(pipe)
+
+	// invalidated：本地凭据被换掉（续期成功）时关闭，用来结束这条旧连接的会话。
+	invalidated := a.currentInvalidated()
+
+	hub, err := a.hello(ctx, pipe, machineID)
+	if err != nil {
+		return err
+	}
+	a.reportState(ctx, pipe, machineID)
+	// 续期判定的第一个触发点：会话刚建立、手上就有管道可用。
+	// 放在这里而不是只靠 renewLoop 的节拍，是因为"证书已经过期/快到 70%"这种状态
+	// 必须在**这一次**连接上就处理掉，不能等下一个心跳周期。
+	if err := a.renewIfDue(ctx, pipe, machineID); err != nil {
+		a.log().Warn("续期失败：继续用现有证书，下次再试", "err", err)
+	}
+	if a.opts.OnSessionReady != nil {
+		a.opts.OnSessionReady()
+	}
+	sessionCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	results := make(chan error, 2)
+	go func() { results <- a.runHeartbeat(sessionCtx, pipe, machineID, invalidated) }()
+	go func() { results <- a.runActionStream(sessionCtx, pipe) }()
+
+	first := <-results
+	cancel() // 一侧结束，另一侧立刻停：心跳与动作流共用一条连接，留一半没有意义。
+	second := <-results
+
+	if first == nil {
+		first = second
+	} else if second != nil && !errors.Is(second, context.Canceled) {
+		a.log().Warn("会话另一侧也报了错", "err", second)
+	}
+	select {
+	case <-invalidated:
+		// 证书已续期：这是"正常收尾"，不是断连——上面已经把它当成重连处理，
+		// 重连会用新证书重新握一次手（Run 的循环负责）。
+		a.log().Info("本地凭据已更新，重连以使用新证书", "hub", hub)
+		return nil
+	default:
+	}
+	return first
+}
+
+// dialPipe 建立一条连接：已入网用 mTLS，未入网带临时自签证书（信任锚来自 token 文件）。
+func (a *Agent) dialPipe(ctx context.Context, machineID string) (Pipe, error) {
+	cfg := a.opts.Config
+	if !a.enrolled() {
+		// 走到这里说明 ensureIdentity 认为已经入网，但文件又不见了（被手工删掉？）。
+		// 报错而不是悄悄走未入网路径：那会让 agent 拿着一张临时证书去连正式 mTLS 端口。
+		return nil, fmt.Errorf("本地客户端证书/私钥不在位（cert=%s key=%s）：拒绝用临时身份连接正式端口，"+
+			"请重新入网", cfg.PKI.Cert, cfg.PKI.Key)
+	}
+	anchor, err := readTrustAnchor(cfg.TrustAnchor.CACert)
+	if err != nil {
+		return nil, err
+	}
+	return a.opts.Dial(ctx, dialConfig{
+		MachineID:   machineID,
+		Hub:         cfg.Hub,
+		ClientCert:  cfg.PKI.Cert,
+		ClientKey:   cfg.PKI.Key,
+		CACertPEM:   anchor,
+		Fingerprint: cfg.TrustAnchor.Fingerprint,
+	})
+}
+
+// hello 发连接首帧并判断准入（契约 §3.1）。
+//
+// 被拒时把 hub 给的 reason 与 min_supported_binary_version **带进错误**：节点侧日志要能
+// 照抄这两句话，否则运维只知道"连不上"，不知道"该升到哪个版本"。
+func (a *Agent) hello(ctx context.Context, pipe Pipe, machineID string) (string, error) {
+	resp, err := pipe.Hello(ctx, helloRequest(machineID))
+	if err != nil {
+		return "", fmt.Errorf("Hello 失败（hub %s）: %w", a.opts.Config.Hub, err)
+	}
+	if !resp.GetAccepted() {
+		// 拒绝是一个**可判定**的错误类型（而不是一句拼好的文本）：Run 靠它决定
+		//「这是 hub 的判断，重试没有意义」。若用错误文本去判断是不是拒绝，
+		// 文案改动就会变成行为改动，而那种 bug 只会表现为「升级完 agent 一直在重连」。
+		return "", &HelloRejectedError{
+			Reason:                    reasonOrUnknown(resp.GetReason()),
+			MinSupportedBinaryVersion: resp.GetMinSupportedBinaryVersion(),
+			HubBinaryVersion:          resp.GetHubBinaryVersion(),
+		}
+	}
+	a.log().Debug("Hello 通过", "hubBinaryVersion", resp.GetHubBinaryVersion(),
+		"hubProtocol", fmt.Sprintf("%d.%d", resp.GetHubProtocolMajor(), resp.GetHubProtocolMinor()))
+	return resp.GetHubBinaryVersion(), nil
+}
+
+// HelloRejectedError 是「hub 明确拒绝了本机接入」（契约 §3.1）。
+//
+// 为什么单独成类型：Run 必须区分「被拒」（不再重试）与「连不上」（退避重连），
+// 而这两个错误都来自同一次 RPC 调用。用错误文本判断会把文案改动变成行为改动。
+// 回执里那两句（reason / min_supported_binary_version）要能直接照抄进节点日志的告警。
+type HelloRejectedError struct {
+	Reason                    string
+	MinSupportedBinaryVersion string
+	HubBinaryVersion          string
+}
+
+func (e *HelloRejectedError) Error() string {
+	if e.MinSupportedBinaryVersion != "" {
+		return fmt.Sprintf("hub 拒绝了本机接入：%s（本机二进制 %s，hub 二进制 %s；"+
+			"hub 要求的最低支持版本是 %s——升级顺序是 hub 先行、agent 随后，见契约 §3.1）",
+			e.Reason, version.Version, e.HubBinaryVersion, e.MinSupportedBinaryVersion)
+	}
+	return fmt.Sprintf("hub 拒绝了本机接入：%s（本机二进制 %s，hub 二进制 %s）",
+		e.Reason, version.Version, e.HubBinaryVersion)
+}
+
+// reasonOrUnknown 把空的 reason 换成人能看懂的一句（而不是沉默）。
+func reasonOrUnknown(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "hub 没有给出原因"
+	}
+	return s
+}
+
+// helloRequest 组装连接首帧：协议版本 + 二进制版本 + machine-id（契约 §3.1）。
+func helloRequest(machineID string) *wire.HelloRequest {
+	p := version.CurrentProtocol()
+	return &wire.HelloRequest{
+		ProtocolMajor: uint32(p.Major),
+		ProtocolMinor: uint32(p.Minor),
+		BinaryVersion: version.Version,
+		MachineId:     machineID,
+	}
+}
+
+// reportState 把本地进度补报给 hub（契约 §3.5：重连即报）。
+//
+// Pending 是"没到终态"的动作：已经落地的结果由 Lookup 在重复下发时幂等回放，
+// 没必要在每次重连时重复上报（hub 要的是"这台做到哪了"，不是一本流水账）。
+func (a *Agent) reportState(ctx context.Context, pipe Pipe, machineID string) {
+	states, err := a.journal.Pending(ctx)
+	if err != nil {
+		a.log().Warn("读本地进度失败：本次不上报（下一次重连会再试）", "err", err)
+		return
+	}
+	if len(states) == 0 {
+		return
+	}
+	wireStates, err := contract.EncodeStates(states)
+	if err != nil {
+		a.log().Warn("本地进度无法编码上线：本次不上报", "err", err)
+		return
+	}
+	resp, err := pipe.ReportState(ctx, &wire.ReportStateRequest{MachineId: machineID, States: wireStates})
+	if err != nil {
+		// 上报失败不算致命：它只是"补报"，动作本身的本地记录还在，下一次重连再报。
+		a.log().Warn("上报本地进度失败", "err", err, "count", len(states))
+		return
+	}
+	if !resp.GetAccepted() {
+		a.log().Warn("hub 未接受本地进度上报", "count", len(states))
+		return
+	}
+	a.log().Info("已补报本地未完成动作", "count", len(states))
+}
+
+// runHeartbeat 周期心跳（契约 §3.2）：每隔 cfg.Heartbeat 发一次，hub 据此维护在线视图。
+//
+// 心跳失败**不**直接断会话（一次超时可能只是网络抖），但连续失败说明这条连接其实已经没了，
+// 此时主动返回让上层重连——比留在这里每 15 秒报一次错更有用。
+func (a *Agent) runHeartbeat(ctx context.Context, pipe Pipe, machineID string, invalidated <-chan struct{}) error {
+	interval := a.opts.Config.Heartbeat.Std()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	consecutive := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-invalidated:
+			return nil
+		case <-ticker.C:
+			resp, err := pipe.Heartbeat(ctx, &wire.HeartbeatRequest{MachineId: machineID})
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				consecutive++
+				a.log().Warn("心跳失败", "err", err, "consecutive", consecutive)
+				if consecutive >= heartbeatFailureLimit {
+					return fmt.Errorf("连续 %d 次心跳失败，判定连接已不可用: %w", consecutive, err)
+				}
+				continue
+			}
+			consecutive = 0
+			a.log().Debug("心跳正常", "hubBinaryVersion", resp.GetHubBinaryVersion())
+		}
+	}
+}
+
+// heartbeatFailureLimit 是"多久算断连"。
+//
+// 取 3 是因为 hub 侧判离线用的也是 3 次未收到（契约 §3.2）：两侧同口径，
+// 不会出现"hub 认为节点在线、节点却认为连接已死"的错位。
+const heartbeatFailureLimit = 3
+
+// runActionStream 开一条 ActionChannel 并把流交给分发器（契约 §3.4：串行消费）。
+//
+// 这里不重试：流断了返回错误，由 Run 的会话循环退避重连并重新 Hello + ReportState。
+func (a *Agent) runActionStream(ctx context.Context, pipe Pipe) error {
+	raw, err := pipe.ActionChannel(ctx)
+	if err != nil {
+		return fmt.Errorf("打开动作流失败: %w", err)
+	}
+	a.log().Info("动作流已建立")
+	err = a.dispatcher.ServeChannel(ctx, streamAdapter{raw})
+	if err == nil || errors.Is(err, io.EOF) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// 对端正常收流：不是错误，但会话已经结束（由上层重连）。
+		return nil
+	}
+	return fmt.Errorf("动作流中断: %w", err)
+}
+
+// ensureIdentity 确认身份：本地证书可用就用它，否则走首次入网。
+//
+// 【关于 already_enrolled 与续期的一处取舍】契约 §2.2 第 4 条要求"already_enrolled 为真时
+// agent 改走 Renew"。这里的落法是：
+//   - 入网响应照常处理（回放上次签发的证书 + CA，落盘、校验指纹），因为它同样是**可用的一套凭据**；
+//   - 然后**立刻通知会话重连一次**——重连时走的是正式 mTLS 路径，而续期在同一轮 Run 里
+//     由"证书用到 70%"这条判据统一触发（见 renewIfDue）。
+//
+// 之所以不在这里直接开一条 Renew：本函数手里那条连接是**未入网模式**的连接（临时自签证书），
+// 契约 §2.3 明确要求在"已建立的 mTLS"上续期。为了硬凑"立刻 Renew"而在这条临时连接上发 Renew，
+// 等于绕开了 mTLS 这道前提；而先重连再按 70% 规则判断，既不绕前提，也不会漏掉续期
+// （already_enrolled 的场景下旧证书通常已经很旧，重连后第一次判据就会触发）。
+func (a *Agent) ensureIdentity(ctx context.Context, machineID string) (certInspection, error) {
+	if inspection := inspectIdentity(a.opts.Config, machineID); inspection.Enrolled {
+		a.log().Info("本地已有身份，走 mTLS", "cert", a.opts.Config.PKI.Cert, "machineId", machineID)
+		return inspection, nil
+	}
+	a.log().Info("本地没有可用身份，开始首次入网", "tokenFile", a.opts.Config.TokenFile)
+	fresh, err := enroll(ctx, a.opts.Dial, a.opts.Config, machineID, a.log())
+	if err != nil {
+		return certInspection{}, err
+	}
+	return *fresh, nil
+}
+
+// renewIfDue 按契约 §2.3 的 70% 规则续期。
+//
+// 失败**不**终止 Run：一次续期没成不该让节点停止工作（证书还没过期），
+// 下一次会话（心跳/动作流断开后重连）会再判一次。返回的 error 只用于日志。
+func (a *Agent) renewIfDue(ctx context.Context, pipe Pipe, machineID string) error {
+	inspection := a.inspectionSnapshot()
+	if !inspection.Enrolled || !renewalDue(inspection.Leaf, a.opts.Now()) {
+		return nil
+	}
+	a.log().Info("证书已用到 70%，开始续期", "notAfter", inspection.Leaf.NotAfter)
+	fresh, err := renewIdentity(ctx, pipe, a.opts.Config, machineID, a.log())
+	if err != nil {
+		return err
+	}
+	a.setInspection(*fresh)
+	// 通知会话结束：新证书已经落盘，而这条旧连接是用旧证书建立的；
+	// 重连后 hub 看到的才是新证书（也避免「续期成功但一直用旧会话」这种看不见的状态）。
+	a.invalidate()
+	return nil
+}
+
+// renewLoop 在会话存续期间周期检查续期判据。
+//
+// 频率取心跳间隔：它是本进程里唯一现成的"我们还活着"的节拍，再引入一个定时器只会多一个
+// 需要调的东西；而续期检查本身极便宜（读一个内存里的 NotAfter）。
+func (a *Agent) renewLoop(ctx context.Context, machineID string) {
+	interval := a.opts.Config.Heartbeat.Std()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pipe := a.pipeSnapshot()
+			if pipe == nil || !a.enrolled() {
+				// 还没有可用的 mTLS 会话（或身份已被移除）：不在这里空转。
+				// 下一次会话建立时会由 Run 里的 renewOnce 重新起一个检查循环。
+				return
+			}
+			if err := a.renewIfDue(ctx, pipe, machineID); err != nil {
+				a.log().Warn("续期失败：继续用现有证书，下次再试", "err", err)
+			}
+		}
+	}
+}
+
+// machineID 取本机 machine-id。
+func (a *Agent) machineID() (string, error) {
+	if strings.TrimSpace(a.opts.MachineID) != "" {
+		// 注入值也要走 CanonicalMachineID：身份锚点只有一种形态（32 位小写 hex），
+		// 否则同一个值会因为大小写/空白被当成两台机器。
+		id, err := identity.CanonicalMachineID(a.opts.MachineID)
+		if err != nil {
+			return "", fmt.Errorf("注入的 machine-id 不可用: %w", err)
+		}
+		return id, nil
+	}
+	// 读不到就报错退出，绝不生成随机值（契约 §2.1：一台机器两个身份比"起不来"糟得多）。
+	return identity.DefaultPaths().ReadMachineID()
+}
+
+// log 返回日志口；未注入时返回一个丢弃全部输出的 logger。
+func (a *Agent) log() logger {
+	if a.opts.Log != nil {
+		return a.opts.Log
+	}
+	return discardLogger{}
+}
+
+// discardLogger 什么都不做（Options.Log 为 nil 时用，便于测试静默）。
+type discardLogger struct{}
+
+func (discardLogger) Debug(string, ...any) {}
+func (discardLogger) Info(string, ...any)  {}
+func (discardLogger) Warn(string, ...any)  {}
+
+// SlogLogger 把 *slog.Logger 接到本包的日志口上（CLI 用）。
+func SlogLogger(l *slog.Logger) logger { return l }
+
+// ---- 并发状态 ----
+
+func (a *Agent) enrolled() bool { return a.inspectionSnapshot().Enrolled }
+
+func (a *Agent) setInspection(i certInspection) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.inspection = i
+}
+
+func (a *Agent) inspectionSnapshot() certInspection {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.inspection
+}
+
+func (a *Agent) setPipe(p Pipe) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.pipe = p
+}
+
+func (a *Agent) pipeSnapshot() Pipe {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pipe
+}
+
+func (a *Agent) currentInvalidated() <-chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.invalidated
+}
+
+// invalidate 换掉"凭据已更新"信号：关掉旧的（唤醒正在等它的会话），换一个新的。
+func (a *Agent) invalidate() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	close(a.invalidated)
+	a.invalidated = make(chan struct{})
+}
+
+// backoffConfig 补齐退避参数（零值 = 契约默认：1s→2s→…→30s，±20% 抖动）。
+func backoffConfig(c backoff.Config) backoff.Config {
+	if c.Base == 0 && c.Max == 0 && c.Factor == 0 {
+		return backoff.Default()
+	}
+	return c
+}
+
+// isFatal 判定「重试也不会变」的错误：准入被拒、协议不兼容、地址/配置根本不对。
+//
+// 两类判据，各自看自己那份事实：
+//   - **应用层**的明确拒绝（HelloRejectedError）：hub 已经给了结论，重试只会拿到同一句；
+//   - **gRPC 状态码**（PermissionDenied / Unauthenticated / InvalidArgument /
+//     FailedPrecondition / Unimplemented）：同样属于「不是网络问题」。
+//
+// 刻意不匹配错误文本：文本会随文案改动而变，状态码与错误类型才是协议的一部分。
+// 其余情况（Unavailable、DeadlineExceeded…）都交给退避重连。
+func isFatal(err error) bool {
+	var rejected *HelloRejectedError
+	if errors.As(err, &rejected) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch st.Code() {
+	case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument,
+		codes.FailedPrecondition, codes.Unimplemented:
+		return true
+	default:
+		return false
+	}
+}

@@ -33,6 +33,9 @@ func TestAgentDefaults(t *testing.T) {
 	for _, tc := range []struct{ name, got, want string }{
 		{"tokenFile", a.TokenFile, filepath.Join(base, "enroll.yaml")},
 		{"stateDir", a.StateDir, filepath.Join(base, "state")},
+		// toolsDir 的默认值必须与 config.yaml 的 toolsDir 默认值同源：hub 侧的 staging/备份与
+		// agent 侧的动作落在不同目录时，facts 报的分区、verify 探的镜像、join 找的凭据会静默对不上。
+		{"toolsDir", a.ToolsDir, "~/.nodeferry/tools"},
 		{"trustAnchor.caCert", a.TrustAnchor.CACert, filepath.Join(base, "pki", "hub-ca.crt")},
 		{"pki.cert", a.PKI.Cert, filepath.Join(base, "pki", "agent.crt")},
 		{"pki.key", a.PKI.Key, filepath.Join(base, "pki", "agent.key")},
@@ -66,6 +69,8 @@ func TestAgentValidation(t *testing.T) {
 		{"指纹形态不对", func(a *rolecfg.Agent) { a.TrustAnchor.Fingerprint = "ABC" }, "64 位小写十六进制"},
 		{"指纹大写", func(a *rolecfg.Agent) { a.TrustAnchor.Fingerprint = strings.ToUpper(testCAFingerprint) }, "64 位小写十六进制"},
 		{"指纹合法", func(a *rolecfg.Agent) { a.TrustAnchor.Fingerprint = testCAFingerprint }, ""},
+		{"工作目录相对路径", func(a *rolecfg.Agent) { a.ToolsDir = "tools" }, "绝对路径"},
+		{"工作目录为空", func(a *rolecfg.Agent) { a.ToolsDir = "" }, "toolsDir 不能为空"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

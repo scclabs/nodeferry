@@ -93,6 +93,7 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
   move      把节点搬到指定集群（--node 单台 / --nodes 列表批量；自动判定它当前在哪）
   config    从 kubeconfig 生成集群注册表（~/.nodeferry/config.yaml 与 hub.yaml）
   status    查看 hub 与批次状态（hub 提交面是否可达）
+  agent     节点侧常驻进程（在节点上跑，只出站拨号到 hub）
   ca        证书工具（ca init 创建 hub 的 CA 与服务器证书）
   version   版本信息
 
@@ -127,6 +128,7 @@ known_hosts 或校验策略。
 		a.newConfigCmd(),
 		a.newStatusCmd(),
 		a.newCACmd(),
+		a.newAgentCmd(),
 	)
 	return root
 }

@@ -20,7 +20,7 @@
 
 | 项 | 决定 |
 |---|---|
-| 传输 | TCP + TLS 1.3，**双向 mTLS**：hub 出示服务端证书，agent 出示携带 `machine-id` 的客户端证书，双方互验 |
+| 传输 | TCP + TLS 1.3，**稳态双向 mTLS**：hub 出示服务端证书，agent 出示携带 `machine-id` 的客户端证书，双方互验。**入网首跳是唯一例外**（那时 agent 还没有证书，见 §2.2 与下方修订记录） |
 | 线格式 | **gRPC + protobuf**。不自研帧格式（TLS 会话、长连接、超时、保活、流控都由成熟库承担） |
 | 定义落点 | `proto/nodeferry/v1/*.proto`（`common` / `facts` / `actions` / `agent`）；**message 定义是参数/结果结构的唯一事实源**，生成物在 `internal/wire` 并入库（`make proto` 重新生成，CI 与构建都不需要 protoc） |
 | 服务名 | `nodeferry.v1.NodeAgent` |
@@ -45,6 +45,8 @@
 动作因此不再表现为「hub 调 agent 的 unary」，而是 **`ActionChannel` 一条双向流**：agent 拨入后开流，hub 在流上写动作帧、agent 在流上写回执帧（下行是参数、上行是结果，靠 `actionId` 一一对应）。语义一个字没改：回执必须自报 `actionId` 与动作名，对不上就丢弃（`GRPCChannel.Run` 里那条读循环负责这件事）。hub 侧用 `internal/contract.NewGRPCChannel(stream, batchID)` 把服务端流包成 `NodeChannel`；agent 侧用 `internal/contract.ServeActionChannel` 消费这条流。
 
 > 修订记录（2026-11-16）：本文件原先写「U3 在 agent 侧实现 `NodeAgentServer`」并让 hub 经 `GRPCChannel` 调 `RunAction`，与「agent 零入站」以及「agent 证书只签 ClientAuth」直接冲突（一条 HTTP/2 连接上两端不能各自当服务端）。改成双向流后两处矛盾一起消失。
+>
+> 修订记录（2026-11-17）：**入网首跳的 TLS 客户端认证就此定死**：agent 不带客户端证书，hub 侧用 `tls.VerifyClientCertIfGiven`；Enroll 之前的可达面一律由应用层校验（token + 预登记 machine-id + 对端 IP）。理由：若改成「agent 带一张临时自签证书」，hub 就得用 `RequireAnyClientCert`——握手层放弃链校验之后，链校验必须写第二份，而且任何一个漏检的 RPC 都会静默放行；而「没有证书」在 `VerifyClientCertIfGiven` 下是**显式可判**的（`peer.AuthInfo` 里没有已校验链）。入网成功后 agent 重新拨一次连接，那一跳才是 §1 意义上的 mTLS。
 
 `Heartbeat` 的实现形态是 **agent 发起的 unary 调用 + hub 应答**，不维护双向流状态：§3.2 的「连续 N 次未收到即判离线」仍然成立，应答只是给 agent 一个明确的在网信号。
 
@@ -77,7 +79,7 @@
 ### 2.2 入网 `enroll`
 
 1. 每节点一枚**一次性 enrollment token**，经 cloud-init / 平台 metadata 单独注入，**不放镜像**；token 文件同时携带 hub CA 证书（或指纹）作为**信任锚**。
-2. agent 首次启动：校验信任锚（**禁止跳过**）→ 带 token 调 `Enroll`。
+2. agent 首次启动：校验信任锚（**禁止跳过**）→ 带 token 调 `Enroll`。这一跳**不带客户端证书**（agent 此刻还没有证书，也不自签一张临时的），hub 侧 `VerifyClientCertIfGiven` 放行；Enroll 之后 agent 用新证书**重新拨号**，此后所有 RPC 都在 mTLS 上。hub 必须把「没有已校验链」当成唯一允许 Enroll 的状态：除 Enroll 外的 RPC 在应用层直接拒绝。
 3. hub 校验：token 未被消费 + `machine-id` 在预登记名单内 + 对端 IP 在允许网段 → 签发客户端证书（有效期 **1 年**，对齐 kubeadm 叶子证书 8760h）。
 4. token 消费后即作废；重放返回同一结果（token 已消费时报"已入网，改走 `Renew`"，**不报失败**）。
    「已入网」必须是**可判定的信号**，不是错误文本：`EnrollResponse.already_enrolled` 为真时 agent 改走 `Renew`，其余字段照旧（回放上次签发的证书）。否则 agent 只能靠猜错误文案，升级 hub 文案就断。

@@ -15,6 +15,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/move"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/sshx"
+	"github.com/scclabs/nodeferry/internal/version"
 )
 
 // nodeInput 是"要处理哪几台"的两种输入：单台 --node，多台 --nodes 文件。
@@ -140,7 +141,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		}
 		res, err := move.Run(cmd.Context(), o, a.Cfg, reg, client, a.Log)
 		// 与批量同源：报告是这一次运行的事实快照，失败也要留下（含 limbo 判据）。
-		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
+		rep := move.NewReport(move.ReportKindApply, version.Version, to, plan, started)
 		rep.AddItem(node, res, err, time.Since(started))
 		// 不写 BatchLockFile：这条路径没取批次锁，写了就是谎报（契约里"空 = 没取锁"）。
 		rep.SetExitCode(rep.EffectiveExitCode())
@@ -192,7 +193,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		}
 		// 报告在**判定退出码之前**生成：报告是这一次运行的事实快照，
 		// 无论成败都要留下（cron 场景下它就是唯一的结构化凭据）。
-		rep := move.NewReport(move.ReportKindApply, Version, to, plan, started)
+		rep := move.NewReport(move.ReportKindApply, version.Version, to, plan, started)
 		rep.AddItems(items)
 		rep.BatchLockFile = lock
 		rep.Concurrency = conc
@@ -386,7 +387,7 @@ func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, f
 				st, err := move.RunStatus(c.Context(), move.StatusOptions{Node: (*nodes)[0], From: *from},
 					a.Cfg, reg, client, a.Log)
 				// 只读路径也用同一份报告 schema：status 报告用 nodes，不带执行语义字段。
-				rep := move.NewReport(move.ReportKindStatus, Version, "", false, started)
+				rep := move.NewReport(move.ReportKindStatus, version.Version, "", false, started)
 				if err != nil {
 					rep.AddNodeError((*nodes)[0], err)
 				} else {
@@ -411,7 +412,7 @@ func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, f
 			if !quietForReport(*reportFile) {
 				a.printStatusTable(rows)
 			}
-			rep := move.NewReport(move.ReportKindStatus, Version, "", false, time.Now())
+			rep := move.NewReport(move.ReportKindStatus, version.Version, "", false, time.Now())
 			for _, r := range rows {
 				if r.err != nil || r.st == nil {
 					rep.AddNodeError(r.node, r.err)

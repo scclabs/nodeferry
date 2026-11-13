@@ -1,0 +1,124 @@
+# U0 契约：命令行、配置落点与退出码
+
+> 本文是 [开发计划](dev-plan-by-boundary.md) §4 U0 的冻结物，覆盖按角色取子集的配置 schema、日志格式、退出码契约、路径/端口默认值与 CLI 骨架。
+> **已冻结**（2026-11-14）。变更规则见 §7。
+> 分工：[身份与协议契约](contract-identity-protocol.md) 冻结"凭什么让节点做、走什么线"；本文冻结**人机界面**——命令形态、三个角色各自的配置、退出码、落点与默认值。
+> 冲突时以两份契约文档为准；[方案](no-ssh-agent-gpu-batch.md) 与 [运行示例](no-ssh-agent-gpu-batch-workflow.md) 只解释来历。
+
+## 0. 名词
+
+| 名词 | 含义 |
+|---|---|
+| 角色 | 三个进程形态之一：`hub`（决策与调度）、`agent`（节点执行）、`move`（提交任务的瘦客户端） |
+| 角色配置 | 每个角色**各自**的一份 YAML；文件不共用，键可以不同 |
+| 提交面 | hub 监听的 unix socket `~/.nodeferry/hub.sock`，move 通过它提交任务（见[身份与协议契约](contract-identity-protocol.md) §1） |
+| 退出码 | 进程退出码，是运维接口（cron / 告警只看得到它） |
+| 预登记名单 / 拒绝名单 | 按 `machine-id` 索引的两份名单，落在 hub 配置里（语义见[身份与协议契约](contract-identity-protocol.md) §2.1） |
+
+## 1. 退出码契约（拍板）
+
+| 码 | 含义 | 典型来源 |
+|---|---|---|
+| 0 | 全部执行成功 | 全部节点成功；"已经在目标集群、本次只做验收"也记 0 |
+| 1 | 真实失败 | 至少一台执行失败；配置文件/注册表非法或缺失；`config check` 有角色不可用 |
+| 2 | 用法错误 | 参数、标志、子命令写错（`--role hubb`、缺 kubeconfig 位置参数） |
+| 3 | 本次**未执行**（跳过） | 批次锁争用、整批被中断；被跳过的节点没有被碰过 |
+| 4 | 连不上 hub（提交面不可达） | `status` / `move` 连不上 `~/.nodeferry/hub.sock`：hub 没启动或没监听 |
+
+四条纪律：
+
+1. **只增新码，不改既有码的语义。** 0–3 的含义随 v0.6.x 的输出契约发布过（前身：`docs/ferry/contract.md` §1），改了就是破坏既有的告警规则；新情形**新增**一个码（4 就是这么来的）。
+2. **"未执行"与"失败"必须分开。** 跳过不该计入成功率分母，也不该触发上层熔断。
+3. **"hub 不可达"与"节点失败"必须分开。** 前者没进入任何破坏性步骤（重跑即可）；后者可能已经动过节点（要去看节点）。两者的告警处置完全不同——这是 4 单列的全部理由。
+4. **报告字段不动。** 退出码与 `--report` 字段是同一份输出契约的两面；加码不改字段，改字段必须另立契约。
+
+分类不出来时一律 **1**：绝不能让一个没人认识的错误"退 0"。
+
+## 2. 命令面（U0 骨架）
+
+| 命令 | 作用 | 读哪些配置 | 退出码 |
+|---|---|---|---|
+| `version` | 二进制版本 + 协议版本 + 已支持形态 | **不读任何配置**（没有 `$HOME` 也要能跑） | 0 / 1 |
+| `config init <kubeconfig>...` | 从 kubeconfig 推导集群身份，落盘配置与登记凭据 | 不需要（生成配置这件事发生在配置还不存在时） | 0 / 1 / 2 |
+| `config check [--role hub\|agent\|move]` | 按角色读取并整体校验，一次报出所有问题 | 只读角色配置 | 0 / 1 / 2 |
+| `status` | 判 hub 提交面是否可达（批次级状态由 U4 接上） | 只读 `move.yaml` | 0 / 4 / 1 |
+| `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `hub.yaml`（允许"还没填完"） | 0 / 1 |
+
+两条与"能不能在故障现场用"有关的规矩：
+
+- **不读旧配置的命令必须真的不读**：`version` / `config check` / `status` / `ca` 都不加载 v0.6.x 的 `config.yaml`（它们恰恰用在"环境可能有问题"的时候）。
+- **证书不由命令行签发 agent 的**：agent 的证书只由 hub 在入网时按预登记名单签发（[身份与协议契约](contract-identity-protocol.md) §2.2）。命令行多一条签发路径，等于让"谁被批准成为节点"有两个答案。
+
+## 3. 三个角色各自的配置
+
+| 角色 | 文件 | 字段组 | 默认落点 |
+|---|---|---|---|
+| hub | `hub.yaml` | `log` · `listen` · `pki` · `identity`（两份名单） · `clusters` · `limits` · `minAgentVersion` · `kubeconfigDir` | `~/.nodeferry/hub.yaml` |
+| agent | `agent.yaml` | `log` · `hub` · `trustAnchor` · `tokenFile` · `stateDir` · `pki` · `heartbeat` | `~/.nodeferry/agent.yaml` |
+| move | `move.yaml` | `log` · `socket` · `timeout` | `~/.nodeferry/move.yaml` |
+
+规则：
+
+1. **禁止跨角色共用一个配置文件**（计划 §6）：混在一起就分不清哪个值影响谁，会退回单端思维。
+2. **严格解析**（`yaml.Decoder.KnownFields(true)`）：写错的键、别的角色的键**启动即失败**，不是被静默忽略。
+3. **默认落点不存在 = 用默认值继续**（那是"还没生成配置"的正常状态）；**显式指定的路径不存在 = 报错**（写错了要立刻知道）。之后由整体校验决定这份默认配置能不能跑：`hub.yaml` 不存在时会失败（默认值凑不出一个能跑的 hub），`move.yaml` 不存在时会通过。
+4. **环境变量只两个**：`NODEFERRY_LOG_LEVEL`、`NODEFERRY_LOG_FORMAT`。优先级：命令行 > 环境变量 > 文件 > 默认值。
+5. **时长**可写 `30s` / `2m` / `1h`；**纯数字按秒**解释（`cooldown: 7200`）。
+6. **路径类字段**必须是绝对路径或以 `~/` 开头：相对路径会随进程工作目录变（systemd 单元与交互终端不同）。
+7. **日志**：三个角色共用同一套字段与构造入口（`internal/rolecfg` 的 `Log.Logger`），格式 `text` / `json`，级别 `debug` / `info` / `warn` / `error`。
+
+## 4. 落点、端口与默认值（拍板）
+
+`~/.nodeferry/` 下的约定：
+
+| 项 | 默认值 | 说明 |
+|---|---|---|
+| `hub.yaml` / `agent.yaml` / `move.yaml` | 见 §3 | 三个角色的配置 |
+| `hub.sock` | move 的提交面 | hub 监听、move 连接（unix socket） |
+| `kubeconfig/<集群名>.conf` | hub 按集群名找的登记凭据 | 权限 0600（含客户端证书与私钥）；`config init` 按此约定投放 |
+| `state/` | agent 的本地进度目录 | 结果先落盘、后回执（[身份与协议契约](contract-identity-protocol.md) §3.3） |
+| `pki/` | hub：`ca.crt` `ca.key` `hub.crt` `hub.key`；agent：`agent.crt` `agent.key` `hub-ca.crt` | 证书 0644、私钥 0600、目录 0700 |
+| `enroll.yaml` | 一次性入网凭据 | 同时携带 hub 地址与信任锚（[身份与协议契约](contract-identity-protocol.md) §2.2） |
+
+监听与护栏默认值：
+
+| 项 | 默认 | 合法范围 / 规则 |
+|---|---|---|
+| `listen.address` | 无默认 | 必须是**节点能连到的具体 IP**（IP 字面量，且非 `0.0.0.0` / `::`）；域名、未指定地址都拒绝 |
+| `listen.port` | 27443 | 拒绝：<1024、30000–32767（NodePort）、32768–60999（Linux 临时端口段）、2379/2380/6443/10250/10256/10257/10259（Kubernetes 组件端口） |
+| `heartbeat` | 15s | 1s–5m；心跳 × 3 就是"节点死了多久才被发现" |
+| `limits.cutoverConcurrency` | 50 | 1–100（不可逆窗口的真实宽度；判据见计划 §1） |
+| `limits.prepConcurrency` | 10 | 1–100（写入拍会重启 containerd，默认比窗口窄一档） |
+| `limits.cooldown` | 2h | ≥0，0 = 不设冷却（演练用） |
+| `minAgentVersion` | 留空 | 留空 = 跟随 hub 自身版本；填了必须是 `x.y.z` |
+| 重连退避 | 1s → ×2 → 30s 封顶，±20% 抖动 | 抖动是必需的：几百台 agent 同时回来会压垮刚起来的 hub |
+
+端口占用的检查是**启动时**的事（hub 启动自检，U2）；本节只冻结"哪些值本身非法"。
+
+## 5. 版本
+
+| 项 | 事实源 | 说明 |
+|---|---|---|
+| 二进制版本 | 仓库根 `VERSION`（`x.y.z`），构建时注入 `internal/version.Version` | 发布工作流取 `nodeferry version` **第一行**的第二个字段与标签比对，因此第一行是机器可读的（第二行起给人看） |
+| 协议版本 | `internal/version.Protocol`（`major.minor`，↔ proto 包名 `nodeferry.v1`） | 协商规则见[身份与协议契约](contract-identity-protocol.md) §3.1：major 不同即拒绝 |
+| 最低支持 agent 版本 | hub 配置 `minAgentVersion` | agent 落后 → 拒绝并提示升级；agent 超前 → 拒绝并提示先升 hub（先升 hub 的顺序） |
+
+## 6. Go 落点
+
+| 关注点 | 落点 |
+|---|---|
+| 三个角色的 schema、默认值、严格解析、名单查询 | `internal/rolecfg` |
+| 退出码常量、说明与错误分类 | `internal/exitcode` |
+| 带抖动的指数退避（ctx 可打断） | `internal/backoff` |
+| 二进制版本、协议版本与协商 | `internal/version` |
+| 日志构造 | `internal/logging`（既有实现，`rolecfg.Log.Logger` 是唯一入口） |
+| 证书、`machine-id`、入网 token | `internal/identity`（`ca init` 消费它；`Fingerprint` 转调 `internal/nodefacts`，不写第二份） |
+| 命令与落盘 | `internal/cli`（`version` / `config init` / `config check` / `status` / `ca init`） |
+
+## 7. 冻结后的变更规则
+
+1. **退出码只增不改**：新增码必须写明"它与既有码的处置方式差在哪"；已有码的数值与含义不可变。
+2. **报告字段不动**：需要新信息就加字段，不加码、不改码。
+3. **配置字段只增不改名**：改名的代价是运维手上的配置一夜失效；字段语义变化要同步本节与派生的示例文档。
+4. **路径与默认值改动**要同时改 §4、[身份与协议契约](contract-identity-protocol.md) §4，以及 `internal/rolecfg` 里对应的常量。
+5. 改完跑 `make ci`（含 `docs-check`）——文档与代码的一致性靠它守门。

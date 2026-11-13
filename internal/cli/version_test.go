@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/scclabs/nodeferry/internal/version"
 )
 
 // 版本号规范（x.y.z）由仓库根的 VERSION 文件唯一决定，Makefile 读它并注入 Version，
@@ -70,8 +72,8 @@ func TestVersionFileIsSemver(t *testing.T) {
 func TestInjectedVersionComesFromVersionFile(t *testing.T) {
 	fileVer := strings.TrimSpace(repoFile(t, "VERSION"))
 	const devDefault = "0.0.0-dev"
-	if Version != devDefault && Version != fileVer {
-		t.Fatalf("Version = %q：既不是 %q（未注入的默认值），也不是 VERSION 文件里的 %q", Version, devDefault, fileVer)
+	if version.Version != devDefault && version.Version != fileVer {
+		t.Fatalf("Version = %q：既不是 %q（未注入的默认值），也不是 VERSION 文件里的 %q", version.Version, devDefault, fileVer)
 	}
 	if devDefault == fileVer {
 		t.Fatalf("VERSION 文件不该是 %q（它专用于表示未注入的本地构建）", devDefault)
@@ -132,8 +134,8 @@ func TestVersionOutputFirstLineIsMachineReadable(t *testing.T) {
 	if len(fields) < 2 || fields[0] != "nodeferry" {
 		t.Fatalf("第一行应当是 `nodeferry <版本> (commit …)`，实际 %q", lines[0])
 	}
-	if fields[1] != Version {
-		t.Fatalf("第一行的第二个字段应当是注入进来的版本号 %q，实际 %q", Version, fields[1])
+	if fields[1] != version.Version {
+		t.Fatalf("第一行的第二个字段应当是注入进来的版本号 %q，实际 %q", version.Version, fields[1])
 	}
 	// 测试二进制没有经过 Makefile 注入，此时是文档化的 0.0.0-dev；发布工作流跑的是注入后的构建，
 	// 那个场合必须是 x.y.z（TestInjectedVersionComesFromVersionFile 守着"只有两个合法来源"）。

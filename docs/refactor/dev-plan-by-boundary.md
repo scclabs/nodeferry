@@ -2,7 +2,7 @@
 
 > **本文件是本项目唯一的开发计划来源。** 排期、范围、完成标准以本文为准。
 > 配套：[方案](no-ssh-agent-gpu-batch.md)（为什么这么设计）、[运行示例](no-ssh-agent-gpu-batch-workflow.md)（做完怎么运转）。
-> 契约：[动作白名单与参数/结果](contract-actions.md)、[身份与协议](contract-identity-protocol.md)（U1 的冻结物，实现以这两份为准）。
+> 契约：[动作白名单与参数/结果](contract-actions.md)、[身份与协议](contract-identity-protocol.md)（U1 的冻结物）、[命令行与退出码](contract-cli-errors.md)（U0 的冻结物）；实现以这三份为准。
 
 ## 1. 这次重构是什么
 
@@ -52,6 +52,8 @@
 | 拥有 | 配置加载与校验 · 结构化日志 · 错误码与退出码契约 · 超时/退避 · 版本与最低支持版本 · 证书与密钥工具 · CLI 骨架（`config` / `version` / `status`）与配置、kubeconfig 的落盘（见[身份与协议契约](contract-identity-protocol.md) §5.2） |
 | 完成态 | 三个角色各读自己的配置子集且可单测；退出码契约固定；日志格式统一 |
 | 依赖 | 无 —— **可立即开工** |
+
+**U0 进度**：完成态三项（三个角色各读自己的配置子集且可单测 / 退出码契约固定 / 日志格式统一）**均已收口**（2026-11-14），结论落在 [U0 契约](contract-cli-errors.md)：角色 schema、默认值与严格解析落 `internal/rolecfg`（一套 schema 按角色取子集，跨角色的键启动即失败）；退出码与错误分类落 `internal/exitcode`（新增槽位 4 = 「连不上 hub」，与「节点执行失败」分开）；退避落 `internal/backoff`；二进制与协议版本落 `internal/version`（取代旧的 `internal/cli` 版本变量）；证书、`machine-id` 与入网 token 落 `internal/identity`；CLI 骨架为 `version` / `config init`（含 `hub.yaml` 与 `~/.nodeferry/kubeconfig/<集群名>.conf` 落地）/ `config check` / `status` / `ca init`。
 
 ### U1 契约层（唯一的并行前提）
 

@@ -58,6 +58,9 @@ type Resolved struct {
 	Cluster registry.Cluster
 	// From 是身份来源，写进生成文件的抬头：日后核对"这份配置是怎么来的"时不用猜。
 	From string
+	// SourcePath 是最初提供这套集群身份的 kubeconfig 文件路径（可能是合并过的多集群文件）。
+	// 它让 `config init` 能把凭据按约定投放到 hub 侧，而不必再去猜哪份文件属于哪个集群。
+	SourcePath string
 }
 
 // Options 是推导所需的依赖。
@@ -112,6 +115,11 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 			resolved = append(resolved, Resolved{
 				Cluster: registry.Cluster{Name: name, ControlPlanes: planes, CAFingerprint: c.CAFingerprint()},
 				From:    fromLine(path, how, clusterName),
+				// SourcePath 是这套集群的 kubeconfig 来源文件：`config init` 要按
+				// ~/.nodeferry/kubeconfig/<集群名>.conf 的约定把它投放到 hub 侧。
+				// 一个文件里有多套集群时这里是同一个路径（合并过的 kubeconfig 就是这样），
+				// 因此 hub 取客户端时必须**按注册表里的集群名选 context**，不能依赖 current-context。
+				SourcePath: path,
 			})
 			log.Info("集群身份已推导",
 				"cluster", name, "controlPlanes", strings.Join(planes, ","),

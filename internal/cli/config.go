@@ -28,6 +28,7 @@ kubeconfig——集群名与地址始终来自你的输入，工具不预设任�
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.setupNoClusters() },
 	}
 	cmd.AddCommand(a.newConfigInitCmd())
+	cmd.AddCommand(a.newConfigCheckCmd())
 	return cmd
 }
 
@@ -53,8 +54,17 @@ func (a *App) newConfigInitCmd() *cobra.Command {
 手边没有 kubeconfig 时，先从任一控制面取一份（工具运行期本来就依赖这条 SSH 通路）：
   scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 
-生成到配置的唯一位置 ~/.nodeferry/config.yaml（目录会自动创建），文件不含任何密钥
-（只有集群名、控制面 IP、CA 指纹），已存在时拒绝覆盖——要重来就先删掉它。`,
+生成到这三个位置（目录会自动创建）：
+  ~/.nodeferry/config.yaml                v0.6.x 的配置（过渡期仍生成：旧命令读它）
+  ~/.nodeferry/hub.yaml 的 clusters        hub 的集群注册表（C/S 版从这里取集群身份）
+  ~/.nodeferry/kubeconfig/<集群名>.conf    hub 按约定读的登记凭据（契约 §5.2）
+
+config.yaml 与 hub.yaml 不含任何密钥（只有集群名、控制面 IP、CA 指纹），已存在时拒绝覆盖
+——要重来就先删掉它。登记 kubeconfig 里含凭据，落盘权限 0600，内容与来源不同也不会覆盖
+（那可能是运维手工换过的凭据，覆盖等于悄悄换掉「这份配置是谁的」）。
+
+生成后还要做一件事：编辑 hub.yaml 填上 listen.address（**节点能连到的那个 IP**），
+再跑 nodeferry config check --role hub 确认这份配置能跑。`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
 				return usagef("%s 需要至少一个 kubeconfig 文件（用法：%s <kubeconfig>...）",
@@ -78,9 +88,16 @@ func (a *App) newConfigInitCmd() *cobra.Command {
 			if err := writeConfigFile(out, setup.Render(resolved)); err != nil {
 				return err
 			}
+			hubPath, kcDir, err := a.landRoleArtifacts(resolved)
+			if err != nil {
+				return err
+			}
 			fmt.Fprintf(a.Out, "已生成 %s（%d 套集群，不含任何密钥）\n", out, len(resolved))
-			fmt.Fprintf(a.Out, "下一步：%s move --plan --node <节点 IP> --to %s\n",
-				cmd.Root().Name(), resolved[len(resolved)-1].Cluster.Name)
+			fmt.Fprintf(a.Out, "已写入 hub 配置 %s，登记 kubeconfig 复制到 %s/（每套集群一个 <集群名>.conf）\n",
+				hubPath, kcDir)
+			fmt.Fprintf(a.Out, "下一步：编辑 %s 填上 listen.address（节点能连到的那个 IP），再跑 %s config check --role hub\n",
+				hubPath, cmd.Root().Name())
+			fmt.Fprintf(a.Out, "（%s 仍然生成：v0.6.x 的命令读它，U5 删除 SSH 全链后只留 hub 那一侧）\n", out)
 			return nil
 		},
 	}

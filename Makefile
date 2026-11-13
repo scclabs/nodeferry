@@ -22,9 +22,9 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 # Go 版本徽章的取值来源：go.mod 里的 go 指令（版本号的唯一事实源仍是 VERSION）。
 GOVER   := $(shell awk '/^go /{print $$2; exit}' go.mod 2>/dev/null)
 LDFLAGS := -s -w \
-	-X $(PKG)/internal/cli.Version=$(VERSION) \
-	-X $(PKG)/internal/cli.Commit=$(COMMIT) \
-	-X $(PKG)/internal/cli.Date=$(DATE)
+	-X $(PKG)/internal/version.Version=$(VERSION) \
+	-X $(PKG)/internal/version.Commit=$(COMMIT) \
+	-X $(PKG)/internal/version.Date=$(DATE)
 
 GO ?= go
 GOFMT ?= gofmt

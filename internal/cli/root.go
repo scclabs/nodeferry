@@ -13,26 +13,21 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/config"
+	"github.com/scclabs/nodeferry/internal/exitcode"
 	"github.com/scclabs/nodeferry/internal/logging"
 	"github.com/scclabs/nodeferry/internal/move"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/sshx"
+	"github.com/scclabs/nodeferry/internal/version"
 )
 
-// Version 由构建时注入（Makefile 从仓库根的 VERSION 文件读取，格式固定 x.y.z）。
-// 默认值 0.0.0-dev 表示"未经 Makefile 构建"：它是语义化版本允许的预发布形式，
-// 而 0.0.0 永远不会是真实发布号，因此一眼就能认出这是本地 go build 的产物。
-var (
-	Version = "0.0.0-dev"
-	Commit  = "none"
-	Date    = "unknown"
-)
+// 构建信息（Version / Commit / Date）在 internal/version：hub 与 agent 也要报版本，
+// 业务包不该反过来依赖命令行层，因此注入点（Makefile 的 -X）与读取点都在那里。
 
 // flags 是全局命令行参数（优先级最高）。
 type flags struct {
@@ -72,8 +67,11 @@ func (a *App) newVersionCmd() *cobra.Command {
 		// 显式覆盖根命令的 setup：version 不加载配置。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(*cobra.Command, []string) error {
-			fmt.Fprintf(a.Out, "nodeferry %s (commit %s, built %s, %s/%s)\n",
-				Version, Commit, Date, runtime.GOOS, runtime.GOARCH)
+			// 第一行是机器可读的（`nodeferry <x.y.z> (commit …)`）：发布工作流用 awk 取第二个字段
+			// 与标签比对，改动这一行的形状会打断发版（单测钉着它）。
+			fmt.Fprintln(a.Out, version.String())
+			fmt.Fprintf(a.Out, "协议版本: %s（Hello 版本协商用它，见 docs/refactor/contract-identity-protocol.md §3.1）\n",
+				version.Protocol)
 			fmt.Fprintf(a.Out, "支持形态: %s，K8s %s（其他组合未验证，见 docs/compatibility.md）\n",
 				move.SupportedFormText, move.SupportedK8sRangeText())
 			return nil
@@ -93,7 +91,9 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
 
 命令：
   move      把节点搬到指定集群（--node 单台 / --nodes 列表批量；自动判定它当前在哪）
-  config    从 kubeconfig 生成集群注册表（~/.nodeferry/config.yaml）
+  config    从 kubeconfig 生成集群注册表（~/.nodeferry/config.yaml 与 hub.yaml）
+  status    查看 hub 与批次状态（hub 提交面是否可达）
+  ca        证书工具（ca init 创建 hub 的 CA 与服务器证书）
   version   版本信息
 
 节点当前属于哪套集群由工具自动判定（依据节点上的 CA 指纹与身份文件），不需要先选命令、
@@ -125,18 +125,22 @@ known_hosts 或校验策略。
 		a.newVersionCmd(),
 		a.newMoveCmd(),
 		a.newConfigCmd(),
+		a.newStatusCmd(),
+		a.newCACmd(),
 	)
 	return root
 }
 
 // Execute 是入口：返回进程退出码。
 //
-// 退出码契约（唯一事实源见 docs/ferry/contract.md §1；这里只摘要）：
+// 退出码契约（唯一事实源见 docs/refactor/contract-cli-errors.md；旧输出契约
+// docs/ferry/contract.md §1 是它的前身，只增新码、不改既有码的语义）：
 //
 //	0 = 全部执行成功（含"已在目标集群、只做验收"）
 //	1 = 真实失败：至少一台在执行中失败；配置文件/注册表非法或缺失也退 1
 //	2 = 用法错误
 //	3 = 本次未执行（跳过）：锁争用或整批被中断
+//	4 = 连不上 hub（提交面不可达）：什么都没做，与「节点执行失败」必须分开
 //
 // 3 与 1 必须分开："没执行"不该计入成功率分母，也不该触发上层的熔断计数；
 // 而外部只能拿到进程退出码，所以这一步是整个契约的最后一道关卡。
@@ -161,10 +165,16 @@ func Execute(ctx context.Context) int {
 			fmt.Fprintf(app.ErrOut, "跳过: %s\n", logging.StripANSI(err.Error()))
 			return 3
 		default:
+			// 带码的错误（例如 status 连不上 hub）由产生它的那层决定退哪个码；
+			// 没打过码的一律按真实失败处理——分类不出来时绝不能当成成功。
+			code, ok := exitcode.Of(err)
+			if !ok {
+				code = exitcode.Failure
+			}
 			// 错误文本里常嵌远端原文（ssh stderr、kubelet 日志），先剥掉 ANSI 控制码：
 			// 这条路径直接写终端、不走 slog，因此不经过 logging.New 的兜底。
 			fmt.Fprintf(app.ErrOut, "错误: %s\n", logging.StripANSI(err.Error()))
-			return 1
+			return code
 		}
 	}
 	return 0

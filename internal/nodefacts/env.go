@@ -33,18 +33,24 @@ type Env struct {
 
 // Local 返回打真实操作系统的环境。
 func Local() *Env {
-	return &Env{Root: "", Run: runLocal, LookPath: exec.LookPath}
+	return &Env{Root: "", Run: RunLocal, LookPath: LookPathLocal}
 }
 
-// runLocal 是 Run 的生产实现。
+// RunLocal 是 Run 的生产实现。
+//
+// 导出是给 internal/nodeio 用的：动作侧要拿到"同一个节点、同一套命令语义"，
+// 而不是各自再写一遍 exec（那两套迟早会在超时/输出处理上分叉）。
 //
 // 用 Output() 而不是 CombinedOutput()：采集只关心 stdout，stderr 里是各命令自己的噪声
 // （旧脚本每一处都写了 2>/dev/null，这里等价）。Output() 在非零退出时仍然把已读到的
 // stdout 交回来，正是上面 Run 需要的语义。
-func runLocal(ctx context.Context, name string, args ...string) (string, error) {
+func RunLocal(ctx context.Context, name string, args ...string) (string, error) {
 	out, err := exec.CommandContext(ctx, name, args...).Output()
 	return string(out), err
 }
+
+// LookPathLocal 等价于 exec.LookPath（导出理由同 RunLocal）。
+func LookPathLocal(name string) (string, error) { return exec.LookPath(name) }
 
 // path 把节点上的绝对路径映射到当前根之下；Root 为空时原样返回。
 func (e *Env) path(p string) string {

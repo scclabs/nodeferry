@@ -46,7 +46,7 @@ mlops 集群  : cp-b1/2/3(控制面) + gpu-b1, gpu-b2        ← gpu-b2 现在�
 - **节点 agent**：常驻小进程，只执行白名单动作。`kubeadm join`、停 kubelet、删旧身份只能在节点本地以 root 执行，这是"去 SSH"必须付出的代价。
 - **两个集群**：只通过 **Kubernetes API** 访问，不再 ssh 进控制面。
 
-**一个二进制、多个子命令**：执行机侧与节点侧是**同一个二进制** `nodeferry`，用子命令区分角色 —— `hub`（执行机常驻监听）、`move`（批量入口）、`agent`（节点常驻）、`config` / `version`（一次执行）。同一二进制意味着 hub 与 agent **版本天然一致**，可直接拒绝低于最低支持版本的 agent。
+**一个二进制、多个子命令**：执行机侧与节点侧是**同一个二进制** `nodeferry`，用子命令区分角色 —— `hub`（执行机常驻监听）、`move`（批量入口）、`agent`（节点常驻）、`config` / `version`（一次执行）。同一份代码、同一个版本号发布，**但部署出去后各节点版本仍可能落后**，接受度按"最低支持版本"判定（见方案 §3.2）；因此升级顺序固定为 **hub 先行、agent 随后**——更新的 agent 会被旧 hub 拒绝。
 
 **节点不开任何入站端口**，只需能出站访问 `exec-01:27443`（默认端口，可配；选型理由见 §9）。
 
@@ -70,20 +70,21 @@ mlops 集群  : cp-b1/2/3(控制面) + gpu-b1, gpu-b2        ← gpu-b2 现在�
 
 ## 4. 重构后：exec-01 不动，等节点连过来
 
-对外命令不变，变的是内部通道。搬迁被组织成 **3 个阶段、4 个动作**：A 段 Prep、B 段 Cut + Join、C 段 Verify；**只有 B 段受并发限制**。
+对外命令不变，变的是内部通道。搬迁被组织成 **3 个阶段、4 个动作**：A 段（`facts` **只读拍** + `prep` **写入拍**）、B 段 Cut + Join、C 段 Verify；**B 段的信号量是唯一的"窗口宽度"旋钮**（A 段写入拍另有自己的准入上限，与窗口无关）。白名单另有 `reset`（不在批次流水线内），口径见动作契约 §2。
 
-### 4.1 部署形态（一次性）与 A 段 Prep——只读（节点未被改动）
+### 4.1 部署形态（一次性）与 A 段（只读拍 + 写入拍）
 
 ```
 exec-01：nodeferry hub（常驻，监听 27443）+ 两套 kubeconfig
 节点：nodeferry agent（与 hub 同一二进制，systemd 常驻，启动即主动连 exec-01:27443）
 ```
 
-### 4.2 A 段 Prep（只读，节点未被改动）
+### 4.2 A 段：只读拍（采集与预渲染）+ 写入拍（`prep`，**会改节点、不停 kubelet**）
 
 | 谁 | 做什么 | 通道 |
 |---|---|---|
-| hub → agent | 下发 `prep`：采集事实（kubelet 状态、磁盘、GPU、旧身份文件清单） | mTLS 长连接 |
+| hub → agent | 下发 `facts`：采集事实（kubelet 状态、磁盘、GPU、旧身份文件清单）——**只读，可随时重复** | mTLS 长连接 |
+| hub → agent | 下发 `prep`：写运行时与 containerd 配置、**重启 containerd**（不停 kubelet、不动身份，但节点确实被改动） | mTLS 长连接 |
 | hub → maas | 创建 bootstrap token Secret（TTL 覆盖整批） | **maas API** |
 | hub | 取目标集群 CA 指纹 | **离线值**，不碰集群 |
 | hub | 渲染 gpu-b2 的代理配置 | 本地 |
@@ -96,7 +97,7 @@ token 由"调 `kubeadm`"改为"直接创建 Secret"；CA hash 不再向控制面
 | 谁 | 做什么 | 通道 |
 |---|---|---|
 | hub → agent | 下发 `cutover`：停 kubelet、删旧证书与 `kubelet.conf`、宿主侧清理 | mTLS，**在 gpu-b2 本地执行** |
-| hub → mlops | 删掉 mlops 中 gpu-b2 的 Node 与 CiliumNode 记录 | **mlops API** |
+| hub → mlops | 删掉 mlops 中 gpu-b2 的 Node 与 CiliumNode 记录——**可补做**：hub 崩在窗口内时 agent 照常走完 `cutover`，hub 重连后补删，不阻塞 join | **mlops API** |
 | hub → agent | 下发 `join`：用新 token 跑 `kubeadm join` 接入 maas | mTLS |
 | — | **窗口关闭：gpu-b2 已属于 maas** | — |
 
@@ -112,7 +113,7 @@ token 由"调 `kubeadm`"改为"直接创建 Secret"；CA hash 不再向控制面
 | 代理 upstream 指向 maas 控制面 | hub → agent | mTLS |
 | `nvidia.com/gpu` 恢复到 8 | 后台轮询 | maas API，**不阻塞批次** |
 
-join 成功即记 `joined`；收敛项（GPU 资源、nft 规则等）由后台轮询收敛。批次结束时输出一份**待收敛清单**（日志 / 独立文件），**不改动报告与退出码契约**。
+join 成功即记 `joined`；收敛项（GPU 资源、nft 规则等）由后台轮询收敛。批次结束时输出一份**待收敛清单**（日志 / 独立文件）。**待收敛清单本身不改动报告与退出码契约**；`ok` 的语义变化（"已 Ready"→"已 join"）只改判定口径、不新增报告字段，退出码的新增只在计划 §6 划定的范围内（口径同方案 §1）。
 
 ## 5. 重构前后对照
 
@@ -223,7 +224,7 @@ agent 启动时读本机值并与证书比对，不一致即**拒绝启动**—�
 
 | 方向 | 消息 | 内容与作用 |
 |---|---|---|
-| agent → hub | `hello` | 协议版本 + 节点标识；版本低于 hub 的**最低支持版本**即拒绝并提示升级 |
+| agent → hub | `hello` | 协议版本 + 二进制版本 + 节点标识；版本低于 hub 的**最低支持版本**即拒绝并提示升级，**高于 hub 版本同样拒绝**（所以升级顺序是 hub 先行） |
 | 双向 | `heartbeat` | 周期心跳；连续丢失即判定断连，agent 按退避重连 |
 | hub → agent | `command` | `{actionId, action, args}`；`action` 取自白名单，`args` 为固定结构体 |
 | agent → hub | `result` | `{actionId, result}`；结果先落盘，重连后补报 |

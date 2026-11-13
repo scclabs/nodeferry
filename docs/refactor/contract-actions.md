@@ -10,17 +10,17 @@
 | 参数是**固定结构体**，不是任意 shell | agent 不接受命令字符串；hub 无法让节点执行白名单外的动作 |
 | 每个动作**幂等** | 重发只返回上次结果，不重复执行；这是"hub 超时后不盲目重发"的基础 |
 | 判断只看**节点本地事实** | agent 不依赖 hub 记忆决定做什么；hub 重启后节点仍能做出正确判断 |
-| 凭据生命周期**不跨动作** | 明文 token 只在一次动作的内存里存在；需要跨动作时落 0600 本地文件，动作收尾即删 |
+| 凭据**不常驻** | 明文只在内存或 `0600` 文件里，用毕即删。**唯一跨动作的凭据是 join token**，其合法存活区间是"随 `cutover` 下发 → `join` 成功"（见 §3）——这是为"窗口内只能向前"付的必要代价 |
 | 结果**不含凭据** | 所有 result 不得回传 token；hub 日志也据此不可能泄漏 |
 
 ## 1. 报文外壳
 
 ```go
-// Envelope 是 hub → agent 与 agent → hub 的共同外壳。
+// Envelope 是 hub → agent 与 agent → hub 的共同外壳；Payload 按方向装 args 或 result。
 type Envelope struct {
     ActionID string // 幂等键：同一 ActionID 重发只返回上次结果
     Action   Action // 白名单枚举：facts / prep / cutover / join / verify / reset
-    Payload  []byte // 上述动作各自的参数结构体（JSON）
+    Payload  []byte // 参数（hub→agent）或结果（agent→hub）结构体的 protobuf 序列化体
 }
 
 type Action string
@@ -43,6 +43,8 @@ const (
 
 ## 2. 六个动作
 
+> **白名单六个动作与流水线"4 个动作"的关系**：流水线的 4 个动作是 `prep` / `cutover` / `join` / `verify`；`facts` 是 A 段就绪核对与判定的**输入**（只读、任意时刻可重复），`reset` **不在批次流水线内**（用于节点下线或"变干净"）。计数口径见[方案](no-ssh-agent-gpu-batch.md) §3.4。
+
 ### 2.1 `facts` —— 采集节点事实（只读）
 
 | | |
@@ -52,7 +54,7 @@ const (
 | 副作用 | 无。**唯一允许在任意时刻重复执行的动作** |
 | 幂等 | 天然 |
 
-设计要点：`Facts` 是"节点是唯一事实源"的物理载体。归属判定、preflight、幂等判断全部由 hub 拿这批字段**在本地算**——agent 不下判断，只报事实。
+设计要点：`Facts` 是"节点是唯一事实源"的物理载体。**归属判定、preflight、幂等判断由 hub 拿这批字段在本地算**；agent 不报结论、只报事实——但 `cutover` 动手前的本地判据 agent 也要自己算一次，用的是**同一份纯函数**（见 §5 与[方案](no-ssh-agent-gpu-batch.md) §3.2 的本地门禁），不是"agent 不做判断"。
 
 ### 2.2 `prep` —— 节点侧准备（幂等，可重复）
 
@@ -63,7 +65,7 @@ const (
 | 副作用 | 写 `/etc/modules-load.d/`、sysctl、containerd 配置与 certs.d、nginx-proxy 清单；**重启 containerd** |
 | 幂等 | 是——每一步先比对再写；内容一致则跳过并计入 `Skipped` |
 
-**这是"节点不被改动"阶段的最后一个动作**（只重启运行时，不停 kubelet）。
+**本动作会改节点**：写运行时与 containerd 配置、**重启 containerd**。它在流水线里属 A 段，但**不是只读动作**——只读的是 `facts` 与预渲染（见[方案](no-ssh-agent-gpu-batch.md) §3.4）；A 段写入拍的并发上限归 U2，不能按"只读、全并行"放行。
 `Runtime` 的**来源是现取的**，不存在"副本"这个概念：hub 在 prep 前从**目标集群控制面的原始文件**读一次（只读 Pod：`hostPath: /` → `/host`、`nodeName` 钉住控制面、`--rm` 用完即删、镜像用节点已有的 `busybox`），随即随本动作下发给 agent，**不落盘、不保存、不刷新**。这样配置永远与目标集群当下一致，且没有任何东西需要人维护。
 
 **取用粒度：每批次每个目标集群一次，批次内复用。** 一个批次迁移到同一套集群的 N 个节点，用的是**同一份** `config.toml` + `certs.d`（它们要加入同一套集群，运行时配置必须一致），因此只取一次、放 hub 内存、随各节点的 `prep` 下发。
@@ -89,9 +91,9 @@ type RuntimeConfig struct {
 
 | | |
 |---|---|
-| 参数 | `CutoverArgs{ To *TargetRef, OldCP string, Join *JoinSpec }` |
+| 参数 | `CutoverArgs{ To TargetRef, OldCP string, Join *JoinSpec }` |
 | 结果 | `CutoverResult{ OldIdentityRemoved bool, ProxyRepointed bool }` |
-| 副作用 | 停 kubelet → 删源集群记录（**由 hub 做**，见下）→ 销毁旧身份 → 代理指向目标 |
+| 副作用 | 停 kubelet → 销毁旧身份 → 代理指向目标（**agent 侧闭环，不依赖 hub 在窗口内可用**）；hub 在**确认 kubelet 已停之后**删源集群的 Node / CiliumNode / CSR，这一步**可补做**（见下） |
 | 幂等 | **方向性幂等**，见下 |
 
 `JoinSpec` 随本动作一起下发，是把"窗口内只能向前"落到契约上的关键（理由见 §3）。
@@ -101,7 +103,7 @@ type RuntimeConfig struct {
 - hub 做**集群侧**的事：删源集群的 Node / CiliumNode / CSR（用 API，与节点身份无关）；
 - agent 做**节点侧**的事：停 kubelet、销毁旧身份、改代理指向。
 
-顺序约束（不可调换）：必须先停 kubelet 并确认真停了，hub 才删源记录。kubelet 还在跑时删掉的记录会被它自己注册回来。
+顺序约束（不可调换）：必须先停 kubelet 并确认真停了，hub 才删源记录。kubelet 还在跑时删掉的记录会被它自己注册回来。**hub 侧删记录不阻塞 agent 的后续步骤**：hub 崩在窗口内时，agent 照常走完 `cutover`，hub 重连后按 agent 上报的进度补删——孤儿记录的清理时机归 U2 的断连对账。
 
 **方向性幂等**：agent 用本地事实判断"走到哪了"，而不是看"有没有做过"：
 

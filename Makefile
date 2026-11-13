@@ -5,6 +5,7 @@
 #   make build-linux    交叉编译 linux/amd64 与 arm64（部署到控制面）
 #   make ci             格式检查 + vet + 单测(-race) + 文档一致性 + 构建（CI 与本地同一套）
 #   make docs-check     一致性：链接可达 / 表格列数 / 报告字段冻进契约 / 页头徽章 / 三份脚本的台账列相同
+#   make proto          由 proto/ 生成 internal/wire 下的 Go 代码（只有改线格式时才需要；生成物入库）
 #   make badges         按 VERSION 与 go.mod 重写 README 页头的静态徽章
 #   make install        安装到 /root/.nodeferry/bin
 #   make version        打印当前版本号（来源于仓库根的 VERSION 文件）
@@ -115,6 +116,36 @@ fmt: ## 格式化
 .PHONY: fmt-check
 fmt-check: ## 检查格式（有差异即失败）
 	@out=$$($(GOFMT) -l cmd internal tools); if [ -n "$$out" ]; then echo "以下文件未格式化:"; echo "$$out"; exit 1; fi
+
+# proto 代码生成。
+#
+# proto/nodeferry/v1/*.proto 是线格式的唯一事实源，生成物（internal/wire/*.pb.go）入库——
+# 因此 CI 不需要 protoc（见 docs/refactor/dev-plan-by-boundary.md §7：契约测试跑在生成物上）。
+# 插件版本与运行时的 protobuf/grpc 版本对齐；make proto-tools 装到当前 GOPATH/bin，
+# 受限环境下 source ./.goenv 后即落在 .cache/gopath/bin（.cache 已被 .gitignore 忽略）。
+PROTOC ?= protoc
+PROTOC_GEN_GO_VERSION ?= v1.36.10
+PROTOC_GEN_GO_GRPC_VERSION ?= v1.5.1
+PROTO_PLUGIN_DIR ?= $(shell $(GO) env GOPATH)/bin
+
+.PHONY: proto-tools
+proto-tools: ## 安装生成 proto 代码所需的插件（版本钉在这里）
+	$(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+	$(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
+
+.PHONY: proto
+proto: ## 由 proto/ 生成 internal/wire 下的 Go 代码（生成物入库，改完请一并提交）
+	@command -v $(PROTOC) >/dev/null 2>&1 || { \
+		echo "找不到 $(PROTOC)：改 proto 才需要它（本项目用 24.x）；生成物已入库，只是构建/测试不必装" >&2; exit 1; }
+	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go" || { echo "缺少 $(PROTO_PLUGIN_DIR)/protoc-gen-go：先跑 make proto-tools" >&2; exit 1; }
+	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc" || { echo "缺少 $(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc：先跑 make proto-tools" >&2; exit 1; }
+	$(PROTOC) --proto_path=proto \
+		--plugin=protoc-gen-go=$(PROTO_PLUGIN_DIR)/protoc-gen-go \
+		--plugin=protoc-gen-go-grpc=$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc \
+		--go_out=. --go_opt=module=$(PKG) \
+		--go-grpc_out=. --go-grpc_opt=module=$(PKG) \
+		proto/nodeferry/v1/*.proto
+	@echo "已由 proto/ 生成 internal/wire；生成物请与 proto 改动一起提交"
 
 .PHONY: docs-check
 docs-check: ## 一致性（链接可达 / 表格列数 / 报告字段 / 页头徽章 / 台账列契约）

@@ -1,0 +1,121 @@
+// 节点事实（facts 动作的结果）的线格式。
+//
+// 这是 internal/nodefacts.Facts 的**逐字段镜像**：字段顺序、含义、单位都与那里一致。
+// 为什么要有镜像而不是直接把 nodefacts.Facts 当线格式：nodefacts 是节点侧采集用的 Go 结构体
+// （带 json 标签、供旧通道与 --report 使用），线格式必须是 proto（见 docs/refactor/contract-identity-protocol.md §1）。
+//
+// 两边的逐字段对应由 internal/contract 的并行性契约测试钉住：任何一边加字段而另一边没跟上，
+// 测试直接失败并点名是哪个字段——这正是"同一件事只有一个所有者"的机械保障。
+syntax = "proto3";
+
+package nodeferry.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/scclabs/nodeferry/internal/wire;wire";
+
+// Facts 是单台节点的本地事实（约 40 项），是"节点是唯一事实源"的物理载体。
+message Facts {
+  string host = 1;
+  string hostname = 2;
+  google.protobuf.Timestamp collected_at = 3;
+  // active / inactive / failed / unknown
+  string kubelet_state = 4;
+  int64 disk_free_mb = 5;
+  int64 staging_mb = 6;
+  repeated string identity_stores = 7;
+
+  // 节点 /etc/kubernetes/ssl/ca.crt 的公钥 sha256（节点实际信任的集群 CA）。
+  string ca_fingerprint = 8;
+  // /etc/kubernetes/kubelet.conf 存在：kubeadm join 真正写完身份的标志。
+  // "有 CA 但没有它" = join 半途而废，因此它是"算不算已搬完"的第二个必要条件。
+  bool kubelet_conf = 9;
+  // /etc/kubernetes/bootstrap-kubelet.conf 存在：引导残留。
+  bool bootstrap_kubelet_conf = 10;
+  // kubelet 实际加载的客户端证书信息。
+  google.protobuf.Timestamp client_cert_not_after = 11;
+  string client_cert_cn = 12;
+  // 为负数表示已过期。
+  int64 cert_days_left = 13;
+
+  // nginx-proxy 的 upstream 列表（排序去重）。
+  repeated string proxy_upstreams = 14;
+  // kubelet.conf 里的 server（worker 通常为 https://localhost:6443）。
+  string kubelet_server = 15;
+
+  string kubelet_version = 16;
+  string containerd_version = 17;
+  string runc_version = 18;
+
+  // 环境类事实：与集群身份无关，只回答"这台机器是否满足前提条件"。
+  EnvFacts env = 19;
+
+  // GPU 相关事实：普通节点上全为空/零，属正常。
+  GPUFacts gpu = 20;
+}
+
+// EnvFacts 是节点的环境类事实，全部来自只读命令（判据与分级见 docs/requirements.md）。
+message EnvFacts {
+  // 期望 cgroup2fs
+  string cgroup_version = 1;
+  // uname -r
+  string kernel_release = 2;
+  // 开启 swap 的设备数，-1 表示无法判定
+  int64 swap_on = 3;
+  bool nft_ok = 4;
+  bool host_resolvable = 5;
+  // 关键内核参数的实际值
+  map<string, string> sysctl = 6;
+
+  bool containerd_active = 7;
+  bool containerd_enabled = 8;
+  bool containerd_systemd_cgroup = 9;
+  string containerd_config_path = 10;
+  string containerd_sandbox = 11;
+  string containerd_runc = 12;
+  bool runc_ok = 13;
+  bool registry_mirror = 14;
+
+  repeated string cni_bins = 15;
+  bool cni_conf_dir = 16;
+  bool proxy_manifest = 17;
+  string proxy_image = 18;
+  // 这个代理镜像是否已在节点本地："1" 在、"0" 不在、"unknown" 判不了；镜像都没读出来时为空串。
+  // 之所以单独探测：渲染出的静态 Pod 是 imagePullPolicy: IfNotPresent，本地没有时 kubelet 会在
+  // join 那一刻去拉它——那正好落在不可逆窗口里。
+  string proxy_image_local = 19;
+
+  string kubeadm_version = 20;
+  string kubelet_unit_bin = 21;
+  bool kubelet_env = 22;
+  bool kubelet_config = 23;
+  string kubelet_client_ca_file = 24;
+  string kubelet_cgroup_driver = 25;
+  bool protect_kernel_defaults = 26;
+  bool server_tls_bootstrap = 27;
+  // readlink -f /etc/kubernetes/pki 的结果：kubespray 下应是 /etc/kubernetes/ssl。
+  string pki_layout = 28;
+}
+
+// GPUFacts 是节点的 GPU 相关事实，全部只读。
+// 它们回答的是"目标集群的 GPU Operator 会不会动这台机器的驱动"。
+message GPUFacts {
+  // /dev/nvidia* 的个数
+  int64 devices = 1;
+  // lspci 里 NVIDIA(10de) 设备的个数
+  int64 pci_devices = 2;
+  // nvidia-smi 的路径；为空表示宿主上没有它。这是分水岭：目标集群 operator 会在宿主上跑
+  // nvidia-smi，成功就判 pre-installed 不碰驱动，失败则会 cordon/drain 后 rmmod 并重装驱动。
+  string nvidia_smi = 3;
+  string driver_version = 4;
+  int64 mig_instances = 5;
+  // 存在 /run/nvidia/nvidia-driver.state：驱动由容器安装（/run 是 tmpfs，重启会丢）。
+  bool driver_state = 6;
+  string driver_refcnt = 7;
+  // /var/lib/kubelet/device-plugins/ 下的 socket 名：新 kubelet 会把它们清掉并重新注册。
+  repeated string device_sockets = 8;
+  // 宿主上的运行时残留。
+  bool nvidia_dropin = 9;
+  bool nvidia_runtime_toml = 10;
+  repeated string cdi_dirs = 11;
+}

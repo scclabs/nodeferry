@@ -22,7 +22,7 @@
 |---|---|
 | 传输 | TCP + TLS 1.3，**双向 mTLS**：hub 出示服务端证书，agent 出示携带 `machine-id` 的客户端证书，双方互验 |
 | 线格式 | **gRPC + protobuf**。不自研帧格式（TLS 会话、长连接、超时、保活、流控都由成熟库承担） |
-| 定义落点 | `proto/nodeferry/v1/*.proto`；**message 定义是参数/结果结构的唯一事实源** |
+| 定义落点 | `proto/nodeferry/v1/*.proto`（`common` / `facts` / `actions` / `agent`）；**message 定义是参数/结果结构的唯一事实源**，生成物在 `internal/wire` 并入库（`make proto` 重新生成，CI 与构建都不需要 protoc） |
 | 服务名 | `nodeferry.v1.NodeAgent` |
 | 入站监听 | agent **不新增任何入站监听**；只有 hub 监听（§4） |
 | move 提交面 | 本机 unix socket `~/.nodeferry/hub.sock`，鉴权用 `SO_PEERCRED`；**不提供远程提交入口** |
@@ -39,6 +39,8 @@
 | `Renew` | agent → hub | 是（同一 CSR 重放返回同一证书） | 否 | 在已建立的 mTLS 上续期（§2.3） |
 | `RunAction` | hub → agent 请求，agent → hub 回执 | **是**（`actionId`） | 是 | 唯一能产生**破坏性**副作用的动作入口；`verify` 的可选 `PULL_IMAGES` 默认关闭（[动作契约](contract-actions.md) §2.5） |
 | `ReportState` | agent → hub | 是（幂等覆盖） | 否 | 上报本地动作进度与结果，重连即报 |
+
+**RPC 的落地**：生成代码在 `internal/wire/agent_grpc.pb.go`（服务端接口 `wire.NodeAgentServer`）——U3 在 agent 侧实现它，U2 在 hub 侧经 `internal/contract.GRPCChannel` 调 `RunAction`（回执必须自报 `actionId` 与动作名，对不上就丢弃）。`Heartbeat` 的实现形态是 **agent 发起的 unary 调用 + hub 应答**，不维护双向流状态：§3.2 的「连续 N 次未收到即判离线」仍然成立，应答只是给 agent 一个明确的在网信号。
 
 ## 2. 身份
 

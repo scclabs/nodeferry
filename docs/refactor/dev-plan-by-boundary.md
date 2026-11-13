@@ -70,7 +70,7 @@
 5. 控制面客户端的构造形态：**已实测确定**——执行机可用登记 kubeconfig 的原样 server 直连两个集群（见 §8 第 3 项），因此不需要旧代码里"读 admin.conf + 把 server 改写成直连 IP"那一步；加载时用注册表 CA 指纹核对一次即可 → [身份与协议契约](contract-identity-protocol.md) §5
 6. **登记 kubeconfig 的落点**：`~/.nodeferry/kubeconfig/<集群名>.conf`（与 `~/.nodeferry/config.yaml` 同级同风格）；配置里只记集群名与路径约定，不复刻 kubeconfig 内容 → [身份与协议契约](contract-identity-protocol.md) §5.2
 
-**U1 进度**：六项冻结已完成；U1 完成态里的契约测试与"真 / 假两个实现"**未开工**。契约里凡与[方案](no-ssh-agent-gpu-batch.md) §3.3 冲突的签名与线格式，一律以契约文档为准（方案已同步修订）。
+**U1 进度**：六项冻结与完成态三项（接口冻结 / 契约测试 / 真·假两个实现）**均已收口**（2026-11-13）：线格式落 `proto/nodeferry/v1/*.proto`（生成物 `internal/wire` 入库，`make proto` 重生成），值类型与 `NodeChannel` / `Locate` 落 `internal/contract`，同一套契约用例同时跑真实现（`GRPCChannel`，gRPC over bufconn）与假实现（`FakeChannel`），另有反射断言把契约里的 Go 速记与生成类型钉成一一对应。契约里凡与[方案](no-ssh-agent-gpu-batch.md) §3.3 冲突的签名与线格式，一律以契约文档为准（方案已同步修订）。
 
 ### U2 hub
 

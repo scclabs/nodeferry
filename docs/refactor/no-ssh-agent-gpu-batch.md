@@ -123,7 +123,7 @@ type NodeChannel interface {
 
 - 现有 SSH 调用点全部替换为对应动作，参数与结果都是结构体。**"替换 / 移植 / 现有测试"只描述交付顺序与回归红线**（旧路径在 U5 删除前不得回归），**不是"在原文件上改写"**：新实现落在新包，按计划 §1"全新开发"与 §4 的单元划分走。
 - **前置**：节点事实采集接口（`nodefacts.Executor`）当前直接返回 SSH 的结果类型，删 SSH 传输层前须先换成传输中立的 `Result`。
-- 真实实现只有 `agentChannel`：`NodeChannel` 的 SSH 版本不作为**并存的第二套实现**长期维护；单元测试用替身。
+- 真实实现只有 `internal/contract.GRPCChannel`（走 gRPC 到 agent）：`NodeChannel` 的 SSH 版本不作为**并存的第二套实现**长期维护；单元测试用替身（`internal/contract.FakeChannel`）。
 - **验收不做新旧对照**：真机验收 = 每动作各跑一次 + 一轮完整端到端，判据取节点本地事实与目标集群 API 结果；**不写"新旧通道对照"测试**，不做双轨灰度（计划 §9）。
 
 ### 3.4 调度与护栏

@@ -41,6 +41,8 @@ const (
 
 **结果结构体是权威签名**：`NodeChannel`（或等价抽象）由本契约的 `XxxArgs` / `XxxResult` 决定；[方案](no-ssh-agent-gpu-batch.md) §3.3 只解释来历，不构成第二份签名。
 
+**Go 落点**：`proto/nodeferry/v1/actions.proto` 是唯一事实源，生成物在 `internal/wire`（入库；`make proto` 重新生成，CI 与构建都不需要 protoc）。本契约里的 Go 速记逐字实现在 `internal/contract`：`Envelope` 与 `XxxArgs` / `XxxResult` 在 `types.go`，与生成类型的双向搬运在 `convert.go`、节点事实的镜像在 `convert_facts.go`。两侧字段的对应由 `convert_parity_test.go` 的反射断言钉住（名字归一化后必须一一对应、类型必须相容）——只改一边就红，因此这里不存在第二份签名。
+
 ## 2. 六个动作
 
 > **白名单六个动作与流水线"4 个动作"的关系**：流水线的 4 个动作是 `prep` / `cutover` / `join` / `verify`；`facts` 是 A 段就绪核对与判定的**输入**（只读、任意时刻可重复），`reset` **不在批次流水线内**（用于节点下线或"变干净"）。计数口径见[方案](no-ssh-agent-gpu-batch.md) §3.4。
@@ -198,6 +200,8 @@ type LocateResult struct {
     Reason     string // 为什么（进日志）
 }
 ```
+
+**落地**：`internal/contract/locate.go`（纯函数；表驱动用例穷举全部状态）。状态枚举共四个：`source` / `no-source` / `verify-only` / `ambiguous`——最后一个是「不能自动判定」（带着完整集群身份但 CA 不在注册表里，或注册表里两套集群共用 CA），此时 `NextAction` 为空，hub 必须按跳过处理并留痕，不许猜一条路走。新增状态时按 §6 第 4 条同时更新 hub 与 agent 的处理分支。
 
 **为什么不能各写一份**：同一问题的两份实现必然漂移，本仓库已发生过——同一身份判据现在散在 `nodefacts/facts.go`（采集）、`move/gates.go`（判定）、`nodeferry-node-join.sh` 的 `chk_identity()`（bash）三处，其中 bash 与 Go 已漂移过（`secondhop_test.go` 就是为钉这类漂移而存在的）。C/S 之后 hub 与 agent 是两个可独立升级的进程，各写一份就只能靠人记。
 

@@ -1,0 +1,36 @@
+// nodeferry v1 线格式的公共部分。
+//
+// 本文件落地 U1 冻结的「hub ↔ agent 线格式」（见 docs/refactor/contract-identity-protocol.md §1）；
+// 参数与结果结构的唯一事实源是这里的 message 定义（见 docs/refactor/contract-actions.md §1）。
+//
+// 字段命名遵循 protobuf 惯例（lower_snake_case），因此 protoc-gen-go 生成的 Go 字段名与
+// docs/refactor/contract-actions.md 里那份 Go 速记并不逐字同名（例如 action_id → ActionId）。
+// 两者的逐字段对应由 internal/contract 的并行性契约测试钉住：只改一边，测试就红。
+syntax = "proto3";
+
+package nodeferry.v1;
+
+option go_package = "github.com/scclabs/nodeferry/internal/wire;wire";
+
+// Action 是动作白名单。取值刻意不带 ACTION_ 前缀，让生成的 Go 常量保持可读（Action_FACTS）。
+//
+// 这里只有白名单；hello / enroll / renew 是独立的 RPC，不是动作（见 docs/refactor/contract-actions.md §1）。
+enum Action {
+  // 未设置：一律拒绝，不猜成某个动作。
+  UNSPECIFIED = 0;
+  FACTS = 1;
+  PREP = 2;
+  CUTOVER = 3;
+  JOIN = 4;
+  VERIFY = 5;
+  RESET = 6;
+}
+
+// Envelope 是 hub → agent 与 agent → hub 的共同外壳。
+message Envelope {
+  // 幂等键：同一 action_id 重发只返回上次结果，不重复执行。
+  string action_id = 1;
+  Action action = 2;
+  // 参数（hub → agent）或结果（agent → hub）结构体的序列化体。
+  bytes payload = 3;
+}

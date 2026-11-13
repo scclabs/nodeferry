@@ -1,0 +1,124 @@
+// 六个动作的参数与结果（见 docs/refactor/contract-actions.md §2）。
+//
+// 这里是参数/结果结构的唯一事实源；internal/contract 里的 Go 值类型是它的镜像，
+// 两者的逐字段对应由并行性契约测试钉住。
+syntax = "proto3";
+
+package nodeferry.v1;
+
+option go_package = "github.com/scclabs/nodeferry/internal/wire;wire";
+
+// ---- facts：采集节点事实（只读）----
+
+// FactsArgs 无参数。
+message FactsArgs {}
+
+// facts 的结果是 Facts（见 facts.proto），直接作为 RunAction 回执的 payload。
+
+// ---- prep：节点侧准备（幂等，可重复；会改节点）----
+
+// RuntimeConfig 是目标集群控制面现取的运行时配置（不建副本、不落盘）。
+// 取用粒度：每批次每个目标集群一次，批次内复用。
+message RuntimeConfig {
+  // /etc/containerd/config.toml（现取）
+  bytes config_toml = 1;
+  // 前缀 → hosts.toml（现取）
+  map<string, bytes> certs_d = 2;
+}
+
+message PrepArgs {
+  // 允许为空：为空表示本次不带运行时配置（agent 侧只做无需配置的那部分）。
+  RuntimeConfig runtime = 1;
+}
+
+message PrepResult {
+  // 实际写入/切换的项
+  repeated string applied = 1;
+  // 内容已一致、跳过的项
+  repeated string skipped = 2;
+  bool containerd_restarted = 3;
+}
+
+// ---- cutover：打开不可逆窗口（破坏性）----
+
+// TargetRef 指向目标集群（要搬去的那个）。
+message TargetRef {
+  string name = 1;
+  string api_server = 2;
+  string ca_fingerprint = 3;
+}
+
+// JoinSpec 是窗口内"只能向前"所需的一切：它随 cutover 下发，agent 在 cutover 收尾时写入
+// 本地 0600 文件，join 成功后立即删除（见 docs/refactor/contract-actions.md §3）。
+message JoinSpec {
+  // https://<控制面IP>:6443
+  string url = 1;
+  // 明文，仅窗口内存在；不得出现在结果、日志、错误信息中。
+  string token = 2;
+  // sha256:…（离线由注册表 CA 指纹算得）
+  string ca_cert_hash = 3;
+  // kubespray worker 约定：localhost:6443；空则不改写
+  string server_override = 4;
+}
+
+message CutoverArgs {
+  TargetRef to = 1;
+  // 旧控制面地址（源集群），用于代理改指前的比对
+  string old_cp = 2;
+  JoinSpec join = 3;
+}
+
+message CutoverResult {
+  bool old_identity_removed = 1;
+  bool proxy_repointed = 2;
+}
+
+// ---- join：加入目标集群（破坏性，关上窗口）----
+
+message JoinArgs {
+  JoinSpec spec = 1;
+}
+
+message JoinResult {
+  bool kubelet_conf_generated = 1;
+  bool node_registered = 2;
+}
+
+// ---- verify：验收（只读，允许异步）----
+
+// VerifyExpect 是 hub 给出的期望值：agent 只负责比对并报结论，不做"该不该通过"的决策。
+message VerifyExpect {
+  // 目标集群 CA 指纹
+  string ca_fingerprint = 1;
+  // 期望的 API 入口
+  string api_server = 2;
+}
+
+// CheckResult 是一条比对结论。
+message CheckResult {
+  // 检查项名（例如 ca-fingerprint / proxy-upstream）
+  string name = 1;
+  bool ok = 2;
+  // 实测值与期望值，供日志与报告照抄
+  string detail = 3;
+}
+
+message VerifyArgs {
+  VerifyExpect expect = 1;
+}
+
+message VerifyResult {
+  repeated CheckResult checks = 1;
+}
+
+// ---- reset：清理节点身份（破坏性；不参与不可逆窗口）----
+
+message ResetArgs {
+  // 哪些集群身份要清；为空表示按节点本地事实清理全部身份
+  repeated string targets = 1;
+}
+
+message ResetResult {
+  repeated string removed = 1;
+  repeated string remaining = 2;
+}

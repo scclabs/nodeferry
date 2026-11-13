@@ -102,6 +102,21 @@
 
 **落进展（2026-11-17，U3 第二批）**：agent 侧骨架与动作分开落地。① `internal/agent`：`Dial`（两种模式都必须带信任锚，禁止跳过校验；未入网时**不带客户端证书**，见[身份契约](contract-identity-protocol.md) §1 的修订记录）、`Enroll`/`Renew`、`Heartbeat`、`ActionChannel` 动作流与 `Journal`（本地进度账接口）。② `internal/agent/state`：文件版进度账（追加式 JSONL + fsync = 契约 §3.3 的"先落盘、后回执"）。③ `internal/nodeio`：动作侧可写接缝（与采集共用同一根前缀与命令注入）。④ `internal/agent/actions`：六个动作 Go 原生实现；`facts` 复用采集，其余五个按[动作契约](contract-actions.md)实现——**不是**把旧 bash 逐行翻译，两者不一致的地方逐条记在[动作迁移差异清单](action-migration-deltas.md)，U5 删旧路径时照它核对。⑤ 窗口内 join 凭据的载体定为 `ToolsDir/join-spec.json`（0600、原子写、join 成功即删，契约 §3）。
 
+**落进展（2026-11-17，U3 第三批 = 代码收口）**：三件事合成一次交付（互相引用，必须同时在场）——
+`4be54b9` 五个动作（prep/cutover/join/verify/reset）的 Go 原生实现 + 78 个用例；`721295a` 带外收尾包；
+`655ac8b` agent 骨架（拨号/入网/会话/进度账）+ 六动作适配层 + CLI（`agent run` / `agent recover`）。
+**并行的两处契约修正**（都已回写文档）：① `TargetRef` 补 `ControlPlanes []string`（`c902f6c`）——
+本地代理的 API 入口不能是单点，多控制面集群要把全部 CP 写进 upstream，渲染前排序保证同批节点字节一致；
+② `JoinSpec.ServerOverride` 的语义按契约与旧流程对齐为**空 = 不改写**（agent 不替 hub 猜这个值，
+猜错会把 kubelet 指到没人监听的入口），并把 `VerifyExpect.APIServer` 的口径写清（= 节点本地入口
+`localhost:6443`，hub 下发控制面 IP 会得到假失败）。**入网首跳经用户裁定不带客户端证书**（hub 侧
+`VerifyClientCertIfGiven`，首跳身份由应用层回答），入网成功后**重新拨号**上 mTLS——首跳那条连接
+没有经过身份校验，不能承载后续动作。`rolecfg.Agent` 补 `toolsDir`（默认与 config.yaml 同源）：
+hub 侧 staging 与 agent 侧动作必须落在同一目录，否则 facts 分区/verify 镜像/join 凭据会**静默**对不上。
+三处"同一规则两份实现"已合并（指纹归一化进 `nodefacts`，截断/列表/权限位进 `actions.go` 共享工具）。
+**U3 代码到此收口**：`make ci` 全绿（含 `-race`、docs-check、build），六个动作零 shell（不生成也不
+执行脚本、不 `sh -c`）。**剩余**：真机验收按[验收 runbook](agent-acceptance-runbook.md)执行——它需要
+U2 能把动作下发下来，判据全部取节点本地事实与目标集群 API 结果，**不做新旧通道对照**。
 ### U4 move
 
 | 项 | 内容 |

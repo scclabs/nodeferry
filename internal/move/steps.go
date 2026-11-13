@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/nodeferry/internal/cluster"
+	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/logging"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/sshx"
@@ -44,12 +45,12 @@ func stepPreflight(ctx context.Context, s *Session) error {
 
 	// 节点现状门禁：一条纯函数，覆盖"有源/无源/已是目标成员"三种现状。
 	// 判据全部是节点事实，不看"上次跑到哪一步"——重跑因此永远可行（见 gates.go）。
-	gate := nodeStateGate(facts, s.path, s.From, s.To, s.Opts.Reset)
-	problems = append(problems, gate.Problems...)
-	for _, n := range gate.Notes {
+	stateGate := nodeStateGate(facts, s.path, s.From, s.To, s.Opts.Reset)
+	problems = append(problems, stateGate.Problems...)
+	for _, n := range stateGate.Notes {
 		ok("%s", n)
 	}
-	for _, w := range gate.Warnings {
+	for _, w := range stateGate.Warnings {
 		s.Log.Warn("预检提示: " + w)
 	}
 	if facts.DiskFreeMB < minNodeDiskMB {
@@ -92,27 +93,27 @@ func stepPreflight(ctx context.Context, s *Session) error {
 		} else {
 			ok("源集群存在 node 对象 %s", s.NodeName)
 		}
-		gate, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
+		loadGate, err := nonDaemonSetWorkloads(ctx, s, s.NodeName)
 		switch {
 		case err != nil:
 			fail("检查节点负载失败: %v", err)
 		// 这一条（错误信息）刻意不缩水：要不要加 --force，取决于**被打算断的到底是哪些 Pod**，
 		// 列全了操作者才有判断依据。日志侧才做预览（见下面）。
-		case len(gate.Interrupting) > 0 && !s.Opts.Force:
-			fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(gate.Interrupting, ", "))
-		case len(gate.Interrupting) > 0:
+		case len(loadGate.Interrupting) > 0 && !s.Opts.Force:
+			fail("节点上有非 DaemonSet 负载，平移会打断它们（确认可接受再加 --force）：%s", strings.Join(loadGate.Interrupting, ", "))
+		case len(loadGate.Interrupting) > 0:
 			s.Log.Warn("节点上有非 DaemonSet 负载，--force 放行",
-				"pods", listPreview(gate.Interrupting), "count", len(gate.Interrupting))
-			s.logFullList("会被打断的 Pod", gate.Interrupting)
+				"pods", listPreview(loadGate.Interrupting), "count", len(loadGate.Interrupting))
+			s.logFullList("会被打断的 Pod", loadGate.Interrupting)
 		default:
 			ok("节点上只有 DaemonSet / 镜像 Pod")
 		}
 		// 已终结的（Job 跑完留下的）不算打断，但也不静默吞掉：列出来，免得读者以为漏判。
 		// 数量不受本工具控制（GPU Operator 能在一台机器上留几十个），所以日志里只给前几项 + 总数，
 		// 全量落到 debug——要看就有，不看就不吵（见 listPreview / logFullList）。
-		if len(gate.Finished) > 0 {
-			ok("非 DaemonSet 但已终结的 Pod 不计入打断: %s", listPreview(gate.Finished))
-			s.logFullList("已终结的 Pod（不计入打断）", gate.Finished)
+		if len(loadGate.Finished) > 0 {
+			ok("非 DaemonSet 但已终结的 Pod 不计入打断: %s", listPreview(loadGate.Finished))
+			s.logFullList("已终结的 Pod（不计入打断）", loadGate.Finished)
 		}
 	}
 	// 4) 目标集群同名对象：按集群事实判定，不需要操作者预先授权（见 residue.go）
@@ -140,7 +141,7 @@ func stepPreflight(ctx context.Context, s *Session) error {
 	}
 
 	// 6) 节点环境类前提：环境类硬失败；形态偏离只警告（判据与分级见 docs/requirements.md）
-	for _, n := range checkNodePreconditions(facts, hostOf(s.From.APIServer), ok, fail) {
+	for _, n := range gate.Check(facts, gate.HostOf(s.From.APIServer), ok, fail) {
 		s.Log.Warn("前提偏离（未验证形态）: " + n)
 	}
 

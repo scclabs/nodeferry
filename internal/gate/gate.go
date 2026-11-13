@@ -1,4 +1,4 @@
-package move
+package gate
 
 import (
 	"fmt"
@@ -63,10 +63,17 @@ func (g *gate) failf(format string, args ...any) {
 	g.fail(format, args...)
 }
 
-// checkNodePreconditions 校验节点是否满足已声明支持形态的环境类前提。
+// Check 校验节点是否满足已声明支持形态的环境类前提。
+//
+// **这是全仓唯一一份门禁判据。** hub（配批次前）、CLI（预检）、agent（动手前本地复核）
+// 三处都调它，见 docs/refactor/contract-actions.md §1「cutover 动手前的本地判据 agent 也要
+// 自己算一次，用的是同一份纯函数」。它是纯函数：只看 Facts 与源集群 API 主机名，不碰 IO。
+//
+// ok/fail 是"判定的呈现方式"：CLI 逐行打印，agent 传一个空 ok、把 fail 收进错误里。
+// 判定与呈现分开，是为了让同一个结论在两处都不必重写一遍。
 // srcAPIHost 是节点当前所属集群的 apiserver 主机（取自注册表），可为空。
 // 返回的 notes 是形态偏离（未验证形态）；problems 由 fail 收集，非空即应当拒绝执行。
-func checkNodePreconditions(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) []string {
+func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) []string {
 	env := f.Env
 	var notes []string
 
@@ -114,7 +121,7 @@ func checkNodePreconditions(f nodefacts.Facts, srcAPIHost string, ok, fail func(
 		b.failf("containerd 未配置 SystemdCgroup = true：与 kubelet 的 cgroupDriver=systemd 不一致")
 	}
 	if !env.RegistryMirror {
-		b.failf("缺少 %s/registry.k8s.io/hosts.toml：离线环境拉不到 pause 与代理镜像", containerdCertsDir)
+		b.failf("镜像加速未就绪：%s（config.toml 的 config_path）下缺少被引用 registry 前缀的 hosts.toml——离线环境会拉不到 pause 与代理镜像", dashIfEmpty(env.ContainerdConfigPath))
 	}
 	if !env.RuncOK {
 		b.failf("containerd 配置的 runc 不存在或不可执行（读到 %q）", dashIfEmpty(env.ContainerdRunc))
@@ -180,8 +187,9 @@ func checkNodePreconditions(f nodefacts.Facts, srcAPIHost string, ok, fail func(
 	if !env.ContainerdEnabled {
 		notes = append(notes, "containerd 未设为开机自启：节点重启后起不来")
 	}
-	if env.ContainerdConfigPath != containerdCertsDir {
-		notes = append(notes, fmt.Sprintf("containerd 的 config_path 是 %s（期望 %s）：镜像加速可能不生效", dashIfEmpty(env.ContainerdConfigPath), containerdCertsDir))
+	if env.ContainerdConfigPath == "" {
+		// 取不到 config_path 时判据退回 containerd 默认根；说清楚是因为它决定了"去哪儿找 hosts.toml"。
+		notes = append(notes, fmt.Sprintf("containerd 的 config.toml 里没有 config_path：镜像加速按默认根 %s 判", containerdCertsDir))
 	}
 	if env.KubeletClientCAFile == "" {
 		notes = append(notes, "kubelet-config.yaml 里暂时没有 clientCAFile：摘除身份后到 join 前缺失属正常，join 会补上")
@@ -218,8 +226,8 @@ func containsString(list []string, want string) bool {
 	return false
 }
 
-// hostOf 从 "https://192.0.2.21:6443"、"192.0.2.21:6443"、"192.0.2.21" 里取出主机部分。
-func hostOf(endpoint string) string {
+// HostOf 从 "https://192.0.2.21:6443"、"192.0.2.21:6443"、"192.0.2.21" 里取出主机部分。
+func HostOf(endpoint string) string {
 	s := strings.TrimSpace(endpoint)
 	if s == "" {
 		return ""
@@ -263,15 +271,11 @@ func leadingInt(s string) (int, bool) {
 	return n, err == nil
 }
 
-// preflightFailed 统一预检失败的错误文案。
-//
-// 除了逐条列出问题，还要顺带回答一个一定会被问到的问题："是不是工具自己会装？"
-// 不装。环境类前提（kubelet / containerd / runc / CNI 插件 / 内核参数 / 本地代理）
-// nodeferry 一并不提供，它假设这台机器已经是计算节点形态（见 docs/runbook.md
-// “新节点上线前的准备”与 docs/requirements.md §A–§D）。
-func preflightFailed(problems []string) error {
-	return fmt.Errorf("预检未通过（未做任何改动）:\n  - %s\n"+
-		"（kubelet/containerd/runc/CNI 等组件不会由本工具安装："+
-		"新节点上线前的准备清单见 docs/runbook.md 的“新节点上线前的准备”）",
-		strings.Join(problems, "\n  - "))
+// dashIfEmpty 让"读不到"在文案里显式可见（`?` 而不是空白），否则日志里会出现
+// "certs.d 根： 下缺少 hosts.toml"这种读起来像 bug 的句子。
+func dashIfEmpty(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "?"
+	}
+	return s
 }

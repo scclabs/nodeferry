@@ -1,4 +1,4 @@
-package move
+package gate
 
 import (
 	"fmt"
@@ -51,7 +51,7 @@ func healthyEnv() nodefacts.Facts {
 func runGates(f nodefacts.Facts, srcHost string) (problems, notes []string, oks int) {
 	ok := func(string, ...any) { oks++ }
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	notes = checkNodePreconditions(f, srcHost, ok, fail)
+	notes = Check(f, srcHost, ok, fail)
 	return problems, notes, oks
 }
 
@@ -126,7 +126,7 @@ func TestPreconditionsShapeDeviationsAreNotes(t *testing.T) {
 		{"未开 protectKernelDefaults", func(f *nodefacts.Facts) { f.Env.ProtectKernelDefaults = false }, "protectKernelDefaults"},
 		{"开了 serverTLSBootstrap", func(f *nodefacts.Facts) { f.Env.ServerTLSBootstrap = true }, "CSR"},
 		{"containerd 未开机自启", func(f *nodefacts.Facts) { f.Env.ContainerdEnabled = false }, "开机自启"},
-		{"config_path 不同", func(f *nodefacts.Facts) { f.Env.ContainerdConfigPath = "/etc/containerd/config.d" }, "config_path"},
+		{"config_path 取不到（按默认根判）", func(f *nodefacts.Facts) { f.Env.ContainerdConfigPath = "" }, "config_path"},
 		{"上游不含注册表控制面", func(f *nodefacts.Facts) { f.ProxyUpstreams = []string{"10.0.0.9"} }, "不含注册表里的控制面"},
 		{"代理镜像不在本地", func(f *nodefacts.Facts) { f.Env.ProxyImageLocal = "0" }, "join 时 kubelet 会联网拉取"},
 	}
@@ -190,8 +190,8 @@ func TestHostOf(t *testing.T) {
 		"":                        "",
 	}
 	for in, want := range cases {
-		if got := hostOf(in); got != want {
-			t.Errorf("hostOf(%q) = %q，期望 %q", in, got, want)
+		if got := HostOf(in); got != want {
+			t.Errorf("HostOf(%q) = %q，期望 %q", in, got, want)
 		}
 	}
 }
@@ -205,24 +205,6 @@ func containsSub(list []string, sub string) bool {
 	return false
 }
 
-// TestPreflightFailedTellsComponentsAreNotInstalled 锁住这条提示。
-// 用户最常问的就是“裸机能不能直接用”，所以“本工具不装组件 + 去哪儿看准备清单”
-// 必须出现在失败信息里，而不是只出现在文档里。
-func TestPreflightFailedTellsComponentsAreNotInstalled(t *testing.T) {
-	msg := preflightFailed([]string{"缺少 CNI 插件 cilium-cni", "containerd 未运行"}).Error()
-	for _, want := range []string{
-		"预检未通过（未做任何改动）",
-		"缺少 CNI 插件 cilium-cni",
-		"containerd 未运行",
-		"不会由本工具安装",
-		"docs/runbook.md",
-	} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("预检失败信息里应含 %q，实际:\n%s", want, msg)
-		}
-	}
-}
-
 // TestBareOSNodeIsRejectedWithFullList 把边界写死：只有操作系统与 IP 的裸机
 // 属于"什么都不满足"，必须在 preflight 被拦下并逐条列出缺什么。
 // 它同时也是文档（docs/runbook.md §3.6）里那份准备清单的可执行版本。
@@ -234,7 +216,7 @@ func TestBareOSNodeIsRejectedWithFullList(t *testing.T) {
 	var problems []string
 	ok := func(string, ...any) {}
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	_ = checkNodePreconditions(f, "", ok, fail)
+	_ = Check(f, "", ok, fail)
 
 	for _, want := range []string{
 		"cgroup", "内核", "swap", "nft", "内核参数", "主机名",

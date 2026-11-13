@@ -105,6 +105,8 @@ type RuntimeConfig struct {
 
 `JoinSpec` 随本动作一起下发，是把"窗口内只能向前"落到契约上的关键（理由见 §3）。
 
+`TargetRef.ControlPlanes` 是目标集群**全部**控制面地址，agent 用它渲染节点本地 nginx 代理的 upstream（渲染前排序，保证同一批节点写出同一份内容）。**为什么不能只给单个 `APIServer`**：本地代理就是节点的 API 入口，只写一个控制面等于把它变成单点——那个控制面挂掉时节点失去 API 连接，而这发生在不可逆窗口里。`ControlPlanes` 为空是退化情形（只有一个入口），agent 回落到 `APIServer`。
+
 **hub 与 agent 的职责在此动作上分开**：
 
 - hub 做**集群侧**的事：删源集群的 Node / CiliumNode / CSR（用 API，与节点身份无关）；

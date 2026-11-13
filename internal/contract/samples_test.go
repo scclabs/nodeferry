@@ -94,7 +94,14 @@ func sampleFacts() nodefacts.Facts {
 }
 
 func sampleTargetRef() TargetRef {
-	return TargetRef{Name: "cluster-b", APIServer: "192.0.2.21", CAFingerprint: sampleCAFingerprintB}
+	// 样本必须是"满字段"的：TestCodecRoundTrip 用它保证新加的字段真的过了线格式。
+	// 多控制面是常态（本地代理的 upstream 要靠它），所以样本给两个地址。
+	return TargetRef{
+		Name:          "cluster-b",
+		APIServer:     "192.0.2.21",
+		CAFingerprint: sampleCAFingerprintB,
+		ControlPlanes: []string{"192.0.2.21:6443", "192.0.2.22:6443"},
+	}
 }
 
 func sampleJoinSpec() JoinSpec {

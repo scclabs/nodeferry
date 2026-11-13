@@ -46,6 +46,12 @@ message TargetRef {
   string name = 1;
   string api_server = 2;
   string ca_fingerprint = 3;
+  // control_planes 是目标集群**全部**控制面地址（host:port），供节点上的 nginx 代理做 upstream。
+  // 为什么必须是一个列表而不是单个 api_server：本地代理是节点的 API 入口，只写一个 CP 就把它
+  // 变成单点——那个 CP 挂了，节点就失去 API 连接，而这发生在不可逆窗口里。
+  // 顺序不敏感：agent 侧渲染时会排序，避免同一批节点因为顺序不同而写出不同内容。
+  // 为空表示"只有 api_server 一个入口"，agent 回落到 api_server。
+  repeated string control_planes = 4;
 }
 
 // JoinSpec 是窗口内"只能向前"所需的一切：它随 cutover 下发，agent 在 cutover 收尾时写入

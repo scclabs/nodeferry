@@ -60,14 +60,24 @@ func prepResultFromWire(w *wire.PrepResult) PrepResult {
 }
 
 func targetRefToWire(t TargetRef) *wire.TargetRef {
-	return &wire.TargetRef{Name: t.Name, ApiServer: t.APIServer, CaFingerprint: t.CAFingerprint}
+	return &wire.TargetRef{
+		Name:          t.Name,
+		ApiServer:     t.APIServer,
+		CaFingerprint: t.CAFingerprint,
+		ControlPlanes: append([]string(nil), t.ControlPlanes...),
+	}
 }
 
 func targetRefFromWire(w *wire.TargetRef) TargetRef {
 	if w == nil {
 		return TargetRef{}
 	}
-	return TargetRef{Name: w.GetName(), APIServer: w.GetApiServer(), CAFingerprint: w.GetCaFingerprint()}
+	return TargetRef{
+		Name:          w.GetName(),
+		APIServer:     w.GetApiServer(),
+		CAFingerprint: w.GetCaFingerprint(),
+		ControlPlanes: append([]string(nil), w.GetControlPlanes()...),
+	}
 }
 
 func joinSpecToWire(j *JoinSpec) *wire.JoinSpec {

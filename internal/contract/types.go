@@ -48,6 +48,10 @@ type TargetRef struct {
 	Name          string
 	APIServer     string
 	CAFingerprint string
+	// ControlPlanes 是目标集群全部控制面地址（host:port），供节点本地 nginx 代理做 upstream。
+	// 单值 APIServer 会把节点的 API 入口变成单点，而这个改动发生在不可逆窗口里——
+	// 所以入口按列表下发。顺序不敏感：agent 渲染前会排序。为空表示回落到 APIServer 一个入口。
+	ControlPlanes []string
 }
 
 // RuntimeConfig 是目标集群控制面现取的运行时配置（不建副本、不落盘，contract-actions.md §2.2）。

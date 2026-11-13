@@ -232,6 +232,12 @@ type TargetRef struct {
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	ApiServer     string                 `protobuf:"bytes,2,opt,name=api_server,json=apiServer,proto3" json:"api_server,omitempty"`
 	CaFingerprint string                 `protobuf:"bytes,3,opt,name=ca_fingerprint,json=caFingerprint,proto3" json:"ca_fingerprint,omitempty"`
+	// control_planes 是目标集群**全部**控制面地址（host:port），供节点上的 nginx 代理做 upstream。
+	// 为什么必须是一个列表而不是单个 api_server：本地代理是节点的 API 入口，只写一个 CP 就把它
+	// 变成单点——那个 CP 挂了，节点就失去 API 连接，而这发生在不可逆窗口里。
+	// 顺序不敏感：agent 侧渲染时会排序，避免同一批节点因为顺序不同而写出不同内容。
+	// 为空表示"只有 api_server 一个入口"，agent 回落到 api_server。
+	ControlPlanes []string `protobuf:"bytes,4,rep,name=control_planes,json=controlPlanes,proto3" json:"control_planes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -285,6 +291,13 @@ func (x *TargetRef) GetCaFingerprint() string {
 		return x.CaFingerprint
 	}
 	return ""
+}
+
+func (x *TargetRef) GetControlPlanes() []string {
+	if x != nil {
+		return x.ControlPlanes
+	}
+	return nil
 }
 
 // JoinSpec 是窗口内"只能向前"所需的一切：它随 cutover 下发，agent 在 cutover 收尾时写入
@@ -902,12 +915,13 @@ const file_nodeferry_v1_actions_proto_rawDesc = "" +
 	"PrepResult\x12\x18\n" +
 	"\aapplied\x18\x01 \x03(\tR\aapplied\x12\x18\n" +
 	"\askipped\x18\x02 \x03(\tR\askipped\x121\n" +
-	"\x14containerd_restarted\x18\x03 \x01(\bR\x13containerdRestarted\"e\n" +
+	"\x14containerd_restarted\x18\x03 \x01(\bR\x13containerdRestarted\"\x8c\x01\n" +
 	"\tTargetRef\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
 	"api_server\x18\x02 \x01(\tR\tapiServer\x12%\n" +
-	"\x0eca_fingerprint\x18\x03 \x01(\tR\rcaFingerprint\"}\n" +
+	"\x0eca_fingerprint\x18\x03 \x01(\tR\rcaFingerprint\x12%\n" +
+	"\x0econtrol_planes\x18\x04 \x03(\tR\rcontrolPlanes\"}\n" +
 	"\bJoinSpec\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12 \n" +

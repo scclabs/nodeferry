@@ -1,0 +1,121 @@
+package actions
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/scclabs/nodeferry/internal/nodefacts"
+	"github.com/scclabs/nodeferry/internal/nodeio"
+)
+
+// fakeNode 是一台"规定的"节点：真实临时文件系统 + 命令表。
+//
+// 与 nodefacts 的测试用同一套姿势：动作与采集必须看到同一棵树、同一串命令，
+// 否则测试通过只能说明"假实现之间自洽"。
+type fakeNode struct {
+	t     *testing.T
+	root  string
+	cmds  map[string]string
+	paths map[string]string
+}
+
+func newFakeNode(t *testing.T) *fakeNode {
+	t.Helper()
+	// 规范化根目录：Path() 是字符串前缀拼接，macOS 上 /var → /private/var 会让
+	// 去前缀的断言出现"偶尔带前缀"的假失败。
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("解析临时根目录失败: %v", err)
+	}
+	return &fakeNode{t: t, root: root, cmds: map[string]string{}, paths: map[string]string{}}
+}
+
+// cmd 登记一条命令的输出（key 是完整命令行，如 "df -Pm /"）。
+func (n *fakeNode) cmd(line, out string) { n.cmds[line] = out }
+
+func (n *fakeNode) hasPath(name, path string) { n.paths[name] = path }
+
+func (n *fakeNode) write(path, content string) {
+	n.t.Helper()
+	env := n.node()
+	if err := env.WriteFile(path, []byte(content), 0o644); err != nil {
+		n.t.Fatalf("造现场失败: %v", err)
+	}
+}
+
+func (n *fakeNode) node() *nodeio.Env {
+	return &nodeio.Env{Env: &nodefacts.Env{
+		Root: n.root,
+		Run: func(_ context.Context, name string, args ...string) (string, error) {
+			line := strings.TrimSpace(name + " " + strings.Join(args, " "))
+			out, ok := n.cmds[line]
+			if !ok {
+				// 未登记的命令返回"命令不存在"，与真实节点上没装那个工具同形；
+				// 漏登记会表现为某个字段为空，比 panic 更容易在断言里被发现。
+				return "", &execNotFound{name: name}
+			}
+			return out, nil
+		},
+		LookPath: func(name string) (string, error) {
+			if p, ok := n.paths[name]; ok {
+				return p, nil
+			}
+			return "", &execNotFound{name: name}
+		},
+	}}
+}
+
+type execNotFound struct{ name string }
+
+func (e *execNotFound) Error() string { return "executable file not found in $PATH: " + e.name }
+
+func TestFactsActionCollectsFromNode(t *testing.T) {
+	node := newFakeNode(t)
+	node.cmd("hostname", "gpu-a1\n")
+	node.cmd("systemctl is-active kubelet", "inactive\n")
+	node.cmd("df -Pm /", "Filesystem 1M-blocks Used Available Capacity Mounted on\n/dev/sda1 200000 100000 96000 52% /\n")
+	node.cmd("du -sm /var/lib/nodeferry/tools/staging", "1234\t/var/lib/nodeferry/tools/staging\n")
+	node.write("/etc/kubernetes/kubelet.conf", "server: https://localhost:6443\n")
+	node.hasPath("nvidia-smi", "/usr/bin/nvidia-smi")
+
+	facts, err := Facts(context.Background(), Deps{Node: node.node(), Host: "192.0.2.31", ToolsDir: "/var/lib/nodeferry/tools"})
+	if err != nil {
+		t.Fatalf("facts 动作不该失败: %v", err)
+	}
+	if facts.Host != "192.0.2.31" || facts.Hostname != "gpu-a1" {
+		t.Fatalf("Host/Hostname 不对: %+v", facts)
+	}
+	if facts.KubeletState != "inactive" {
+		t.Fatalf("KubeletState 应取 systemctl 输出，实际 %q", facts.KubeletState)
+	}
+	if facts.DiskFreeMB != 96000 || facts.StagingMB != 1234 {
+		t.Fatalf("磁盘事实不对: free=%d staging=%d", facts.DiskFreeMB, facts.StagingMB)
+	}
+	if !facts.KubeletConf {
+		t.Fatal("kubelet.conf 存在，应记为已就位")
+	}
+	if facts.KubeletServer != "https://localhost:6443" {
+		t.Fatalf("KubeletServer 不对: %q", facts.KubeletServer)
+	}
+	// 未登记的命令等同于"工具不存在"：不能把它当成"已就绪"。
+	if facts.Env.ContainerdActive {
+		t.Fatal("systemctl is-active containerd 没登记，不该判成 active")
+	}
+	if facts.GPU.NvidiaSMI != "/usr/bin/nvidia-smi" {
+		t.Fatalf("NvidiaSMI 应走注入的 LookPath 表，实际 %q", facts.GPU.NvidiaSMI)
+	}
+	if facts.Env.ProxyImageLocal != "" {
+		t.Fatal("没有代理清单时 ProxyImageLocal 应为空（不是 unknown，也不是 0）")
+	}
+}
+
+func TestFactsActionRejectsUnresolvedToolsDir(t *testing.T) {
+	node := newFakeNode(t)
+	// 未展开的 ~ 必须被拦：`du -sm '~/...'` 只是量不到目录，那种静默 0 会让人以为磁盘没被占。
+	_, err := Facts(context.Background(), Deps{Node: node.node(), Host: "192.0.2.31", ToolsDir: "~/.nodeferry/tools"})
+	if err == nil || !strings.Contains(err.Error(), "~") {
+		t.Fatalf("ToolsDir 含未展开的 ~ 时必须报错并点明原因，实际: %v", err)
+	}
+}

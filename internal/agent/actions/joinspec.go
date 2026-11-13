@@ -21,6 +21,10 @@ import (
 // 直接复用 `contract.JoinSpec` 就少一份格式定义——格式漂移只会发生在"又写了一份解析"的时候。
 const joinSpecFile = "join-spec.json"
 
+// JoinSpecFile 是本地 join 凭据的文件名。导出它是因为带外 `agent recover` 的报告要提到这个名字
+// （报告是给人看的，说"凭据在 join-spec.json"比说一个内部常量更清楚）。
+const JoinSpecFile = joinSpecFile
+
 // joinSpecPath 返回本地 join 凭据在**节点内**的绝对路径（未经根前缀）。
 //
 // 这里给的是逻辑路径：nodeio 的每个方法自己会套根前缀，所以只有需要"宿主机路径"的地方
@@ -81,6 +85,15 @@ func readJoinSpec(deps Deps) (contract.JoinSpec, bool, error) {
 		return contract.JoinSpec{}, false, fmt.Errorf("本地 join 凭据 %s 不完整，需要重新下发: %w", joinSpecFile, err)
 	}
 	return spec, true, nil
+}
+
+// JoinSpecOnNode 读节点本地的 join 凭据（带外 `agent recover` 用）。
+//
+// 为什么需要一个出口：正常路径上 join 的参数来自 hub 的动作帧，而带外收尾的前提恰恰是
+// **hub 不可达**——那时参数只能来自本地。载体与格式仍然只有一份（就是本文件），
+// 出口只是把同一份读法暴露给另一个进程，而不是让 recover 自己再解析一遍文件内容。
+func JoinSpecOnNode(d Deps) (contract.JoinSpec, bool, error) {
+	return readJoinSpec(d)
 }
 
 // removeJoinSpec 删除本地 join 凭据。join 成功后立即调用（契约 §3：明文 token 不长期驻留）；

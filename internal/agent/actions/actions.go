@@ -10,6 +10,8 @@ package actions
 
 import (
 	"context"
+	"os"
+	"strings"
 
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/nodeio"
@@ -38,4 +40,41 @@ func Facts(ctx context.Context, d Deps) (nodefacts.Facts, error) {
 		Host:     d.Host,
 		ToolsDir: d.ToolsDir,
 	})
+}
+
+// ---- 判据共用的小工具 ----
+//
+// 下面三条被判据层共用，而且曾经在多个动作文件里各写过一份（join/verify 的指纹归一、
+// reset/verify 的截断与列表显示、prep/reset 的权限位读取）。判据的形态规则只许有一份：
+// 两份实现哪怕只差一个字符，同一个节点也会在两个动作里得到不同结论——契约 §5 记的就是
+// 这个教训。指纹归一化放在 nodefacts（算法与形态同源），其余三条放这里。
+
+// snippet 把多行输出压成一行并截断，给错误与 Detail 留一段"现场"而不刷屏。
+func snippet(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > max {
+		return s[:max] + "…"
+	}
+	return s
+}
+
+// orNone 把空列表显示成"无"，避免 Detail 里出现尾随的空白说明。
+func orNone(items []string) string {
+	if len(items) == 0 {
+		return "无"
+	}
+	return strings.Join(items, "、")
+}
+
+// fileModeOf 取节点上某文件**已有**的权限位，取不到时退回 fallback。
+//
+// 为什么要保留原权限位：要改写的是系统文件（/etc/fstab、/etc/hosts、静态 Pod 清单），
+// 它们的权限由发行版与 kubelet 决定；一把梭 0644 可能把 kubelet 读不到，或把本该受限的
+// 文件放开。fallback 只在"文件还不存在"时用。取权限位必须打真实文件系统，所以这里显式
+// 调一次 deps.Node.Path（nodeio 的方法收的是节点内路径，自己会套根前缀）。
+func fileModeOf(d Deps, path string, fallback os.FileMode) os.FileMode {
+	if st, err := os.Stat(d.Node.Path(path)); err == nil {
+		return st.Mode().Perm()
+	}
+	return fallback
 }

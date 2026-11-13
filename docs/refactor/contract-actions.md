@@ -155,6 +155,8 @@ type JoinSpec struct {
 
 `VerifyExpect` 由 hub 给出**期望值**（目标集群 CA 指纹、期望的 API 入口），agent 只负责比对并报结论，不做"该不该通过"的决策。
 
+`VerifyExpect.APIServer` 指的是**节点本地 API 入口**，不是目标控制面地址：kubespray worker 的 `kubelet.conf` 里写的是 `localhost:6443`（本地 nginx-proxy），verify 拿它比对 `kubelet.conf` 的 `server:`，也拿它探 `/healthz`。所以 hub 必须下发 `localhost:6443` 这个值——**下发控制面 IP 会得到假失败**（而且探控制面 IP 还绕过了本地代理，验不到代理是否真的指对了）。同理 `JoinSpec.ServerOverride` 也必须由 hub 显式下发：**空 = 不改写 `kubelet.conf` 的 server**（旧流程是写死传 `localhost:6443` 的，agent 不替 hub 猜）。
+
 `PullImages` 是这条"只读"规则上唯一的例外，所以默认关闭：开了它，verify 会先拉镜像再报结论（镜像在窗口内可能拉不到）。字段真的在 `actions.proto` 的 `VerifyArgs` 里，不是文档里的口头约定。
 
 ### 2.6 `reset` —— 清理节点身份（破坏性）

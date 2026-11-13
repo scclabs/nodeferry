@@ -329,6 +329,11 @@ func Collect(ctx context.Context, ex Executor, host, toolsDir string) (Facts, er
 }
 
 // FingerprintFromCertPEM 与 cluster 包同算法：证书公钥 DER 的 sha256。
+//
+// 归一化（`NormalizeFingerprint`）与计算放在同一个包里是有意的：指纹的**形态**与它的
+// **算法**是同一件事的两半——注册表里存裸 hex，kubeadm 的 --discovery-token-ca-cert-hash
+// 带 `sha256:` 前缀，两边比较前必须先同形。形态规则只许有一份，否则同一个 CA 会因为一个
+// 前缀被判成"串了集群"（agent 的 join/verify 两个动作都吃过这个亏，各自写过一份）。
 func FingerprintFromCertPEM(certPEM []byte) (string, error) {
 	cert, err := parseCert(certPEM)
 	if err != nil {
@@ -340,6 +345,17 @@ func FingerprintFromCertPEM(certPEM []byte) (string, error) {
 	}
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// NormalizeFingerprint 把指纹归一成"裸 hex"（去 `sha256:` 前缀、去首尾空白、小写）。
+//
+// 比较指纹前必须先过这一步：同一个 CA 在不同来源里的形态不同（注册表存裸 hex，
+// kubeadm 的 hash 带前缀），直接逐字比会把"同一个 CA"判成"串了集群"。
+// 这里刻意只做形态归一、不做校验：长度/字符是否合法由调用方按需要判。
+func NormalizeFingerprint(hash string) string {
+	h := strings.TrimSpace(hash)
+	h = strings.TrimPrefix(h, "sha256:")
+	return strings.ToLower(strings.TrimSpace(h))
 }
 
 // KubeadmJoinTokenHashFromPEM 返回 kubeadm 的 --discovery-token-ca-cert-hash 值。

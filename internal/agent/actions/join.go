@@ -1,0 +1,495 @@
+package actions
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
+)
+
+// join 动作：加入目标集群（contract-actions.md §2.4，破坏性、关上 cutover 打开的窗口）。
+//
+// 为什么"幂等"这条对 join 特别重要：窗口一旦打开，节点只能向前。hub 在窗口内失联、agent
+// 崩溃重启、动作被重发，这三种情况都会让 join 被调用第二次。旧实现（bash 的 cmd_join）在
+// 已有 kubelet.conf 时直接 `die`，于是"其实已经 join 成功、只是没来得及回报"的节点会被判失败，
+// 而它除了重跑 kubeadm 之外无路可走——重跑要带一个已经用过的 token，还会把刚写好的身份搅乱。
+// 所以这里的第一件事是判"是不是已经是目标集群的成员"，是就跳过 kubeadm 直接收尾（LiJ 条）。
+//
+// 凭据（明文 bootstrap token）的生命周期是三条规则叠出来的，缺一不可：
+//   - hub 随 cutover 下发的值**优先于**本地文件里的值（文件可能是上一轮留下的）；
+//   - 只有 join **成功**才删本地凭据文件；失败必须留着，否则重试要等 hub 再开一次窗口；
+//   - token 不进命令行之外的任何地方：不写日志、不进错误信息、不进 JoinResult。
+const (
+	// joinKubeletConfPath 是 kubeadm join 真正写完身份的标志（先落 PKI 再写它）。
+	joinKubeletConfPath = "/etc/kubernetes/kubelet.conf"
+	// joinCACertPath 是节点上的集群 CA；它的公钥 sha256 就是这个节点此刻信任的集群身份。
+	joinCACertPath = "/etc/kubernetes/ssl/ca.crt"
+	// joinCRISocket 照抄旧脚本：containerd 的 CRI 端点。
+	joinCRISocket = "unix:///run/containerd/containerd.sock"
+)
+
+// joinIgnorePreflightErrors 是旧脚本里那一串 --ignore-preflight-errors 的名字，逐个照抄。
+//
+// 四个都不能少：
+//   - DirAvailable--etc-kubernetes-manifests：cutover 之后清单目录里还有 nginx-proxy，
+//     目录非空会让 kubeadm 的 preflight 直接失败；
+//   - FileAvailable--etc-kubernetes-kubelet.conf / FileAvailable--etc-kubernetes-pki-ca.crt：
+//     本动作自己的幂等判据允许这两个文件残留（半途的 join 留下的），不忽略就永远重试不了；
+//   - Port-10250：即将被 restart 的 kubelet 可能还占着端口（或在 TIME_WAIT）。
+//
+// 名字里的 `--` 是 kubeadm 的路径编码（/ → --），不是笔误。
+var joinIgnorePreflightErrors = []string{
+	"DirAvailable--etc-kubernetes-manifests",
+	"FileAvailable--etc-kubernetes-kubelet.conf",
+	"FileAvailable--etc-kubernetes-pki-ca.crt",
+	"Port-10250",
+}
+
+// joinLogTailMax 是失败时附进错误的日志尾部字节数。
+//
+// 取 4 KiB：kubeadm 的报错结论（token 无效 / CA 校验失败 / 端口占用）总在最后几行，
+// 取整份日志（几十 KB）只会把真正的结论淹掉；get 到路径的人自己会去 cat。
+const joinLogTailMax = 4 << 10
+
+// 下面三个是**只为测试**留的接缝：真实值都是墙上时钟与网络，测试改它们是唯一能同时
+// 保证"测试不忙等 60 秒"和"流程代码里不出现 if testing"的办法。
+// 它们的类型刻意与生产取值同形，改的只是快慢，不是行为。
+var (
+	// joinHealthzURL 是 join 结束后用于判"注册上了"的本地探针（节点上的 nginx-proxy 入口）。
+	// 用 127.0.0.1 而不是写死的控制面 IP：worker 的 kubelet.conf server 就是它，
+	// 于是"kubelet 自己能连上 API"被直接验到，而不是间接从控制面列表推。
+	// 它是变量而不是常量，只为让测试能把它指到本地测试服务器（见 join_test.go）。
+	joinHealthzURL = "https://127.0.0.1:6443/healthz"
+	// joinKubeletConfTimeout 是 kubeadm 返回后等 kubelet.conf 落盘的**总**超时（旧脚本 30×2s）。
+	joinKubeletConfTimeout = 60 * time.Second
+	// joinKubeletConfInterval 是轮询间隔（旧脚本 sleep 2）。
+	joinKubeletConfInterval = 2 * time.Second
+	// joinHTTPTimeout 是 healthz 探针的超时（旧脚本 curl --max-time 8）。
+	joinHTTPTimeout = 8 * time.Second
+)
+
+// Join 把本节点加入目标集群（白名单第 4 个动作）。
+//
+// 流程：解析凭据 → 判是否已是目标集群成员 → （必要时）kubeadm join → 等 kubelet.conf →
+// 改写 server → 重启 kubelet → 判 NodeRegistered → 删凭据。
+//
+// NodeRegistered 是**代理判据**：agent 只能看节点自己能看见的三件事（kubelet active、
+// 客户端证书 CN、本地代理 healthz）。真正的注册状态（Node 对象、Ready condition、CSR 批准）
+// 在控制面，只有 hub 在 verify 步能确认；这里报 false 不等于"没注册"，只等于"节点本地
+// 证明不了"。反过来，这里报 true 是一个强信号：三条同时成立不可能在别的集群上凑出来。
+func Join(ctx context.Context, d Deps, args contract.JoinArgs) (contract.JoinResult, error) {
+	spec, err := joinResolveSpec(d, args)
+	if err != nil {
+		return contract.JoinResult{}, err
+	}
+
+	// 幂等判据要在动手之前采一次：本动作结束时还要用"进来时是什么样"来回答 KubeletConfGenerated。
+	confBefore := joinKubeletConfNonEmpty(d)
+
+	if confBefore {
+		// 已经是目标集群成员 → 不跑 kubeadm（这正是旧实现直接 die 的地方）。
+		if err := joinConfirmTargetCluster(d, spec); err != nil {
+			return contract.JoinResult{}, err
+		}
+	} else {
+		if err := joinRunKubeadm(ctx, d, spec); err != nil {
+			// 失败路径**不删凭据**：留着它，节点重试（或运维手工重跑）才有下半程可走。
+			return contract.JoinResult{}, err
+		}
+		if err := joinWaitKubeletConf(ctx, d); err != nil {
+			return contract.JoinResult{}, err
+		}
+	}
+
+	// 走到这里 kubelet.conf 一定有内容：要么本来就有，要么刚被 kubeadm 写出来。
+	if err := joinFinalize(ctx, d, spec); err != nil {
+		return contract.JoinResult{}, err
+	}
+
+	result := contract.JoinResult{
+		KubeletConfGenerated: true,
+		NodeRegistered:       joinCheckRegistered(ctx, d),
+	}
+
+	if err := removeJoinSpec(d); err != nil {
+		// join 已经成了，删不掉只是"明文 token 还留在节点上"这一个问题。把它报出去让 hub 留痕，
+		// 但**不**因此判 join 失败——那会让 hub 去重发一个已经完成的破坏性动作。
+		return result, fmt.Errorf("join 已完成，但本地凭据没能删除（明文 token 仍在节点上，需人工确认）: %w", err)
+	}
+	return result, nil
+}
+
+// joinResolveSpec 决定用哪份凭据：hub 随本动作下的新值优先，其次本地文件（cutover 落的）。
+//
+// 为什么 hub 的值优先而不是"本地优先"：本地文件可能是**上一轮窗口**留下的（节点 join 失败、
+// hub 又开了一次窗口并重新签发 token）。旧 token 可能已经过期或被 hub 删掉，拿它去 join 会以
+// 一条与真实原因无关的 TLS/鉴权报错结束。新值在手上时永远用新值。
+func joinResolveSpec(d Deps, args contract.JoinArgs) (contract.JoinSpec, error) {
+	hub := args.Spec
+	if joinSpecMentionsCredentials(hub) {
+		// hub 提了凭据就必须是完整的一份：半份凭据不是"hub 没给"，本动作不许猜
+		// （猜错的方向只有拿半个 token 去连集群）。
+		if err := validateJoinSpec(hub); err != nil {
+			return contract.JoinSpec{}, fmt.Errorf("hub 下发的 join 凭据不完整（本动作拒绝使用半份凭据）: %w", err)
+		}
+		return hub, nil
+	}
+	// hub 一个字段都没给是正常路径：cutover 已经把凭据落在本机了。
+	local, ok, err := readJoinSpec(d)
+	if err != nil {
+		return contract.JoinSpec{}, err
+	}
+	if ok {
+		return local, nil
+	}
+	return contract.JoinSpec{}, fmt.Errorf("节点没收到过 cutover 下发的凭据（本动作参数里没有 JoinSpec，"+
+		"本地 %s 也不存在），无法 join：需要先重跑 cutover 把凭据落到节点 %s 上", joinSpecFile, d.Host)
+}
+
+// joinSpecMentionsCredentials 判"hub 这份 Spec 到底提没提凭据"。
+//
+// 判据是"有没有提到"而不是"齐不齐"：一个字段都没给 = hub 没带凭据（正常路径，改用本地文件）；
+// 只要提了一个字段，它就是**一份要用的凭据**，随后必须通过 validateJoinSpec 的完整性检查。
+// 把"半份"当成"没给"会静默回落到本地文件——那可能正是上一轮那个不好用的 token。
+func joinSpecMentionsCredentials(spec contract.JoinSpec) bool {
+	return strings.TrimSpace(spec.URL) != "" ||
+		strings.TrimSpace(spec.Token) != "" ||
+		strings.TrimSpace(spec.CACertHash) != ""
+}
+
+// joinKubeletConfNonEmpty 判 kubelet.conf 是否**非空**存在。
+//
+// 为什么必须看"非空"：kubeadm 的 preflight 通过之后会先建文件再填内容，进程被 kill 或
+// 掉电就留下一个 0 字节的 kubelet.conf。把它当成"已经有身份了"会让 join 永远跳过 kubeadm，
+// 而节点其实一张证书都没有——这正是旧脚本 `[[ -e ]]` 判据的漏洞（它的 -s 只用在等待循环里）。
+func joinKubeletConfNonEmpty(d Deps) bool {
+	data, ok := d.Node.ReadFile(joinKubeletConfPath)
+	return ok && len(strings.TrimSpace(string(data))) > 0
+}
+
+// joinConfirmTargetCluster 在跳过 kubeadm 之前确认"这份 kubelet.conf 确实是目标集群的"。
+//
+// 只看文件存在是不够的：cutover 之前节点还带着旧集群的 kubelet.conf，误判成"已完成"会让
+// 节点停在旧集群里而 hub 以为搬完了。判据取节点 CA 的公钥 sha256（与本动作用来验证 kubeadm
+// 的 CACertHash 是同一个量），它回答的正是"这台机器此刻信任谁"。
+func joinConfirmTargetCluster(d Deps, spec contract.JoinSpec) error {
+	want := nodefacts.NormalizeFingerprint(spec.CACertHash)
+	got, err := joinNodeCAFingerprint(d)
+	if err != nil {
+		// 有身份但读不出 CA：不能猜，更不能当成"一致"。
+		return fmt.Errorf("本机已有 %s，但读不出 %s 的指纹，无法确认它属于目标集群: %w",
+			joinKubeletConfPath, joinCACertPath, err)
+	}
+	if got == "" {
+		return fmt.Errorf("本机已有 %s，但 %s 不存在或为空：这份身份不属于目标集群（CA 指纹为空，"+
+			"无法确认），需要先 reset/cutover 再 join", joinKubeletConfPath, joinCACertPath)
+	}
+	if got != want {
+		return fmt.Errorf("本机已有 %s，但它的 CA 指纹 %s ≠ 凭据里的 %s：这个 kubelet.conf 属于"+
+			"**另一个集群**（或身份是半途的），需要先 reset/cutover 再 join；本动作不会覆盖它",
+			joinKubeletConfPath, joinShortHash(got), joinShortHash(want))
+	}
+	return nil
+}
+
+// joinNodeCAFingerprint 读节点 CA 并算公钥 sha256（hex，不带 `sha256:` 前缀）。
+//
+// 与 nodefacts 采集走同一份算法（FingerprintFromCertPEM）：两边算的不是同一个量的话，
+// "与凭据里的 hash 一致"这句话就没有意义了。
+func joinNodeCAFingerprint(d Deps) (string, error) {
+	pemBytes, ok := d.Node.ReadFile(joinCACertPath)
+	if !ok {
+		return "", nil
+	}
+	return nodefacts.FingerprintFromCertPEM(pemBytes)
+}
+
+// joinShortHash 把指纹缩到前 12 位用于错误信息：完整的 sha256 放进错误里既长又不好比对。
+func joinShortHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12] + "…"
+	}
+	return hash
+}
+
+// joinRunKubeadm 检查前置条件、跑一次 kubeadm join，并把输出落到 0600 日志。
+//
+// 路径是 kubeadm 与 --cri-socket 给的，日志写在 ToolsDir/logs 下（与旧脚本同处）：
+// 那是**节点的**工作目录，reset 明确保留它，所以失败日志不会被下一次 reset 顺手删掉。
+func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
+	// 前置一：containerd 必须在跑。kubeadm 会通过 CRI 去问运行时，问不到时的报错
+	// （"failed to get runtime ... connection refused"）指向的是 socket，不是"你还没 prep"。
+	if state := d.Node.Output(ctx, "systemctl", "is-active", "containerd"); state != "active" {
+		return fmt.Errorf("containerd 不是 active（实际 %q）：请先跑 prep 再 join——"+
+			"kubeadm 要通过 %s 找运行时，containerd 没起来时它只会报一句看不懂的 socket 错误",
+			joinOrUnknown(state), joinCRISocket)
+	}
+	// 前置二：kubeadm 得在。缺它时节点停在"旧身份已经删了、新的还没入网"的窗口里，
+	// 这句话必须出现在错误里，否则看到的人只会去想 token 的问题。
+	if !d.Node.HasCommand("kubeadm") {
+		return fmt.Errorf("找不到 kubeadm：节点没有安装 kubeadm，无法完成 join。" +
+			"此时 cutover 已经把旧身份删掉了，节点会停在「已离开旧集群、还没进入目标集群」的窗口里，" +
+			"需要先装上与目标集群版本一致的 kubeadm 再重试本动作")
+	}
+
+	logPath := joinLogPath(d)
+	out, runErr := d.Node.RunOK(ctx, "kubeadm", joinKubeadmArgs(spec)...)
+	if err := joinWriteLog(d, logPath, out); err != nil {
+		// 日志写不下去不该把一次**成功**的 join 说成失败（凭据清理与收尾还在后面）。
+		// 但它会让"失败时把日志尾部附进错误"这条承诺失效，所以成功路径也要说一声。
+		if runErr == nil {
+			return fmt.Errorf("kubeadm join 已执行成功，但日志写不进 %s: %w", logPath, err)
+		}
+		// 失败路径：日志是排障的第一手材料，写不下去就得在错误里显式说明缺了它。
+		return fmt.Errorf("kubeadm join 失败: %w（另外日志也写不进 %s: %v，没有可附的日志）", runErr, logPath, err)
+	}
+	if runErr != nil {
+		// token 不在参数里回显：joinKubeadmArgs 的输出会带上明文 token，绝不许进错误信息。
+		return fmt.Errorf("kubeadm join 失败: %w\n  完整日志: %s\n日志尾部:\n%s",
+			runErr, logPath, joinIndent(joinTail(d, logPath), "    | "))
+	}
+	return nil
+}
+
+// joinKubeadmArgs 拼 kubeadm join 的参数（顺序照抄旧脚本，便于与真机日志逐字对照）。
+//
+// 注意这里**没有** --v=5：旧脚本带它是为了在日志里留排查线索，而 kubeadm 的 verbose 日志
+// 会把 bootstrap token 的 ID 打出来（不构成凭据，但也没有理由为一个排障开关付这份噪音）。
+func joinKubeadmArgs(spec contract.JoinSpec) []string {
+	return []string{
+		"join", spec.URL,
+		"--token", spec.Token,
+		"--discovery-token-ca-cert-hash", spec.CACertHash,
+		"--cri-socket", joinCRISocket,
+		"--ignore-preflight-errors=" + strings.Join(joinIgnorePreflightErrors, ","),
+	}
+}
+
+// joinLogPath 是本次 join 的日志路径（节点内逻辑路径；nodeio 自己套根前缀）。
+//
+// 文件名带 unix 秒：同一节点上重试多次时，上一轮的失败日志必须留着（它可能就是这一轮
+// 唯一能拿来做对比的东西），所以不能覆盖同名文件。
+func joinLogPath(d Deps) string {
+	return filepath.Join(d.ToolsDir, "logs", fmt.Sprintf("kubeadm-join-%d.log", time.Now().Unix()))
+}
+
+// joinWriteLog 以 0600 写日志：kubeadm 的输出里会出现 kubeadm 自己打印的 join 命令
+// （含明文 token），它不是公开材料。
+func joinWriteLog(d Deps, path, out string) error {
+	if err := d.Node.WriteFile(path, []byte(out), 0o600); err != nil {
+		return fmt.Errorf("写 join 日志 %s: %w", path, err)
+	}
+	return nil
+}
+
+// joinTail 读回日志尾部用于拼错误信息；读不到就说明白，不要静默给空串。
+func joinTail(d Deps, path string) string {
+	data, ok := d.Node.ReadFile(path)
+	if !ok {
+		return "（日志文件读不到）"
+	}
+	s := strings.TrimSpace(string(data))
+	if s == "" {
+		return "（日志为空）"
+	}
+	if len(s) > joinLogTailMax {
+		// 截断必须从**尾部**保留：结论在最后。
+		s = "…（前文省略）\n" + s[len(s)-joinLogTailMax:]
+	}
+	return s
+}
+
+// joinIndent 给多行文本加前缀，让错误信息里的日志与正文分得开。
+func joinIndent(s, prefix string) string {
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		lines[i] = prefix + l
+	}
+	return strings.Join(lines, "\n")
+}
+
+// joinWaitKubeletConf 在 kubeadm 返回后等 kubelet.conf 落盘。
+//
+// 为什么必须等：kubeadm join 成功返回时 kubelet 才刚拿到 bootstrap kubeconfig，真正的
+// TLS 引导（写 kubelet.conf）由 kubelet 在随后的几秒到几十秒内完成。不等就往下走，
+// 收尾会去改写一个还不存在的文件。轮询而不是 sleep 固定时长：多数节点 2~3 秒就好了。
+//
+// 超时是**失败**：join 结果里 KubeletConfGenerated 的含义是"身份文件真的就位了"，
+// 没就位时报 true 就是假绿灯（契约要求 join 自己给结论，不许含糊）。
+func joinWaitKubeletConf(ctx context.Context, d Deps) error {
+	deadline := time.Now().Add(joinKubeletConfTimeout)
+	for {
+		if joinKubeletConfNonEmpty(d) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("等了 %s 仍不见 %s 被写出（kubelet 的 TLS 引导没完成）："+
+				"本动作保留本地凭据以便重试；先看 journalctl -u kubelet 与 %s 里的 kubeadm 日志",
+				joinKubeletConfTimeout, joinKubeletConfPath, d.ToolsDir)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(joinKubeletConfInterval):
+		}
+	}
+}
+
+// joinFinalize 做 join 之后的收尾：对齐 API 入口 → 让 kubelet 加载新身份。
+//
+// 顺序是"先改配置再重启"：kubelet.conf 只在启动时读一次，重启之前改等于没改。旧脚本反过来
+// （先 restart 再 sed）多付了一次 restart，还留下一个"重启后读到的还是旧 server"的窗口。
+func joinFinalize(ctx context.Context, d Deps, spec contract.JoinSpec) error {
+	if target := joinServerOverride(spec); target != "" {
+		if err := joinRewriteServer(d, target); err != nil {
+			return err
+		}
+	}
+	// 重启与改写无关：kubeadm join 之后 kubelet 必须重启才会加载新身份，所以即便 hub 说
+	// "不要动 server"，这一步也照做。
+	for _, unit := range []string{"daemon-reload", "enable", "restart"} {
+		if _, err := d.Node.RunOK(ctx, "systemctl", unit, "kubelet"); err != nil {
+			return fmt.Errorf("systemctl %s kubelet 失败: %w", unit, err)
+		}
+	}
+	return nil
+}
+
+// joinServerOverride 给出 kubelet.conf 里应该写的 server。
+//
+// joinServerOverride 给出 kubelet.conf 里应该写的 server；返回空串表示"不改写"。
+//
+// 空的语义就是**不要动**，不是"回落某个默认值"：契约 §2.4 与旧流程一致（旧脚本里是
+// `if [[ -n "$SERVER_OVERRIDE" ]]`），值由调用方（hub）显式给——旧流程就是写死传的
+// localhost:6443（见 internal/move/steps.go 的 SERVER_OVERRIDE=localhost:6443）。
+// agent 不替 hub 猜这个值：猜错的后果是把 kubelet 指到一个没人监听的入口（比如控制面节点上
+// 并没有本地代理），而这是 join 之后才发现的事——那时不可逆窗口已经开了一半。
+func joinServerOverride(spec contract.JoinSpec) string {
+	return strings.TrimSpace(spec.ServerOverride)
+}
+
+// joinServerLineRe 匹配 kubelet.conf 里的 server 行，用于把入口改写成本机代理。
+//
+// YAML 而非 JSON：kubelet.conf 是 kubeconfig（yaml），`server:` 一定在行首（可能带缩进）。
+// 只吃这一行，不碰其它字段——证书、cluster 名、context 都不该被本动作动。
+var joinServerLineRe = regexp.MustCompile(`(?m)^([ \t]*server:)[ \t]*(\S+)`)
+
+// joinRewriteServer 把 kubelet.conf 的 server 改成 https://<target>。
+//
+// 幂等：已经是目标值就一个字节都不写（也不留备份）。重发动作时不该在节点上堆一串
+// kubelet.conf.bak-*，那既不解释问题，也让"哪一份才是真配置"变得难判。
+// 改写前先备份：这是**唯一**一个我们主动改 kubelet 身份文件的地方，改错了要能一眼回到原样。
+func joinRewriteServer(d Deps, target string) error {
+	data, ok := d.Node.ReadFile(joinKubeletConfPath)
+	if !ok {
+		// 走到这里说明前面刚确认过它非空——读不到就是"我们刚写的东西没了"，
+		// 继续下去会拿一个空文件去覆盖 kubelet 的身份配置。
+		return fmt.Errorf("要改写 server 时读不到 %s（前面刚确认它存在）", joinKubeletConfPath)
+	}
+	want := "https://" + target
+	updated, changed := joinReplaceServerLine(string(data), want)
+	if !changed {
+		return nil
+	}
+	// 备份用 WriteFile（原子替换）而不是直接 cp：备份本身也不该以"写了一半"的状态存在。
+	backup := fmt.Sprintf("%s.bak-%d", joinKubeletConfPath, time.Now().Unix())
+	if err := d.Node.WriteFile(backup, data, 0o600); err != nil {
+		return fmt.Errorf("备份 %s 到 %s 失败（不备份就不改写）: %w", joinKubeletConfPath, backup, err)
+	}
+	if err := d.Node.WriteFile(joinKubeletConfPath, []byte(updated), 0o600); err != nil {
+		return fmt.Errorf("改写 %s 的 server 为 %s 失败: %w", joinKubeletConfPath, want, err)
+	}
+	return nil
+}
+
+// joinReplaceServerLine 是纯函数（便于单测穷举）：把 server 行换成 want，返回新内容与是否改过。
+//
+// "文件里没有 server 行"不算错误、也不算改过：kubeadm 的 kubelet.conf 一定有它，
+// 真没有说明这份文件不是 kubeadm 写的，本动作不该凭猜测往里塞一行——保持原样，
+// 由后面的 NodeRegistered 代理判据（kubelet active + CN + healthz）去暴露问题。
+func joinReplaceServerLine(content, want string) (string, bool) {
+	changed := false
+	out := joinServerLineRe.ReplaceAllStringFunc(content, func(line string) string {
+		m := joinServerLineRe.FindStringSubmatch(line)
+		if m[2] == want {
+			return line
+		}
+		changed = true
+		return m[1] + " " + want
+	})
+	return out, changed
+}
+
+// joinCheckRegistered 给出 NodeRegistered 的**代理判据**：三条都满足才算 true。
+//
+//   - kubelet active：身份被 kubelet 真加载了；
+//   - 客户端证书 CN == system:node:<hostname>：这是 kubelet 用新身份向目标集群认证后拿到的
+//     证书（CN 由节点名决定），CN 不对说明用的还是别人的身份。CN 从 nodefacts 采来的事实里读，
+//     不在这里自己解析 PEM——同一份判据只能有一份实现（契约 §5 的教训）。
+//   - https://127.0.0.1:6443/healthz 通：kubelet 所依赖的 API 入口真的可达（代理已指向目标）。
+//
+// 任一条判不了（采集失败、探针超时）都返回 false：本判据的用途是"节点自己说得出结论"，
+// 说不出来就不是 true，真正的结论由 hub 在 verify 步拿控制面事实确认。
+func joinCheckRegistered(ctx context.Context, d Deps) bool {
+	facts, err := Facts(ctx, d)
+	if err != nil {
+		return false
+	}
+	if facts.KubeletState != "active" {
+		return false
+	}
+	hostname := strings.TrimSpace(d.Node.Output(ctx, "hostname"))
+	if hostname == "" || facts.ClientCertCN != "system:node:"+hostname {
+		return false
+	}
+	return joinHealthzOK(ctx)
+}
+
+// joinHealthzOK 探一次本地 API 代理的 healthz。
+//
+// 用 InsecureSkipVerify 是有意的：这一步回答的是"这条链路通不通"，证书链校验是 verify 步
+// 拿 CA 指纹做的事。在这里做校验会把"代理指错了集群"报成"证书校验失败"，反而不好读。
+func joinHealthzOK(ctx context.Context) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, joinHTTPTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, joinHealthzURL, nil)
+	if err != nil {
+		return false
+	}
+	client := &http.Client{
+		Timeout: joinHTTPTimeout,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 见上：这里只判可达性
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return false
+	}
+	// apiserver 的 /healthz 回 "ok"；nginx-proxy 透传它。回别的内容说明 6443 后面不是 apiserver。
+	return strings.TrimSpace(string(body)) == "ok"
+}
+
+// joinOrUnknown 把空输出显示成 unknown，避免错误信息里出现 `实际 ""` 这种读不出信息的话。
+func joinOrUnknown(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "unknown"
+	}
+	return s
+}

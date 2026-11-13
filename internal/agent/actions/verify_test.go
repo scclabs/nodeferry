@@ -1,0 +1,429 @@
+package actions
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io/fs"
+	"math/big"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
+	"github.com/scclabs/nodeferry/internal/nodeio"
+)
+
+// verifyCallNode 在 newFakeNode 之上多记一件事：**真的跑过哪些命令**。
+//
+// fakeNode 的命令表只回答"这条命令回什么"，回答不了"这条命令有没有被调用"；而
+// "PullImages=false 时不拉镜像"这类要求断言的恰恰是"没调用"。这里包一层 Run、不改
+// newFakeNode（那个是包内共用的，别重定义）。reset 的测试也复用它（同样是"有没有停
+// kubelet / 有没有跑 kubeadm reset"这类断言）。
+type verifyCallNode struct {
+	*fakeNode
+	calls []string
+}
+
+func newVerifyCallNode(t *testing.T) *verifyCallNode {
+	t.Helper()
+	return &verifyCallNode{fakeNode: newFakeNode(t)}
+}
+
+func (n *verifyCallNode) node() *nodeio.Env {
+	env := n.fakeNode.node()
+	inner := env.Run
+	env.Run = func(ctx context.Context, name string, args ...string) (string, error) {
+		n.calls = append(n.calls, strings.TrimSpace(name+" "+strings.Join(args, " ")))
+		return inner(ctx, name, args...)
+	}
+	return env
+}
+
+// callsContaining 返回跑过的、包含某个子串的命令行（按发生顺序）。
+func (n *verifyCallNode) callsContaining(sub string) []string {
+	var out []string
+	for _, c := range n.calls {
+		if strings.Contains(c, sub) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+const (
+	verifyTestHostname    = "gpu-a1"
+	verifyTestAPIServer   = "https://10.0.0.1:6443"
+	verifyTestKubeletConf = "server: https://10.0.0.1:6443\n"
+	// 下面两行是一条真实的 `ss -lnt` 模样：表头 + 一条 10250 监听。
+	verifyTestSSOutput     = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 4096 *:10250 *:*\n"
+	verifyTestSandboxImage = "registry.k8s.io/pause:3.9"
+	verifyTestProxyImage   = "nginx:1.25"
+	verifyTestToolsDir     = "/var/lib/nodeferry/tools"
+	verifyTestHealthzLine  = "curl -sk --max-time 5 https://10.0.0.1:6443/healthz"
+)
+
+// verifyHealthyTree 造一棵"刚 join 完、一切都对"的树。
+//
+// 用真证书而不是假字符串：CA 指纹那条判据比的正是证书公钥的 sha256，喂假 PEM 只会
+// 让采集自己先失败（那反而是另一条用例要钉的行为）。
+func verifyHealthyTree(t *testing.T) (n *verifyCallNode, deps Deps, expect contract.VerifyExpect, caFingerprint string) {
+	t.Helper()
+	n = newVerifyCallNode(t)
+	n.hasPath("systemctl", "/usr/bin/systemctl")
+	n.hasPath("ss", "/usr/bin/ss")
+	n.hasPath("curl", "/usr/bin/curl")
+	n.cmd("hostname", verifyTestHostname+"\n")
+	n.cmd("systemctl is-active kubelet", "active\n")
+	n.cmd("systemctl is-active containerd", "active\n")
+	n.cmd("ss -lnt", verifyTestSSOutput)
+	n.cmd(verifyTestHealthzLine, "ok\n")
+
+	caPEM, caFP := verifyTestCert(t, "kubernetes-ca")
+	clientPEM, _ := verifyTestCert(t, "system:node:"+verifyTestHostname)
+	n.write(verifyCACertPath, string(caPEM))
+	n.write(verifyClientCertPath, string(clientPEM))
+	n.write(verifyKubeletConfPath, verifyTestKubeletConf)
+	n.write("/etc/containerd/config.toml", "sandbox = \""+verifyTestSandboxImage+"\"\n")
+	n.write("/etc/kubernetes/manifests/nginx-proxy.yml",
+		"spec:\n  containers:\n  - image: "+verifyTestProxyImage+"\n")
+
+	deps = Deps{Node: n.node(), Host: "192.0.2.31", ToolsDir: verifyTestToolsDir}
+	expect = contract.VerifyExpect{CAFingerprint: caFP, APIServer: verifyTestAPIServer}
+	return n, deps, expect, caFP
+}
+
+// verifyTestCert 生成一张自签证书，返回 PEM 与"节点侧事实会用到的"公钥 sha256。
+func verifyTestCert(t *testing.T, cn string) (pemBytes []byte, fingerprint string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("生成测试私钥失败: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("生成测试证书 %s 失败: %v", cn, err)
+	}
+	pemBytes = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	fingerprint, err = nodefacts.FingerprintFromCertPEM(pemBytes)
+	if err != nil {
+		t.Fatalf("算测试证书 %s 的指纹失败: %v", cn, err)
+	}
+	return pemBytes, fingerprint
+}
+
+// TestVerifyHealthyTreeReportsEveryCheckOK 把"健康树"上每条结论的 OK 与 Detail 写死。
+//
+// 写死 Detail 是有意的：Detail 是 hub 报告里唯一的人话，它退化成 "失败" / "ok" 这种
+// 没有观测值的句子时，现场排障就只剩猜。
+func TestVerifyHealthyTreeReportsEveryCheckOK(t *testing.T) {
+	_, deps, expect, caFP := verifyHealthyTree(t)
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err != nil {
+		t.Fatalf("验收不通过不该是 error（OK=false 是数据）: %v", err)
+	}
+	want := []contract.CheckResult{
+		{Name: verifyCheckKubeletActive, OK: true,
+			Detail: "kubelet 正在运行（systemctl is-active kubelet = active）"},
+		{Name: verifyCheckKubeletConf, OK: true,
+			Detail: "/etc/kubernetes/kubelet.conf 存在且非空（30 字节）"},
+		{Name: verifyCheckCAFingerprint, OK: true,
+			Detail: "节点 /etc/kubernetes/ssl/ca.crt 的 CA 公钥 sha256 = " + caFP + "，与 hub 给的期望一致"},
+		{Name: verifyCheckKubeletServer, OK: true,
+			Detail: "/etc/kubernetes/kubelet.conf 的 server: = https://10.0.0.1:6443，与 hub 给的期望一致"},
+		{Name: verifyCheckClientCertCN, OK: true,
+			Detail: "客户端证书 CN = system:node:gpu-a1，与主机名一致（来源 /var/lib/kubelet/pki/kubelet-client-current.pem）"},
+		{Name: verifyCheckKubeletPort, OK: true,
+			Detail: "ss -lnt 里有 :10250 的监听：LISTEN 0 4096 *:10250 *:*"},
+		{Name: verifyCheckContainerdActive, OK: true,
+			Detail: "containerd 正在运行（systemctl is-active containerd = active）"},
+		{Name: verifyCheckAPIHealthz, OK: true,
+			Detail: `https://10.0.0.1:6443/healthz 可通（curl 退出码 0，响应 "ok"）`},
+	}
+	verifyAssertChecks(t, res, want)
+}
+
+// TestVerifyMissingTreeReportsEveryCheckFailed 把"缺文件的树"上每条结论同样写死。
+//
+// 这棵树代表最糟的现场：没 join 过（没有 ca.crt / kubelet.conf / 客户端证书）、
+// kubelet 与 containerd 都没起来、10250 没监听、healthz 探不到。
+func TestVerifyMissingTreeReportsEveryCheckFailed(t *testing.T) {
+	n := newVerifyCallNode(t)
+	n.hasPath("systemctl", "/usr/bin/systemctl")
+	n.hasPath("ss", "/usr/bin/ss")
+	n.hasPath("curl", "/usr/bin/curl")
+	n.cmd("hostname", verifyTestHostname+"\n")
+	n.cmd("systemctl is-active kubelet", "inactive\n")
+	n.cmd("systemctl is-active containerd", "failed\n")
+	n.cmd("ss -lnt", "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\nLISTEN 0 4096 *:22 *:*\n")
+	// curl 装了但没登记 healthz 那条命令 → 假的"探不通"（假命令表里没登记就是命令失败）。
+	_, wantFP := verifyTestCert(t, "other-cluster-ca")
+
+	deps := Deps{Node: n.node(), Host: "192.0.2.31", ToolsDir: verifyTestToolsDir}
+	expect := contract.VerifyExpect{CAFingerprint: wantFP, APIServer: verifyTestAPIServer}
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err != nil {
+		t.Fatalf("一条都没过也不该是 error（OK=false 是数据）: %v", err)
+	}
+	want := []contract.CheckResult{
+		{Name: verifyCheckKubeletActive,
+			Detail: "kubelet 未在运行：systemctl is-active kubelet = inactive（期望 active）"},
+		{Name: verifyCheckKubeletConf,
+			Detail: "/etc/kubernetes/kubelet.conf 不存在：kubelet 还没有集群身份（kubeadm join 尚未写完它）"},
+		{Name: verifyCheckCAFingerprint,
+			Detail: "节点上没有可读的 /etc/kubernetes/ssl/ca.crt，取不到它信任的 CA，无法与期望指纹 " + wantFP + " 比对"},
+		{Name: verifyCheckKubeletServer,
+			Detail: "读不到 /etc/kubernetes/kubelet.conf 里的 server:（文件不存在或没有该字段），期望 https://10.0.0.1:6443"},
+		{Name: verifyCheckClientCertCN,
+			Detail: "读不到 kubelet 客户端证书（/var/lib/kubelet/pki/kubelet-client-current.pem 与 " +
+				"/etc/kubernetes/kubelet.conf 都没有可用证书），无法判定 CN，期望 system:node:gpu-a1"},
+		{Name: verifyCheckKubeletPort,
+			Detail: "ss -lnt 里没有 :10250 的监听：kubelet 的只读端口没开"},
+		{Name: verifyCheckContainerdActive,
+			Detail: "containerd 未在运行：systemctl is-active containerd 不是 active（期望 active）"},
+		{Name: verifyCheckAPIHealthz,
+			Detail: "https://10.0.0.1:6443/healthz 不可达：curl 退出非 0（executable file not found in $PATH: curl）"},
+	}
+	verifyAssertChecks(t, res, want)
+}
+
+// TestVerifyCAFingerprintMustMatchHubExpectation 是本次要改的重点：
+//
+// 节点上 ca.crt 与 kubelet.conf 可以自洽（旧脚本只判这个），但它信任的 CA 必须等于
+// hub 给的期望——否则这台机器还活在别的集群里，而旧的"自洽性比对"会放它过去。
+func TestVerifyCAFingerprintMustMatchHubExpectation(t *testing.T) {
+	n, deps, expect, nodeFP := verifyHealthyTree(t)
+	_, otherFP := verifyTestCert(t, "kubernetes-ca")
+	if otherFP == nodeFP {
+		t.Fatal("两张测试证书的公钥指纹不该相同")
+	}
+
+	deps.Node = n.node()
+	expect.CAFingerprint = otherFP
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err != nil {
+		t.Fatalf("指纹不符是验收不通过（数据），不是 error: %v", err)
+	}
+	got := verifyFindCheck(t, res, verifyCheckCAFingerprint)
+	if got.OK {
+		t.Fatalf("节点 CA 与 hub 期望不符时必须 OK=false，实际: %+v", got)
+	}
+	if !strings.Contains(got.Detail, nodeFP) || !strings.Contains(got.Detail, otherFP) {
+		t.Fatalf("Detail 要同时给出节点实际指纹与 hub 期望指纹，实际: %s", got.Detail)
+	}
+}
+
+// TestVerifyCAFingerprintToleratesKubeadmHashPrefix 锁住归一化：注册表给裸 hex、
+// kubeadm 的 --discovery-token-ca-cert-hash 带 `sha256:`，同一个 CA 不该因为前缀被判串集群。
+func TestVerifyCAFingerprintToleratesKubeadmHashPrefix(t *testing.T) {
+	_, deps, expect, caFP := verifyHealthyTree(t)
+	expect.CAFingerprint = "sha256:" + strings.ToUpper(caFP)
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err != nil {
+		t.Fatalf("不该失败: %v", err)
+	}
+	got := verifyFindCheck(t, res, verifyCheckCAFingerprint)
+	if !got.OK {
+		t.Fatalf("同一个 CA 只是带了 sha256: 前缀，必须判通过，实际: %+v", got)
+	}
+}
+
+// TestVerifySSMissingIsAFailedCheckNotAnError 钉住"工具不存在"的处理：
+// 节点上没装 ss 时该条 OK=false 且 Detail 说清"判不了"，而不是静默跳过或让整个动作报错。
+func TestVerifySSMissingIsAFailedCheckNotAnError(t *testing.T) {
+	n, deps, expect, _ := verifyHealthyTree(t)
+	delete(n.paths, "ss")
+	deps.Node = n.node()
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err != nil {
+		t.Fatalf("缺工具不是动作失败: %v", err)
+	}
+	got := verifyFindCheck(t, res, verifyCheckKubeletPort)
+	if got.OK {
+		t.Fatalf("没有 ss 时不能判通过: %+v", got)
+	}
+	if got.Detail != "节点上没有 ss 工具，无法判定 10250 是否在监听" {
+		t.Fatalf("Detail 要说清是工具缺失导致判不了，实际: %s", got.Detail)
+	}
+}
+
+// TestVerifyPullImagesOffSkipsCrictl 钉住默认值：PullImages=false 时一次 crictl 都不该跑。
+func TestVerifyPullImagesOffSkipsCrictl(t *testing.T) {
+	n, deps, expect, _ := verifyHealthyTree(t)
+	n.hasPath("crictl", "/usr/bin/crictl")
+	n.cmd("crictl -r unix:///run/containerd/containerd.sock pull "+verifyTestSandboxImage, "")
+	n.cmd("crictl -r unix:///run/containerd/containerd.sock pull "+verifyTestProxyImage, "")
+	deps.Node = n.node()
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err != nil {
+		t.Fatalf("不该失败: %v", err)
+	}
+	// 注意：CollectFacts 自己会用 `crictl inspecti/images` 探"代理镜像在不在本地"（只读探测），
+	// 所以这里断言的是**没有 pull**，而不是"没碰过 crictl"。
+	for _, c := range n.calls {
+		if strings.Contains(c, "pull") {
+			t.Fatalf("PullImages=false 时不许拉镜像，实际调了: %s", c)
+		}
+	}
+	for _, c := range res.Checks {
+		if c.Name == verifyCheckImagesPulled {
+			t.Fatal("PullImages=false 时不该产出镜像拉取结论")
+		}
+	}
+}
+
+// TestVerifyPullImagesOnPullsSandboxAndProxy 钉住开了开关之后"拉了什么"：
+// 只有沙箱镜像与本地代理镜像这两个真的会被用到（与 nodefacts 的镜像加速判据同一组）。
+func TestVerifyPullImagesOnPullsSandboxAndProxy(t *testing.T) {
+	n, deps, expect, _ := verifyHealthyTree(t)
+	n.hasPath("crictl", "/usr/bin/crictl")
+	sandboxPull := "crictl -r unix:///run/containerd/containerd.sock pull " + verifyTestSandboxImage
+	proxyPull := "crictl -r unix:///run/containerd/containerd.sock pull " + verifyTestProxyImage
+	n.cmd(sandboxPull, "Image is up to date\n")
+	n.cmd(proxyPull, "Image is up to date\n")
+	deps.Node = n.node()
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect, PullImages: true})
+	if err != nil {
+		t.Fatalf("不该失败: %v", err)
+	}
+	got := verifyFindCheck(t, res, verifyCheckImagesPulled)
+	if !got.OK {
+		t.Fatalf("两个镜像都能拉时必须通过，实际: %+v", got)
+	}
+	wantDetail := "镜像拉取完成（" + verifyTestSandboxImage + "、" + verifyTestProxyImage + "）"
+	if got.Detail != wantDetail {
+		t.Fatalf("Detail 不对:\n got=%s\nwant=%s", got.Detail, wantDetail)
+	}
+	if calls := n.callsContaining("pull"); !reflect.DeepEqual(calls, []string{sandboxPull, proxyPull}) {
+		t.Fatalf("拉取命令表不对:\n got=%v\nwant=%v", calls, []string{sandboxPull, proxyPull})
+	}
+}
+
+// TestVerifyPullImagesWithoutCrictlIsAFailedCheck 钉住"判不了就说判不了"。
+func TestVerifyPullImagesWithoutCrictlIsAFailedCheck(t *testing.T) {
+	_, deps, expect, _ := verifyHealthyTree(t)
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect, PullImages: true})
+	if err != nil {
+		t.Fatalf("缺 crictl 不是动作失败: %v", err)
+	}
+	got := verifyFindCheck(t, res, verifyCheckImagesPulled)
+	if got.OK {
+		t.Fatalf("没有 crictl 时不能判通过: %+v", got)
+	}
+	wantDetail := "节点上没有 crictl 工具，无法完成镜像拉取检查（需要拉取的镜像：" +
+		verifyTestSandboxImage + "、" + verifyTestProxyImage + "）"
+	if got.Detail != wantDetail {
+		t.Fatalf("Detail 不对:\n got=%s\nwant=%s", got.Detail, wantDetail)
+	}
+}
+
+// TestVerifyReturnsErrorOnlyWhenFactsCollectionFails 是"数据不是异常"的另一半：
+// 采集本身失败（文件在、但不是合法 PEM）才是动作没跑起来，这时必须返回 error 且不带结论。
+func TestVerifyReturnsErrorOnlyWhenFactsCollectionFails(t *testing.T) {
+	n, deps, expect, _ := verifyHealthyTree(t)
+	n.write(verifyCACertPath, "这不是 PEM\n")
+	deps.Node = n.node()
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err == nil {
+		t.Fatal("事实采集失败（ca.crt 不是合法 PEM）必须返回 error")
+	}
+	if !strings.Contains(err.Error(), "不是合法的 PEM") {
+		t.Fatalf("错误要说清采集为什么失败，实际: %v", err)
+	}
+	if len(res.Checks) != 0 {
+		t.Fatalf("动作没跑起来时不该带任何逐条结论，实际: %+v", res.Checks)
+	}
+}
+
+// TestVerifyIsReadOnly 逐字节比对动作前后的整棵树：verify 只读，不许改节点上任何文件。
+func TestVerifyIsReadOnly(t *testing.T) {
+	n, deps, expect, _ := verifyHealthyTree(t)
+	before := verifySnapshotTree(t, n.root)
+
+	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
+	if err != nil {
+		t.Fatalf("不该失败: %v", err)
+	}
+	if len(res.Checks) == 0 {
+		t.Fatal("应该给出结论")
+	}
+	after := verifySnapshotTree(t, n.root)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("verify 改了节点上的文件:\n before=%v\n after=%v", before, after)
+	}
+}
+
+// verifyAssertChecks 逐字段比对整份结论表（顺序也算：顺序稳定才方便人对着报告读）。
+func verifyAssertChecks(t *testing.T, res contract.VerifyResult, want []contract.CheckResult) {
+	t.Helper()
+	if len(res.Checks) != len(want) {
+		t.Fatalf("结论条数不对: got=%d want=%d\n%+v", len(res.Checks), len(want), res.Checks)
+	}
+	for i := range want {
+		if res.Checks[i] != want[i] {
+			t.Fatalf("第 %d 条结论不对:\n got=%+v\nwant=%+v", i, res.Checks[i], want[i])
+		}
+	}
+}
+
+// verifyFindCheck 取某一条结论（缺失即测试失败：检查项少了也是一种回归）。
+func verifyFindCheck(t *testing.T, res contract.VerifyResult, name string) contract.CheckResult {
+	t.Helper()
+	for _, c := range res.Checks {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("结论里没有检查项 %q：%+v", name, res.Checks)
+	return contract.CheckResult{}
+}
+
+// verifySnapshotTree 把一棵树读成 相对路径 → 内容 的映射，用于"逐字节未变"的断言。
+func verifySnapshotTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		out[rel] = string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("遍历 %s 失败: %v", root, err)
+	}
+	return out
+}

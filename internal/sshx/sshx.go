@@ -21,7 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,6 +41,11 @@ type Config struct {
 	Port           int
 	ConnectTimeout time.Duration
 	CommandTimeout time.Duration
+
+	// ControlDir 是 nodeferry 私有的 SSH 连接复用 socket 目录（必须是绝对路径）。
+	// 非空即启用 ControlMaster 复用：同一台主机的多次操作只做一次认证，避免大并发时的未认证连接风暴。
+	// 留空则不启用复用。不写全局 ~/.ssh/config，因此不影响人工 ssh。
+	ControlDir string
 
 	// SSHPath 覆盖 ssh 可执行文件路径，留空则用 PATH 里的 ssh（测试用）。
 	SSHPath string
@@ -108,6 +115,18 @@ func New(cfg Config) (*Client, error) {
 		}
 		path = found
 	}
+	if cfg.ControlDir != "" {
+		if !filepath.IsAbs(cfg.ControlDir) {
+			return nil, fmt.Errorf("ControlDir %q 必须是绝对路径", cfg.ControlDir)
+		}
+		// 目录仅对执行用户可访问：socket 等同于已认证会话的入口。
+		if err := os.MkdirAll(cfg.ControlDir, 0o700); err != nil {
+			return nil, fmt.Errorf("创建 SSH 连接复用目录 %s 失败: %w", cfg.ControlDir, err)
+		}
+		if err := os.Chmod(cfg.ControlDir, 0o700); err != nil {
+			return nil, fmt.Errorf("设置 SSH 连接复用目录权限失败: %w", err)
+		}
+	}
 	return &Client{cfg: cfg, sshPath: path}, nil
 }
 
@@ -156,8 +175,8 @@ func (cmd command) remoteCommand() string {
 
 // argv 组装系统 ssh 的参数。
 //
-// 只加两类选项：绝不交互（BatchMode）与连接超时；**不碰**主机密钥校验策略——
-// 那是执行机 ~/.ssh/config 与 known_hosts 的事。
+// 加三类选项：绝不交互（BatchMode）、连接超时，以及连接复用（仅当 ControlDir 非空）。
+// **不碰**主机密钥校验策略；复用 socket 放在 nodeferry 自己的目录下，不写全局 ~/.ssh/config。
 func (c *Client) argv(host string, cmd command) []string {
 	secs := int(c.cfg.ConnectTimeout / time.Second)
 	if secs < 1 {
@@ -173,6 +192,13 @@ func (c *Client) argv(host string, cmd command) []string {
 	}
 	if c.cfg.User != "" {
 		args = append(args, "-l", c.cfg.User)
+	}
+	if c.cfg.ControlDir != "" {
+		args = append(args,
+			"-o", "ControlMaster=auto",
+			"-o", "ControlPath="+filepath.Join(c.cfg.ControlDir, "%C"),
+			"-o", "ControlPersist=60s",
+		)
 	}
 	return append(args, "--", host, cmd.remoteCommand())
 }

@@ -288,3 +288,49 @@ func equal(a, b []string) bool {
 	}
 	return true
 }
+
+// TestControlMasterOnlyWhenControlDirSet：连接复用只在显式给出 ControlDir 时启用，
+// 且 socket 路径落在该目录下（不写全局 ~/.ssh/config，不污染人工 ssh）。
+func TestControlMasterOnlyWhenControlDirSet(t *testing.T) {
+	path := fakeSSH(t, `for a in "$@"; do printf '%s\n' "$a"; done`)
+
+	off := newTestClient(t, path)
+	res, err := off.Run(context.Background(), "h1", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Stdout, "ControlMaster") {
+		t.Fatalf("未设置 ControlDir 时不应启用复用，实际:\n%s", res.Stdout)
+	}
+
+	dir := filepath.Join(t.TempDir(), "ssh")
+	on, err := New(Config{User: "root", Port: 22, SSHPath: path, ControlDir: dir,
+		ConnectTimeout: 5 * time.Second, CommandTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = on.Run(context.Background(), "h1", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ControlMaster=auto", "ControlPersist=60s", "ControlPath=" + filepath.Join(dir, "%C")} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Fatalf("复用参数缺少 %q，实际:\n%s", want, res.Stdout)
+		}
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("ControlDir 应被创建: %v", err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("ControlDir 权限应为 0700，实际 %o", perm)
+	}
+}
+
+// TestControlDirMustBeAbsolute：相对路径会随工作目录漂移，必须拒绝。
+func TestControlDirMustBeAbsolute(t *testing.T) {
+	path := fakeSSH(t, `true`)
+	if _, err := New(Config{SSHPath: path, ControlDir: "relative/ssh"}); err == nil {
+		t.Fatal("相对 ControlDir 应被拒绝")
+	}
+}

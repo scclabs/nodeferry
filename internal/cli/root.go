@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -317,15 +318,30 @@ func (a *App) SSH() (*sshx.Client, error) {
 	if a.sshClient != nil {
 		return a.sshClient, nil
 	}
+	ctrlDir, err := controlDir()
+	if err != nil {
+		return nil, err
+	}
 	c, err := sshx.New(sshx.Config{
 		User:           a.Cfg.SSH.User,
 		Port:           a.Cfg.SSH.Port,
 		ConnectTimeout: a.Cfg.SSH.ConnectTimeout.Std(),
 		CommandTimeout: a.Cfg.SSH.CommandTimeout.Std(),
+		ControlDir:     ctrlDir,
 	})
 	if err != nil {
 		return nil, err
 	}
 	a.sshClient = c
 	return c, nil
+}
+
+// controlDir 返回 nodeferry 私有的 SSH 连接复用目录 ~/.nodeferry/ssh（项目约定：所有相关内容都收在 ~/.nodeferry/ 下）。
+// 取不到主目录就报错，不退化为无复用。
+func controlDir() (string, error) {
+	p, err := config.ConfigPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(p), "ssh"), nil
 }

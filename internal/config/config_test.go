@@ -384,7 +384,7 @@ func TestExampleConfigIsLoadable(t *testing.T) {
 // TestMoveConcurrencyShape 钉住配置里的并发度区间。
 //
 // 上限不是"性能建议"而是安全边界：它直接等于**最坏情况下同时处于不可逆窗口的机器数**，
-// 写成 100 的后果是 100 台一起停在 limbo——所以在这里就拒，而不是运行的时候静默钳值。
+// 写成 101 的后果是 101 台一起停在 limbo——所以在这里就拒，而不是运行的时候静默钳值。
 func TestMoveConcurrencyShape(t *testing.T) {
 	for _, n := range []int{1, DefaultConcurrency, MaxConcurrency} {
 		c := Default()
@@ -393,7 +393,7 @@ func TestMoveConcurrencyShape(t *testing.T) {
 			t.Errorf("move.concurrency = %d 应当合法: %v", n, err)
 		}
 	}
-	for _, n := range []int{0, -1, MaxConcurrency + 1, 100} {
+	for _, n := range []int{0, -1, MaxConcurrency + 1, 1000} {
 		c := Default()
 		c.Move.Concurrency = n
 		err := c.ValidateShape()

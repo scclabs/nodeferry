@@ -68,7 +68,7 @@ PRD 要求见 §5.1。逐条对照：
 | --- | --- | --- | --- | --- | --- |
 | 1.1 | 两条定时任务，时间由配置决定、不写死 | ferryctl | **已具备（工具侧）** | `flock` + crontab 示例见 README「定时执行（crontab）」节 | 时间表配置 + 两条 cron 行（时间进配置，行内只写方向） |
 | 1.2 | 每方向一份固定清单文件，`#` 注释，清单进 Git | nodeferry / ferryctl | **已具备** | `internal/move/nodes.go` 的 `ParseNodeList`：每行一个 IP/名字，`#` 注释，容忍空白与逗号，**去重**（重复项按首次出现保留） | 无。ferryctl 只需校验文件存在与绝对路径 |
-| 1.3 | `--nodes <文件路径>` **并发执行**（默认 4，上限 16） | nodeferry | **已具备** | `internal/cli/move.go`（`--nodes` 收文件路径、`--concurrency` 范围校验）；`internal/move/batch.go` 的 `RunBatch`（保序并发 worker 池）+ `EffectiveConcurrency`（定并发度） | 无。要回到"一次一台"用 `--concurrency 1` |
+| 1.3 | `--nodes <文件路径>` **并发执行**（默认 4，上限 100） | nodeferry | **已具备** | `internal/cli/move.go`（`--nodes` 收文件路径、`--concurrency` 范围校验）；`internal/move/batch.go` 的 `RunBatch`（保序并发 worker 池）+ `EffectiveConcurrency`（定并发度） | 无。要回到"一次一台"用 `--concurrency 1` |
 | 1.4 | 两个方向共用一把锁，抢不到则跳过并记录、不排队 | **共同，两层叠加** | **nodeferry 侧已具备**：节点级 `flock`（`internal/move/lock.go`）+ 批次锁 `--lock <file>`（`AcquireFileLock`，在 `RunBatch` 入口取，拿不到即整批跳过、退 3，见 [contract.md](contract.md) §3）。**判据是输入形式**：`--nodes` 给的清单哪怕只有一台也算批量、锁照样生效；`--node` 是单台交互式路径，按设计不取批次锁 | `internal/move/lock.go`、`internal/move/batch.go` | **ferryctl**：在"选哪几台 + 决定搬不搬"这个更大的临界区上加自己的锁。两层叠加，不是替代 |
 | 1.5 | 每台结果（成功/失败/**未执行**）逐台记录 | nodeferry（数据）/ ferryctl（留痕） | **nodeferry 侧已具备**：`BatchItem.Node/Skipped/SkipReason/Err/Result/Elapsed`，`SkipReason` ∈ `busy` / `batch_locked` / `interrupted`；`printBatchTable` 打印"未执行"；`--report` 逐台结构化（`outcome` + `skipReason`） | `internal/move/batch.go`、[contract.md](contract.md) §2.2 | **ferryctl**：把 `BatchItem` / `items[]` 落成审计记录 |
 | 1.6 | 退出码与日志可被告警系统判断 | nodeferry（退出码）/ ferryctl（事件契约） | **nodeferry 侧已具备**：`--log-format json`（`internal/logging/logging.go`）；退出码 0/1/2/**3**，"未执行"与"真失败"已分开，混合批次里失败优先 | `internal/cli/root.go` 的 `Execute`；[contract.md](contract.md) §1 | **ferryctl**：定义事件契约（**事件名不由 nodeferry 冻结**，见丁节与 [contract.md](contract.md) §5） |
@@ -205,11 +205,11 @@ PRD 要求见 §5.7。**范围提醒**：R7 本身是 P0，但它第 5.1 条里�
 
 ## 辛、与 PRD 的差异（本文暴露出的、需要回到 PRD 修的口子）
 
-1. **§6 兼容**的措辞（6.8）：形态偏离是"警告"不是"拒绝"，建议按现状收敛。
-2. **§5.4 熔断**缺"连续失败"的粒度定义（按次还是按台），不定就无法验收。
-3. **§5.7 取消**缺语义边界：不能中断进行中的破坏性步骤，只能取消未开始的（5.x 的坑）。
-4. **§5.4 紧急停止**与 §5.7"暂停"的关系未定义：是同一开关还是两个。
-5. **§11-3** 未说明"已在进行中的批次是否需要中断"，建议明确为"不中断"。
-6. **§5.1 结果**行未点明 `Skipped` 的两种语义（整批中断 / 抢不到锁），实现时容易合并。
+1. ✅ **§6 兼容**（6.8）：已修订为"版本区间与 skew 硬拒绝（可 `--allow-skew`）；形态偏离只告警"，与 `internal/move/steps.go` 版本门禁及 `compatibility.md` 一致。
+2. ✅ **§5.4 熔断**：已定计数单位为"台"，"跳过"不计失败也不清零，"成功"清零该节点计数（PRD §5.4「熔断计数规则」）。
+3. ✅ **§5.7 取消**：已定只作用于未开始破坏性步骤的节点，已在跑的不中断（PRD §5.7「取消语义」）。
+4. ✅ **§5.4 紧急停止 vs 暂停**：已定为两个独立开关，紧急停止不可自动解除（PRD §5.4「紧急停止与暂停」）。
+5. ✅ **§11-3**：已明确"只约束新发起，不中断进行中的批次"（PRD §11 第 3 条）。
+6. ✅ **§5.1 结果**：已定 `Skipped` 区分 `interrupted` 与 `busy`/`batch_locked` 两种语义，不得合并（PRD §5.1「结果」）。
 
-以上 6 条都是**实现前必须定**的，建议并入 PRD 修订提交。
+> 注：以上为 PRD 层的**建议写法**，均标注"待评审确认"。其中熔断计数粒度与紧急停止/暂停关系属产品语义，仍需业务方签字；代码层的实现待 ferryctl 启动后落地。

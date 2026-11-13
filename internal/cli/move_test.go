@@ -5,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/scclabs/nodeferry/internal/config"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -455,14 +457,16 @@ func TestConcurrencyOnlyOnBatchPath(t *testing.T) {
 }
 
 // TestConcurrencyRangeIsUsageError：并发度超限必须是**用法错误**（退 2），不是钳值。
-// 静默钳到上限会让人以为"我设的 100 生效了"，而这个数字正是最坏情况下同时处于窗口的机器数；
+// 静默钳到上限会让人以为"我设的 1000 生效了"，而这个数字正是最坏情况下同时处于窗口的机器数；
 // 而且它必须发生在连集群之前——手里根本没集群的人也应该立刻看到用法报错。
 func TestConcurrencyRangeIsUsageError(t *testing.T) {
 	list := filepath.Join(t.TempDir(), "nodes.txt")
 	if err := os.WriteFile(list, []byte("192.0.2.54\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{"0", "-1", "17", "100"} {
+	// 非法值与超限值都必须被拒。上限从常量派生，跟着 config.MaxConcurrency 走，
+	// 免得改上限时这里悄悄失配（16→100 那次就是这样漏掉的）。
+	for _, v := range []string{"0", "-1", strconv.Itoa(config.MaxConcurrency + 1), strconv.Itoa(config.MaxConcurrency * 10)} {
 		t.Run(v, func(t *testing.T) {
 			root := NewApp().NewRootCmd()
 			root.SetArgs([]string{"move", "--nodes", list, "--to", "cluster-b", "--concurrency=" + v})
@@ -477,5 +481,21 @@ func TestConcurrencyRangeIsUsageError(t *testing.T) {
 				t.Fatalf("应当发生在加载配置之前：%v", err)
 			}
 		})
+	}
+}
+
+// TestConcurrencyUpperBoundIsAccepted：上限本身必须合法。
+// 上面那个用例只证明"超限被拒"，若把校验写成 `>=` 它照样通过——所以边界要单独钉一次。
+func TestConcurrencyUpperBoundIsAccepted(t *testing.T) {
+	list := filepath.Join(t.TempDir(), "nodes.txt")
+	if err := os.WriteFile(list, []byte("192.0.2.54\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := NewApp().NewRootCmd()
+	root.SetArgs([]string{"move", "--nodes", list, "--to", "cluster-b", "--concurrency=" + strconv.Itoa(config.MaxConcurrency)})
+	err := root.Execute()
+	// 这里没配集群，注定会失败——但必须是"没配集群"那类，不能是用法错误。
+	if err != nil && isUsageErr(err) {
+		t.Fatalf("--concurrency=%d 是上限本身，不该判成用法错误：%v", config.MaxConcurrency, err)
 	}
 }

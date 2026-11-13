@@ -243,7 +243,7 @@ esac
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	c, err := sshx.New(sshx.Config{SSHPath: path, ConnectTimeout: 2e9, CommandTimeout: 2e9})
+	c, err := sshx.New(sshx.Config{SSHPath: path, ConnectTimeout: fakeSSHTimeout, CommandTimeout: fakeSSHTimeout})
 	if err != nil {
 		t.Fatal(err)
 	}

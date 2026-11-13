@@ -4,7 +4,7 @@
   <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.6.0-ea7233" alt="最新版本"></a>
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.6.1-ea7233" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Go-1.27.3-007ec6" alt="Go 版本">
   <img src="https://img.shields.io/badge/许可证-Apache--2.0-67ac09" alt="许可证">
 </p>
@@ -80,7 +80,7 @@ nodeferry move --nodes nodes.txt --to cluster-b           # 再执行（可中�
 - 无源路径覆盖：新节点上线、重装后接入、被从源集群摘除、源集群不可达、上次 `move` 中途失败留下的孤儿。
 
 多台用 **`--nodes <列表文件>`**（每行一个 IP 或 node 名，`#` 注释）：**并发执行**，同时最多 4 台
-（`--concurrency` 可调，1–16；1 就是原来的"一次一台"）。**一台失败不中断其余**，结尾给出结果表与
+（`--concurrency` 可调，1–100；1 就是原来的"一次一台"）。**一台失败不中断其余**，结尾给出结果表与
 逐台的重跑命令。结果表与 `--report` 的 `items[]` 恒按列表顺序（与完成顺序无关）。中断时还在跑的
 机器算**失败**（它们被碰过、可能停在 limbo），尚未开始的才是"未执行"（表里分开标出）。
 

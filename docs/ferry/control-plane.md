@@ -40,7 +40,7 @@
 | --- | --- |
 | 触发 | 时间。两条 cron，一个方向一条 |
 | 输入 | **每方向一份固定清单**（一行一个节点，`#` 注释），绝对路径 |
-| 动作 | `nodeferry move --nodes <本方向清单> --from <源> --to <目标>`，批量默认 4 台并发（`--concurrency` 可调 1–16） |
+| 动作 | `nodeferry move --nodes <本方向清单> --from <源> --to <目标>`，批量默认 4 台并发（`--concurrency` 可调 1–100） |
 | 互斥 | 两条 cron 共用同一把批次锁（`nodeferry move --lock <file>`）；抢不到立刻放弃。**协调器层级（选哪几台 + 搬不搬）仍需自己的锁**，见 [contract.md](contract.md) §3 |
 | 失败 | 退出码 **0** 成功 / **1** 真实失败 / **2** 用法错误 / **3** 本次未执行（跳过），混合批次失败优先；逐台明细看 `--report`。见 [contract.md](contract.md) §1 |
 

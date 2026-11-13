@@ -241,7 +241,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 对已完成的节点也成立——批量执行到一半失败、重跑整批是安全的。
 
 批量（--nodes <列表文件>，每行一个 IP 或 node 名，# 注释）：
-  · 并发执行：同时最多 --concurrency 台（默认 4，上限 16；1 = 一次一台），这个数字同时就是"最坏情况下同时处于不可逆窗口的机器数"；
+  · 并发执行：同时最多 --concurrency 台（默认 4，上限 ` + fmt.Sprint(config.MaxConcurrency) + `；1 = 一次一台），这个数字同时就是"最坏情况下同时处于不可逆窗口的机器数"；
   · 一台失败不中断其余（每台都有独立门禁与独立窗口），结尾汇总并以非 0 退出；
   · 先 --plan 预检整批，看一眼每台的判定与门禁结论，再真实执行。
 
@@ -284,8 +284,8 @@ A→B 与 B→A 走的是同一条命令。`,
 	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期（不写则 24h）")
 	f.DurationVar(&stepTimeout, "step-timeout", 0, "单个搬运步骤的超时上限（0=不限；不写则取配置 move.stepTimeout，其默认也是 0=不限）")
 	// 并发度是 move 的本地标志：它只在批量路径（--nodes）生效，而且直接等于"最坏情况下同时处于
-	// 不可逆窗口的机器数"。不写就取配置（默认 4）；上限 16 在 Args 里拦（用法错误退 2）。
-	f.IntVar(&concurrency, "concurrency", 0, "批量同时处理的节点数上限（1-16；不写则取配置 move.concurrency，默认 4）")
+	// 不可逆窗口的机器数"。不写就取配置（默认 4）；上限 config.MaxConcurrency 在 Args 里拦（用法错误退 2）。
+	f.IntVar(&concurrency, "concurrency", 0, fmt.Sprintf("批量同时处理的节点数上限（1-%d；不写则取配置 move.concurrency，默认 4）", config.MaxConcurrency))
 	// 批次锁是 move 的本地标志，但它跨**调用**生效：只有批量路径（`--nodes <文件>`，文件里
 	// 只有一台也算批量）会取它；`--node` 是单台交互路径、不取锁，给了 `--lock` 会明确提示而不是
 	// 静默忽略。它关的是"同一台执行机上两个搬迁作业对撞"。

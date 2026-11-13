@@ -18,6 +18,14 @@ import (
 
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
+// fakeSSHTimeout：假 ssh 客户端的连接与命令超时，给足而不是抠紧。
+//
+// 这些测试验的是"命令怎么跑、结果怎么判"，不是"多久算超时"。假 ssh 是个 /bin/sh 脚本，
+// 机器在 `-race` 且全包并行时会偶发地让一次正常的进程启动超过 2s，于是被判成超时——
+// 那是**真实的 flaky 来源**，不是被测代码的问题。同类问题见 internal/sshx/sshx_test.go:101，
+// 那里也是把超时给足（30s）来消除同一个假阳性。
+const fakeSSHTimeout = 30 * time.Second
+
 // failingSSH 生成一个总是连不上的假 ssh：用来验证"一台失败不中断整批"。
 func failingSSH(t *testing.T) *sshx.Client {
 	t.Helper()
@@ -25,7 +33,7 @@ func failingSSH(t *testing.T) *sshx.Client {
 	if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'connect failed' >&2\nexit 255\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	c, err := sshx.New(sshx.Config{SSHPath: path, ConnectTimeout: 2e9, CommandTimeout: 2e9})
+	c, err := sshx.New(sshx.Config{SSHPath: path, ConnectTimeout: fakeSSHTimeout, CommandTimeout: fakeSSHTimeout})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,11 +38,20 @@ NOTIFY_CMD=${NOTIFY_CMD:-}  # 预留通知接口：真有台被搬动时调用 <
 # 不可逆窗口"。ferry 只有 3 台、`→ maas` 还带 `--force`，所以这里**显式钉 1**（一次一台），保持
 # "爆炸半径 1 台"。要提速就在 crontab 的环境里显式给 CONCURRENCY，别让它跟着工具默认值漂移。
 CONCURRENCY=${CONCURRENCY:-1}
+# 并发度上限：必须与工具的 config.MaxConcurrency 保持一致（internal/config/config.go）。
+# 脚本拦一道只是为了"早报错"——坏值会让每一格都拒搬，等到日志里才发现就晚了。
+# 【维护】工具上限变动时这里要同步改，否则脚本会比工具更早拒绝。
+CONCURRENCY_MAX=100
 
 # cron 的环境是空的：没有 PATH、没有 SSH_AUTH_SOCK。
 # 免密靠无口令密钥 + ~/.ssh/config 里的 IdentityFile，不能靠 ssh-agent。
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+
+# 文件描述符上限：cron 继承 systemd 的 DefaultLimitNOFILESoft=1024，而高并发搬运时
+# 每个并发 SSH 在父进程占约 3 个管道 fd（stdout/stderr/stdin），加上 HTTPS 连接与日志，
+# 1024 在几十并发时就会撞到。硬限是 1048576，所以这里直接抬到 65535。
+ulimit -n 65535 2>/dev/null || echo "WARN: ulimit -n 65535 失败，当前 $(ulimit -n)" >&2
 
 NODEFERRY=$ROOT/bin/nodeferry
 LOGS=$ROOT/logs
@@ -67,10 +76,10 @@ fi
 
 # 并发度自检：坏值会让每一格都拒搬，所以要早报错（工具本身对越界值也退 2）。
 case "$CONCURRENCY" in
-  ''|*[!0-9]*) fail - 2 "CONCURRENCY=${CONCURRENCY} 不是正整数（工具允许 1-16），本格不搬" ;;
+  ''|*[!0-9]*) fail - 2 "CONCURRENCY=${CONCURRENCY} 不是正整数（工具允许 1-${CONCURRENCY_MAX}），本格不搬" ;;
 esac
-if [ "$CONCURRENCY" -lt 1 ] || [ "$CONCURRENCY" -gt 16 ]; then
-  fail - 2 "CONCURRENCY=$CONCURRENCY 超出工具允许的 1-16，本格不搬"
+if [ "$CONCURRENCY" -lt 1 ] || [ "$CONCURRENCY" -gt "$CONCURRENCY_MAX" ]; then
+  fail - 2 "CONCURRENCY=$CONCURRENCY 超出工具允许的 1-${CONCURRENCY_MAX}，本格不搬"
 fi
 
 if [ ! -s "$CAL" ]; then

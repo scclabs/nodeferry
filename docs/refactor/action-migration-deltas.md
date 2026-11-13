@@ -114,7 +114,7 @@
 
 | 取舍 | 理由 | 影响面 |
 |---|---|---|
-| cutover 只有一个 nginx upstream | `TargetRef` 只有单个 `APIServer`，没有控制面列表；契约字段已冻结，实现不自己造字段 | 多控制面集群的本地代理会退化成单点，扩 `TargetRef` 才能修 |
+| ~~cutover 只有一个 nginx upstream~~ **已解决** | 初版契约的 `TargetRef` 只有单个 `APIServer`，没有控制面列表；实现不自己造字段，于是先在注释里标了这个缺口。用户裁定后已补 `ControlPlanes []string`（见 commit `feat(contract): TargetRef 补 ControlPlanes`），渲染时排序、为空回落到 `APIServer` | 多控制面集群的本地代理不再退化成单点 |
 | prep 的 nvidia 合并是**行导向段落搬运**，不是完整 TOML 归并 | 引入 TOML 依赖只为一段注入不划算；标记与旧漂移判定保持一致，两边看法不会分叉 | 极端排版（多行数组跨段）可能搬不全，验收时对 GPU 节点的 `config.toml` 做一次人眼确认 |
 | prep 不跑门禁 | prep 修的就是门禁查的项 | 坏机器不会被 prep 自己挡住；hub 侧的门禁仍在 cutover 前 |
 | verify 的 `OK=false` 不返回 error | "不通过"是给 hub 的数据 | 调用方必须自己看 `Checks`，不能把 `err == nil` 当通过 |

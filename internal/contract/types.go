@@ -13,6 +13,10 @@ type Envelope struct {
 	Action   Action
 	// Payload 是参数（hub→agent）或结果（agent→hub）结构体的序列化体（protobuf，不是 JSON）。
 	Payload []byte
+	// Error 是本动作失败的原因（人类可读）；成功时为空，此时 Payload 才有结果。
+	//
+	// 失败必须能单独表达：一条动作流上还有后续动作，失败不能表现为「断流」。
+	Error string
 }
 
 // Node 是 hub 侧对一台节点的引用：**就绪核对的产物**（contract-identity-protocol.md §2.1）。
@@ -115,6 +119,9 @@ type CheckResult struct {
 // VerifyArgs 是 verify 的参数。
 type VerifyArgs struct {
 	Expect VerifyExpect
+	// PullImages 要求先拉镜像再报结论；默认 false。验收不该在不可逆窗口之后再联网，
+	// 所以这个开关默认关着，开了就得知道自己在拿什么换什么。
+	PullImages bool
 }
 
 // VerifyResult 是 verify 的结果。

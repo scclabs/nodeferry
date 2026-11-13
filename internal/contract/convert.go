@@ -15,7 +15,7 @@ func envelopeToWire(e Envelope) (*wire.Envelope, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &wire.Envelope{ActionId: e.ActionID, Action: wa, Payload: e.Payload}, nil
+	return &wire.Envelope{ActionId: e.ActionID, Action: wa, Payload: e.Payload, Error: e.Error}, nil
 }
 
 func envelopeFromWire(w *wire.Envelope) (Envelope, error) {
@@ -26,7 +26,7 @@ func envelopeFromWire(w *wire.Envelope) (Envelope, error) {
 	if err != nil {
 		return Envelope{}, err
 	}
-	return Envelope{ActionID: w.ActionId, Action: a, Payload: w.Payload}, nil
+	return Envelope{ActionID: w.ActionId, Action: a, Payload: w.Payload, Error: w.Error}, nil
 }
 
 func runtimeConfigToWire(r *RuntimeConfig) *wire.RuntimeConfig {
@@ -165,11 +165,11 @@ func checkResultsFromWire(ws []*wire.CheckResult) []CheckResult {
 }
 
 func verifyArgsToWire(a VerifyArgs) *wire.VerifyArgs {
-	return &wire.VerifyArgs{Expect: verifyExpectToWire(a.Expect)}
+	return &wire.VerifyArgs{Expect: verifyExpectToWire(a.Expect), PullImages: a.PullImages}
 }
 
 func verifyArgsFromWire(w *wire.VerifyArgs) VerifyArgs {
-	return VerifyArgs{Expect: verifyExpectFromWire(w.GetExpect())}
+	return VerifyArgs{Expect: verifyExpectFromWire(w.GetExpect()), PullImages: w.GetPullImages()}
 }
 
 func verifyResultToWire(r VerifyResult) *wire.VerifyResult {

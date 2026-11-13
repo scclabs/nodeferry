@@ -10,9 +10,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/scclabs/nodeferry/internal/wire"
@@ -24,6 +22,10 @@ import (
 // 如果替身比真实现"宽容"或"严格"一点点，那么 U2 的绿是在替身上绿，真机上一个都不会成立。
 // 所以这里只做一件事：把六个动作的完整往返用例同时钉在两个实现上——参数怎么出去、
 // 结果怎么回来、失败怎么表现、actionId 怎么派生，两边必须一模一样。
+//
+// 真实现这一侧刻意摆出**两个角色**：hub 侧是 GRPCChannel（服务端流 + 读循环），
+// agent 侧是 ServeActionChannel + 一个假的动作实现。它验证的是"流的两端合得上"，
+// 而不是"某个函数自己成立"。
 
 const testBatchID = "batch-20240506-0001"
 
@@ -61,11 +63,25 @@ func (f *fakeFixture) Received(a Action) []Received {
 
 // ---- 真实现（gRPC over bufconn）----
 
-// recordingAgent 是一个只做"记录 + 回放"的 agent 侧替身：它按配置返回结果，
-// 并把收到的 actionId 与解出来的参数记下来，供用例核对。
-type recordingAgent struct {
-	wire.UnimplementedNodeAgentServer
+// agentLoop 是 agent 侧的玩法：正常玩法是 ServeActionChannel + 一个假动作实现；
+// 破坏性玩法自己读写帧，用来构造"回执对不上号""一条回执都不发"这类用例。
+type agentLoop func(ctx context.Context, stream wire.NodeAgent_ActionChannelClient) error
 
+// hubStub 是 hub 侧的最小服务端：按生产路径把流交给 GRPCChannel 并跑它的读循环。
+type hubStub struct {
+	wire.UnimplementedNodeAgentServer
+	batchID string
+	ready   chan *GRPCChannel
+}
+
+func (s *hubStub) ActionChannel(stream wire.NodeAgent_ActionChannelServer) error {
+	ch := NewGRPCChannel(stream, s.batchID)
+	s.ready <- ch
+	return ch.Run(stream.Context())
+}
+
+// recordingAgent 是 agent 侧的假动作实现：按配置返回结果，并记录收到的 actionId 与参数。
+type recordingAgent struct {
 	mu       sync.Mutex
 	results  map[Action]any
 	errs     map[Action]error
@@ -80,54 +96,38 @@ func newRecordingAgent() *recordingAgent {
 	}
 }
 
-func (s *recordingAgent) RunAction(_ context.Context, req *wire.RunActionRequest) (*wire.RunActionResponse, error) {
-	env := req.GetEnvelope()
-	if env == nil {
-		return nil, status.Error(codes.InvalidArgument, "缺少外壳")
-	}
-	a, err := actionFromWire(env.GetAction())
+func (s *recordingAgent) RunAction(_ context.Context, req Envelope) ([]byte, error) {
+	args, err := DecodeArgs(req.Action, req.Payload)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
-	}
-	args, err := DecodeArgs(a, env.GetPayload())
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+		return nil, err
 	}
 
 	s.mu.Lock()
-	s.received[a] = append(s.received[a], Received{ActionID: env.GetActionId(), Args: args})
-	cfgErr := s.errs[a]
-	res, hasRes := s.results[a]
+	s.received[req.Action] = append(s.received[req.Action], Received{ActionID: req.ActionID, Args: args})
+	cfgErr := s.errs[req.Action]
+	res, hasRes := s.results[req.Action]
 	s.mu.Unlock()
 
 	if cfgErr != nil {
-		return nil, status.Error(codes.Internal, "节点侧失败: "+cfgErr.Error())
+		return nil, cfgErr
 	}
 	if !hasRes {
-		res = ZeroResult(a)
+		res = ZeroResult(req.Action)
 	}
-	payload, err := EncodeResult(a, res)
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-	return &wire.RunActionResponse{Envelope: &wire.Envelope{
-		ActionId: env.GetActionId(),
-		Action:   env.GetAction(),
-		Payload:  payload,
-	}}, nil
+	return EncodeResult(req.Action, res)
 }
 
-type grpcFixture struct {
-	agent *recordingAgent
-	ch    *GRPCChannel
-}
-
-func newGRPCFixture(t *testing.T, batchID string) *grpcFixture {
+// newStreamFixture 把一条 bufconn 上的动作流两端都架起来。
+//
+// 返回 hub 侧句柄，以及"掐断 agent 侧"用的取消函数——断连语义（结果未知而不是失败）
+// 只有真的把线掐了才算验过。
+func newStreamFixture(t *testing.T, batchID string, loop agentLoop) (*GRPCChannel, context.CancelFunc) {
 	t.Helper()
-	agent := newRecordingAgent()
+
+	stub := &hubStub{batchID: batchID, ready: make(chan *GRPCChannel, 1)}
 	lis := bufconn.Listen(1 << 20)
 	srv := grpc.NewServer()
-	wire.RegisterNodeAgentServer(srv, agent)
+	wire.RegisterNodeAgentServer(srv, stub)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
 
@@ -141,7 +141,36 @@ func newGRPCFixture(t *testing.T, batchID string) *grpcFixture {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	return &grpcFixture{agent: agent, ch: NewGRPCChannel(conn, batchID)}
+	agentCtx, cancelAgent := context.WithCancel(context.Background())
+	t.Cleanup(cancelAgent)
+
+	stream, err := wire.NewNodeAgentClient(conn).ActionChannel(agentCtx)
+	if err != nil {
+		t.Fatalf("打开 ActionChannel 失败: %v", err)
+	}
+	go func() { _ = loop(agentCtx, stream) }()
+
+	select {
+	case ch := <-stub.ready:
+		return ch, cancelAgent
+	case <-time.After(5 * time.Second):
+		t.Fatal("5s 内没有等到 agent 的动作流")
+		return nil, nil
+	}
+}
+
+type grpcFixture struct {
+	agent *recordingAgent
+	ch    *GRPCChannel
+}
+
+func newGRPCFixture(t *testing.T, batchID string) *grpcFixture {
+	t.Helper()
+	agent := newRecordingAgent()
+	ch, _ := newStreamFixture(t, batchID, func(ctx context.Context, stream wire.NodeAgent_ActionChannelClient) error {
+		return ServeActionChannel(ctx, stream, agent)
+	})
+	return &grpcFixture{agent: agent, ch: ch}
 }
 
 func (f *grpcFixture) Channel() NodeChannel { return f.ch }
@@ -264,58 +293,114 @@ func callAction(ctx context.Context, ch NodeChannel, node Node, a Action, args a
 	}
 }
 
-// TestGRPCChannelRejectsMismatchedEcho 断言回执必须自报家门：actionId 对不上就丢弃。
-// 这是"把 A 节点的结果记到 B 节点名下"的唯一一道闸门，不能靠"刚发过一个请求"来认领。
-func TestGRPCChannelRejectsMismatchedEcho(t *testing.T) {
+// TestGRPCChannelDropsUnmatchedEcho 断言"对不上号"的回执既不认领也不静默：
+// 调用方等不到结果（等超时），但丢弃是有计数的。
+//
+// 这与"回执被改动作"不同：actionId 对不上时，hub 连它是哪个动作的回执都不知道，
+// 唯一安全的动作是丢弃（契约：绝不按"这个节点刚回过一个结果"来认领）。
+func TestGRPCChannelDropsUnmatchedEcho(t *testing.T) {
 	cases := map[string]func(env *wire.Envelope) *wire.Envelope{
 		"actionId 被改": func(env *wire.Envelope) *wire.Envelope {
 			return &wire.Envelope{ActionId: "batch-x/other-node/prep", Action: env.GetAction(), Payload: env.GetPayload()}
 		},
-		"动作被改": func(env *wire.Envelope) *wire.Envelope {
-			return &wire.Envelope{ActionId: env.GetActionId(), Action: wire.Action_RESET, Payload: env.GetPayload()}
-		},
-		"没有外壳": func(*wire.Envelope) *wire.Envelope { return nil },
+		"空外壳": func(*wire.Envelope) *wire.Envelope { return &wire.Envelope{} },
 	}
 
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
-			lis := bufconn.Listen(1 << 20)
-			srv := grpc.NewServer()
-			wire.RegisterNodeAgentServer(srv, &echoMutatingAgent{mutate: mutate})
-			go func() { _ = srv.Serve(lis) }()
-			t.Cleanup(srv.Stop)
+			ch, _ := newStreamFixture(t, testBatchID, replyingLoop(ActionPrep, mutate))
 
-			conn, err := grpc.NewClient("passthrough:///bufconn",
-				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-					return lis.DialContext(ctx)
-				}),
-				grpc.WithTransportCredentials(insecure.NewCredentials()))
-			if err != nil {
-				t.Fatalf("建立 bufconn 连接失败: %v", err)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			if _, err := ch.Prep(ctx, sampleNode(), PrepArgs{}); err == nil {
+				t.Fatal("回执对不上号时应当等不到结果，而不是把它当成结果")
+			} else if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("对不上号的回执应当被丢弃、由调用方超时收场，实际错误是 %v", err)
 			}
-			t.Cleanup(func() { _ = conn.Close() })
 
-			ch := NewGRPCChannel(conn, testBatchID)
-			if _, err := ch.Prep(context.Background(), sampleNode(), PrepArgs{}); err == nil {
-				t.Fatal("回执自报家门对不上时应当报错，而不是把它当成结果")
+			if got := ch.Unmatched(); got != 1 {
+				t.Errorf("对不上号的回执被丢弃了 %d 条，期望 1 条（丢弃必须可观测）", got)
 			}
 		})
 	}
 }
 
-// echoMutatingAgent 按用例指定的方式篡改回执。
-type echoMutatingAgent struct {
-	wire.UnimplementedNodeAgentServer
-	mutate func(env *wire.Envelope) *wire.Envelope
+// TestGRPCChannelRejectsWrongAction 断言回执的动作名对不上时立刻报错。
+func TestGRPCChannelRejectsWrongAction(t *testing.T) {
+	ch, _ := newStreamFixture(t, testBatchID, replyingLoop(ActionPrep, func(env *wire.Envelope) *wire.Envelope {
+		return &wire.Envelope{ActionId: env.GetActionId(), Action: wire.Action_RESET, Payload: env.GetPayload()}
+	}))
+
+	if _, err := ch.Prep(context.Background(), sampleNode(), PrepArgs{}); err == nil {
+		t.Fatal("回执动作对不上时应当报错，而不是把它当成结果")
+	} else if !strings.Contains(err.Error(), "回执动作") {
+		t.Errorf("错误信息应当说清是动作对不上：%v", err)
+	}
 }
 
-func (s *echoMutatingAgent) RunAction(_ context.Context, req *wire.RunActionRequest) (*wire.RunActionResponse, error) {
-	payload, err := EncodeResult(ActionPrep, sampleResult(ActionPrep))
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+// TestGRPCChannelClosedMeansUnknown 断言断连时在途动作报"通道已关"，而不是"动作失败"。
+//
+// 这是整条链上最贵的一次区分（contract-identity-protocol.md §3.5）：前者说明结果未知、
+// hub 只能记未知并对账；后者说明节点侧真的动过手。混为一谈会把"没跑"写成"搬坏一半"。
+func TestGRPCChannelClosedMeansUnknown(t *testing.T) {
+	delivered := make(chan struct{})
+	ch, cancelAgent := newStreamFixture(t, testBatchID, func(ctx context.Context, stream wire.NodeAgent_ActionChannelClient) error {
+		if _, err := stream.Recv(); err != nil {
+			return nil
+		}
+		close(delivered)
+		// 收到指令但不回执：模拟"下发之后断连"。
+		<-ctx.Done()
+		return nil
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := ch.Prep(context.Background(), sampleNode(), PrepArgs{})
+		errCh <- err
+	}()
+
+	select {
+	case <-delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("5s 内 agent 侧没有收到指令")
 	}
-	fake := &wire.Envelope{ActionId: req.GetEnvelope().GetActionId(), Action: wire.Action_PREP, Payload: payload}
-	return &wire.RunActionResponse{Envelope: s.mutate(fake)}, nil
+	cancelAgent()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, ErrChannelClosed) {
+			t.Fatalf("断连时在途动作应当报 ErrChannelClosed（结果未知），实际是 %v", err)
+		}
+		if _, isFail := err.(*ActionFailedError); isFail {
+			t.Error("断连不能被当成动作失败：那会让报告把「没跑」写成「搬坏一半」")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("5s 内没有等到断连带来的失败")
+	}
+}
+
+// replyingLoop 是一个只会回一帧的假 agent：收到指令就按 mutate 篡改后回一个 prep 结果。
+func replyingLoop(a Action, mutate func(*wire.Envelope) *wire.Envelope) agentLoop {
+	return func(_ context.Context, stream wire.NodeAgent_ActionChannelClient) error {
+		env, err := stream.Recv()
+		if err != nil {
+			return nil
+		}
+		payload, err := EncodeResult(a, sampleResult(a))
+		if err != nil {
+			return err
+		}
+		frame := &wire.Envelope{ActionId: env.GetActionId(), Action: wire.Action_PREP, Payload: payload}
+		if err := stream.Send(mutate(frame)); err != nil {
+			return err
+		}
+		for {
+			if _, err := stream.Recv(); err != nil {
+				return nil
+			}
+		}
+	}
 }
 
 // TestFakeChannelBehaviour 是替身自身的行为约定（真实现没有这些开关，所以不放进共享用例）。

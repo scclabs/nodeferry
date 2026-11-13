@@ -21,6 +21,7 @@ type Envelope struct {
     ActionID string // 幂等键：同一 ActionID 重发只返回上次结果
     Action   Action // 白名单枚举：facts / prep / cutover / join / verify / reset
     Payload  []byte // 参数（hub→agent）或结果（agent→hub）结构体的 protobuf 序列化体
+    Error    string // 本动作失败的原因（人类可读）；成功时为空，此时 Payload 才有结果
 }
 
 type Action string
@@ -36,6 +37,10 @@ const (
 ```
 
 **线格式**：上线走 **gRPC + protobuf**；上面的 `Payload []byte` 就是该动作 args message 的 protobuf 序列化体，**不是 JSON 文本**（JSON 只用于本地配置与 `--report` 报告）。RPC 一览、`actionId` 幂等、版本协商与心跳见[身份与协议契约](contract-identity-protocol.md) §1 / §3。
+
+**失败怎么表达**：`Error` 非空即该动作失败，此时 `Payload` 不带结果。之所以要有这个字段：动作走一条长连接上的双向流（`ActionChannel`），失败不能表现为断流——那会连带废掉该节点上后续所有动作；只用 gRPC 状态码表达失败也没有第二条路可走。
+
+`Error` 与「通道已关闭」是两件事，不能互相顶替：前者说明节点侧**真的动过手**（可能已越过不可逆点），后者只说明**结果未知**（hub 只能记未知并对账，不盲目重发，见[身份与协议契约](contract-identity-protocol.md) §3.5）。`internal/contract` 里对应 `ActionFailedError` 与 `ErrChannelClosed`。
 
 **注意 `hello` / `enroll` / `renew` 不在白名单内**：它们是入网动作，不产生破坏性副作用，走独立的 RPC，不占动作白名单（身份与入网校验见[身份与协议契约](contract-identity-protocol.md) §2）。
 
@@ -141,12 +146,14 @@ type JoinSpec struct {
 
 | | |
 |---|---|
-| 参数 | `VerifyArgs{ Expect VerifyExpect }` |
+| 参数 | `VerifyArgs{ Expect VerifyExpect; PullImages bool }`（`PullImages` 默认 `false`） |
 | 结果 | `VerifyResult{ Checks []CheckResult }` |
 | 副作用 | 无（`PULL_IMAGES` 类可选动作默认关闭） |
 | 幂等 | 天然 |
 
 `VerifyExpect` 由 hub 给出**期望值**（目标集群 CA 指纹、期望的 API 入口），agent 只负责比对并报结论，不做"该不该通过"的决策。
+
+`PullImages` 是这条"只读"规则上唯一的例外，所以默认关闭：开了它，verify 会先拉镜像再报结论（镜像在窗口内可能拉不到）。字段真的在 `actions.proto` 的 `VerifyArgs` 里，不是文档里的口头约定。
 
 ### 2.6 `reset` —— 清理节点身份（破坏性）
 

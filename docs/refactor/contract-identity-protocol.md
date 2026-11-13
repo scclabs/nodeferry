@@ -37,10 +37,16 @@
 | `Heartbeat` | 双向 | — | 否 | 周期心跳，兼作在线视图来源（§3.2） |
 | `Enroll` | agent → hub | 是（重放返回同一结果；token 已消费时报"已入网，改走 `Renew`"） | 否 | 首次入网，凭 enrollment token 换正式证书（§2.2） |
 | `Renew` | agent → hub | 是（同一 CSR 重放返回同一证书） | 否 | 在已建立的 mTLS 上续期（§2.3） |
-| `RunAction` | hub → agent 请求，agent → hub 回执 | **是**（`actionId`） | 是 | 唯一能产生**破坏性**副作用的动作入口；`verify` 的可选 `PULL_IMAGES` 默认关闭（[动作契约](contract-actions.md) §2.5） |
+| `ActionChannel` | hub → agent 指令 / agent → hub 回执（一条双向流） | **是**（`actionId`） | 是 | 唯一能产生**破坏性**副作用的入口；`verify` 的可选 `PULL_IMAGES` 默认关闭（[动作契约](contract-actions.md) §2.5） |
 | `ReportState` | agent → hub | 是（幂等覆盖） | 否 | 上报本地动作进度与结果，重连即报 |
 
-**RPC 的落地**：生成代码在 `internal/wire/agent_grpc.pb.go`（服务端接口 `wire.NodeAgentServer`）——U3 在 agent 侧实现它，U2 在 hub 侧经 `internal/contract.GRPCChannel` 调 `RunAction`（回执必须自报 `actionId` 与动作名，对不上就丢弃）。`Heartbeat` 的实现形态是 **agent 发起的 unary 调用 + hub 应答**，不维护双向流状态：§3.2 的「连续 N 次未收到即判离线」仍然成立，应答只是给 agent 一个明确的在网信号。
+**RPC 的落地**：生成代码在 `internal/wire/agent_grpc.pb.go`（服务端接口 `wire.NodeAgentServer`）。**六个 RPC 全部由 hub 提供、agent 只调用**——这是「hub 是唯一监听方、agent 零入站」的直接后果（§1 入站监听行、§4 节点侧行）。
+
+动作因此不再表现为「hub 调 agent 的 unary」，而是 **`ActionChannel` 一条双向流**：agent 拨入后开流，hub 在流上写动作帧、agent 在流上写回执帧（下行是参数、上行是结果，靠 `actionId` 一一对应）。语义一个字没改：回执必须自报 `actionId` 与动作名，对不上就丢弃（`GRPCChannel.Run` 里那条读循环负责这件事）。hub 侧用 `internal/contract.NewGRPCChannel(stream, batchID)` 把服务端流包成 `NodeChannel`；agent 侧用 `internal/contract.ServeActionChannel` 消费这条流。
+
+> 修订记录（2026-11-16）：本文件原先写「U3 在 agent 侧实现 `NodeAgentServer`」并让 hub 经 `GRPCChannel` 调 `RunAction`，与「agent 零入站」以及「agent 证书只签 ClientAuth」直接冲突（一条 HTTP/2 连接上两端不能各自当服务端）。改成双向流后两处矛盾一起消失。
+
+`Heartbeat` 的实现形态是 **agent 发起的 unary 调用 + hub 应答**，不维护双向流状态：§3.2 的「连续 N 次未收到即判离线」仍然成立，应答只是给 agent 一个明确的在网信号。
 
 ## 2. 身份
 
@@ -74,6 +80,7 @@
 2. agent 首次启动：校验信任锚（**禁止跳过**）→ 带 token 调 `Enroll`。
 3. hub 校验：token 未被消费 + `machine-id` 在预登记名单内 + 对端 IP 在允许网段 → 签发客户端证书（有效期 **1 年**，对齐 kubeadm 叶子证书 8760h）。
 4. token 消费后即作废；重放返回同一结果（token 已消费时报"已入网，改走 `Renew`"，**不报失败**）。
+   「已入网」必须是**可判定的信号**，不是错误文本：`EnrollResponse.already_enrolled` 为真时 agent 改走 `Renew`，其余字段照旧（回放上次签发的证书）。否则 agent 只能靠猜错误文案，升级 hub 文案就断。
 
 ### 2.3 续期 `renew`
 

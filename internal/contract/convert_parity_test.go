@@ -42,6 +42,7 @@ func parityPairs() []parityPair {
 		{"VerifyResult", VerifyResult{}, wire.VerifyResult{}},
 		{"ResetArgs", ResetArgs{}, wire.ResetArgs{}},
 		{"ResetResult", ResetResult{}, wire.ResetResult{}},
+		{"ActionState", ActionState{}, wire.ActionState{}},
 		{"FactsArgs", FactsArgs{}, wire.FactsArgs{}},
 		{"Facts", nodefacts.Facts{}, wire.Facts{}},
 		{"EnvFacts", nodefacts.EnvFacts{}, wire.EnvFacts{}},

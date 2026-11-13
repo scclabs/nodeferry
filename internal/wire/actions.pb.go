@@ -689,8 +689,11 @@ func (x *CheckResult) GetDetail() string {
 }
 
 type VerifyArgs struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Expect        *VerifyExpect          `protobuf:"bytes,1,opt,name=expect,proto3" json:"expect,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Expect *VerifyExpect          `protobuf:"bytes,1,opt,name=expect,proto3" json:"expect,omitempty"`
+	// 可选：先拉取镜像再报结论。**默认关闭**（false）——验收不该在不可逆窗口之后再联网。
+	// 契约 §2.5 与身份契约 §1 都承诺了这个开关，字段必须真的存在，否则实现者只能去猜。
+	PullImages    bool `protobuf:"varint,2,opt,name=pull_images,json=pullImages,proto3" json:"pull_images,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -730,6 +733,13 @@ func (x *VerifyArgs) GetExpect() *VerifyExpect {
 		return x.Expect
 	}
 	return nil
+}
+
+func (x *VerifyArgs) GetPullImages() bool {
+	if x != nil {
+		return x.PullImages
+	}
+	return false
 }
 
 type VerifyResult struct {
@@ -924,10 +934,12 @@ const file_nodeferry_v1_actions_proto_rawDesc = "" +
 	"\vCheckResult\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x0e\n" +
 	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x16\n" +
-	"\x06detail\x18\x03 \x01(\tR\x06detail\"@\n" +
+	"\x06detail\x18\x03 \x01(\tR\x06detail\"a\n" +
 	"\n" +
 	"VerifyArgs\x122\n" +
-	"\x06expect\x18\x01 \x01(\v2\x1a.nodeferry.v1.VerifyExpectR\x06expect\"A\n" +
+	"\x06expect\x18\x01 \x01(\v2\x1a.nodeferry.v1.VerifyExpectR\x06expect\x12\x1f\n" +
+	"\vpull_images\x18\x02 \x01(\bR\n" +
+	"pullImages\"A\n" +
 	"\fVerifyResult\x121\n" +
 	"\x06checks\x18\x01 \x03(\v2\x19.nodeferry.v1.CheckResultR\x06checks\"%\n" +
 	"\tResetArgs\x12\x18\n" +

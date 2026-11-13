@@ -13,7 +13,7 @@ option go_package = "github.com/scclabs/nodeferry/internal/wire;wire";
 // FactsArgs 无参数。
 message FactsArgs {}
 
-// facts 的结果是 Facts（见 facts.proto），直接作为 RunAction 回执的 payload。
+// facts 的结果是 Facts（见 facts.proto），直接作为动作回执（ActionChannel 上行帧）的 payload。
 
 // ---- prep：节点侧准备（幂等，可重复；会改节点）----
 
@@ -105,6 +105,9 @@ message CheckResult {
 
 message VerifyArgs {
   VerifyExpect expect = 1;
+  // 可选：先拉取镜像再报结论。**默认关闭**（false）——验收不该在不可逆窗口之后再联网。
+  // 契约 §2.5 与身份契约 §1 都承诺了这个开关，字段必须真的存在，否则实现者只能去猜。
+  bool pull_images = 2;
 }
 
 message VerifyResult {

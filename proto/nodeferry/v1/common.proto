@@ -33,4 +33,9 @@ message Envelope {
   Action action = 2;
   // 参数（hub → agent）或结果（agent → hub）结构体的序列化体。
   bytes payload = 3;
+  // 动作失败的原因（人类可读，进日志与报告）；成功时为空。
+  //
+  // 有它才能在长连接上表达「这一个动作失败了」而不必把整条流打断：只靠 gRPC 状态码的话，
+  // 一个动作的失败会连带废掉该节点上后续所有动作。失败时 payload 不带结果。
+  string error = 4;
 }

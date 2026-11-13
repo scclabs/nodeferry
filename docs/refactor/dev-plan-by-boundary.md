@@ -74,6 +74,8 @@
 
 **U1 进度**：六项冻结与完成态三项（接口冻结 / 契约测试 / 真·假两个实现）**均已收口**（2026-11-13）：线格式落 `proto/nodeferry/v1/*.proto`（生成物 `internal/wire` 入库，`make proto` 重生成），值类型与 `NodeChannel` / `Locate` 落 `internal/contract`，同一套契约用例同时跑真实现（`GRPCChannel`，gRPC over bufconn）与假实现（`FakeChannel`），另有反射断言把契约里的 Go 速记与生成类型钉成一一对应。契约里凡与[方案](no-ssh-agent-gpu-batch.md) §3.3 冲突的签名与线格式，一律以契约文档为准（方案已同步修订）。
 
+**U1 契约修订（2026-11-16，U3 开工前）**：冻结物内部有一处自相矛盾——「agent 不新增任何入站监听」（身份契约 §1/§4，且 agent 证书只签 ClientAuth）与「U3 在 agent 侧实现 `NodeAgentServer`、U2 经 `GRPCChannel` 调 `RunAction`」不能同时成立。裁定结果：**动作改走 `ActionChannel` 一条双向流**（agent 拨入、hub 提供服务），六个 RPC 全部由 hub 提供、agent 只调用。同批补齐三处「文档承诺了、线格式里没有」的口子：`Envelope.Error`（单个动作失败不再表现为断流）、`VerifyArgs.PullImages`（默认关闭）、`EnrollResponse.already_enrolled`（「已入网，改走 Renew」必须可判定）。`internal/contract` 相应新增 `ActionState` 领域类型与 `ErrChannelClosed`/`ActionFailedError` 两个可判定的错误面。U2/U3 据此同步，不再有第二份口径。
+
 ### U2 hub
 
 | 项 | 内容 |

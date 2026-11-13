@@ -2,30 +2,131 @@ package contract
 
 import (
 	"context"
+	"errors"
 	"fmt"
-
-	"google.golang.org/grpc"
+	"io"
+	"sync"
 
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
-// GRPCChannel 是 NodeChannel 的真实实现：把类型化动作包成 Envelope，走 mTLS 上的
-// NodeAgent.RunAction，再把回执解回类型化结果。
+// GRPCChannel 是 NodeChannel 的真实实现：hub 侧**一条已建立的 agent 动作流**。
 //
-// 它只做三件事：编码、调用、解码——重试、并发、熔断、冷却、对账全在 hub 侧（U2），
+// 它不再"调远端"——写一帧指令、等一帧回执而已。之所以能这样，是因为 hub 是唯一监听方、
+// agent 零入站（contract-identity-protocol.md §1/§4）：连接由 agent 拨入，ActionChannel 双向流
+// 由 hub 提供服务，动作就从这条流上下去、结果从这条流上回来。
+//
+// 它只做三件事：编码、收发、解码——重试、并发、熔断、冷却、对账全在 hub 侧（U2），
 // 这样"什么时候重发"是一处判断，而不是散在每个动作里。
 type GRPCChannel struct {
-	client  wire.NodeAgentClient
 	batchID string
+	stream  Stream
+
+	// writeMu 串行化写侧：两条指令帧交错会让对端读到半条。
+	writeMu sync.Mutex
+
+	mu        sync.Mutex
+	waiters   map[string]chan *wire.Envelope
+	closed    bool
+	closedErr error
+	unmatched int
+
+	// done 在读循环结束时关闭，用来把"连接没了"这个事实瞬间广播给所有在途动作。
+	done chan struct{}
 }
 
-// NewGRPCChannel 构造真实现。
+// ErrChannelClosed 表示这条动作流已经不可用（对端断开或对端正常收流）。
+//
+// 在途动作遇到它时结果是**未知**，不是失败：hub 据此记"未知"并对账，绝不盲目重发
+// （contract-identity-protocol.md §3.5）。
+var ErrChannelClosed = errors.New("动作流已关闭")
+
+// ActionFailedError 表示**动作真的执行了，并且失败了**。
+//
+// 与 ErrChannelClosed 的区别是 hub 记不记账：前者说明节点侧已经动过手（可能已越过不可逆点），
+// 后者只说明"没拿到结果"。两者混为一谈会让报告把"没跑"写成"搬坏一半"。
+type ActionFailedError struct {
+	Node   Node
+	Action Action
+	Reason string
+}
+
+func (e *ActionFailedError) Error() string {
+	return fmt.Sprintf("节点 %s（%s）的 %s 失败: %s", e.Node.Name, e.Node.Key(), e.Action, e.Reason)
+}
+
+// NewGRPCChannel 绑定一条动作流（hub 侧的服务端流）。
 //
 // batchID 是幂等键 actionId 的第一段（见 ActionID）：一个批次一个。hub 重启后批次由人重提交、
 // 批次 ID 变化，actionId 随之变化——跨重启的幂等由 agent 的本地事实承担，不靠 hub 记忆。
-func NewGRPCChannel(cc grpc.ClientConnInterface, batchID string) *GRPCChannel {
-	return &GRPCChannel{client: wire.NewNodeAgentClient(cc), batchID: batchID}
+func NewGRPCChannel(stream Stream, batchID string) *GRPCChannel {
+	return &GRPCChannel{
+		batchID: batchID,
+		stream:  stream,
+		waiters: make(map[string]chan *wire.Envelope),
+		done:    make(chan struct{}),
+	}
+}
+
+// Run 是这条流唯一的读者：把回执按 actionId 交给等待者，流一结束就唤醒所有在途动作。
+//
+// hub 的 ActionChannel 处理体直接返回它的结果——Run 返回即代表这条 agent 连接的动作面关闭。
+// 必须恰好有一个 goroutine 调用它：两个读者会互相抢帧。
+func (c *GRPCChannel) Run(ctx context.Context) error {
+	for {
+		frame, err := c.stream.Recv()
+		if err != nil {
+			c.shutdown(err)
+			if errors.Is(err, io.EOF) {
+				// 对端正常收流：不是错误。
+				return nil
+			}
+			return fmt.Errorf("读动作流失败: %w", err)
+		}
+
+		id := frame.GetActionId()
+		c.mu.Lock()
+		wait, ok := c.waiters[id]
+		if ok {
+			delete(c.waiters, id)
+		} else {
+			// 对不上就丢弃：绝不按"这个节点刚回过一个结果"来认领（回执必须自报家门）。
+			c.unmatched++
+		}
+		c.mu.Unlock()
+		if !ok {
+			continue
+		}
+		// 带缓冲的通道：读者永不阻塞在投递上。
+		wait <- frame
+	}
+}
+
+// Unmatched 返回被丢弃的回执条数（对不上 actionId 的帧）。
+//
+// 丢弃是契约要求的，但不能无声：hub 侧据此落一条 warn。
+func (c *GRPCChannel) Unmatched() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unmatched
+}
+
+// shutdown 关闭这条流并唤醒所有等待者，只生效一次。
+func (c *GRPCChannel) shutdown(cause error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	if cause == nil || errors.Is(cause, io.EOF) {
+		c.closedErr = ErrChannelClosed
+	} else {
+		c.closedErr = fmt.Errorf("%w: %w", ErrChannelClosed, cause)
+	}
+	c.mu.Unlock()
+	close(c.done)
 }
 
 // Facts 采集节点事实（只读）。
@@ -119,13 +220,29 @@ func (c *GRPCChannel) run(ctx context.Context, node Node, a Action, args any) (a
 		return nil, err
 	}
 
-	resp, err := c.client.RunAction(ctx, &wire.RunActionRequest{
-		Envelope: &wire.Envelope{ActionId: id, Action: wa, Payload: payload},
-	})
+	wait, err := c.register(id)
+	if err != nil {
+		return nil, err
+	}
+	defer c.unregister(id)
+
+	c.writeMu.Lock()
+	err = c.stream.Send(&wire.Envelope{ActionId: id, Action: wa, Payload: payload})
+	c.writeMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("向节点 %s（%s）下发 %s 失败: %w", node.Name, node.Key(), a, err)
 	}
-	env, err := envelopeFromWire(resp.GetEnvelope())
+
+	var frame *wire.Envelope
+	select {
+	case frame = <-wait:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("等节点 %s（%s）的 %s 回执: %w", node.Name, node.Key(), a, ctx.Err())
+	case <-c.done:
+		return nil, fmt.Errorf("节点 %s（%s）的 %s: %w", node.Name, node.Key(), a, c.closedError())
+	}
+
+	env, err := envelopeFromWire(frame)
 	if err != nil {
 		return nil, fmt.Errorf("节点 %s 的 %s 回执不可用: %w", node.Name, a, err)
 	}
@@ -137,6 +254,37 @@ func (c *GRPCChannel) run(ctx context.Context, node Node, a Action, args any) (a
 	if env.Action != a {
 		return nil, fmt.Errorf("节点 %s 的回执动作是 %s，期望 %s：丢弃", node.Name, env.Action, a)
 	}
+	if env.Error != "" {
+		return nil, &ActionFailedError{Node: node, Action: a, Reason: env.Error}
+	}
 
 	return DecodeResult(a, env.Payload)
+}
+
+// register 登记一个在途动作，并拦下重复的 actionId。
+func (c *GRPCChannel) register(id string) (chan *wire.Envelope, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, c.closedErr
+	}
+	if _, dup := c.waiters[id]; dup {
+		// 同一批次/节点/动作只能有一个在飞：并发同发两个由编程错误造成，不是网络问题。
+		return nil, fmt.Errorf("actionId %q 已经有一个动作在途，不重复下发", id)
+	}
+	wait := make(chan *wire.Envelope, 1)
+	c.waiters[id] = wait
+	return wait, nil
+}
+
+func (c *GRPCChannel) unregister(id string) {
+	c.mu.Lock()
+	delete(c.waiters, id)
+	c.mu.Unlock()
+}
+
+func (c *GRPCChannel) closedError() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closedErr
 }

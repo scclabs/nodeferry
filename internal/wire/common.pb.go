@@ -102,7 +102,12 @@ type Envelope struct {
 	ActionId string `protobuf:"bytes,1,opt,name=action_id,json=actionId,proto3" json:"action_id,omitempty"`
 	Action   Action `protobuf:"varint,2,opt,name=action,proto3,enum=nodeferry.v1.Action" json:"action,omitempty"`
 	// 参数（hub → agent）或结果（agent → hub）结构体的序列化体。
-	Payload       []byte `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	Payload []byte `protobuf:"bytes,3,opt,name=payload,proto3" json:"payload,omitempty"`
+	// 动作失败的原因（人类可读，进日志与报告）；成功时为空。
+	//
+	// 有它才能在长连接上表达「这一个动作失败了」而不必把整条流打断：只靠 gRPC 状态码的话，
+	// 一个动作的失败会连带废掉该节点上后续所有动作。失败时 payload 不带结果。
+	Error         string `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -158,15 +163,23 @@ func (x *Envelope) GetPayload() []byte {
 	return nil
 }
 
+func (x *Envelope) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
 var File_nodeferry_v1_common_proto protoreflect.FileDescriptor
 
 const file_nodeferry_v1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x19nodeferry/v1/common.proto\x12\fnodeferry.v1\"o\n" +
+	"\x19nodeferry/v1/common.proto\x12\fnodeferry.v1\"\x85\x01\n" +
 	"\bEnvelope\x12\x1b\n" +
 	"\taction_id\x18\x01 \x01(\tR\bactionId\x12,\n" +
 	"\x06action\x18\x02 \x01(\x0e2\x14.nodeferry.v1.ActionR\x06action\x12\x18\n" +
-	"\apayload\x18\x03 \x01(\fR\apayload*\\\n" +
+	"\apayload\x18\x03 \x01(\fR\apayload\x12\x14\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error*\\\n" +
 	"\x06Action\x12\x0f\n" +
 	"\vUNSPECIFIED\x10\x00\x12\t\n" +
 	"\x05FACTS\x10\x01\x12\b\n" +

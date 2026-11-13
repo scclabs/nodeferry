@@ -58,7 +58,7 @@ vm.panic_on_oom                        0
 |---|---|---|
 | containerd 运行中 | `systemctl is-active containerd` | 节点无法起任何 Pod |
 | `SystemdCgroup = true` | `grep -E 'SystemdCgroup\s*=\s*true' /etc/containerd/config.toml` | kubelet 报 cgroup driver 不一致 |
-| 镜像加速已配置 | `ls /etc/containerd/certs.d/registry.k8s.io/hosts.toml` | 无外网时 pause 与代理镜像拉不下来 |
+| 镜像加速已配置 | certs.d 根（`config.toml` 的 `config_path`，缺省 `/etc/containerd/certs.d`）下，**被引用的** registry 前缀（pause/sandbox 镜像与代理镜像所在前缀）都有 `hosts.toml` | 无外网时 pause 与代理镜像拉不下来 |
 | runc 可执行 | `awk -F'"' '/BinaryName/{print $2}' /etc/containerd/config.toml` 后 `-x` 判断 | 起容器失败 |
 | pause 镜像在本地 | `crictl images \| grep <sandbox>` | 属**提示**：join 后 kubelet 首次会自己拉 |
 | containerd 开机自启 | `systemctl is-enabled containerd` | 属**提示**：重启后节点起不来 |

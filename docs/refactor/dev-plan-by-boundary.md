@@ -98,6 +98,8 @@
 
 **已知要修的缺陷（实测发现）**：镜像加速判据写错了对象——`nodefacts/facts.go` 只检查 `/etc/containerd/certs.d/registry.k8s.io/hosts.toml`，而真机 `certs.d` 下实际是 `nvcr.io`、`<私有 registry 前缀>`、`docker.io`、`quay.io` 四个前缀，**检查的那个不存在、存在的全没检查**。U3 应改为"`config.toml` 的 `config_path` 下每个被引用的 registry 前缀都有对应 `hosts.toml`"。
 
+**落进展（2026-11-16，U3 第一批）**：`internal/nodefacts/{env.go,collect.go}` 落地 Go 原生采集——`Env` 是"文件系统根前缀 + 两个 OS 原语"，测试用"真实临时文件系统 + 假命令"，不模拟文件系统；`facts` 动作因此不再依赖 awk/grep/sed/base64 那 30 余处外部命令。上面那条缺陷按既定口径修好，且**两条路径同步修**（SSH 旧路的脚本随 U5 删除，在此之前两者必须同判）：certs.d 根取 `config.toml` 的 `config_path`（缺省 `/etc/containerd/certs.d`），被引用的前缀只取"暂停/沙箱镜像 + 代理镜像"，一个都取不到时**不算就绪**（证明不了的事不许当成就绪）。同批统一一处事实语义：`DiskFreeMB`/`StagingMB` 量不到时为 `-1`（未知），不再退回 `0`——`0` 会被读成"磁盘满了"，而两者在门禁上同样是硬失败，判定不变。
+
 ### U4 move
 
 | 项 | 内容 |

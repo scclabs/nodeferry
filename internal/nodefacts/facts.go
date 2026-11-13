@@ -164,18 +164,53 @@ kv sysctl "$(for k in net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables net
 kv containerd_active "$(systemctl is-active containerd 2>/dev/null || true)"
 kv containerd_enabled "$(systemctl is-enabled containerd 2>/dev/null || true)"
 kv containerd_systemd_cgroup "$(grep -Eq '^[[:space:]]*SystemdCgroup[[:space:]]*=[[:space:]]*true' "$cc" 2>/dev/null && echo 1 || echo 0)"
-kv containerd_config_path "$(awk -F'"' '/^[[:space:]]*config_path/{print $2; exit}' "$cc" 2>/dev/null)"
-kv containerd_sandbox "$(awk -F'"' '/^[[:space:]]*sandbox[[:space:]]*=/{print $2; exit}' "$cc" 2>/dev/null)"
+# 三个值先取出来复用：既省掉重复的 awk，也让 registry_mirror 的判据与报告出去的值同源。
+_cc_config_path="$(awk -F'"' '/^[[:space:]]*config_path/{print $2; exit}' "$cc" 2>/dev/null)"
+_cc_sandbox="$(awk -F'"' '/^[[:space:]]*sandbox[[:space:]]*=/{print $2; exit}' "$cc" 2>/dev/null)"
+# 从 image: 之后取，而不是取行内第 2 个字段：YAML 列表写法（短横线 + image:）下第 2 个字段
+# 是 image: 本身。与 collect.go 的 proxyImageFromManifest 同步修，两条路径判据必须一致。
+_proxy_image="$(awk '/image:/{sub(/^[^:]*image:[[:space:]]*/,""); print $1; exit}' /etc/kubernetes/manifests/nginx-proxy.yml 2>/dev/null)"
+_certsd="${_cc_config_path:-/etc/containerd/certs.d}"
+kv containerd_config_path "$_cc_config_path"
+kv containerd_sandbox "$_cc_sandbox"
 kv containerd_runc "$(awk -F'"' '/^[[:space:]]*BinaryName/{print $2; exit}' "$cc" 2>/dev/null)"
 # "配置里写了 runc"不等于"runc 可执行"：单独探测，避免假绿灯。
 kv runc_ok "$(r=$(awk -F'"' '/^[[:space:]]*BinaryName/{print $2; exit}' "$cc" 2>/dev/null); [ -n "$r" ] && [ -x "$r" ] && echo 1 || echo 0)"
-kv registry_mirror "$([ -f /etc/containerd/certs.d/registry.k8s.io/hosts.toml ] && echo 1 || echo 0)"
+# 镜像加速的判据：**真正会被拉取的镜像前缀**（pause/sandbox 与代理镜像）在 certs.d 根下
+# 是否都有 hosts.toml。写死 registry.k8s.io 是错的：真机 certs.d 下是 nvcr.io、私有前缀、
+# docker.io、quay.io —— 检查的那个不存在（假阴性，硬失败整批），真正被引用的一个都没查
+# （假阳性，放行后卡在不可逆窗口里）。certs.d 根取自 config.toml 的 config_path。
+#
+# 本段是**旧 SSH 路径**的采集实现，随 U5 与整份脚本一起删除；新 agent 用 Go 原生采集
+# （internal/nodefacts/collect.go）。在删除之前，两条路径的判据必须一致。
+# 镜像前缀规则与 docker 一致：没有 / 或首段不含 . : 且不是 localhost 的，都算 docker.io。
+_registry_prefix() {
+  case "$1" in
+    */*) _p="${1%%/*}" ;;
+    *) _p=docker.io ;;
+  esac
+  case "$_p" in
+    *.*|*:*|localhost) printf '%s' "$_p" ;;
+    *) printf '%s' docker.io ;;
+  esac
+}
+_registry_mirror() {
+  _n=0
+  for _img in "$_cc_sandbox" "$_proxy_image"; do
+    [ -n "$_img" ] || continue
+    _n=$((_n + 1))
+    [ -r "$_certsd/$(_registry_prefix "$_img")/hosts.toml" ] || return 1
+  done
+  # 一个被引用的镜像都取不到时不算就绪：证明不了的事不许当成就绪。
+  [ "$_n" -gt 0 ]
+}
+kv registry_mirror "$(_registry_mirror && echo 1 || echo 0)"
 kv cni_bins "$(ls /opt/cni/bin 2>/dev/null | tr '\n' ',')"
 kv cni_conf_dir "$([ -d /etc/cni/net.d ] && echo 1 || echo 0)"
 kv proxy_manifest "$([ -r /etc/kubernetes/manifests/nginx-proxy.yml ] && echo 1 || echo 0)"
-kv proxy_image "$(awk '/image:/{print $2; exit}' /etc/kubernetes/manifests/nginx-proxy.yml 2>/dev/null)"
+kv proxy_image "$_proxy_image"
 # 代理镜像在不在本地：不在 + 拉不到 = 代理起不来 = join 卡死。只读探测，判不了就报 unknown。
-kv proxy_image_local "$(img="$(awk '/image:/{print $2; exit}' /etc/kubernetes/manifests/nginx-proxy.yml 2>/dev/null)"; [ -n "$img" ] || exit 0; command -v crictl >/dev/null 2>&1 || { echo unknown; exit 0; }; crictl -r unix:///run/containerd/containerd.sock inspecti "$img" >/dev/null 2>&1 && { echo 1; exit 0; }; crictl -r unix:///run/containerd/containerd.sock images 2>/dev/null | awk -v n="${img##*/}" 'index($0,n){f=1} END{print (f?"1":"0")}')"
+kv proxy_image_local "$(img="$_proxy_image"; [ -n "$img" ] || exit 0; command -v crictl >/dev/null 2>&1 || { echo unknown; exit 0; }; crictl -r unix:///run/containerd/containerd.sock inspecti "$img" >/dev/null 2>&1 && { echo 1; exit 0; }; crictl -r unix:///run/containerd/containerd.sock images 2>/dev/null | awk -v n="${img##*/}" 'index($0,n){f=1} END{print (f?"1":"0")}')"
 kv kubeadm_version "$(kubeadm version -o short 2>/dev/null)"
 kv kubelet_unit_bin "$(systemctl cat kubelet 2>/dev/null | sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' | head -1)"
 kv kubelet_env "$([ -r /etc/kubernetes/kubelet.env ] && echo 1 || echo 0)"
@@ -244,12 +279,14 @@ func Collect(ctx context.Context, ex Executor, host, toolsDir string) (Facts, er
 		return Facts{}, fmt.Errorf("解析 %s 的采集输出: %w", host, err)
 	}
 	f := Facts{
-		Host:                 host,
-		CollectedAt:          time.Now(),
-		Hostname:             kv["hostname"],
-		KubeletState:         orUnknown(kv["kubelet_state"]),
-		DiskFreeMB:           atoi(kv["disk_free_mb"]),
-		StagingMB:            atoi(kv["staging_mb"]),
+		Host:         host,
+		CollectedAt:  time.Now(),
+		Hostname:     kv["hostname"],
+		KubeletState: orUnknown(kv["kubelet_state"]),
+		// 量不到即为 -1（未知），不要退回 0：0 在报告里长得像"磁盘满了"，
+		// 而且 agent 的 Go 原生采集（collect.go）对同一事实用同一约定，两条路径必须一致。
+		DiskFreeMB:           atoiOrUnknown(kv["disk_free_mb"]),
+		StagingMB:            atoiOrUnknown(kv["staging_mb"]),
 		IdentityStores:       splitCSV(kv["identities"]),
 		ProxyUpstreams:       splitCSV(kv["upstreams"]),
 		KubeletServer:        kv["kubelet_server"],

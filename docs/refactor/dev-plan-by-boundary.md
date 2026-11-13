@@ -100,6 +100,8 @@
 
 **落进展（2026-11-16，U3 第一批）**：`internal/nodefacts/{env.go,collect.go}` 落地 Go 原生采集——`Env` 是"文件系统根前缀 + 两个 OS 原语"，测试用"真实临时文件系统 + 假命令"，不模拟文件系统；`facts` 动作因此不再依赖 awk/grep/sed/base64 那 30 余处外部命令。上面那条缺陷按既定口径修好，且**两条路径同步修**（SSH 旧路的脚本随 U5 删除，在此之前两者必须同判）：certs.d 根取 `config.toml` 的 `config_path`（缺省 `/etc/containerd/certs.d`），被引用的前缀只取"暂停/沙箱镜像 + 代理镜像"，一个都取不到时**不算就绪**（证明不了的事不许当成就绪）。同批统一一处事实语义：`DiskFreeMB`/`StagingMB` 量不到时为 `-1`（未知），不再退回 `0`——`0` 会被读成"磁盘满了"，而两者在门禁上同样是硬失败，判定不变。门禁判据同批抽出为 `internal/gate`（原 `internal/move/preconditions.go`）：hub、CLI 与 agent 三处共用同一份纯函数，兑现[动作契约](contract-actions.md) §1 的承诺。
 
+**落进展（2026-11-17，U3 第二批）**：agent 侧骨架与动作分开落地。① `internal/agent`：`Dial`（两种模式都必须带信任锚，禁止跳过校验；未入网时**不带客户端证书**，见[身份契约](contract-identity-protocol.md) §1 的修订记录）、`Enroll`/`Renew`、`Heartbeat`、`ActionChannel` 动作流与 `Journal`（本地进度账接口）。② `internal/agent/state`：文件版进度账（追加式 JSONL + fsync = 契约 §3.3 的"先落盘、后回执"）。③ `internal/nodeio`：动作侧可写接缝（与采集共用同一根前缀与命令注入）。④ `internal/agent/actions`：六个动作 Go 原生实现；`facts` 复用采集，其余五个按[动作契约](contract-actions.md)实现——**不是**把旧 bash 逐行翻译，两者不一致的地方逐条记在[动作迁移差异清单](action-migration-deltas.md)，U5 删旧路径时照它核对。⑤ 窗口内 join 凭据的载体定为 `ToolsDir/join-spec.json`（0600、原子写、join 成功即删，契约 §3）。
+
 ### U4 move
 
 | 项 | 内容 |

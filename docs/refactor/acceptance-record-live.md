@@ -282,7 +282,8 @@
    | `.54` maas→mlops | 三处删除都落地 ✓（但 join 因**节点 CA 布局**被上一次人工 drill 弄坏而失败，见发现 4） |
    | `.53` maas→mlops **带 `--keep-source-node`** | 源侧按开关**留着** ✓；目标侧仍删掉自己的旧登记 ✓；join/verify 成功 ✓ |
    | `.53` mlops→maas（默认） | 源侧删 Node+CiliumNode ✓；**目标侧把上一步特意留下的那条旧登记删掉** ✓（自我修复）；join/verify 成功 ✓ |
-   | CSR 清理 | 两个集群里都**没有** `system:node:<名字>` 用户名的 CSR（实测 username 是 `system:bootstrap:<tokenID>`）——判据已改成读请求体 CN（PEM/DER 都收），单测钉住；真机上 maas 里还留着 `.52`/`.53`/`.54` 的 8 条自举 CSR，下一次搬离 maas 时会被清掉 |
+   | CSR 清理 | 两个集群里都**没有** `system:node:<名字>` 用户名的 CSR（实测 username 是 `system:bootstrap:<tokenID>`，请求体还是 PEM）——判据已改成读请求体 CN（PEM/DER 都收），单测钉住。改完后真机复验：`.53` 搬离 maas 时报 `count=2`（它当时正好有 2 条）、同一时段人手搬 `.52` 离开 mlops 也报 `count=2`；搬回后清单里**旧的都没了、新的（本次 join 自己签的那条）都在**——`maas` 只剩 `.54` 旧的 5 条 + `.52` 2 条 + `.53` 新签 1 条，`mlops` 只剩 `.54` 新签 1 条 |
+   | `.54` 修回来（两次修复合起来验收） | CA 布局修好后重跑同一条 `move`：批次 `b-20261114T054758-0001` 判 `path=no-source nextAction=join`、`effectiveActions="prep → join → verify"`、`droppedCutover`（代理已指向目标，窗口还开着），issuing 了一份新凭据（`tokenId=t8qleb`）→ join 成功 → verify 成功；`mlops` 里 `.54` Ready、UID 换成 `38c93db4-…`，`maas` 里 NotFound，本机 `kubelet` active、`kubelet-client-current.pem` 在位、`/etc/kubernetes/pki` 又是软链 |
 2. **搬走之后，源集群里会留一个 `NotReady` 的 Node 对象**：真机上 `mlops` 保留 `cn-a3`…`cn-a5`
    的对象十多个小时（`kube-controller-manager` 的 `pod-eviction-timeout` 量级）。它不影响
    目标集群，但会让"按源集群 Node 年龄判冷却"的护栏在**刚搬走的机器**上读到旧对象——
@@ -309,7 +310,8 @@
    `authentication.x509.clientCAFile` 读不到文件，进程直接退出（真机日志：
    `failed to run Kubelet: open /etc/kubernetes/ssl/ca.crt: no such file or directory`），
    而 `kubeadm join` 只报 `error execution phase kubelet-wait-bootstrap` + 4 分钟超时。
-   本轮先用"把 `pki` 恢复成软链 + 用目标集群 kubeconfig 里的 CA 写 `ssl/ca.crt`"把它修回去。
+   本轮先用"把 `pki` 恢复成软链 + 用目标集群 kubeconfig 里的 CA 写 `ssl/ca.crt`"把它修回去，
+   修完重跑同一条 `move` 一次通过（13:48，见上表）。
    **待定**：这种形态偏离现在只被门禁记为 note，是否该升级成门禁不通过（"别开窗口，先说清"），
    或者让 `JoinSpec` 带上目标 CA（PEM）由 `join` 主动落到 `ssl/ca.crt`——两个方向都要单独定。
 
@@ -319,3 +321,9 @@
    能修回这台机器**。判据已改为 `ClientCertCN != "" || KubeletState == "active"`
    （理由与代价不对称见 `contract-actions.md` §5）。这个缺口与被修掉的那一版
    `join` 幂等判据（`705d6e7`）是同一类：**同一件事的两个判据必须落在同一个量上**。
+
+   真机复验：修好后重跑，hub 日志明写 `path=no-source nextAction=join
+   effectiveActions="prep → join → verify" droppedCutover`，join 成功、节点重新成为
+   `mlops` 的 Ready 成员（上表最后一行）。**顺带撞出第三个缺口**：源登记已经被清理删掉，
+   而冷却判据把它当成"判据读不到"→ 整批拒绝，重跑压根进不来（见发现 3 的 2026-11-14
+   修正）——三处判据是同一件事的三面：*我不再知道它曾经在哪* ≠ *它不该继续往前*。

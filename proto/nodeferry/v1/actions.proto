@@ -65,6 +65,14 @@ message JoinSpec {
   string ca_cert_hash = 3;
   // kubespray worker 约定：localhost:6443；空则不改写
   string server_override = 4;
+  // 目标集群 CA 证书的 PEM（公开材料，不是凭据）。
+  //
+  // 它是**自愈材料**：kubespray 的约定是 /etc/kubernetes/pki 软链到 /etc/kubernetes/ssl，
+  // 于是 kubeadm 写 pki/ca.crt 就等于写 kubelet 实际读的 ssl/ca.crt；一旦那个软链被换成
+  // 真目录，两个路径就是两个文件，cutover 删掉 ssl/ca.crt 之后没人补，kubelet 起不来
+  // （真机 2026-11-14）。带上下这一份，agent 就能在"kubelet 读的路径上没有 CA"时把它落下去。
+  // 正常布局的节点上 agent 什么都不做（让 kubeadm 自己下载并校验 token 哈希）。
+  string ca_cert_pem = 5;
 }
 
 message CutoverArgs {

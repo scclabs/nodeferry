@@ -217,10 +217,37 @@ type JoinSpec struct {
     Token        string // 明文，仅本动作生命周期内存在
     CACertHash   string // sha256:…（离线由注册表 CA 指纹算得）
     ServerOverride string // kubespray worker 约定：localhost:6443；空则不改写
+    CACertPEM    string // 目标集群 CA 证书（公开材料）：证书目录偏离时的自愈材料，见 §2.4.1
 }
 ```
 
-`Token` 不得出现在 `JoinResult`、日志、错误信息中。
+`Token` 不得出现在 `JoinResult`、日志、错误信息中（日志里只打 `joinSpecSummary`）。
+
+### 2.4.1 为什么 `JoinSpec` 里要带一份 CA 证书
+
+`CAFingerprint` 之外再带一份 **PEM**，只为一件事：**证书目录偏离时的自愈**。
+
+kubespray 的形态约定是 `/etc/kubernetes/pki` **软链到** `/etc/kubernetes/ssl`（`requirements.md` §形态），
+于是 `kubeadm` 写 `pki/ca.crt` 就等于写 kubelet 实际读的 `ssl/ca.crt`，节点上"谁写、谁读"天然一致。
+一旦那个软链被换成一个**真目录**（不在本工具职责内，但现场确实会有人留下这种形状），两个路径就是
+两个不同的文件：`cutover` 删掉 `ssl/ca.crt` 之后 `kubeadm` 把 CA 落到 `pki/ca.crt`，kubelet 读
+`ssl/ca.crt` 读不到，进程直接退出（`failed to run Kubelet: open /etc/kubernetes/ssl/ca.crt: no such
+file or directory`），而 `kubeadm` 只在 **4 分钟后**报一句 `kubelet-wait-bootstrap` 超时——一句看
+不出病因的话（真机 2026-11-14，`.54`）。
+
+所以：**hub 下发 CA，agent 在判据成立时落盘**。两边各有一条判据，方向相反：
+
+| 谁 | 判据 | 不成立时 |
+|---|---|---|
+| hub（装配 `JoinSpec` 时） | 拿到的 CA 与注册表 CA 指纹**一致** | 读不出来/对不上 → **拒绝整批**（登记凭据与注册表打架，窗口还没开，此时停下最便宜）；没有 CA（旧 hub）→ 只留痕（`caCertPem=无`）并继续 |
+| agent（跑 `kubeadm` 之前） | `ssl/ca.crt` **不在**、且 `ssl` 与 `pki` 解析到**不同**实体、且这份 CA 与本次 `CACertHash` 一致 | 任一不成立 → 什么都不做 |
+
+agent 的判据只落在"证书目录偏离"这一种形态上，因此**正常节点一个字节都不动**：那份文件由 `kubeadm`
+自己下载并做 token 哈希校验，别抢它的活。偏离的节点上则没有别的出路——无论如何 `kubeadm` 都写不到
+kubelet 读的那个路径。落盘这件事会写进 kubeadm 的日志（`# nodeferry: …` 一行），失败时它就在错误
+携带的日志尾部里，排障的人第一眼就能看到"CA 是补过的"。
+
+`CACertPEM` 是公开材料（证书，不是私钥），但同样**不进日志**：`joinSpecSummary` 只报它有多大。
 
 ### 2.5 `verify` —— 验收（只读，允许异步）
 

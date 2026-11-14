@@ -1,10 +1,13 @@
 package hub
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/scclabs/nodeferry/internal/cluster"
+	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/registry"
 )
 
@@ -69,11 +72,11 @@ func TestJoinSpecForRejectsHalfCredentials(t *testing.T) {
 		{ID: "abc123"},
 		{},
 	} {
-		if _, err := joinSpecFor(to, tok); err == nil {
+		if _, err := joinSpecFor(to, tok, nil); err == nil {
 			t.Errorf("token %+v 应当被拒绝", tok)
 		}
 	}
-	spec, err := joinSpecFor(to, cluster.BootstrapToken{ID: "abc123", Secret: "0123456789abcdef"})
+	spec, err := joinSpecFor(to, cluster.BootstrapToken{ID: "abc123", Secret: "0123456789abcdef"}, nil)
 	if err != nil {
 		t.Fatalf("正常 token 不该失败: %v", err)
 	}
@@ -86,6 +89,10 @@ func TestJoinSpecForRejectsHalfCredentials(t *testing.T) {
 	// ServerOverride 必须显式下发 localhost:6443（空 = 不改写 kubelet.conf 的 server）。
 	if spec.ServerOverride != nodeLocalAPIServer {
 		t.Fatalf("ServerOverride = %q，契约要求 hub 显式下发节点本地入口", spec.ServerOverride)
+	}
+	// 没有 CA 材料（旧 hub 形态）不该被拒绝：它是自愈材料，不是凭据。
+	if spec.CACertPEM != "" {
+		t.Fatalf("没有下放 CA 时 CACertPEM 该是空的，实际 %d 字节", len(spec.CACertPEM))
 	}
 	// 端点形态（kubeadm 直接可用），不是 https:// 开头的 URL：见 TestJoinURLFor 的理由。
 	if spec.URL != "10.0.0.11:6443" {
@@ -137,4 +144,65 @@ func TestMachineIDEntryNormalizes(t *testing.T) {
 	if got := machineIDEntry("node-a"); got != "node-a" {
 		t.Fatalf("非 machine-id 原样返回: %q", got)
 	}
+}
+
+// TestJoinSpecCarriesTheCACertForSelfHealing 钉住 CA 这份自愈材料的下放与自检。
+//
+// 为什么下放：kubespray 约定 /etc/kubernetes/pki 软链到 /etc/kubernetes/ssl，一旦那是真目录，
+// kubeadm 写的 ca.crt 就不是 kubelet 读的那一个，节点会以一句看不出病因的话失败 4 分钟
+// （真机 2026-11-14）。agent 见"两个目录不是同一个"就把这份 PEM 落到 kubelet 读的路径上。
+//
+// 为什么 hou 自己先对一遍指纹：这份材料会被写到 kubelet 真正读的位置，等于让节点信任一个
+// 来源说不清的 CA。对不上就拒绝整批（窗口还没开，比开完窗口再失败便宜）。
+func TestJoinSpecCarriesTheCACertForSelfHealing(t *testing.T) {
+	caPEM, fp := testCAPEM(t)
+	to := testCluster()
+	to.CAFingerprint = fp
+	tok := cluster.BootstrapToken{ID: "abc123", Secret: "0123456789abcdef"}
+
+	spec, err := joinSpecFor(to, tok, caPEM)
+	if err != nil {
+		t.Fatalf("带 CA 的正常装配不该失败: %v", err)
+	}
+	if spec.CACertPEM != string(caPEM) {
+		t.Fatalf("CA PEM 没被带上（%d 字节 vs %d）", len(spec.CACertPEM), len(caPEM))
+	}
+	if spec.CACertHash != "sha256:"+fp {
+		t.Fatalf("CA hash 与这份 CA 的指纹不一致: %q vs %s", spec.CACertHash, fp)
+	}
+
+	// 指纹对不上：拒绝整批（登记凭据与注册表打架）。
+	bad := testCluster()
+	bad.CAFingerprint = strings.Repeat("a", 64)
+	if _, err := joinSpecFor(bad, tok, caPEM); err == nil || !strings.Contains(err.Error(), "不一致") {
+		t.Fatalf("CA 指纹与注册表不一致时应当拒绝，实际 err=%v", err)
+	}
+
+	// 读不出来的"CA"：同样是拒绝，而不是把它下放给节点。
+	if _, err := joinSpecFor(to, tok, []byte("这不是证书")); err == nil {
+		t.Fatalf("不是合法 PEM 的 CA 应当被拒绝")
+	}
+}
+
+// testCAPEM 造一份真 CA 并给出它的指纹（与节点侧同一个算法）。
+func testCAPEM(t *testing.T) ([]byte, string) {
+	t.Helper()
+	ca, err := identity.NewCA("nodeferry-test-cluster-ca")
+	if err != nil {
+		t.Fatalf("造 CA 失败: %v", err)
+	}
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "ca.crt")
+	if err := ca.SaveNew(certPath, filepath.Join(dir, "ca.key")); err != nil {
+		t.Fatalf("落盘 CA 失败: %v", err)
+	}
+	pemBytes, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatalf("读 CA 失败: %v", err)
+	}
+	fp, err := cluster.FingerprintFromCertPEM(pemBytes)
+	if err != nil {
+		t.Fatalf("算 CA 指纹失败: %v", err)
+	}
+	return pemBytes, fp
 }

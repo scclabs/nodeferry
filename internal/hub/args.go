@@ -9,6 +9,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/cluster"
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/registry"
 )
 
@@ -109,10 +110,27 @@ func joinTokenHashFromFingerprint(fingerprint string) (string, error) {
 // ServerOverride 固定 `localhost:6443`：契约 §2.4 的 kubespray worker 约定是
 // 节点本地入口，且 §2.5 明说**必须由 hub 显式下发**（空 = 不改写 kubelet.conf 的 server，
 // 那不是我们想要的语义）。
-func joinSpecFor(to registry.Cluster, tok cluster.BootstrapToken) (contract.JoinSpec, error) {
+func joinSpecFor(to registry.Cluster, tok cluster.BootstrapToken, caPEM []byte) (contract.JoinSpec, error) {
 	hash, err := joinTokenHashFromFingerprint(to.CAFingerprint)
 	if err != nil {
 		return contract.JoinSpec{}, err
+	}
+	// CA PEM 是**自愈材料**（见 contract-actions.md §3），所以这里分两种处置，不混成一条：
+	//
+	//   - 没有（登记凭据里没读到）→ 只留痕、继续。正常布局的节点根本用不到它，为"少一份顺带的
+	//     材料"拒绝一次搬运，代价比它换来的收益大得多（调用方的 joinSpecSummary 会打
+	//     `caCertPem=无`，事后看得出是哪一次没带）；
+	//   - 有但读不出来、或与注册表指纹对不上 → **拒绝整批**。这已经不是"少一份材料"，而是登记
+	//     凭据与注册表打架：窗口还没开，此时停下比开完窗口再在节点上报错便宜得多。
+	if len(caPEM) > 0 {
+		pemFP, err := cluster.FingerprintFromCertPEM(caPEM)
+		if err != nil {
+			return contract.JoinSpec{}, fmt.Errorf("目标集群 %s 登记凭据里的 CA 读不出来: %w", to.Name, err)
+		}
+		if want := nodefacts.NormalizeFingerprint(to.CAFingerprint); want != "" && pemFP != want {
+			return contract.JoinSpec{}, fmt.Errorf("目标集群 %s 的登记凭据 CA 指纹 %s 与注册表 %s 不一致："+
+				"拒绝下放一份来源不明的 CA（先修注册表或重新 `nodeferry config init`）", to.Name, pemFP, want)
+		}
 	}
 	token := tok.Token()
 	if strings.TrimSpace(tok.ID) == "" || strings.TrimSpace(tok.Secret) == "" {
@@ -123,6 +141,7 @@ func joinSpecFor(to registry.Cluster, tok cluster.BootstrapToken) (contract.Join
 		Token:          token,
 		CACertHash:     hash,
 		ServerOverride: nodeLocalAPIServer,
+		CACertPEM:      string(caPEM),
 	}, nil
 }
 

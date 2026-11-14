@@ -302,7 +302,7 @@
    若仍跳过，窗口内中断的机器就再也重跑不了（真机上 `.54` 的 join 失败后重跑 `move` 被整批
    拒绝，只剩 `hub dispatch` 这条第二入口可用——而计划明确说正常搬运不该有第二入口）。
 
-4. **节点的 CA 布局被弄坏时，`join` 会以一句看不懂的话等 4 分钟**：`kubespray` 的约定是
+4. **节点的 CA 布局被弄坏时，`join` 会以一句看不懂的话等 4 分钟**（**已修**，见下）：`kubespray` 的约定是
    `/etc/kubernetes/pki` 是 `/etc/kubernetes/ssl` 的**软链**（`requirements.md` §形态），
    于是 `kubeadm` 写 `/etc/kubernetes/pki/ca.crt` 就等于写 kubelet 实际读的
    `/etc/kubernetes/ssl/ca.crt`。一旦这个软链被替换成真目录（本轮的 `.54` 就是这样：
@@ -313,8 +313,15 @@
    而 `kubeadm join` 只报 `error execution phase kubelet-wait-bootstrap` + 4 分钟超时。
    本轮先用"把 `pki` 恢复成软链 + 用目标集群 kubeconfig 里的 CA 写 `ssl/ca.crt`"把它修回去，
    修完重跑同一条 `move` 一次通过（13:48，见上表）。
-   **待定**：这种形态偏离现在只被门禁记为 note，是否该升级成门禁不通过（"别开窗口，先说清"），
-   或者让 `JoinSpec` 带上目标 CA（PEM）由 `join` 主动落到 `ssl/ca.crt`——两个方向都要单独定。
+   **已定并已实现**：走"`JoinSpec` 带上目标 CA（PEM），由 `join` 在判据成立时落到 kubelet 读的
+   路径上"这条路（自愈优于拦人）。判据是"`ssl/ca.crt` 不在 **且** `ssl` 与 `pki` 解析到不同实体
+   **且** 这份 CA 与本次 `CACertHash` 一致"，所以正常节点一个字节都不动（那份文件仍由 kubeadm
+   下载并做 token 哈希校验），只有偏离形态才补。hub 侧另有一条把门的判据：下放的 CA 必须与注册表
+   指纹一致，对不上就拒绝整批（窗口还没开，此时停下最便宜）；没有 CA（旧 hub）只留痕。
+   落盘会写进 kubeadm 日志（`# nodeferry: …`），排障时在错误携带的日志尾部里能直接看到。
+   六种情形（软链布局不写 / 偏离布局落盘 / 已在位不覆盖 / hub 没给不动手 / 指纹不一致报错且不写 /
+   判据读不到不动手）在 `internal/agent/actions/joinca_test.go` 里逐个钉住；hub 侧的下放与自检在
+   `internal/hub/args_test.go` 里钉住。门禁那条 note 保持原样：它描述的是形态，不是失败。
 
 5. **`Locate` 的"完整成员"判据漏了客户端证书（本轮已修）**：`.54` 的 join 失败后节点是
    "有 `kubelet.conf`、没有客户端证书、kubelet 一直重启"，而 `Locate` 只看

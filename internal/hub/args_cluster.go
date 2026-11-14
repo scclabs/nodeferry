@@ -148,8 +148,13 @@ func (s *Server) issueWindowCred(ctx context.Context, b *batch, to registry.Clus
 	)
 }
 
-// clusterTokenWriter 是"签发/删除引导 token"这一个能力（便于单测替身）。
+// clusterTokenWriter 是"签发/删除引导 token + 交出目标集群 CA"这一组能力（便于单测替身）。
+//
+// CA 也走这个接缝，是因为它俩同源：都来自目标集群那份**登记凭据**（kubeconfig）。分两个接缝取，
+// 就会出现"token 来自 A、CA 来自 B"的组合——正常路径上等价，出事时却没人说得清用了谁的凭据。
 type clusterTokenWriter interface {
 	CreateBootstrapToken(ctx context.Context, ttl time.Duration, description string) (cluster.BootstrapToken, error)
 	DeleteBootstrapToken(ctx context.Context, id string) error
+	// CACertPEM 是目标集群 CA 证书的 PEM（公开材料）。
+	CACertPEM() []byte
 }

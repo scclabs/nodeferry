@@ -95,7 +95,7 @@ func (s *Server) issueJoinCred(ctx context.Context, batchID string, to registry.
 	if err != nil {
 		return issuedCred{}, err
 	}
-	spec, err := joinSpecFor(to, tok)
+	spec, err := joinSpecFor(to, tok, cli.CACertPEM())
 	if err != nil {
 		// 拼不出完整的 JoinSpec 就把刚签的 token 删掉：留着它没有任何用处，
 		// 只会在目标集群里多一条活着的准入凭据。
@@ -134,6 +134,12 @@ func (s *Server) releaseJoinCred(ctx context.Context, c issuedCred) {
 // 单独写一个函数而不是"记得别打印"：凭据泄露最常见的方式不是有人故意打印它，
 // 而是有人为了排障顺手 `log.Info("凭据", "spec", spec)`。这里只暴露可以安全暴露的字段。
 func joinSpecSummary(spec contract.JoinSpec) string {
-	return fmt.Sprintf("url=%s caCertHash=%s serverOverride=%s token=<已隐去>",
-		spec.URL, spec.CACertHash, spec.ServerOverride)
+	// CA PEM 只报"带没带、多大"：它是公开材料，但把一整份 PEM 塞进每一条 cutover 日志没有意义
+	//（排障要问的是"这份自愈材料有没有下发"，不是它的内容）。
+	ca := "无"
+	if n := len(spec.CACertPEM); n > 0 {
+		ca = fmt.Sprintf("%d 字节", n)
+	}
+	return fmt.Sprintf("url=%s caCertHash=%s serverOverride=%s caCertPem=%s token=<已隐去>",
+		spec.URL, spec.CACertHash, spec.ServerOverride, ca)
 }

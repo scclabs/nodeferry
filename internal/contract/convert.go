@@ -84,14 +84,16 @@ func joinSpecToWire(j *JoinSpec) *wire.JoinSpec {
 	if j == nil {
 		return nil
 	}
-	return &wire.JoinSpec{Url: j.URL, Token: j.Token, CaCertHash: j.CACertHash, ServerOverride: j.ServerOverride}
+	return &wire.JoinSpec{Url: j.URL, Token: j.Token, CaCertHash: j.CACertHash, ServerOverride: j.ServerOverride,
+		CaCertPem: j.CACertPEM}
 }
 
 func joinSpecFromWire(w *wire.JoinSpec) *JoinSpec {
 	if w == nil {
 		return nil
 	}
-	return &JoinSpec{URL: w.GetUrl(), Token: w.GetToken(), CACertHash: w.GetCaCertHash(), ServerOverride: w.GetServerOverride()}
+	return &JoinSpec{URL: w.GetUrl(), Token: w.GetToken(), CACertHash: w.GetCaCertHash(), ServerOverride: w.GetServerOverride(),
+		CACertPEM: w.GetCaCertPem()}
 }
 
 func cutoverArgsToWire(a CutoverArgs) *wire.CutoverArgs {

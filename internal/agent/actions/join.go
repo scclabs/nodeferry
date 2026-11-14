@@ -32,6 +32,11 @@ const (
 	joinKubeletConfPath = "/etc/kubernetes/kubelet.conf"
 	// joinCACertPath 是节点上的集群 CA；它的公钥 sha256 就是这个节点此刻信任的集群身份。
 	joinCACertPath = "/etc/kubernetes/ssl/ca.crt"
+	// joinCACertDir 是 kubespray 约定的证书目录：/etc/kubernetes/pki **应该**是它的软链。
+	// 真机五个节点上 kubelet 的 clientCAFile 都是它下面的 ca.crt（实测 2026-11-14）。
+	joinCACertDir = "/etc/kubernetes/ssl"
+	// joinPKIDir 是 kubeadm 认的证书目录。软链布局下它与 joinCACertDir 是同一个目录。
+	joinPKIDir = "/etc/kubernetes/pki"
 	// joinClientCertPath 是 kubelet 自举完成后拿到的客户端证书（kubeadm 与 kubelet 的约定路径）。
 	// 它是"join 真的走完了"的另一半证据：只写 kubelet.conf 不等于身份齐了。
 	joinClientCertPath = "/var/lib/kubelet/pki/kubelet-client-current.pem"
@@ -270,6 +275,71 @@ func joinShortHash(hash string) string {
 	return hash
 }
 
+// joinEnsureKubeletCACert 在"kubelet 读 CA 的那个路径上没有 CA"时，把 hub 随 JoinSpec 下发的
+// 目标 CA 落下去。返回一句说明（为空表示没动手），由调用方写进 kubeadm 日志。
+//
+// 真机来由（2026-11-14，`.54`）：kubespray 的约定是 `/etc/kubernetes/pki` **软链到**
+// `/etc/kubernetes/ssl`，于是 kubeadm 写 `pki/ca.crt` 就等于写 kubelet 读的 `ssl/ca.crt`。
+// 一旦那个软链被换成一个**真目录**（不在本工具的职责内，但现场确实会有人留下这种形状），
+// 两个路径就是两个不同的文件：cutover 删掉 `ssl/ca.crt` 之后 kubeadm 把 CA 落到 `pki/ca.crt`，
+// kubelet 读 `ssl/ca.crt` 读不到，进程直接退出
+// （`failed to run Kubelet: open /etc/kubernetes/ssl/ca.crt: no such file or directory`），
+// 而 kubeadm 只在 4 分钟后报一句 `kubelet-wait-bootstrap` 超时——一句看不出病因的话。
+//
+// 判据是"这两个目录是不是同一个"（`EvalSymlinks` 比实体路径），不是字符串比路径：要量的
+// 恰恰就是"kubelet 读的文件是不是 kubeadm 写的那个"。三种情形：
+//
+//	文件已在位            → 什么都不做；
+//	两个目录同一个（正常） → 什么都不做：kubeadm 自己会下载 CA 并做 token 哈希校验，别抢它的活；
+//	两个目录不同（偏离）   → 落盘。此时 kubeadm 无论如何都写不到 kubelet 读的路径上，
+//	                        这一步是这条路径上唯一的出路。
+//
+// 判据读不到（目录不存在等）→ 什么都不做并返回空：判据读不出来时不动手，与别处口径一致。
+func joinEnsureKubeletCACert(d Deps, spec contract.JoinSpec) (string, error) {
+	if strings.TrimSpace(spec.CACertPEM) == "" {
+		return "", nil // 旧 hub 不带这份材料：不动手（正常布局也不需要）
+	}
+	// 落盘的字节与 hub 下发的一致（只补一个缺失的行尾）：写下去的应当是**同一份**证书，
+	// 不是"我们重新排版过的一份"。
+	pem := spec.CACertPEM
+	if !strings.HasSuffix(pem, "\n") {
+		pem += "\n"
+	}
+	if _, ok := d.Node.ReadFile(joinCACertPath); ok {
+		return "", nil // 已经在位：不覆盖现场那一份
+	}
+	// EvalSymlinks 读不出来给空串（与采集那套同源）：空 = 那个目录不在，判据读不到就不动手。
+	pkiReal := d.Node.EvalSymlinks(joinPKIDir)
+	certReal := d.Node.EvalSymlinks(joinCACertDir)
+	if certReal == "" {
+		return "", nil // 判断不了 kubelet 读哪个目录，不猜
+	}
+	if pkiReal == certReal {
+		return "", nil // 软链布局：kubeadm 会写进 kubelet 读的那个文件
+	}
+	// 落盘之前先自己核对一遍：这份 CA 必须与本次 join 要用的 CA 指纹一致。不一致说明 hub
+	// 下发了一份自相矛盾的凭据——写下去等于让节点信任一个说不清的 CA，宁可不写、报出来。
+	want := nodefacts.NormalizeFingerprint(spec.CACertHash)
+	if want != "" {
+		got, err := nodefacts.FingerprintFromCertPEM([]byte(pem))
+		if err != nil {
+			return "", fmt.Errorf("hub 下发的 CA 不是合法 PEM: %w", err)
+		}
+		if got != want {
+			return "", fmt.Errorf("hub 下发的 CA 指纹 %s 与本次 join 的 CA 指纹 %s 不一致："+
+				"拒绝把它写到 %s（先查 hub 的注册表与登记凭据）", got, want, joinCACertPath)
+		}
+	}
+	if err := d.Node.MkdirAll(joinCACertDir, 0o755); err != nil {
+		return "", fmt.Errorf("准备 %s 失败: %w", joinCACertDir, err)
+	}
+	if err := d.Node.WriteFile(joinCACertPath, []byte(pem), 0o644); err != nil {
+		return "", fmt.Errorf("把目标集群 CA 写到 %s 失败: %w", joinCACertPath, err)
+	}
+	return fmt.Sprintf("目标集群的 CA 已落到 %s（本机 %s 解析到 %s，不是 %s，kubeadm 只会写前者、kubelet 读后者）",
+		joinCACertPath, joinPKIDir, joinOrUnknown(pkiReal), certReal), nil
+}
+
 // joinRunKubeadm 检查前置条件、跑一次 kubeadm join，并把输出落到 0600 日志。
 //
 // 路径是 kubeadm 与 --cri-socket 给的，日志写在 ToolsDir/logs 下（与旧脚本同处）：
@@ -296,10 +366,22 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 		return err
 	}
 
+	// 前置三（自愈）：kubelet 读 CA 的路径上没文件、而 kubeadm 又写不到那个路径时，把 hub
+	// 下发的 CA 落下去。必须在 kubeadm 之前：kubelet 是 kubeadm 的最后一个相里被拉起来的，
+	// 那时文件必须已经在位，否则就是 4 分钟超时。
+	caNote, err := joinEnsureKubeletCACert(d, spec)
+	if err != nil {
+		return err
+	}
+
 	logPath := joinLogPath(d)
 	// 用 RunCapture 而不是 RunOK：kubeadm 把结论写在 **stderr**，只要 stdout 的话，
 	// 失败时日志是空的、错误里只剩一句 exit status 1（2026-11-14 真机就是这样）。
 	out, runErr := d.Node.RunCapture(ctx, "kubeadm", joinKubeadmArgs(spec)...)
+	if caNote != "" {
+		// 留痕：这条落在与 kubeadm 输出同一个日志里，失败时它就在错误里的"日志尾部"。
+		out = "# nodeferry: " + caNote + "\n" + out
+	}
 	if err := joinWriteLog(d, logPath, out); err != nil {
 		// 日志写不下去不该把一次**成功**的 join 说成失败（凭据清理与收尾还在后面）。
 		// 但它会让"失败时把日志尾部附进错误"这条承诺失效，所以成功路径也要说一声。

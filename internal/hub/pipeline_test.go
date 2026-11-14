@@ -106,13 +106,19 @@ func (a *recordingAgent) callCount(action contract.Action) int {
 	return a.calls[action]
 }
 
-// fakeTokenWriter 是集群里"签发/删除引导 token"的替身。
+// fakeTokenWriter 是集群里"签发/删除引导 token + 交出目标集群 CA"的替身。
 type fakeTokenWriter struct {
 	mu      sync.Mutex
 	created []string
 	deleted []string
 	err     error
+	// caPEM 是替身交出的目标集群 CA。默认空 = "登记凭据里没读到"——那是合法形态
+	//（处置是留痕并继续，见 args.go joinSpecFor）；要测自愈材料下放的用例显式赋值。
+	caPEM []byte
 }
+
+// CACertPEM 见 caPEM 的说明：空是合法形态，不是错误。
+func (f *fakeTokenWriter) CACertPEM() []byte { return f.caPEM }
 
 func (f *fakeTokenWriter) CreateBootstrapToken(_ context.Context, _ time.Duration, description string) (cluster.BootstrapToken, error) {
 	f.mu.Lock()

@@ -460,6 +460,13 @@ func NodeInternalIP(n corev1.Node) string {
 	return ""
 }
 
+// CACertPEM 返回 kubeconfig 里那份 CA 证书的 PEM。
+//
+// 它是**公开材料**（证书，不是私钥）——join 在"节点上 kubelet 读 CA 的路径与 kubeadm 写 CA 的
+// 路径不是同一个文件"时要用它把 CA 落到位（真机 2026-11-14 的证书目录偏离缺陷，见
+// docs/refactor/contract-actions.md §3）。New 里算指纹时已经把 CA 读进 restConfig.CAData。
+func (c *Client) CACertPEM() []byte { return c.restConfig.CAData }
+
 // FingerprintFromRESTConfig 计算 kubeconfig 信任的 CA 公钥 sha256。
 func FingerprintFromRESTConfig(rc *rest.Config) (string, error) {
 	if len(rc.CAData) == 0 {

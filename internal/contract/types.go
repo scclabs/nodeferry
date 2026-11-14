@@ -84,6 +84,10 @@ type JoinSpec struct {
 	Token          string
 	CACertHash     string
 	ServerOverride string
+	// CACertPEM 是目标集群 CA 的 PEM（公开材料，不是凭据）。用于节点上"kubelet 读 CA 的路径与
+	// kubeadm 写 CA 的路径不是同一个文件"时的自愈：见 docs/refactor/contract-actions.md §3。
+	// 旧 hub 不带这个字段，agent 遇到空值就不动手（正常布局也不需要）。
+	CACertPEM string
 }
 
 // CutoverArgs 是 cutover 的参数。Join 为 nil 表示本次不携带 join 凭据（正常路径必须携带）。

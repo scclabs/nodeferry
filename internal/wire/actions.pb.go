@@ -312,8 +312,16 @@ type JoinSpec struct {
 	CaCertHash string `protobuf:"bytes,3,opt,name=ca_cert_hash,json=caCertHash,proto3" json:"ca_cert_hash,omitempty"`
 	// kubespray worker 约定：localhost:6443；空则不改写
 	ServerOverride string `protobuf:"bytes,4,opt,name=server_override,json=serverOverride,proto3" json:"server_override,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 目标集群 CA 证书的 PEM（公开材料，不是凭据）。
+	//
+	// 它是**自愈材料**：kubespray 的约定是 /etc/kubernetes/pki 软链到 /etc/kubernetes/ssl，
+	// 于是 kubeadm 写 pki/ca.crt 就等于写 kubelet 实际读的 ssl/ca.crt；一旦那个软链被换成
+	// 真目录，两个路径就是两个文件，cutover 删掉 ssl/ca.crt 之后没人补，kubelet 起不来
+	// （真机 2026-11-14）。带上下这一份，agent 就能在"kubelet 读的路径上没有 CA"时把它落下去。
+	// 正常布局的节点上 agent 什么都不做（让 kubeadm 自己下载并校验 token 哈希）。
+	CaCertPem     string `protobuf:"bytes,5,opt,name=ca_cert_pem,json=caCertPem,proto3" json:"ca_cert_pem,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *JoinSpec) Reset() {
@@ -370,6 +378,13 @@ func (x *JoinSpec) GetCaCertHash() string {
 func (x *JoinSpec) GetServerOverride() string {
 	if x != nil {
 		return x.ServerOverride
+	}
+	return ""
+}
+
+func (x *JoinSpec) GetCaCertPem() string {
+	if x != nil {
+		return x.CaCertPem
 	}
 	return ""
 }
@@ -921,13 +936,14 @@ const file_nodeferry_v1_actions_proto_rawDesc = "" +
 	"\n" +
 	"api_server\x18\x02 \x01(\tR\tapiServer\x12%\n" +
 	"\x0eca_fingerprint\x18\x03 \x01(\tR\rcaFingerprint\x12%\n" +
-	"\x0econtrol_planes\x18\x04 \x03(\tR\rcontrolPlanes\"}\n" +
+	"\x0econtrol_planes\x18\x04 \x03(\tR\rcontrolPlanes\"\x9d\x01\n" +
 	"\bJoinSpec\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12 \n" +
 	"\fca_cert_hash\x18\x03 \x01(\tR\n" +
 	"caCertHash\x12'\n" +
-	"\x0fserver_override\x18\x04 \x01(\tR\x0eserverOverride\"y\n" +
+	"\x0fserver_override\x18\x04 \x01(\tR\x0eserverOverride\x12\x1e\n" +
+	"\vca_cert_pem\x18\x05 \x01(\tR\tcaCertPem\"y\n" +
 	"\vCutoverArgs\x12'\n" +
 	"\x02to\x18\x01 \x01(\v2\x17.nodeferry.v1.TargetRefR\x02to\x12\x15\n" +
 	"\x06old_cp\x18\x02 \x01(\tR\x05oldCp\x12*\n" +

@@ -242,10 +242,14 @@
 
 ## 13. 值得单独立项的发现（不在本轮范围）
 
-1. **`reset` / `cutover` 不清目标集群的 Node 对象**：节点被重置后若同名 Node 对象还在，
-   `kubeadm join` 会以 `a Node with name … already exists` 失败（§9 步骤 3）。当前需要人工
-   `kubectl delete node`；是否要让 hub 在 cutover 前顺手删掉（它已经有删 Node 的能力），
-   属于产品决策——删错对象的代价比留下一个 `NotReady` 对象大，所以本轮只记录不改。
+1. **`reset` / `cutover` 不清集群侧的任何 Node 对象**：节点被重置后若目标集群里同名 Node 对象
+   还在，`kubeadm join` 会以 `a Node with name … already exists` 失败（§9 步骤 3）；反过来，
+   搬走之后源集群里会留下一条 `Unknown`/`NotReady` 的"墓碑"（发现 2）。当前都要人工
+   `kubectl delete node`。
+   hub 侧目前**没有**这条能力：`cluster.Client.DeleteNode` 有实现（幂等），但全仓库**没有任何
+   调用点**（死代码）。要不要把它接进 move（例如搬完删源集群对象、join 前清目标集群同名对象）
+   是产品决策：删对象会**级联**带走该节点上的 Pod（真机实测：每条墓碑下还挂着 4 个 DaemonSet Pod
+   与 1 个 `nginx-proxy-*` 镜像 Pod，它们都只在 Node 对象被删时才会被清理），所以本轮只记录不改。
 2. **搬走之后，源集群里会留一个 `NotReady` 的 Node 对象**：真机上 `mlops` 保留 `cn-a3`…`cn-a5`
    的对象十多个小时（`kube-controller-manager` 的 `pod-eviction-timeout` 量级）。它不影响
    目标集群，但会让"按源集群 Node 年龄判冷却"的护栏在**刚搬走的机器**上读到旧对象——

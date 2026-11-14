@@ -41,7 +41,7 @@
 | §2.4 prep 判据 | 只说"containerd 重新起来" | `prep` 写运行时配置时 containerd 会被停一下再起；用 `systemctl is-active` 单次采样会抓到 `activating` | runbook 改成"等 containerd 回到 active 再判" |
 | §2.4 `timedatectl` | 期望 `Applied` | `timedatectl set-ntp true` 幂等重放时也回 `Applied`（无法区分"改过"与"本来就对"） | runbook 注明这条判据只能看"最终是 true"，不能当"改了什么" |
 | §3.4 cutover 裁剪 | 期望窗口动作原样下发 | 节点已是目标集群成员时决策拍会裁掉 `cutover`（只留 `join` 收尾） | runbook 补"裁剪是正常行为，逐台看 `决策拍` 那行" |
-| §6 reset 之后 | 未提 | `reset` 不动**目标集群**里的 Node 对象：同名 `Ready` 对象还在时，`kubeadm join` 会以 `a Node with name … already exists` 失败 | runbook 补"reset 后按需 `kubectl delete node`"，并见 §12 的发现 |
+| §6 reset 之后 | 未提 | `reset` 不动**目标集群**里的 Node 对象：同名 `Ready` 对象还在时，`kubeadm join` 会以 `a Node with name … already exists` 失败 | runbook 补"reset 后按需 `kubectl delete node`"，并见 §0.1 与 §13 |
 
 ## 1. `facts`（只读）
 
@@ -159,7 +159,7 @@
 | 身份 | `kubelet.conf`、`bootstrap-kubelet.conf`、`ssl/ca.crt`、`/var/lib/kubelet/config.yaml`、`kubeadm-flags.env`、`pki` 目录内容、CNI 配置全清 |
 | 凭据 | `join-spec.json` 删除（它自己也是"明文 token 的落点"） |
 | kubelet | 停（`inactive`） |
-| 集群侧 | **不动**目标集群的 Node 对象（见 §12 发现 3） |
+| 集群侧 | **不动**目标集群的 Node 对象（见 §13 发现 1） |
 | 幂等 | 再跑一次 `reset`：退出码 0，`Remaining` 各目标均为空 |
 
 ## 8. 端到端 `move`（§7）
@@ -219,7 +219,19 @@
 | §3.2 备份回滚演练 | 未跑 | 需要"搬一半失败再回滚"的现场；`cutover` 的备份目录已在真机上核对过内容 |
 | 多控制面部分不可用 | 未跑 | 要摘掉一台控制面，超出本窗口范围 |
 
-## 11. 结论
+## 11. 收尾不变量检查（2026-11-14）
+
+搬完之后逐台核对"窗口有没有关干净"，这一条比任何单动作判据都硬（证据 `cs/evidence-09-final-invariants.txt`）：
+
+| 检查 | 五台的结果 |
+| --- | --- |
+| 目标集群里 `Ready` | `cn-a1`…`cn-a5` 全部 `Ready`（`v1.36.4`） |
+| `join-spec.json` / `bootstrap-kubelet.conf` | 全部**不存在**（明文 token 不驻留） |
+| 客户端证书 | 五台都有 `/var/lib/kubelet/pki/kubelet-client-current.pem` |
+| kubelet | 五台 `active` |
+| `kubelet.conf` 的 server | 五台都是 `https://localhost:6443`（本地代理入口，不是控制面直连） |
+
+## 12. 结论
 
 - `facts` / `prep` / `cutover` / `join` / `verify` / `reset` 六个动作、`move` / `dispatch` /
   `status` / `agent recover` 四条命令都在真机上跑过，最后五台节点在 `commit cd39cca` 上全绿。
@@ -228,7 +240,7 @@
 - 记录之外没有"待补"的产品行为：runbook 里没跑的段落都是**需要额外窗口**的破坏性反例，
   不是能力缺口。
 
-## 12. 值得单独立项的发现（不在本轮范围）
+## 13. 值得单独立项的发现（不在本轮范围）
 
 1. **`reset` / `cutover` 不清目标集群的 Node 对象**：节点被重置后若同名 Node 对象还在，
    `kubeadm join` 会以 `a Node with name … already exists` 失败（§9 步骤 3）。当前需要人工

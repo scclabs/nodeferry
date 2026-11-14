@@ -118,25 +118,32 @@ func TestReadinessRejectsUnresolvableAndDuplicates(t *testing.T) {
 	}
 }
 
-// TestCoolingSurvivesSourceClusterWithoutTheNode 钉住"源集群里没有这个节点时 hub 不许崩"。
+// TestCoolingTreatsAbsentSourceRegistrationAsNotApplicable 钉住"源集群里没有这台机器的登记"的处置。
 //
-// 真机来由（2026-11-14）：对一批**已经搬走**的节点再跑 move，冷却判据要读它们在源集群里的
-// Node 年龄。集群读接口用 (nil, nil) 表示"没有这个节点"，而调用方只看 err——checkCooling
-// 于是对着 nil 取年龄，hub 当场 SIGSEGV（整个进程连同在跑的批次一起没了，提交面报
-// "error reading from server: EOF"）。跳过是正确行为：判据读不到 ≠ 通过。
-func TestCoolingSurvivesSourceClusterWithoutTheNode(t *testing.T) {
+// 两件事必须同时成立：
+//
+//   - **不许崩**（2026-11-14 真机）：集群读接口用 (nil, nil) 表示"没有这个节点"，而调用方
+//     只看 err——checkCooling 曾对着 nil 取年龄，hub 当场 SIGSEGV（整个进程连同在跑的批次
+//     一起没了，提交面报 "error reading from server: EOF"）。
+//   - **不许按"判据读不到"跳过**：源集群里没有登记是一个**正常状态**——上一次搬离成功走完
+//     cutover 之后，收尾清理就会把那条登记删掉（nodeprune.go）。此时冷却没有输入、也无从适用
+//     （一个在源集群里没有登记的节点不可能是"刚搬来源集群的"）。若仍跳过，窗口内中断的机器
+//     就再也重跑不了了（每次都被整批拒绝），而"重跑同一条命令是安全的"正是本工具的核心承诺。
+//     真正守门的是决策拍：完整成员只做验收，半途的向前做完 join。
+//
+// "读失败"（集群不可达）仍然是跳过：那才是"判据读不到 ≠ 通过"，见 TestCoolingJudgement 第 5 条。
+func TestCoolingTreatsAbsentSourceRegistrationAsNotApplicable(t *testing.T) {
 	f := newFixture(t)
 	f.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678")
 	window := []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin, contract.ActionVerify}
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
 
 	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, false)
-	if len(res.skip) != 1 || len(res.reject) != 0 || len(res.ready) != 0 {
-		t.Fatalf("源集群里读不到这台节点时应当「按台跳过」：%+v", res)
+	if len(res.ready) != 1 || len(res.skip) != 0 || len(res.reject) != 0 {
+		t.Fatalf("源集群里没有这台机器的登记时应当继续（冷却不适用）：%+v", res)
 	}
-	got := res.skip[0].GetReason()
-	if !contains(got, "冷却") || !contains(got, "源集群") {
-		t.Fatalf("跳过原因要说清判据读不到：%q", got)
+	if len(res.notes) != 1 || !contains(res.notes[0], "冷却不适用") {
+		t.Fatalf("冷却不适用这件事要留痕（审计里要能看出为什么没判冷却）：%+v", res.notes)
 	}
 }
 

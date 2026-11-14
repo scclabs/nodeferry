@@ -411,6 +411,16 @@ func (s *Server) checkCooling(ctx context.Context, entry string, view NodeView, 
 	}
 	// sourceNode 保证 err == nil 时 node 一定非 nil（那条不变式写在那里）。
 	node, err := s.sourceNode(ctx, entry, view, srcCli)
+	if errors.Is(err, errSourceNodeAbsent) {
+		// 源集群里**没有这台机器的登记** → 冷却这条判据没有输入，也就无从"适用"：
+		// 一个在源集群里没有登记的节点不可能是"刚搬来源集群的"。
+		//
+		// 这不是异常，而是**上一次 move 成功走完 cutover 的正常结果**：收尾清理会把源集群那条
+		// 登记删掉（nodeprune.go）。若这里仍按"判据读不到 ≠ 通过"跳过，那么窗口内中断的机器
+		// 就再也重跑不了了（源登记已被删 → 每次都被整批拒绝），而"重跑同一条命令是安全的"
+		// 正是本工具的核心承诺。真正的守门人是决策拍：完整成员只做验收、半途的向前做完 join。
+		return nil, fmt.Sprintf("%s 在源集群里没有 Node 登记（上一次搬离已经把它清掉了）：冷却不适用，按节点现状继续", entry)
+	}
 	if err != nil {
 		// 判据读不到 ≠ 通过：不知道它什么时候来到源集群，就不能说"够久了"。
 		// 但这是**这一台**的事，别的台照跑（契约 §3.2 表尾的口径）。
@@ -432,6 +442,13 @@ func (s *Server) checkCooling(ctx context.Context, entry string, view NodeView, 
 		Reason: fmt.Sprintf("%s：刚搬来的节点不马上再搬走（可用 force_cooling 一次性放行，但请先确认它确实已稳定）", measured)}, ""
 }
 
+// errSourceNodeAbsent 表示"源集群里确实没有这台机器的登记"——一次成功的读，结论是没有。
+//
+// 它必须与"读失败"分开：前者是正常状态（上一次搬离已经清掉那条登记），冷却因此不适用；
+// 后者是判据读不到（集群不可达），必须按跳过处理。2026-11-14 把两者混成一个 error 的后果
+// 是：窗口内中断的机器重跑 `move` 会被整批拒绝，而它恰恰是最需要重跑的那一类。
+var errSourceNodeAbsent = errors.New("源集群里没有这台机器的 Node 登记")
+
 // sourceNode 取该台在源集群里的 Node 对象（按 node 名，或按它的地址反查）。
 func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, srcCli nodeReader) (*corev1.Node, error) {
 	if srcCli == nil {
@@ -442,10 +459,14 @@ func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, sr
 	// 打崩的：搬已经离开源集群的节点时 Node/NodeByIP 双双 (nil, nil)，checkCooling 读年龄
 	// 直接 SIGSEGV（panic: invalid memory address，submit.go:418），整个 hub 连同在跑的批次
 	// 一起没了。这道不变式只在这里建立一次，别处就不用各自猜。
+	// readErr 记下"读的时候出过错"：出过错就不能把随后的"没读到"当成"确实没有"。
+	var readErr error
 	if !isIPLiteral(entry) {
-		if node, err := srcCli.Node(ctx, entry); err == nil && node != nil {
+		node, err := srcCli.Node(ctx, entry)
+		if err == nil && node != nil {
 			return node, nil
 		}
+		readErr = err
 	}
 	// 地址反查：视图里的对端地址就是清单里写的那个 IP（或 node 名解析出的 IP）。
 	ip := hostOnly(view.Addr)
@@ -457,7 +478,11 @@ func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, sr
 		return nil, err
 	}
 	if node == nil {
-		return nil, fmt.Errorf("源集群里既没有名为 %s 的节点，也没有 InternalIP 为 %s 的节点（它已经离开源集群了？）", entry, ip)
+		if readErr != nil {
+			return nil, readErr
+		}
+		return nil, fmt.Errorf("%w：名为 %s 的节点与 InternalIP 为 %s 的节点都不存在（上一次搬离已经把它清掉了？）",
+			errSourceNodeAbsent, entry, ip)
 	}
 	return node, nil
 }

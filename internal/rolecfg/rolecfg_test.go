@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
@@ -38,9 +39,8 @@ func TestPathsAreUnderNodeferryDir(t *testing.T) {
 		got  func() (string, error)
 		want string
 	}{
-		{"hub.yaml", rolecfg.HubPath, filepath.Join(want, "hub.yaml")},
+		{"nodeferry.yaml", rolecfg.HubPath, filepath.Join(want, "nodeferry.yaml")},
 		{"agent.yaml", rolecfg.AgentPath, filepath.Join(want, "agent.yaml")},
-		{"move.yaml", rolecfg.MovePath, filepath.Join(want, "move.yaml")},
 		{"hub.sock", rolecfg.SocketPath, filepath.Join(want, "hub.sock")},
 		{"state", rolecfg.StateDir, filepath.Join(want, "state")},
 		{"pki", rolecfg.PKIDir, filepath.Join(want, "pki")},
@@ -140,11 +140,11 @@ func TestLogValidateAndEnvOverride(t *testing.T) {
 	}
 
 	home(t)
-	writeFile(t, mustPath(t, rolecfg.MovePath), "log:\n  level: warn\n  format: text\n")
+	writeFile(t, mustPath(t, rolecfg.HubPath), "log:\n  level: warn\n  format: text\n")
 	env := map[string]string{rolecfg.EnvLogLevel: "debug", rolecfg.EnvLogFormat: "json"}
-	got, err := rolecfg.LoadMove(rolecfg.Options{Env: func(k string) string { return env[k] }})
+	got, err := rolecfg.LoadHubClient(rolecfg.Options{Env: func(k string) string { return env[k] }})
 	if err != nil {
-		t.Fatalf("LoadMove: %v", err)
+		t.Fatalf("LoadHubClient: %v", err)
 	}
 	// 环境变量 > 文件：排障时临时改一下不该还要去改文件。
 	if got.Config.Log.Level != "debug" || got.Config.Log.Format != "json" {
@@ -169,10 +169,10 @@ func TestLogLoggerIsUniform(t *testing.T) {
 	}
 }
 
-func TestEachRoleReadsOnlyItsOwnKeys(t *testing.T) {
+func TestEachFileReadsOnlyItsOwnKeys(t *testing.T) {
 	home(t)
 
-	// 把 hub 的键写进 agent.yaml：这是三个角色最典型的串味方式。
+	// 把执行机的键写进 agent.yaml：这是两个文件最典型的串味方式。
 	agentPath := mustPath(t, rolecfg.AgentPath)
 	writeFile(t, agentPath, "listen:\n  address: 192.0.2.10\n  port: 27443\n")
 	_, err := rolecfg.LoadAgent(rolecfg.Options{})
@@ -183,16 +183,32 @@ func TestEachRoleReadsOnlyItsOwnKeys(t *testing.T) {
 		t.Errorf("报错应当指出写错的键与角色，实际: %v", err)
 	}
 
-	// 把 move 的键写进 hub.yaml：同样必须报错。
-	writeFile(t, mustPath(t, rolecfg.HubPath), "socket: ~/.nodeferry/hub.sock\n")
+	// 反向串味同样必须报错：把 agent 的键写进执行机配置。
+	writeFile(t, mustPath(t, rolecfg.HubPath), "heartbeat: 30s\n")
 	if _, err := rolecfg.LoadHub(rolecfg.Options{}); err == nil {
-		t.Fatal("hub.yaml 里的 move 键必须报错")
+		t.Fatal("nodeferry.yaml 里的 agent 键必须报错")
 	}
 
 	// 纯写错一个键名（拼写错误）也必须报错，而不是用默认值继续跑。
-	writeFile(t, mustPath(t, rolecfg.MovePath), "sokcet: ~/.nodeferry/hub.sock\n")
-	if _, err := rolecfg.LoadMove(rolecfg.Options{}); err == nil {
+	writeFile(t, mustPath(t, rolecfg.HubPath), "sokcet: ~/.nodeferry/hub.sock\n")
+	if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err == nil {
 		t.Fatal("拼错的键必须报错")
+	}
+
+	// move 的设置现在住在执行机配置的 move: 子段里——它必须合法（不再算"串味"）。
+	writeFile(t, mustPath(t, rolecfg.HubPath), "move:\n  timeout: 30m\n")
+	client, err := rolecfg.LoadHubClient(rolecfg.Options{})
+	if err != nil {
+		t.Fatalf("nodeferry.yaml 的 move: 子段应当合法: %v", err)
+	}
+	if client.Config.Move.Timeout.Std() != 30*time.Minute {
+		t.Errorf("move.timeout = %s，期望 30m", client.Config.Move.Timeout)
+	}
+
+	// 超时太小同样是错的：1ms 只会让每次调用都失败（要么不写 = 不限制）。
+	writeFile(t, mustPath(t, rolecfg.HubPath), "move:\n  timeout: 1ms\n")
+	if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err == nil {
+		t.Fatal("move.timeout 太小必须报错")
 	}
 }
 
@@ -200,12 +216,12 @@ func TestExplicitPathMustExistButDefaultMayNot(t *testing.T) {
 	dir := home(t)
 
 	// 显式指定的路径不存在 = 写错了，必须报错（否则会静默用默认值跑起来）。
-	if _, err := rolecfg.LoadMove(rolecfg.Options{Path: filepath.Join(dir, "nope.yaml")}); err == nil {
+	if _, err := rolecfg.LoadHubClient(rolecfg.Options{Path: filepath.Join(dir, "nope.yaml")}); err == nil {
 		t.Fatal("显式路径不存在时必须报错")
 	}
 
 	// 默认落点不存在是正常的：还没生成配置的机器上，命令要能给出该写哪个文件。
-	got, err := rolecfg.LoadMove(rolecfg.Options{})
+	got, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
 		t.Fatalf("默认落点缺失不该报错: %v", err)
 	}

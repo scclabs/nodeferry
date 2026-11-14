@@ -41,17 +41,17 @@
 | `version` | 二进制版本 + 协议版本 + 已支持形态 | **不读任何配置**（没有 `$HOME` 也要能跑） | 0 / 1 |
 | `config init <kubeconfig>...` | 从 kubeconfig 推导集群身份，落盘配置与登记凭据 | 不需要（生成配置这件事发生在配置还不存在时） | 0 / 1 / 2 |
 | `config check [--role hub\|agent\|move]` | 按角色读取并整体校验，一次报出所有问题 | 只读角色配置 | 0 / 1 / 2 |
-| `status [--batch <id>] [--report <文件\|->]` | 查 hub 的**在线视图**与**批次运行态**（经提交面的 `Status` RPC） | 只读 `move.yaml` | 0 / 4 / 1 |
-| `hub serve` | hub 常驻：节点面 mTLS + 本机提交面 unix socket（唯一监听方） | 只读 `hub.yaml` | 0 / 1 |
-| `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `hub.yaml` | 0 / 1 / 2 |
-| `hub token list` | 列出已签出凭据的 machine-id（**不打印 token 本身**） | 只读 `hub.yaml` | 0 / 1 |
-| `move --to <目标集群> --from <源集群> (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度） | 只读 `move.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
-| `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] --from <源> --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态） | 只读 `move.yaml`（提交面）+ `hub.yaml`（hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
-| `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `hub.yaml`（允许"还没填完"） | 0 / 1 |
+| `status [--batch <id>] [--report <文件\|->]` | 查 hub 的**在线视图**与**批次运行态**（经提交面的 `Status` RPC） | 只读 `nodeferry.yaml`（只用 `socket`） | 0 / 4 / 1 |
+| `hub serve` | hub 常驻：节点面 mTLS + 本机提交面 unix socket（唯一监听方） | 只读 `nodeferry.yaml` | 0 / 1 |
+| `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `nodeferry.yaml` | 0 / 1 / 2 |
+| `hub token list` | 列出已签出凭据的 machine-id（**不打印 token 本身**） | 只读 `nodeferry.yaml` | 0 / 1 |
+| `move --to <目标集群> --from <源集群> (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度） | 只读 `nodeferry.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
+| `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] --from <源> --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态） | 只读 `nodeferry.yaml`（提交面 + hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
+| `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `nodeferry.yaml`（允许"还没填完"） | 0 / 1 |
 
 两条与"能不能在故障现场用"有关的规矩：
 
-- **不读旧配置的命令必须真的不读**：`version` / `config check` / `status` / `ca` 都不加载 v0.6.x 的 `config.yaml`（它们恰恰用在"环境可能有问题"的时候）。
+- **不读配置的命令必须真的不读**：`version` 完全不碰配置；`config check` / `status` / `ca` 只读自己要的那一份，且**不要求整份配置可用**（它们恰恰用在"环境可能有问题"的时候）。`move` / `status` / `hub dispatch` 只取 `socket` 与 `move` 段，hub 那一半残缺也不会把它们挡在门外。
 - **`status` 的"在线"不等于"健康"**：心跳（`Heartbeat`）只证明通道活着；节点健不健康要看 `facts` 与集群 API 的结论（[身份与协议契约](contract-identity-protocol.md) §3.2）。输出里必须让这句话字面成立，否则运维会在该去看节点的时候去看 hub。
 - **`hub dispatch` 不是第二条通路**：它就是 `Submit`（[本机提交面契约](contract-submit.md)）；参数装配与 `move` 将来用的是同一份代码。它的用途是让[验收 runbook](agent-acceptance-runbook.md) 能逐动作验证，不能长成"绕过就绪核对"的后门——所以它同样受就绪核对与批次锁约束（未执行退 3）。
   - **两个动作写法二选一**：`--action`（一个动作）与 `--actions`（有序序列，如 `prep,cutover,join,verify`）；**两个都不给 = hub 的默认流水线**，且受理时会把"默认流水线"这句话原样打出来（空白会让人以为自己漏写了动作）。
@@ -69,24 +69,23 @@
 
 - **证书不由命令行签发 agent 的**：agent 的证书只由 hub 在入网时按预登记名单签发（[身份与协议契约](contract-identity-protocol.md) §2.2）。命令行多一条签发路径，等于让"谁被批准成为节点"有两个答案。
 
-## 3. 三个角色各自的配置
+## 3. 两台机器各自的配置
 
-| 角色 | 文件 | 字段组 | 默认落点 |
+| 机器 | 文件 | 字段组 | 默认落点 |
 |---|---|---|---|
-| hub | `hub.yaml` | `log` · `listen` · `pki` · `identity`（两份名单 + `allowedCIDRs`） · `clusters` · `limits` · `minAgentVersion` · `kubeconfigDir` · `socket` | `~/.nodeferry/hub.yaml` |
-| agent | `agent.yaml` | `log` · `hub` · `trustAnchor` · `tokenFile` · `stateDir` · `pki` · `heartbeat` | `~/.nodeferry/agent.yaml` |
-| move | `move.yaml` | `log` · `socket` · `timeout` | `~/.nodeferry/move.yaml` |
+| 执行机 | `nodeferry.yaml` | `log` · `listen` · `pki` · `identity`（两份名单 + `allowedCIDRs`） · `clusters` · `limits` · `minAgentVersion` · `kubeconfigDir` · `socket` · `move`（本机客户端的 `timeout`） | `~/.nodeferry/nodeferry.yaml` |
+| 节点 | `agent.yaml` | `log` · `hub` · `trustAnchor` · `tokenFile` · `stateDir` · `toolsDir` · `pki` · `heartbeat` | `~/.nodeferry/agent.yaml` |
 
 规则：
 
-1. **禁止跨角色共用一个配置文件**（计划 §6）：混在一起就分不清哪个值影响谁，会退回单端思维。
-2. **严格解析**（`yaml.Decoder.KnownFields(true)`）：写错的键、别的角色的键**启动即失败**，不是被静默忽略。
-3. **默认落点不存在 = 用默认值继续**（那是"还没生成配置"的正常状态）；**显式指定的路径不存在 = 报错**（写错了要立刻知道）。之后由整体校验决定这份默认配置能不能跑：`hub.yaml` 不存在时会失败（默认值凑不出一个能跑的 hub），`move.yaml` 不存在时会通过。
+1. **按机器分文件，不按进程分**：执行机上的 hub 与 move/status 是同一台机器的两端——提交面是 unix socket，只有本机同 uid 的调用方能连——因此共读一份。四个角色（hub/agent/move/status）**只有两份文件**，不存在第三份，也不存在"共用一个什么都有的配置"那种串味。
+2. **严格解析**（`yaml.Decoder.KnownFields(true)`）：写错的键、别的机器的键**启动即失败**，不是被静默忽略。
+3. **默认落点不存在 = 用默认值继续**（那是"还没生成配置"的正常状态）；**显式指定的路径不存在 = 报错**（写错了要立刻知道）。之后由整体校验决定这份默认配置能不能跑：`nodeferry.yaml` 不存在时会失败（默认值凑不出一个能跑的 hub：没有 `listen.address`），`agent.yaml` 不存在时也会失败（默认值里没有 hub 地址——agent 必须知道去连谁）。**例外**是只读客户端那一半的命令（`move` / `status` / `hub dispatch`）：它们只校验 `socket` 与 `move` 段。
 4. **环境变量只两个**：`NODEFERRY_LOG_LEVEL`、`NODEFERRY_LOG_FORMAT`。优先级：命令行 > 环境变量 > 文件 > 默认值。
 5. **时长**可写 `30s` / `2m` / `1h`；**纯数字按秒**解释（`cooldown: 7200`）。
 6. **路径类字段**必须是绝对路径或以 `~/` 开头：相对路径会随进程工作目录变（systemd 单元与交互终端不同）。
-7. **日志**：三个角色共用同一套字段与构造入口（`internal/rolecfg` 的 `Log.Logger`），格式 `text` / `json`，级别 `debug` / `info` / `warn` / `error`。
-8. **`socket` 两端必须一致**：它是"hub 监听、move 连接"的**同一个**地址，因此 `hub.yaml` 与 `move.yaml` 各有一份、默认值同为 `~/.nodeferry/hub.sock`。改了其中一份就要改另一份——不一致的表现是 `status` 退 4（连不上），而 hub 那边一切正常。
+7. **日志**：hub / agent / move 共用同一套字段与构造入口（`internal/rolecfg` 的 `Log.Logger`），格式 `text` / `json`，级别 `debug` / `info` / `warn` / `error`。
+8. **`socket` 只有一处**：hub 监听、move/status 连接的是**同一个值**，写在执行机那份配置里（默认 `~/.nodeferry/hub.sock`）。这里没有"两端各配一个"，因此也没有"只改了其中一份"这种故障。
 9. **`identity.allowedCIDRs` 是可选的门禁**（[身份与协议契约](contract-identity-protocol.md) §2.2 的"对端 IP 在允许网段"）：留空 = 这道门禁**关着**，hub 启动时打一条 `WARN` 说清"任何能到达监听地址且持有正确凭据的对端都能入网"；填了就只在列出的网段内受理 `Enroll` 与 `Renew`。身份仍由 machine-id 承担，这道门禁只防"凭据被搬到了别的网段的机器上"。
 
 ## 4. 落点、端口与默认值（拍板）
@@ -95,8 +94,8 @@
 
 | 项 | 默认值 | 说明 |
 |---|---|---|
-| `hub.yaml` / `agent.yaml` / `move.yaml` | 见 §3 | 三个角色的配置 |
-| `hub.sock` | move 的提交面 | hub 监听、move 连接（unix socket，协议见[本机提交面契约](contract-submit.md)） |
+| `nodeferry.yaml` / `agent.yaml` | 见 §3 | 两台机器各自的配置 |
+| `hub.sock` | 提交面 | hub 监听，move / status 连接（unix socket，协议见[本机提交面契约](contract-submit.md)） |
 | `kubeconfig/<集群名>.conf` | hub 按集群名找的登记凭据 | 权限 0600（含客户端证书与私钥）；`config init` 按此约定投放 |
 | `state/` | agent 的本地进度目录 | 结果先落盘、后回执（[身份与协议契约](contract-identity-protocol.md) §3.3） |
 | `pki/` | hub：`ca.crt` `ca.key` `hub.crt` `hub.key`；agent：`agent.crt` `agent.key` `hub-ca.crt` | 证书 0644、私钥 0600、目录 0700 |

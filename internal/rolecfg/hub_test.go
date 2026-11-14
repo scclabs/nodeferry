@@ -251,7 +251,7 @@ func TestHubEffectiveMinAgentVersion(t *testing.T) {
 
 func TestHubSaveAndLoadRoundTrip(t *testing.T) {
 	dir := home(t)
-	path := filepath.Join(dir, "hub.yaml")
+	path := filepath.Join(dir, "nodeferry.yaml")
 
 	h := validHub(t)
 	h.Identity = rolecfg.Identity{Enrolled: []rolecfg.Node{{MachineID: testMachineA, Name: "gpu-a1"}}}

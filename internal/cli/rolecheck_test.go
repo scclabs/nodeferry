@@ -19,7 +19,7 @@ import (
 
 // roleHome 把 $HOME 指向临时目录并返回 ~/.nodeferry 的真实路径。
 //
-// 三个角色的落点都由 $HOME 决定，测试必须能造"文件在/不在/写错键"三种现场。
+// 两个文件的落点都由 $HOME 决定，测试必须能造"文件在/不在/写错键"三种现场。
 func roleHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -84,7 +84,7 @@ func writeRoleFile(t *testing.T, path, content string) {
 // exitCodeOf 直接问退出码契约，不重新实现一套分类判断。
 func exitCodeOf(err error) (int, bool) { return exitcode.Of(err) }
 
-const validHubYAML = `
+const validExecYAML = `
 listen:
   address: 192.0.2.10
   port: 27443
@@ -98,9 +98,9 @@ const validAgentYAML = `
 hub: 192.0.2.10:27443
 `
 
-func TestConfigCheckAllRolesUsable(t *testing.T) {
+func TestConfigCheckBothMachinesUsable(t *testing.T) {
 	dir := roleHome(t)
-	writeRoleFile(t, filepath.Join(dir, "hub.yaml"), validHubYAML)
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), validExecYAML)
 	writeRoleFile(t, filepath.Join(dir, "agent.yaml"), validAgentYAML)
 
 	app := NewApp()
@@ -109,23 +109,50 @@ func TestConfigCheckAllRolesUsable(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"config", "check"})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("三个角色都可用时不该报错: %v\n%s", err, out.String())
+		t.Fatalf("两台机器的配置都可用时不该报错: %v\n%s", err, out.String())
 	}
-	for _, want := range []string{"hub:", "agent:", "move:", "可用"} {
+	for _, want := range []string{"hub:", "agent:", "可用"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("输出里应当有 %q：\n%s", want, out.String())
 		}
 	}
-	// move.yaml 不存在也必须通过：默认 socket 本来就是可用的配置。
-	if !strings.Contains(out.String(), "文件不存在，用默认值") {
-		t.Errorf("应当说明 move 用的是默认值：\n%s", out.String())
+	// 没有第三个角色：move / status / hub dispatch 读的就是 nodeferry.yaml 那一份。
+	if strings.Contains(out.String(), "move:") {
+		t.Errorf("不该再有独立的 move 角色：\n%s", out.String())
+	}
+}
+
+// TestConfigCheckMissingFileSaysDefaults：文件不存在**不算错**——它是"还没生成配置"的正常状态；
+// 但输出必须把"文件存在"与"文件不存在，用默认值"分开说，并给出该写哪个文件。
+func TestConfigCheckMissingFileSaysDefaults(t *testing.T) {
+	dir := roleHome(t)
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), validExecYAML)
+
+	app := NewApp()
+	var out bytes.Buffer
+	app.Out = &out
+	root := app.NewRootCmd()
+	root.SetArgs([]string{"config", "check"})
+	// agent.yaml 不存在时用默认值：默认值凑不出一个能入网的 agent，因此整体是"不可用"。
+	if err := root.ExecuteContext(context.Background()); err == nil {
+		t.Fatal("agent.yaml 缺失时默认值不可用，应当报错")
+	}
+	got := out.String()
+	if !strings.Contains(got, "nodeferry.yaml（文件存在）") {
+		t.Errorf("执行机那一行应当说明文件存在：\n%s", got)
+	}
+	if !strings.Contains(got, "agent.yaml（文件不存在，用默认值）") {
+		t.Errorf("节点那一行应当说明用的是默认值：\n%s", got)
+	}
+	if !strings.Contains(got, "还不存在：可以手写") {
+		t.Errorf("缺文件时要给出下一步（该写哪个文件）：\n%s", got)
 	}
 }
 
 func TestConfigCheckReportsProblemsAndFails(t *testing.T) {
 	dir := roleHome(t)
-	// hub.yaml 缺 listen.address（默认值凑不出能跑的 hub），agent.yaml 里写错键。
-	writeRoleFile(t, filepath.Join(dir, "hub.yaml"), "clusters: []\n")
+	// nodeferry.yaml 缺 listen.address（默认值凑不出能跑的 hub），agent.yaml 里写错键。
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), "clusters: []\n")
 	writeRoleFile(t, filepath.Join(dir, "agent.yaml"), "listen:\n  address: 192.0.2.10\n")
 
 	app := NewApp()
@@ -150,7 +177,7 @@ func TestConfigCheckReportsProblemsAndFails(t *testing.T) {
 
 func TestConfigCheckRoleFlag(t *testing.T) {
 	dir := roleHome(t)
-	writeRoleFile(t, filepath.Join(dir, "hub.yaml"), validHubYAML)
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), validExecYAML)
 
 	app := NewApp()
 	var out bytes.Buffer
@@ -173,22 +200,22 @@ func TestConfigCheckRoleFlag(t *testing.T) {
 	}
 }
 
-func TestConfigCheckNeedsNoLegacyConfig(t *testing.T) {
-	// 这条命令专门用在"v0.6.x 的 config.yaml 还没生成或已损坏"的时候：
-	// 目录里只有新角色的配置，没有任何旧配置，检查必须照样能跑。
+func TestConfigCheckNeedsNothingElseAndReportsMissingHome(t *testing.T) {
+	// 这条命令恰恰用在"配置可能有问题"的时候：目录里只有一份能解析的执行机配置，
+	// 没有任何别的文件，检查也必须能跑出自己的结论（这里是"缺 listen.address"）。
 	dir := roleHome(t)
-	writeRoleFile(t, filepath.Join(dir, "move.yaml"), "log:\n  level: info\n")
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), "log:\n  level: info\n")
 
 	app := NewApp()
 	var out bytes.Buffer
 	app.Out = &out
 	root := app.NewRootCmd()
-	root.SetArgs([]string{"config", "check", "--role", "move"})
-	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("没有旧配置时也该能检查: %v", err)
+	root.SetArgs([]string{"config", "check", "--role", "hub"})
+	if err := root.ExecuteContext(context.Background()); err == nil {
+		t.Fatalf("缺 listen.address 时必须报不可用: %v", err)
 	}
-	if !strings.Contains(out.String(), "move:") {
-		t.Errorf("应当报告 move 的检查结果：\n%s", out.String())
+	if !strings.Contains(out.String(), "hub:") {
+		t.Errorf("应当报告 hub 的检查结果：\n%s", out.String())
 	}
 
 	// 连 $HOME 都没有（容器/systemd 里常见）：必须明确失败，而不是静默换个位置。
@@ -197,7 +224,7 @@ func TestConfigCheckNeedsNoLegacyConfig(t *testing.T) {
 	var out2 bytes.Buffer
 	app2.Out = &out2
 	root = app2.NewRootCmd()
-	root.SetArgs([]string{"config", "check", "--role", "move"})
+	root.SetArgs([]string{"config", "check", "--role", "hub"})
 	if err := root.ExecuteContext(context.Background()); err == nil {
 		t.Fatal("取不到主目录时必须报错")
 	}
@@ -210,7 +237,7 @@ func TestConfigCheckNeedsNoLegacyConfig(t *testing.T) {
 func TestStatusUnreachableIsExitCodeFour(t *testing.T) {
 	dir := roleHome(t)
 	sock := shortSock(t)
-	writeRoleFile(t, filepath.Join(dir, "move.yaml"), "socket: "+sock+"\n")
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), "socket: "+sock+"\n")
 
 	app := NewApp()
 	var out bytes.Buffer
@@ -234,7 +261,7 @@ func TestStatusReachable(t *testing.T) {
 	dir := roleHome(t)
 	sock := shortSock(t)
 	// 先写配置文件：它会创建 ~/.nodeferry 目录，socket 才有地方绑。
-	writeRoleFile(t, filepath.Join(dir, "move.yaml"), "socket: "+sock+"\n")
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), "socket: "+sock+"\n")
 	stop := startSubmitFace(t, sock)
 	defer stop()
 
@@ -251,15 +278,15 @@ func TestStatusReachable(t *testing.T) {
 	}
 }
 
-func TestStatusDoesNotDependOnLegacyConfig(t *testing.T) {
+// TestStatusIgnoresUnusableHubHalf：status 只要"往哪儿连"。执行机配置里属于 hub 的那一半
+// （listen.address、名单、证书）没配好，不该把排障命令一起挡住——那恰恰是它被用到的时刻。
+func TestStatusIgnoresUnusableHubHalf(t *testing.T) {
 	dir := roleHome(t)
 	sock := shortSock(t)
-	writeRoleFile(t, filepath.Join(dir, "move.yaml"), "socket: "+sock+"\n")
+	// socket 是好的；其余刻意残缺：没有 listen.address，clusters 也是空的。
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), "socket: "+sock+"\nclusters: []\n")
 	stop := startSubmitFace(t, sock)
 	defer stop()
-
-	// 放一份**非法**的旧配置：status 不该被它拦住（旧命令才有这个依赖）。
-	writeRoleFile(t, filepath.Join(dir, "config.yaml"), "clusters: []\n")
 
 	app := NewApp()
 	var out bytes.Buffer
@@ -267,13 +294,13 @@ func TestStatusDoesNotDependOnLegacyConfig(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"status"})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("status 不该加载旧配置: %v", err)
+		t.Fatalf("hub 那一半配置不完整时 status 也该能查: %v", err)
 	}
 }
 
 func TestCAInitCreatesCertificates(t *testing.T) {
 	dir := roleHome(t)
-	writeRoleFile(t, filepath.Join(dir, "hub.yaml"), validHubYAML)
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), validExecYAML)
 
 	app := NewApp()
 	var out bytes.Buffer
@@ -331,7 +358,7 @@ func TestCAInitCreatesCertificates(t *testing.T) {
 func TestCAInitNeedsListenAddress(t *testing.T) {
 	dir := roleHome(t)
 	// 服务端证书的 SAN 就是 listen.address：没有它就没法签发，必须说清楚。
-	writeRoleFile(t, filepath.Join(dir, "hub.yaml"), "pki:\n  caCert: /tmp/nd-ca.crt\n")
+	writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"), "pki:\n  caCert: /tmp/nd-ca.crt\n")
 
 	root := NewApp().NewRootCmd()
 	root.SetArgs([]string{"ca", "init"})

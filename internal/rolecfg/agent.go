@@ -20,10 +20,10 @@ const (
 
 // DefaultToolsDir 是节点工作目录的默认值。
 //
-// 这个字面量必须与 config.yaml 的 toolsDir 默认值**一致**：hub 侧的 staging/备份与 agent
-// 侧的动作（staging 大小、动作日志、窗口内的 join 凭据）必须落在同一个目录，否则
-// facts 报的分区、verify 探的镜像、join 找的凭据都不是一回事——而且是**静默**不一致。
-// 所以两边都用这个默认值；要改就两边一起改（U5 删掉旧配置后这里就是唯一来源）。
+// 它是**唯一来源**：facts 报的 staging 大小、cutover 的代理备份、join 找的凭据、reset 的保留
+// 清单都落在这个目录下（internal/nodefacts 与 internal/agent/actions），任何一处再写一个字面量
+// 就会长出"facts 看 A、join 写 B"这种**静默**不一致。agent.yaml 的 toolsDir 是显式覆盖它的
+// 唯一入口；要改默认值就改这里。
 const DefaultToolsDir = "~/.nodeferry/tools"
 
 // Agent 是 agent 角色的配置：节点侧执行所需的全部输入。

@@ -38,10 +38,10 @@ func (a *App) newCAInitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "创建 hub 的 CA 与服务器证书",
-		Long: `生成四个文件（路径取自 hub.yaml 的 pki 段，默认 ~/.nodeferry/pki/）：
+		Long: `生成四个文件（路径取自 nodeferry.yaml 的 pki 段，默认 ~/.nodeferry/pki/）：
 
   ca.crt / ca.key      hub 的 CA。证书要分发给节点（信任锚），私钥必须留在 hub 机器上
-  hub.crt / hub.key    hub 的服务端证书。SAN 取 hub.yaml 里 listen.address 与本机主机名
+  hub.crt / hub.key    hub 的服务端证书。SAN 取 nodeferry.yaml 里 listen.address 与本机主机名
 
 为什么 SAN 必须是 listen.address：agent 校验"连的是不是真 hub"只看这个值。
 写 0.0.0.0 或域名都会让校验失去确定的判断对象（契约 §4/§5），因此这里直接拒绝。
@@ -53,7 +53,7 @@ func (a *App) newCAInitCmd() *cobra.Command {
   nodeferry ca init --cn nodeferry-hub-ca`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// 首次生成时 hub.yaml 可能还不完整（还没有 listen.address），
+			// 首次生成时 nodeferry.yaml 可能还不完整（还没有 listen.address），
 			// 因此这里只做严格解析 + 默认值，不做整体校验；缺地址由下面的检查单独说清楚。
 			loaded, err := rolecfg.LoadHub(rolecfg.Options{SkipValidate: true})
 			if err != nil {
@@ -63,7 +63,7 @@ func (a *App) newCAInitCmd() *cobra.Command {
 
 			addr := strings.TrimSpace(h.Listen.Address)
 			if addr == "" {
-				return fmt.Errorf("hub.yaml（%s）里没有 listen.address：服务端证书的 SAN 就是它，"+
+				return fmt.Errorf("nodeferry.yaml（%s）里没有 listen.address：服务端证书的 SAN 就是它，"+
 					"写不出来就没法签发。请先填上**节点能连到的那个 IP**（不是 0.0.0.0、不是域名）", loaded.Path)
 			}
 

@@ -79,12 +79,35 @@ type Hub struct {
 	MinAgentVersion string `yaml:"minAgentVersion"`
 	// KubeconfigDir 是登记 kubeconfig 的目录，默认 ~/.nodeferry/kubeconfig。
 	KubeconfigDir string `yaml:"kubeconfigDir"`
-	// Socket 是提交面（hub 监听、move 连接）的 unix socket，默认 ~/.nodeferry/hub.sock。
+	// Socket 是提交面（hub 监听，move / status 连接）的 unix socket，默认 ~/.nodeferry/hub.sock。
 	//
-	// 为什么 hub 这份配置里也要有它：**它是两端共享的一个地址**。只让 move 能配，
-	// 就会出现"hub 监听 A、move 连 B"这种只能靠日志猜的现场；两边都写在配置里，
-	// 不一致时至少是两份明摆着的值（默认值相同，通常两边都不用写）。
+	// 只有一份：它属于执行机这台机器，hub 与 move/status 读的是同一份 nodeferry.yaml，
+	// 因此不存在"hub 监听 A、客户端连 B"这种只能靠日志猜的现场。
 	Socket string `yaml:"socket"`
+	// Move 是本机客户端（move / status / hub dispatch）的设置：它们与 hub 同机，
+	// 读的就是这一份配置，所以不再有第二份文件去装这些键。
+	Move MoveClient `yaml:"move"`
+}
+
+// MoveClient 是执行机上**本机客户端**的设置。
+//
+// 提交面是 unix socket，只有本机同 uid 的调用方能连，所以这几条命令必然与 hub 同机；
+// 同机就把设置放进同一份配置，而不是再开一个 move.yaml——那样 socket 会被写两遍，
+// 改了一边就得到"hub 明明在跑、move 报连不上"的假故障（契约 §1）。
+type MoveClient struct {
+	// Timeout 是等待批次结束的上限；0 = 不限制。
+	//
+	// 默认 0：一次搬运可能跑十几分钟，客户端超时只会把"还在跑"误报成失败，
+	// 而用户看到失败就会重跑——那才是真正的破坏。要看进度用 `status`。
+	Timeout Duration `yaml:"timeout"`
+}
+
+// validate 校验客户端设置：超时要么不限（0），要么是个像样的等待时长。
+func (m MoveClient) validate() error {
+	if t := m.Timeout.Std(); t != 0 && t < time.Second {
+		return fmt.Errorf("move.timeout = %s 太小（要么不写 = 不限制，要么给个像样的时长，例如 30m）", m.Timeout)
+	}
+	return nil
 }
 
 // Listen 是 hub 的监听地址。
@@ -373,6 +396,9 @@ func (h Hub) Validate() error {
 	}
 	errs = append(errs, h.Identity.Validate())
 	if err := h.Limits.validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := h.Move.validate(); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := h.Registry(); err != nil {

@@ -242,7 +242,9 @@ func TestArgValidators(t *testing.T) {
 // （走 isUsageErr，退出码 2），发生在加载配置、连 hub 之前——写错参数的人不该先撞上
 // "连不上 hub"，那会让人以为是环境问题。
 func TestMoveRequiresUsageErrors(t *testing.T) {
-	writeHomeConfig(t, "logLevel: info\n"+anyClusterYAML)
+	// 故意放一份**解析不了**的执行机配置：用法错误必须压过"配置读不到"，
+	// 否则写错参数的人会先看到环境类的报错，被引到错误的方向。
+	writeHomeConfig(t, "sokcet: ~/.nodeferry/hub.sock\n")
 	cases := []struct {
 		name string
 		args []string

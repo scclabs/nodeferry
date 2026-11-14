@@ -33,8 +33,8 @@ func TestAgentDefaults(t *testing.T) {
 	for _, tc := range []struct{ name, got, want string }{
 		{"tokenFile", a.TokenFile, filepath.Join(base, "enroll.yaml")},
 		{"stateDir", a.StateDir, filepath.Join(base, "state")},
-		// toolsDir 的默认值必须与 config.yaml 的 toolsDir 默认值同源：hub 侧的 staging/备份与
-		// agent 侧的动作落在不同目录时，facts 报的分区、verify 探的镜像、join 找的凭据会静默对不上。
+		// toolsDir 只能有一个默认值来源：facts 报的 staging、cutover 的备份、join 找的凭据都在
+		// 它下面，分头写字面量就会静默对不上。
 		{"toolsDir", a.ToolsDir, "~/.nodeferry/tools"},
 		{"trustAnchor.caCert", a.TrustAnchor.CACert, filepath.Join(base, "pki", "hub-ca.crt")},
 		{"pki.cert", a.PKI.Cert, filepath.Join(base, "pki", "agent.crt")},

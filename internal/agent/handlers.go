@@ -24,10 +24,10 @@ import (
 
 // DefaultToolsDir 是节点工作目录的默认值。
 //
-// 它不是这里的第二个字面量：值与 rolecfg.DefaultToolsDir 同源（那边把 config.yaml 的 toolsDir
-// 默认值钉在同一个常量上）。hub 侧的 staging/备份与 agent 侧的动作必须落在同一个目录，否则
-// facts 报的分区、verify 探的镜像、join 找的凭据会**静默**对不上。agent 自己就运行在节点上，
-// 所以 `~` 由它本地展开即可（旧流程问远端 $HOME，是因为它在别的机器上代远端展开）。
+// 它不是这里的第二个字面量：值与 rolecfg.DefaultToolsDir 同源（那边是唯一来源，理由见其注释）。
+// facts 报的 staging、cutover 的备份、join 找的凭据都落在同一个目录下，拆成两个字面量会**静默**
+// 对不上。agent 自己就运行在节点上，所以 `~` 由它本地展开即可（旧流程问远端 $HOME，是因为它在
+// 别的机器上代远端展开）。
 const DefaultToolsDir = rolecfg.DefaultToolsDir
 
 // ActionDeps 是装配动作实现所需的输入。

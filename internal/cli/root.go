@@ -16,11 +16,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/nodeferry/internal/config"
 	"github.com/scclabs/nodeferry/internal/exitcode"
 	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/logging"
-	"github.com/scclabs/nodeferry/internal/registry"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
 )
 
@@ -29,21 +28,20 @@ import (
 
 // flags 是全局命令行参数（优先级最高）。
 type flags struct {
-	configPath string
-	logLevel   string
-	logFormat  string
-	quiet      bool
+	logLevel  string
+	logFormat string
+	quiet     bool
 }
 
 // App 承载一次命令执行所需的依赖；依赖按需构造（version 等命令不需要任何配置）。
 type App struct {
-	Flags  flags
-	Cfg    config.Config
+	Flags flags
+	// Client 是执行机上本机客户端读到的那份配置（提交面 socket 与 move 段）与它的来源文件。
+	// 只有 move / status / hub dispatch 会填它，见 setupClient。
+	Client rolecfg.Loaded[rolecfg.HubClient]
 	Log    *slog.Logger
 	Out    io.Writer
 	ErrOut io.Writer
-
-	reg *registry.Registry
 }
 
 // NewApp 构造应用（输出默认走 stdout/stderr，便于测试替换）。
@@ -87,7 +85,7 @@ nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按�
 
 命令：
   move      把节点搬到指定集群（--node 单台 / --nodes 列表批量；自动判定它当前在哪）
-  config    从 kubeconfig 生成集群注册表（~/.nodeferry/config.yaml 与 hub.yaml）
+  config    从 kubeconfig 生成集群注册表（写进 ~/.nodeferry/nodeferry.yaml）
   status    查看 hub 与批次状态（hub 提交面是否可达）
   hub       执行机侧常驻进程（唯一监听方：节点面 mTLS + 本机提交面 unix socket）
   agent     节点侧常驻进程（在节点上跑，只出站拨号到 hub）
@@ -105,16 +103,12 @@ agent 只出站拨号、在自己的机器上执行动作。
 hub 重启后靠 agent 重连与补报恢复视图，批次则要重新提交。`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			return a.setup(cmd)
-		},
 	}
 	// cobra 自己产生的标志错误（unknown flag / 缺少参数值等）也属于用法错误：
 	// 包成 usageError 后退出码才是 2，而不是混进业务失败(1)。
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usagef("%v", err) })
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&a.Flags.configPath, "config", "", "配置文件路径（默认 ~/.nodeferry/config.yaml）")
 	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖配置文件）")
 	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖配置文件）")
 	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上日志")
@@ -241,81 +235,39 @@ func usagef(format string, args ...any) error {
 	return &usageError{err: fmt.Errorf(format, args...)}
 }
 
-// setupNoClusters 加载配置但**不要求里面已经有集群**，只校验与集群无关的形态，
-// 并沿用现有的日志级别/格式（配置、环境变量、标志都生效）。
-// 两类命令用它：还没法有集群的 config init，和不依赖集群的 version。
-func (a *App) setupNoClusters() error {
-	cfg, err := config.Load(config.Options{Path: a.Flags.configPath, AllowEmptyClusters: true})
+// setupClient 读执行机配置里**本机客户端**需要的那部分（提交面 socket 与等待超时），并建好日志器。
+//
+// move / status / hub dispatch 用它：这三条命令与 hub 同机，读的是同一份
+// ~/.nodeferry/nodeferry.yaml，所以不再有"两端各写一个 socket"的现场（见 internal/rolecfg 包注释）。
+func (a *App) setupClient() error {
+	loaded, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
 		return err
 	}
-	if a.Flags.logLevel != "" {
-		cfg.LogLevel = a.Flags.logLevel
-	}
-	if a.Flags.logFormat != "" {
-		cfg.LogFormat = a.Flags.logFormat
-	}
-	if err := cfg.ValidateShape(); err != nil {
+	a.Client = loaded
+	lg, err := a.logger(loaded.Config.Log)
+	if err != nil {
 		return err
 	}
-	a.Cfg = cfg
-	a.Log = newLogger(a.ErrOut, cfg, a.Flags.quiet)
+	a.Log = lg
 	return nil
 }
 
-// setup 加载配置、应用命令行覆盖、构造日志。
-func (a *App) setup(cmd *cobra.Command) error {
-	cfg, err := config.Load(config.Options{Path: a.Flags.configPath})
-	if err != nil {
-		return err
+// logger 按"命令行 > 环境变量 > 文件 > 默认值"建日志器：文件与环境变量那两层已经由
+// rolecfg 的加载函数做完（applyLogEnv），这里只补最后一层命令行覆盖。
+func (a *App) logger(lg rolecfg.Log) (*slog.Logger, error) {
+	if v := strings.TrimSpace(a.Flags.logLevel); v != "" {
+		lg.Level = v
 	}
-	// 命令行 > 环境变量 > 配置文件 > 默认值
-	if a.Flags.logLevel != "" {
-		cfg.LogLevel = a.Flags.logLevel
+	if v := strings.TrimSpace(a.Flags.logFormat); v != "" {
+		lg.Format = v
 	}
-	if a.Flags.logFormat != "" {
-		cfg.LogFormat = a.Flags.logFormat
+	if a.Flags.quiet {
+		lg.Level = "warn"
 	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	a.Cfg = cfg
-	// 日志一律走 stderr：stdout 要留给 --json 之类的机器可读输出。
-	a.Log = newLogger(a.ErrOut, cfg, a.Flags.quiet)
-	return nil
-}
-
-func newLogger(w io.Writer, cfg config.Config, quiet bool) *slog.Logger {
-	lvl := slog.LevelInfo
-	switch cfg.LogLevel {
-	case "debug":
-		lvl = slog.LevelDebug
-	case "warn":
-		lvl = slog.LevelWarn
-	case "error":
-		lvl = slog.LevelError
-	}
-	if quiet {
-		lvl = slog.LevelWarn
-	}
-	// 日志文本的清理策略（含 ANSI 颜色码剥离）统一在 logging 包里，
-	// 免得每个调用点各写一遍、又各漏一处。
-	return logging.New(w, cfg.LogFormat, lvl)
-}
-
-// Registry 返回集群注册表（按需构造并缓存）。
-func (a *App) Registry() (*registry.Registry, error) {
-	if a.reg != nil {
-		return a.reg, nil
-	}
-	reg, err := a.Cfg.Registry()
-	if err != nil {
+	if err := lg.Validate(); err != nil {
 		return nil, err
 	}
-	if reg.Len() == 0 {
-		return nil, errors.New("未配置任何集群：先跑 `nodeferry config init <kubeconfig>...`" +
-			"（配置只有一个位置：~/.nodeferry/config.yaml）")
-	}
-	a.reg = reg
-	return reg, nil
+	// 日志一律走 stderr：stdout 要留给 --json 之类的机器可读输出。
+	return lg.Logger(a.ErrOut), nil
 }

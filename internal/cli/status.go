@@ -46,8 +46,8 @@ func (a *App) newStatusCmd() *cobra.Command {
 批次运行态**不落盘**（节点是唯一事实源）：hub 重启后视图靠 agent 重连与补报恢复，
 批次则要重新提交。`,
 		Args: noArgs,
-		// 与 version 同理：这条命令恰恰用在"环境可能有问题"的时候，
-		// 不该先被 v0.6.x 的 config.yaml 拦住（新角色配置由 rolecfg 自己读）。
+		// 与 version 同理：这条命令恰恰用在"环境可能有问题"的时候，不该先被配置拦住。
+		// 它只要"往哪儿连"这一个值，由 runStatus 自己读（只读 socket，不要求 hub 那半份配置齐备）。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runStatus(cmd.Context(), batchID, reportFile)
@@ -59,7 +59,7 @@ func (a *App) newStatusCmd() *cobra.Command {
 }
 
 func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
-	loaded, err := rolecfg.LoadMove(rolecfg.Options{})
+	loaded, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
 		return err
 	}
@@ -69,7 +69,7 @@ func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
 			"连不上 hub 的提交面 %s: %w\n"+
 				"hub 没在跑（或没监听这个 socket）——本次没有提交任何任务。\n"+
-				"排查顺序：hub 进程是否在跑（`nodeferry hub serve`）；提交面路径与 hub 侧是否一致（来自 %s）",
+				"排查顺序：hub 进程是否在跑（`nodeferry hub serve`）；提交面路径写在本机执行机配置里（来自 %s）",
 			sock, err, loaded.Path))
 	}
 	defer func() { _ = conn.Close() }()

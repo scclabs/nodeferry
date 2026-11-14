@@ -107,8 +107,8 @@ vm.panic_on_oom                        0
 | 执行机能读集群 | 用 kubeconfig 列出 `Node`、取控制面角色节点（`control-plane`／`master` 标签）的 `InternalIP` | `config init` 登记时的一次性动作，落 `~/.nodeferry/kubeconfig/<集群名>.conf`（0600） |
 | hub 能经 API 签发引导 token | 写 `bootstrap.kubernetes.io/token` Secret（`prep` 动作） | 不再需要"SSH 上控制面跑 `kubeadm token create`" |
 | 目标 apiserver 从节点可达 | 没有独立探测：靠 `join` 自己失败并留日志（`verify` 只探节点本机的 `127.0.0.1:6443/healthz`） | join 必然失败 |
-| 节点能连到 hub | 节点到 `hub.yaml` 的 `listen.address:port`（默认 27443）通 | agent 只出站；连不上就没有任何动作 |
-| hub 与 move 同机 | `move.yaml` 与 `hub.yaml` 的 `socket` 是同一个值 | 提交面是本机 unix socket，不做 TCP 转发 |
+| 节点能连到 hub | 节点到 `nodeferry.yaml` 的 `listen.address:port`（默认 27443）通 | agent 只出站；连不上就没有任何动作 |
+| hub 与 move 同机 | 提交面是本机 unix socket：`move`/`status` 与 hub 读同一份 `nodeferry.yaml`，地址只有一处 | 不做 TCP 转发，因此不存在"客户端在别的机器上"这种部署形态 |
 
 **判据的边界**：hub 不主动探集群健康——`/readyz` 没有调用点（`internal/cluster.ReadyZ` 已实现但未接线，
 见 §I）。每次搬运真正被判的是"这次要用到的那几个 API 调用成不成功"（源集群读 `Node`、目标集群写 token

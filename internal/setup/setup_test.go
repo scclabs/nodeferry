@@ -27,7 +27,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/scclabs/nodeferry/internal/cluster"
-	"github.com/scclabs/nodeferry/internal/config"
 	"github.com/scclabs/nodeferry/internal/registry"
 )
 
@@ -221,38 +220,6 @@ func TestFromPath(t *testing.T) {
 		if got := fromPath(tc.path); got != tc.want {
 			t.Errorf("fromPath(%q) = %q，期望 %q", tc.path, got, tc.want)
 		}
-	}
-}
-
-// TestRenderRoundTripsThroughConfig：生成的文件必须能被运行期原样读回——
-// 这是"生成器与加载器同源"的回归测试（字段名、apiServer 缺省、严格解析一起验）。
-func TestRenderRoundTripsThroughConfig(t *testing.T) {
-	fp1, fp2 := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
-	resolved := []Resolved{
-		{Cluster: newCluster("cluster-a", []string{"192.0.2.31", "192.0.2.32"}, fp1), From: "a.conf：用 cluster 名"},
-		{Cluster: newCluster("cluster-b", []string{"192.0.2.21"}, fp2), From: "b.conf：用 cluster 名"},
-	}
-	path := filepath.Join(t.TempDir(), "nodeferry.yaml")
-	if err := os.WriteFile(path, []byte(Render(resolved)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load(config.Options{Path: path, Env: func(string) string { return "" }})
-	if err != nil {
-		t.Fatalf("生成的文件应当能被加载: %v", err)
-	}
-	reg, err := cfg.Registry()
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := reg.Get("cluster-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.CAFingerprint != fp1 || len(a.ControlPlanes) != 2 {
-		t.Fatalf("读回的集群不对: %#v", a)
-	}
-	if a.APIServer != "192.0.2.31" {
-		t.Fatalf("apiServer 缺省应为 controlPlanes[0]，得到 %q", a.APIServer)
 	}
 }
 

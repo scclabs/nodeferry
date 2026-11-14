@@ -29,7 +29,7 @@ import (
 //   - 单台排障不需要旁路：**一台也是一批**（`--node X`），护栏照常生效；
 //   - 因此"能不能跑"只有一个答案来源：hub 的受理结论（就绪核对的逐条理由）。
 //
-// 一次调用做三件事：读 move.yaml 找提交面 → `Submit` → 跟着 `Watch` 看进度。
+// 一次调用做三件事：读执行机配置（nodeferry.yaml）里的提交面 → `Submit` → 跟着 `Watch` 看进度。
 // 退出码（CLI 契约 §1）：0 全部成功；1 有节点失败；3 未执行（整批被拒 / 全部没轮到）；
 // 4 连不上 hub（提交面不可达，什么都没提交）；2 用法错。
 func (a *App) newMoveCmd() *cobra.Command {
@@ -43,6 +43,8 @@ func (a *App) newMoveCmd() *cobra.Command {
 		keepSourceNode bool
 		detach         bool
 		reportFile     string
+		// nodes 由 Args 解析一次（那里是"校验参数"的位置），RunE 直接用解析结果。
+		nodes []string
 	)
 	cmd := &cobra.Command{
 		Use:   "move --to <目标集群> --from <源集群> (--node <机器> | --nodes <文件>)",
@@ -78,11 +80,18 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 ` + "`nodeferry status`" + ` 看在线视图，` + "`nodeferry hub dispatch --node <机器> --action facts`" + ` 看一台机器的现状；
 再加一个"看起来像预检、实际是第二次判定"的入口，只会多一处会与现场不一致的结论。
 `,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			// 标志校验发生在**读配置之前**：写错参数的人不该先撞上"配置文件读不到"。
-			nodes, err := moveNodeInput(nodeFlag, nodesFile)
-			if err != nil {
+		// move 与 hub 同机：提交面 socket 与等待超时都读执行机那一份 nodeferry.yaml，
+		// 日志也据此建（见 setupClient）。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.setupClient() },
+		// 标志校验放在 Args 里：cobra 的顺序是「校验参数 → PersistentPreRunE（读配置）→ RunE」，
+		// 因此写错参数的人先拿到用法错误（退出码 2），不会先撞上"配置读不到"那种环境问题——
+		// 那会让人以为是环境坏了，而其实只是少写了一个 --to。
+		Args: func(cmd *cobra.Command, _ []string) error {
+			if err := cobra.NoArgs(cmd, nil); err != nil {
+				return err
+			}
+			var err error
+			if nodes, err = moveNodeInput(nodeFlag, nodesFile); err != nil {
 				return err
 			}
 			if strings.TrimSpace(to) == "" {
@@ -95,6 +104,10 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 			if concurrency < 0 {
 				return usagef("--concurrency 不能为负（0 = 用 hub 配置里的窗口宽度）")
 			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// 参数与机器清单已经在 Args 里校验并解析过，这里只提交。
 			return a.runMove(cmd.Context(), moveRequest{
 				nodes: nodes, from: strings.TrimSpace(from), to: strings.TrimSpace(to),
 				concurrency: concurrency, forceCooling: forceCooling, detach: detach,
@@ -189,18 +202,18 @@ func readNodeList(path string) ([]string, error) {
 }
 
 func (a *App) runMove(ctx context.Context, req moveRequest) error {
-	loadedMove, err := rolecfg.LoadMove(rolecfg.Options{})
+	loadedMove, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
 		return err
 	}
 	conn, err := hub.DialSubmit(ctx, loadedMove.Config.Socket)
 	if err != nil {
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`），且 hub.yaml 与 move.yaml 的 socket 是同一个"+
-				"（本机读的是 %s）", err, loadedMove.Path))
+			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份"+
+				"（hub 监听、本机连接，同一个值），本机读的是 %s", err, loadedMove.Path))
 	}
 	defer func() { _ = conn.Close() }()
-	return a.moveWith(ctx, wire.NewHubSubmitClient(conn), req, loadedMove.Config.Timeout.Std())
+	return a.moveWith(ctx, wire.NewHubSubmitClient(conn), req, loadedMove.Config.Move.Timeout.Std())
 }
 
 // moveWith 是"提交 + 看进度"的全部逻辑（连接之外的每一步）。

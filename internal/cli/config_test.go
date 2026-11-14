@@ -38,32 +38,6 @@ func TestConfigInitRequiresKubeconfig(t *testing.T) {
 	}
 }
 
-// TestWriteConfigFileNeverClobbers：默认不覆盖已存在的文件（那可能是别人正在用的配置）。
-func TestWriteConfigFileNeverClobbers(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "nodeferry.yaml")
-	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	err := writeConfigFile(path, "new")
-	if err == nil {
-		t.Fatal("已存在时应拒绝")
-	}
-	if !strings.Contains(err.Error(), "删掉") {
-		t.Fatalf("报错要说清怎么办：%v", err)
-	}
-	if got, _ := os.ReadFile(path); string(got) != "old" {
-		t.Fatalf("文件被改动了: %q", got)
-	}
-	// 换个路径就能写
-	other := filepath.Join(t.TempDir(), "nodeferry.yaml")
-	if err := writeConfigFile(other, "new"); err != nil {
-		t.Fatalf("新路径应当能写: %v", err)
-	}
-	if got, _ := os.ReadFile(other); string(got) != "new" {
-		t.Fatalf("内容不对: %q", got)
-	}
-}
-
 // TestConfigCommandIsDocumented：命令必须出现在根命令的说明里（否则用户不知道它存在）。
 func TestConfigCommandIsDocumented(t *testing.T) {
 	root := NewApp().NewRootCmd()
@@ -91,8 +65,8 @@ clusters:
     caFingerprint: 1111111111111111111111111111111111111111111111111111111111111111
 `
 
-// writeHomeConfig 把配置写到**唯一位置**（$HOME/.nodeferry/config.yaml），
-// 并把 HOME 指向临时目录：命令行已经没有 --config 了，测试也走真实路径。
+// writeHomeConfig 把执行机配置写到**唯一位置**（$HOME/.nodeferry/nodeferry.yaml），
+// 并把 HOME 指向临时目录：命令行没有 --config，测试也走真实路径。
 func writeHomeConfig(t *testing.T, content string) string {
 	t.Helper()
 	home := t.TempDir()
@@ -101,7 +75,7 @@ func writeHomeConfig(t *testing.T, content string) string {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "config.yaml")
+	path := filepath.Join(dir, "nodeferry.yaml")
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}

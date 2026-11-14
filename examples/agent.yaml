@@ -1,0 +1,36 @@
+# nodeferry 节点配置示例（agent：跑在每台被搬运的机器上）
+#
+# 用法：cp examples/agent.yaml /root/.nodeferry/agent.yaml 后按实际环境修改；
+#       多数情况下 `nodeferry agent install` 生成的骨架就够用，只有 hub 地址要填。
+#
+# 位置：/root/.nodeferry/agent.yaml（**唯一位置**；`~` 按 agent 进程自己的 $HOME 展开，
+#       因此 systemd 单元里少了 Environment=HOME=/root 就会一个文件都找不到）。
+# 只在节点上读：执行机上那份是 nodeferry.yaml（见 examples/nodeferry.yaml），节点永远不读它。
+# 覆盖优先级：命令行参数 > NODEFERRY_LOG_LEVEL / NODEFERRY_LOG_FORMAT > 本文件 > 内置默认值
+# 严格解析：未知键会被直接拒绝——把执行机的键（listen/clusters/identity…）写到这里，
+#   启动时就会报错，而不是静默忽略后跑出一个看起来正常的 agent。
+#
+# 本文件里**没有任何密钥**：一次性入网凭据在 tokenFile 里（用掉即失效、可删），
+# 之后身份由入网时签发的客户端证书承担。因此这份文件可以随镜像/配置管理分发。
+# 地址一律用 192.0.2.0/24（RFC 5737 文档地址段）。
+
+# 必须写的一处：hub 在哪儿（host:port，host 必须是执行机 listen.address 里的那个 IP）
+hub: 192.0.2.10:27443
+
+# ——— 以下是可选覆盖项，默认值都能直接用 ———
+
+# trustAnchor:                # 用来确认"对面确实是 hub"的信任锚
+#   caCert: ~/.nodeferry/pki/hub-ca.crt   # 首次入网时由 tokenFile 里的证书写入这里（默认值）
+#   fingerprint: 6ff54e5f…    # 可选的冗余锚：填了就必须与 caCert 一致（防读到错的 CA 文件）
+# tokenFile: ~/.nodeferry/enroll.yaml     # 随 agent 一起投放的一次性入网凭据（默认值）：
+#                                         # 用完即失效，入网成功后可以删除
+# stateDir: ~/.nodeferry/state            # 本地进度目录（默认值）：结果先落盘、后回执（契约 §3.3）
+# toolsDir: ~/.nodeferry/tools            # 节点工作目录（默认值）：staging、动作日志、
+#                                         # 窗口内的 join 凭据都收在这里
+# heartbeat: 15s                          # 心跳间隔（默认值）
+# pki:                        # 入网成功后落地的客户端证书与私钥（默认值如下）
+#   cert: ~/.nodeferry/pki/agent.crt
+#   key: ~/.nodeferry/pki/agent.key
+# log:
+#   level: info               # debug | info | warn | error（默认 info）
+#   format: text              # text | json（默认 text）

@@ -330,38 +330,6 @@ func stripExt(name string) string {
 	return name
 }
 
-// Render 生成配置内容。
-//
-// 值一律加引号：YAML 里 on/off/yes/no 这类词会被解析成布尔，集群名不该因为叫 on 就变成 true。
-// 生成的文件里只有集群名、控制面 IP 与 CA 指纹（公钥的 sha256，公开信息）——不含任何密钥。
-func Render(resolved []Resolved) string {
-	var b strings.Builder
-	b.WriteString("# nodeferry 配置（由 nodeferry config init 生成，可以直接编辑）\n")
-	b.WriteString("#\n")
-	b.WriteString("# 本文件不含任何密钥：只有集群短名、控制面 IP 与 CA 指纹（公钥的 sha256，公开信息）。\n")
-	b.WriteString("# 位置：~/.nodeferry/config.yaml（默认位置；--config <路径> 可指向别处）\n")
-	b.WriteString("# 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值\n")
-	b.WriteString("# 严格解析：未知键会直接报错并点名，不会被静默忽略\n")
-	b.WriteString("#\n")
-	b.WriteString("# 其余可选项（toolsDir、move、日志）都有可用的默认值，见 examples/nodeferry.yaml。\n")
-	b.WriteString("#\n")
-	b.WriteString("# 身份来源：\n")
-	for _, r := range resolved {
-		fmt.Fprintf(&b, "#   %s ← %s\n", r.Cluster.Name, r.From)
-	}
-	b.WriteString("clusters:\n")
-	for _, r := range resolved {
-		c := r.Cluster
-		fmt.Fprintf(&b, "  - name: %q\n", c.Name)
-		fmt.Fprintf(&b, "    controlPlanes: [%s]\n", strings.Join(c.ControlPlanes, ", "))
-		if c.APIServer != "" {
-			fmt.Fprintf(&b, "    apiServer: %s\n", c.APIServer)
-		}
-		fmt.Fprintf(&b, "    caFingerprint: %s\n", c.CAFingerprint)
-	}
-	return b.String()
-}
-
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

@@ -1,6 +1,7 @@
 package rolecfg
 
 import (
+	"errors"
 	"fmt"
 	"os"
 )
@@ -76,24 +77,46 @@ func LoadAgent(opts Options) (Loaded[Agent], error) {
 	return out, nil
 }
 
-// LoadMove 读取、补齐默认值并校验 move 配置。
-func LoadMove(opts Options) (Loaded[Move], error) {
-	m, err := DefaultMove()
+// HubClient 是执行机上"本机客户端"（move / status / hub dispatch）真正需要的那几项。
+//
+// 刻意只给这几项、而不是把 Hub 整个交出去：客户端不读监听地址、名单、证书与集群注册表，
+// 把它们摆在手边只会引诱调用方去依赖一个自己不该管的值。
+type HubClient struct {
+	Log    Log
+	Socket string
+	Move   MoveClient
+}
+
+// LoadHubClient 读执行机配置里客户端需要的那部分（提交面 socket 与 move 段）。
+//
+// 与 LoadHub 的区别只在**校验范围**：这里不要求 listen.address / 名单 / 证书就绪——
+// 那些与"能不能提交"无关，而 `status` 恰恰是在"执行机还没配完"时用来排障的命令，
+// 不该被 hub 那一半配置的问题挡住。文件的严格解析（未知键、别的角色的键一律报错）
+// 与 LoadHub 完全一致，所以"把 hub 的键写进 agent.yaml"这类错误依旧当场暴露。
+func LoadHubClient(opts Options) (Loaded[HubClient], error) {
+	h, err := DefaultHub()
 	if err != nil {
-		return Loaded[Move]{}, err
+		return Loaded[HubClient]{}, err
 	}
-	path, exists, err := readConfig(opts, MovePath, &m, "move")
+	path, exists, err := readConfig(opts, HubPath, &h, "hub")
 	if err != nil {
-		return Loaded[Move]{}, err
+		return Loaded[HubClient]{}, err
 	}
-	applyLogEnv(&m.Log, envOf(opts))
-	m.expandPaths()
-	out := Loaded[Move]{Config: m, Path: path, Exists: exists}
+	h.expandPaths()
+	c := HubClient{Log: h.Log, Socket: h.Socket, Move: h.Move}
+	applyLogEnv(&c.Log, envOf(opts))
+	out := Loaded[HubClient]{Config: c, Path: path, Exists: exists}
 	if opts.SkipValidate {
 		return out, nil
 	}
-	if err := m.Validate(); err != nil {
-		return out, fmt.Errorf("move 配置 %s 不可用: %w", path, err)
+	var errs []error
+	errs = append(errs, c.Log.Validate())
+	if err := validatePathLike("socket", c.Socket); err != nil {
+		errs = append(errs, err)
+	}
+	errs = append(errs, c.Move.validate())
+	if err := errors.Join(errs...); err != nil {
+		return out, fmt.Errorf("执行机配置 %s 不可用: %w", path, err)
 	}
 	return out, nil
 }

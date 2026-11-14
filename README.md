@@ -4,7 +4,7 @@
   <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.1-ea7233" alt="最新版本"></a>
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.2-ea7233" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Go-1.27.3-007ec6" alt="Go 版本">
   <img src="https://img.shields.io/badge/许可证-Apache--2.0-67ac09" alt="许可证">
 </p>
@@ -38,6 +38,10 @@ sh install.sh uninstall    # 卸载（连同备份一起删）
 调用一律走绝对路径。只有临时验证想换目录时才用 `NODEFERRY_BIN_DIR`。**它不联网下载**——
 Release 资产的下载域名在实验网里不可达，请把产物与脚本一起送过去。
 
+部署步骤（systemd 单元、agent 部署与管理脚本）见 [`deploy/`](deploy/README.md)：执行机跑
+`sh deploy/hub-install.sh install`，节点跑 `sh deploy/agent-install.sh install`，节点自检用
+`sh deploy/agent-ctl.sh doctor`。
+
 **从源码（开发机，需要 Go）**：
 
 ```bash
@@ -56,11 +60,11 @@ GOROOT 与 `go.mod` 要求对不上时直接 `unset`）。`make build` 另有一
 四步：登记集群 → 建 CA → 起 hub → 给节点入网，然后就可以反复搬。
 
 ```bash
-# 1) 执行机上：从 kubeconfig 生成集群注册表（hub.yaml 的 clusters + 登记凭据）
+# 1) 执行机上：从 kubeconfig 生成集群注册表（nodeferry.yaml 的 clusters + 登记凭据）
 nodeferry config init ~/.kube/a.conf ~/.kube/b.conf
-nodeferry config check                       # 三个角色的配置一次全查
+nodeferry config check                       # 两台机器的配置一次全查
 
-# 2) 建 hub 的 CA 与服务端证书（SAN 取 hub.yaml 的 listen.address）
+# 2) 建 hub 的 CA 与服务端证书（SAN 取 nodeferry.yaml 的 listen.address）
 nodeferry ca init
 
 # 3) 起 hub：唯一监听方（节点面 mTLS + 本机提交面 ~/.nodeferry/hub.sock）
@@ -115,10 +119,10 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 
 | 护栏 | 语义 | 旋钮 |
 | --- | --- | --- |
-| 并发 | 同时处于**不可逆窗口**的机器数上限（不是"同时处理的台数"：只读与验收不占窗口） | `hub.yaml` 的窗口宽度；`move --concurrency` 只能收窄 |
-| 冷却 | 源集群里该 `Node` 年龄 < 冷却期的机器本批跳过（刚搬来的别马上搬回去）；源集群里查无此登记算正常（冷却不适用），读失败才按跳过 | `hub.yaml` 的 `limits.cooldown`（默认 2 小时，0 = 不设冷却）；只读批次不适用；`--force-cooling` 放宽 |
+| 并发 | 同时处于**不可逆窗口**的机器数上限（不是"同时处理的台数"：只读与验收不占窗口） | `nodeferry.yaml` 的窗口宽度；`move --concurrency` 只能收窄 |
+| 冷却 | 源集群里该 `Node` 年龄 < 冷却期的机器本批跳过（刚搬来的别马上搬回去）；源集群里查无此登记算正常（冷却不适用），读失败才按跳过 | `nodeferry.yaml` 的 `limits.cooldown`（默认 2 小时，0 = 不设冷却）；只读批次不适用；`--force-cooling` 放宽 |
 | 熔断 | 连续 2 台在 B 段失败即暂停放行新窗口（跳过不加计数、也不清零；成功清零） | 无旋钮：阈值固定 2 台（`internal/hub/breaker.go`） |
-| 限速 | hub 访问每个集群 apiserver 的 QPS/Burst（client-go 默认值会把大批次限成龟速） | `hub.yaml` 的 `limits.apiQPS`/`apiBurst` |
+| 限速 | hub 访问每个集群 apiserver 的 QPS/Burst（client-go 默认值会把大批次限成龟速） | `nodeferry.yaml` 的 `limits.apiQPS`/`apiBurst` |
 | 批次锁 | 同一台执行机上不允许两个搬运作业对撞 | 提交面：整批拒绝 → 退出码 3 |
 
 ## 前提（门禁）
@@ -144,23 +148,23 @@ containerd 版本读不到只记 WARN（运行时由 `prep` 负责，判不了�
 
 ## 配置
 
-三个角色各自一份文件，默认都在 `~/.nodeferry/` 下，也可以按 `$HOME` 改落点；`config check` 一次
-全查（`--role hub|agent|move` 只查一个）：
+配置按**机器**分，不按进程分——每台机器只有一份文件，默认都在 `~/.nodeferry/` 下（按 `$HOME` 改落点）；
+`config check` 一次全查（`--role hub|agent` 只查一台）：
 
 | 文件 | 谁读 | 关键字段 |
 | --- | --- | --- |
-| `hub.yaml` | hub | `listen.address/port`（必须是节点能连到的**具体 IP**，默认端口 27443）· `pki`（`ca init` 生成）· `identity.enrolled`（预登记名单）· `clusters`（名字/控制面/CA 指纹）· `limits`（护栏）· `socket`（提交面） |
-| `agent.yaml` | agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：join 日志落在 `logs/`，窗口内那份明文 bootstrap token 落在 `join-spec.json`） |
-| `move.yaml` | move | `socket`（提交面，两端必须同一个值）· `timeout`（等批次结束的上限，默认 0 = 不限） |
+| `nodeferry.yaml` | **执行机**：hub，以及本机的 `move` / `status` / `hub dispatch` | `listen.address/port`（必须是节点能连到的**具体 IP**，默认端口 27443）· `pki`（`ca init` 生成）· `identity.enrolled`（预登记名单）· `clusters`（名字/控制面/CA 指纹）· `limits`（护栏）· `socket`（提交面：hub 监听、客户端连接，**同一个值只写一遍**）· `move.timeout`（等批次结束的上限，默认 0 = 不限） |
+| `agent.yaml` | **节点**：agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：join 日志落在 `logs/`，窗口内那份明文 bootstrap token 落在 `join-spec.json`） |
 
-还有一份 **v0.6.x 的旧配置 `~/.nodeferry/config.yaml`**：`config init` 在过渡期仍会生成它，
-**`move` 也仍会加载它**（根命令启动时校验，里面没有集群就直接拒绝——过渡期的遗留依赖）；
-`status` / `version` / `ca` / `hub` / `agent` / `config check` 都不读它。U5 之后 SSH 一节已被删除。
+为什么 `move` 没有自己的文件：它与 hub 同机（提交面是 unix socket，只有本机同 uid 的调用方能连），
+读的就是执行机那一份。分成两份只会让 socket 被写两遍，改了一边就得到"hub 明明在跑、move 报连不上"
+的假故障。两份带注释的示例见 [`examples/nodeferry.yaml`](examples/nodeferry.yaml) 与
+[`examples/agent.yaml`](examples/agent.yaml)。
 
 文件不存在**不算错**（那是"还没生成配置"的正常状态，用默认值继续，由校验决定这份默认配置能不能跑）。
-配置**严格解析**：写错的键、别的角色的键都会被拒绝并点名，不会被静默忽略。优先级是
-**命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**；常用环境变量有 `NODEFERRY_LOG_LEVEL`、
-`NODEFERRY_LOG_FORMAT`。
+配置**严格解析**：写错的键、别的机器的键都会被拒绝并点名——把执行机的键写进 `agent.yaml`（或反过来）
+都当场报错，不会被静默忽略。优先级是**命令行参数 > `NODEFERRY_LOG_LEVEL` / `NODEFERRY_LOG_FORMAT`
+> 配置文件 > 内置默认值**（环境变量只有这两个，其余一律走文件：少一个"我改的为什么没生效"的来源）。
 
 **代理镜像不由工具提供**：渲染本机代理时用的镜像一律取自节点上现成的 `nginx-proxy.yml`（读不出来就是
 门禁硬失败）——凭空挑一个镜像等于把"联网拉镜像"塞进 join 那一刻。节点本地没有该镜像时门禁会明确提示。

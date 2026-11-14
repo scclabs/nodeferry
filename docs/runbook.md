@@ -1,7 +1,8 @@
 # 运行手册
 
-> 部署形态是三个角色：**执行机**上的 `hub`（唯一监听方与唯一决策者）、**节点**上的 `agent`（只出站拨号）、
-> 以及运维敲的 `move` / `status`（连本机提交面）。设计与契约见 [design.md](design.md) 与
+> 部署形态是两台机器、两份配置：**执行机**上跑 `hub`（唯一监听方与唯一决策者）与运维敲的 `move` /
+> `status`（连本机提交面）——三者读同一份 `nodeferry.yaml`；**节点**上跑 `agent`（只出站拨号），
+> 读 `agent.yaml`。设计与契约见 [design.md](design.md) 与
 > `docs/refactor/`；使用前提见 [requirements.md](requirements.md)。
 
 ## 0. 一次性准备
@@ -20,19 +21,41 @@ ssh root@<主机> 'cd /root && sh install.sh install'
 ```
 
 默认装到 `/root/.nodeferry/bin/nodeferry`，项目约定**所有相关内容都在 `/root/.nodeferry/` 下**
-（二进制、三个角色的配置、PKI、状态、日志），所以它**不在 `PATH` 上**——命令、配置路径一律写绝对路径。
+（二进制、两份配置、PKI、状态、日志），所以它**不在 `PATH` 上**——命令、配置路径一律写绝对路径。
 升级 `sh install.sh update`（旧二进制备份成 `nodeferry.bak`），卸载 `sh install.sh uninstall`。
 脚本做的是"校验 → 写临时文件 → 原子改名 → 跑一次 `version` 自检"；手工 `scp` 到同一个绝对路径再
 `chmod +x` 也等价。
 
+执行机与节点的部署步骤见 [deploy/README.md](../deploy/README.md)；目录可以用 `sh deploy/hub-install.sh layout` /
+`sh deploy/agent-install.sh layout` 一次铺好（`agent-ctl.sh doctor` 会核对权限）。
+
+**换版本必须 hub 先行、agent 随后**（[身份与协议契约](refactor/contract-identity-protocol.md) §3.1）：新版
+agent 会被旧 hub 拒绝，反过来也会——新 hub 的"最低支持版本"默认就是它自己。所以顺序是：
+
+```bash
+# 1) 执行机：先把"最低支持版本"临时压到当前在跑的 agent 版本，否则新 hub 一起来节点全掉线
+#    编辑 ~/.nodeferry/nodeferry.yaml：minAgentVersion: 0.7.1（写当前版本）
+sh deploy/hub-install.sh update                 # 换二进制 + 单元 + 重启
+
+# 2) 节点逐台升级（不必停机，agent.yaml 与凭据都不动）
+sh deploy/agent-install.sh update
+
+# 3) 就绪核对全过之后，把最低支持版本收回到"跟随 hub"（留空）再重启 hub
+nodeferry status                                # 全部节点都报新版本
+sh deploy/agent-ctl.sh doctor                   # 每台 FAIL 0
+#    编辑 nodeferry.yaml：minAgentVersion: ""  然后 systemctl restart nodeferry-hub
+```
+
+第 3 步不是升级的副作用：**提升最低支持版本是人的决定**，它意味着"比这更旧的 agent 一律拒绝"。
+
 ### 0.2 登记集群（执行机，一次性）
 
-给工具 kubeconfig，它推导出集群名、CA 指纹与完整控制面列表，写 `hub.yaml` 的 `clusters`、
-登记凭据 `~/.nodeferry/kubeconfig/<集群名>.conf`（0600），并生成过渡期的 `config.yaml`：
+给工具 kubeconfig，它推导出集群名、CA 指纹与完整控制面列表，写 `nodeferry.yaml` 的 `clusters`、
+登记凭据 `~/.nodeferry/kubeconfig/<集群名>.conf`（0600）：
 
 ```bash
 nodeferry config init ~/.kube/a.conf ~/.kube/b.conf
-nodeferry config check                     # 三个角色的配置一次全查
+nodeferry config check                     # 两台机器的配置一次全查
 ```
 
 没有 kubeconfig 时先从任一控制面取一份（工具访问 API 与读 CA 都靠它）：
@@ -42,7 +65,9 @@ scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 ```
 
 生成后**自己再看一眼控制面列表**（少写一台 = 少一个 apiserver 入口；`cutover` 会拿它渲染节点本地代理的 upstream，渲染前排序去重，所以同一批节点写出同一份内容）。
-已存在的文件不会被覆盖：要重来就删掉它，再跑一次 `config init`。
+集群是**按名字合并**进 `nodeferry.yaml` 的（同名覆盖、新名追加），所以重跑 `config init` 是安全的；
+登记 kubeconfig 里含凭据，与来源内容不同时**不覆盖**（那可能是运维手工换过的凭据，覆盖等于悄悄换掉
+「这份凭据是谁的」）——要重来就先删掉那个 `<集群名>.conf`。
 
 ### 0.3 建 CA 与 hub 证书
 
@@ -50,19 +75,22 @@ scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 nodeferry ca init
 ```
 
-生成四个文件（路径取自 `hub.yaml` 的 `pki` 段，默认 `~/.nodeferry/pki/`）：`ca.crt`/`ca.key`
+生成四个文件（路径取自 `nodeferry.yaml` 的 `pki` 段，默认 `~/.nodeferry/pki/`）：`ca.crt`/`ca.key`
 （**证书要分发到节点当信任锚，私钥必须留在执行机**）与 `hub.crt`/`hub.key`。
-服务端证书的 SAN 取 `hub.yaml` 的 `listen.address`（外加 hub 本机主机名）——agent 拨号时 `ServerName`
+服务端证书的 SAN 取 `nodeferry.yaml` 的 `listen.address`（外加 hub 本机主机名）——agent 拨号时 `ServerName`
 取的就是 `agent.yaml` 的 `hub` 主机，SAN 对不上握手就失败，所以写 `0.0.0.0` 或域名会被直接拒绝
 （"连的是不是真 hub"另有信任锚即 CA 钉着）。已存在即整体拒绝（换 CA 要重新给所有节点入网，必须是人的决定）。
 
-`hub.yaml` 里至少要有：
+`nodeferry.yaml` 里至少要有：
 
 ```yaml
 listen:
   address: 192.0.2.10      # 必须是节点能连到的具体 IP；端口默认 27443
 identity:
-  enrolled: [<machine-id>, …]   # 预登记名单：不在名单里的节点连上来也会被拒
+  enrolled:                     # 预登记名单：不在名单里的节点连上来也会被拒
+    - machineId: <32 位 hex>    # 节点上的 cat /etc/machine-id
+      name: cn-192-168-3-50     # 只给人看，不参与准入
+  allowedCIDRs: [192.168.0.0/16]  # 缺省不设门禁，hub 启动时会 Warn 一句
 clusters: [ … ]            # config init 写入
 ```
 
@@ -72,26 +100,27 @@ clusters: [ … ]            # config init 写入
 nodeferry hub serve        # 前台；生产用 systemd
 ```
 
-systemd 单元示例（`/etc/systemd/system/nodeferry-hub.service`）：
+生产单元是 [deploy/systemd/nodeferry-hub.service](../deploy/systemd/nodeferry-hub.service)：可以直接拷到
+`/etc/systemd/system/`，也可以用 `sh deploy/hub-install.sh install` 装（它顺带把目录铺规范、enable 好）。
+关键几行与理由：
 
 ```ini
-[Unit]
-Description=nodeferry hub
-After=network-online.target
-
 [Service]
+# 不写 Environment=HOME 的话，nodeferry.yaml 与凭据一个都找不到（见下面那段解释）
 Environment=HOME=/root
 ExecStart=/root/.nodeferry/bin/nodeferry hub serve
 Restart=always
-RestartSec=2
-
-[Install]
-WantedBy=multi-user.target
+# 5 秒而不是 2 秒：socket 被占用会拒绝启动；慢重启让 systemd 的启动限流把它停在 failed 上
+RestartSec=5
+# 给“温和收尾 + 删 socket”留余量，避免收尾中间被 SIGKILL
+TimeoutStopSec=30
+# 同时持有几百个节点的 mTLS 连接
+LimitNOFILE=65536
 ```
 
-**`Environment=HOME=` 不是可有可无的一行**：三个角色的配置默认从 `~/.nodeferry/` 下找，而
+**`Environment=HOME=` 不是可有可无的一行**：两份配置默认从 `~/.nodeferry/` 下找，而
 systemd 交给进程的 `HOME` 未必是运行用户的家目录（真机 2026-11-14 踩过：单元里不写它，
-`hub.yaml` / `agent.yaml` / 凭据一个都找不到）。上面的例子以 root 跑；换成别的用户时，
+`nodeferry.yaml` / `agent.yaml` / 凭据一个都找不到）。上面的例子以 root 跑；换成别的用户时，
 `HOME` 与 `ExecStart` 的路径都要跟着换成那个用户的家目录。
 
 **hub 不需要以 root 运行**：配置校验阶段就会拒绝特权端口（< 1024），其余端口禁区（NodePort 段、Linux
@@ -104,24 +133,32 @@ systemd 交给进程的 `HOME` 未必是运行用户的家目录（真机 2026-1
 nodeferry hub token issue --machine-id <机器的 machine-id>   # 节点上 cat /etc/machine-id
 ```
 
-先决条件：这台机器必须已经在 `hub.yaml` 的 `identity.enrolled` 名单里（否则凭据投到节点上也会被
+先决条件：这台机器必须已经在 `nodeferry.yaml` 的 `identity.enrolled` 名单里（否则凭据投到节点上也会被
 准入拒绝，这里提前拦住）。把凭据文件按输出给到的路径投放到节点（例如
-`/root/.nodeferry/enroll.yaml`，0600），连同二进制与 `agent.yaml`：
+`/root/.nodeferry/enroll.yaml`，0600）。**agent.yaml 不用手写**：
+[deploy/agent-install.sh](../deploy/agent-install.sh) 会按目录规范建目录、从凭据里读出 hub 地址、
+渲染一份规范的 agent.yaml（0600，字段与 `internal/rolecfg` 的默认值同形），装好 systemd 单元，
+并跑一次 `agent run --once` 证明**能接入**；出问题用 [deploy/agent-ctl.sh](../deploy/agent-ctl.sh) `doctor` 体检。
+
+```bash
+# 节点上（二进制、install.sh、deploy/ 与凭据都带过去之后）
+sh install.sh install
+sh deploy/agent-install.sh install
+sh deploy/agent-ctl.sh doctor      # 目录规范 + 配置 + 接入，只读
+```
+
+要手写 `agent.yaml` 也行，最小一份长这样（其余字段取 `internal/rolecfg` 的默认值）：
 
 ```yaml
 hub: 192.0.2.10:27443
 trustAnchor:
-  caCert: /root/.nodeferry/pki/ca.crt     # hub CA（信任锚；可从 token 文件里取）
-tokenFile: /root/.nodeferry/enroll.yaml   # 一次性入网凭据
-stateDir: /root/.nodeferry/state          # 执行进度账（0600，append-only）
-toolsDir: ~/.nodeferry/tools              # join 日志（logs/）与窗口内那份明文 join 凭据（`~` 按节点自己的 $HOME 展开）
+  caCert: /root/.nodeferry/pki/hub-ca.crt   # hub CA 信任锚：首次入网时从 token 文件写到这个路径
+tokenFile: /root/.nodeferry/enroll.yaml     # 一次性入网凭据
+stateDir: /root/.nodeferry/state            # 执行进度账（0600，append-only）
+toolsDir: ~/.nodeferry/tools                # join 日志（logs/）与窗口内那份明文 join 凭据（`~` 按节点自己的 $HOME 展开）
 ```
 
-节点上（systemd 同样可用）：
-
-```bash
-nodeferry agent run
-```
+前台跑用 `nodeferry agent run`，生产用 `systemctl start nodeferry-agent`。
 
 agent **不开任何入站监听**：它只拨到 hub。入网成功后凭据即失效，之后一律 mTLS；信任锚缺失时
 **拒绝连接**（没有"连上了就信"这条路径）。
@@ -143,7 +180,7 @@ Pod 归 DaemonSet 所有，删 Node 对象不会删它们；只有 owner 为 Nod
 ### 0.6 自检
 
 ```bash
-nodeferry config check                 # 三个角色配置
+nodeferry config check                 # 两台机器的配置
 nodeferry status                       # 提交面可达 + agent 在线视图（连不上退 4）
 ```
 
@@ -192,7 +229,7 @@ nodeferry move --from A --to B --nodes nodes.txt --detach # 提交即返回
 - 进度按事件流实时打印；`--detach` 时只给"已提交"的报告，之后用 `status` 看；
 - 中断（Ctrl-C）是安全的：**重跑同一条命令就是续跑**（hub 每次都按节点现状重新定位与裁剪动作）；
 - 护栏全在 hub 一侧：窗口宽度（默认 50）、写入拍宽度（默认 10）、冷却（默认 2 小时）、熔断（默认连续
-  2 台失败）、apiserver 限速。`--concurrency` 只能**收窄**窗口宽度，放宽要在 `hub.yaml` 里改。
+  2 台失败）、apiserver 限速。`--concurrency` 只能**收窄**窗口宽度，放宽要在 `nodeferry.yaml` 里改。
 
 结果怎么看：
 

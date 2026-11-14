@@ -1,21 +1,24 @@
 // Package rolecfg 是 C/S 重构后**一套配置 schema 的唯一实现**，按角色取子集。
 //
-// 三个角色各有自己的文件，且**不共用同一个配置文件**（计划 §6 横切功能归属）：
-// 共用一份"什么都有"的配置，等于把"决策与执行分离"退回成单端思维——hub 的名单、
-// agent 的信任锚、move 的提交 socket 混在一起，读的人分不清哪个值影响谁。因此：
+// 配置文件按**机器**分，不按进程分（计划 §6 横切功能归属）：
 //
-//	~/.nodeferry/hub.yaml     hub：监听地址、CA 与证书、预登记/拒绝名单、集群注册表、护栏
-//	~/.nodeferry/agent.yaml   agent：hub 地址、信任锚、状态目录、心跳间隔
-//	~/.nodeferry/move.yaml    move：提交 socket、等待超时（无状态，几乎不需要配置）
+//	~/.nodeferry/nodeferry.yaml  执行机：hub 的监听/CA/名单/集群注册表/护栏，
+//	                             外加 move、status 的提交 socket 与等待超时
+//	~/.nodeferry/agent.yaml      节点：hub 地址、信任锚、状态目录、心跳间隔
+//
+// 为什么不给每个进程一份：执行机上的 hub 与 move/status 是**同一台机器的两端**——
+// 提交面是 unix socket，只有本机同 uid 的调用方能连，它们必然读同一份配置。
+// 拆成两份时那个 socket 要写两遍，改了一边就得到"hub 明明在跑、move 报连不上"的假故障。
+// 真正需要分开的是执行机与节点：节点的信任锚与 hub 的名单、集群注册表互不相干，
+// 混进一份"什么都有"的配置里，读的人分不清哪个值影响谁。
 //
 // "一套 schema"体现在本包：默认值、时长解析、日志字段、路径规则、名单查询只有一份实现。
 // 每个角色的文件都用**严格解析**（`yaml.Decoder.KnownFields(true)`）：写错的键当场报错，
 // 于是"把 hub 的键写进 agent.yaml"不是被静默忽略，而是启动即失败——这正是"不共用配置"
 // 的执行方式，也是这份 schema 能被单测钉住的原因。
 //
-// 与旧 `internal/config` 的关系：那份是 v0.6.x 单执行端的配置（SSH、批量并发），随 U5 删除
-// SSH 全链一起退场。新角色用的是**另外三个文件名**，两者不冲突、也不互相读取；`config.yaml`
-// 在过渡期只服务于旧命令。
+// v0.6.x 的 `internal/config`（SSH、批量并发那份单执行端配置）已随 U5 删除：
+// 配置面只有上面两份文件，没有第三份，也没有过渡期文件。
 //
 // 落地约定（身份与协议契约 §5.2）：登记 kubeconfig 放 `~/.nodeferry/kubeconfig/<集群名>.conf`，
 // 配置里只记集群名与路径约定，不复刻 kubeconfig 内容。
@@ -42,10 +45,9 @@ import (
 const (
 	// DirName 是项目约定：工具相关的一切都收在 ~/.nodeferry/ 下。
 	DirName = ".nodeferry"
-	// HubFileName / AgentFileName / MoveFileName 是三个角色各自的配置文件。
-	HubFileName   = "hub.yaml"
+	// HubFileName / AgentFileName 是两台机器各自的配置文件。
+	HubFileName   = "nodeferry.yaml"
 	AgentFileName = "agent.yaml"
-	MoveFileName  = "move.yaml"
 	// KubeconfigDirName 下按 `<集群名>.conf` 存放登记 kubeconfig（契约 §5.2）。
 	KubeconfigDirName = "kubeconfig"
 	// SocketFileName 是 move 提交任务的 unix socket（契约 §1）。
@@ -57,7 +59,7 @@ const (
 	// EnrollFileName 是随 agent 一起投放的一次性入网凭据，同时携带信任锚（契约 §2.2）。
 	EnrollFileName = "enroll.yaml"
 	// EnrollTokensDirName 是 hub 侧入网凭据目录：<machine-id>.yaml，与节点侧 enroll.yaml 同格式。
-	// 它是**投放物**而不是运维配置：500 台就是 500 份一次性凭据，塞进 hub.yaml 会让
+	// 它是**投放物**而不是运维配置：500 台就是 500 份一次性凭据，塞进 nodeferry.yaml 会让
 	// 配置体积与秘密数量一起膨胀。
 	EnrollTokensDirName = "enroll-tokens"
 )
@@ -89,12 +91,11 @@ func pathIn(parts ...string) (string, error) {
 	return filepath.Join(append([]string{dir}, parts...)...), nil
 }
 
-// HubPath / AgentPath / MovePath 返回三个角色配置文件的默认落点。
+// HubPath / AgentPath 返回两台机器各自配置文件的默认落点。
 func HubPath() (string, error)   { return pathIn(HubFileName) }
 func AgentPath() (string, error) { return pathIn(AgentFileName) }
-func MovePath() (string, error)  { return pathIn(MoveFileName) }
 
-// SocketPath 是 move 的提交面（hub 监听、move 连接）。
+// SocketPath 是提交面（hub 监听，move / status 连接）。
 func SocketPath() (string, error) { return pathIn(SocketFileName) }
 
 // StateDir 是 agent 的本地进度目录。
@@ -235,7 +236,7 @@ type Options struct {
 	// Env 可注入（测试用），默认 os.Getenv。
 	Env func(string) string
 	// SkipValidate 跳过整体校验，只做严格解析。
-	// 只有"正在生成配置"的场景用它（例如 config init 把集群写进还没有名单的 hub.yaml）。
+	// 只有"正在生成配置"的场景用它（例如 config init 把集群写进还没有名单的 nodeferry.yaml）。
 	SkipValidate bool
 }
 

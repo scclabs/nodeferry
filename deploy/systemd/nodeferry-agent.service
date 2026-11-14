@@ -1,0 +1,39 @@
+# nodeferry agent 的 systemd 单元（节点生产形态）
+#
+# 装到 /etc/systemd/system/nodeferry-agent.service。推荐用 deploy/agent-install.sh install 安装：
+# 它会按实际的项目根替换本文件里的路径（默认就是下面写的 /root/.nodeferry）。
+#
+# 为什么必须写 Environment=HOME=/root：agent.yaml 与状态、PKI 目录都按 ~/.nodeferry/ 找
+# （internal/rolecfg 的落点常量），而 systemd 交给进程的 HOME 未必是运行用户的家目录。
+#
+# agent 必须以 root 跑：它要写 /etc/kubernetes 与 /etc/containerd、重启 containerd、停/起 kubelet
+# （那是"换掉节点集群身份"这件事本身要求的，不是 nodeferry 多要了权限）。
+#
+# 刻意**不给** kubelet.service / containerd.service 写 After=/Wants=/Requires=：agent 的工作
+# 就是停 kubelet、重启 containerd，加一条依赖关系等于让 systemd 与 agent 互相拉扯。
+[Unit]
+Description=nodeferry agent（节点侧执行器：只出站 mTLS，不监听任何端口）
+Documentation=https://github.com/scclabs/nodeferry/blob/main/docs/runbook.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=/root
+ExecStart=/root/.nodeferry/bin/nodeferry agent run
+Restart=always
+RestartSec=5
+# **本单元最要紧的一行**：agent 收到 SIGTERM 会让手上的动作跑到收尾（不再接新动作），
+# 而 `join` 里 kubeadm 会在发现阶段自己重试，最坏 300 秒整才返回。半途被 SIGKILL 的后果是
+# "旧身份已删、join 没完成"的中间态，只能人工救。systemd 默认 90 秒会在窗口中间动手，
+# 所以这里必须比最坏动作更长（300 秒发现阶段 + 收尾余量）。
+TimeoutStopSec=600
+KillSignal=SIGTERM
+# 动作会起 kubeadm / containerd / nginx-proxy 等子进程，句柄上限给足。
+LimitNOFILE=65536
+# 刻意**不设** UMask：动作写入的每个文件权限都由代码显式指定（join 凭据与日志 0600、CA 0644…），
+# 代码甚至会在写完后自查 join-spec.json 必须是 0600。用一个更严的 umask"顺手加固"，只会让
+# kubeadm/kubelet 生成的文件带上没验过的权限——那类问题要到集群起来之后才炸。
+
+[Install]
+WantedBy=multi-user.target

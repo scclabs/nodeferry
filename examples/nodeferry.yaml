@@ -1,34 +1,38 @@
-# nodeferry 配置示例（v0.6.x 的旧配置：过渡期仍生成、仍被 config check 读取）
+# nodeferry 执行机配置示例（hub 常驻 + 在本机提交任务的 move / status）
 #
-# 用法：`nodeferry config init <kubeconfig…>` 会生成这一份；也可以 cp examples/nodeferry.yaml
-#       ~/.nodeferry/config.yaml 后按实际环境修改。
-# 位置：~/.nodeferry/config.yaml（默认位置；--config <路径> 可指向别处，但没有搜索顺序）
-# 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
-# 注意：环境变量只覆盖下面这几个键，**不是每个键都有**——
-#   NODEFERRY_LOG_LEVEL / NODEFERRY_LOG_FORMAT / NODEFERRY_TOOLS_DIR / NODEFERRY_STEP_TIMEOUT
-# 其余键（clusters、move.readyTimeout 等）只能写在本文件或走命令行参数。
-# 严格解析：未知键（拼错的键名、已删除的配置段）会直接报错并点名，不会被静默忽略。
-#   U5 删掉了整条 SSH 执行链，因此本文件里**不再有 ssh: 一节**：老配置里残留的 ssh: 会被
-#   未知键拒绝——留一个没人读的段只会让人以为它还在生效。
+# 用法：cp examples/nodeferry.yaml ~/.nodeferry/nodeferry.yaml 后按实际环境修改；
+#       更省事的做法是 `nodeferry config init <kubeconfig…>`——集群名、CA 指纹与控制面
+#       列表都能推导出来，只剩 listen.address 要你填。
 #
-# 三个角色（hub / agent / move）各自读自己的文件：`~/.nodeferry/hub.yaml`、`agent.yaml`、
-# `move.yaml`；本文件只是 v0.6.x 的过渡形态，`config check` 会一并校验。
+# 位置：~/.nodeferry/nodeferry.yaml（**唯一位置**，没有第二个开关，也没有搜索顺序）
+# 只在执行机上读：节点上只需要 agent.yaml（见 examples/agent.yaml），节点永远不读本文件。
+# 覆盖优先级：命令行参数 > NODEFERRY_LOG_LEVEL / NODEFERRY_LOG_FORMAT > 本文件 > 内置默认值
+# 严格解析：未知键会被直接拒绝并点名。这条不是洁癖——把 agent 的键写到这里、或把键名拼错，
+#   都会当场报错，而不是静默用默认值跑出一个"看起来对、跑起来是另一回事"的现场。
 #
-# 本文件里的地址一律用 192.0.2.0/24（RFC 5737 文档地址段）：示例不是任何一套真实环境，
-# 照着改就行，也不存在"忘记脱敏"的问题。
+# 一个地址只写一遍：socket 是 hub 监听、move / status 连接的**同一个值**，就在本文件里。
+# move 与 hub 必然同机——提交面是 unix socket，只有本机同 uid 的调用方能连——因此不存
+# 在"hub 监听 A、客户端连 B"这种只能靠日志猜的现场。
 #
-# 必须写的只有 clusters；下面注释里的项都有可用的默认值，需要时再取消注释。
-#
-# 也可以不用手写：nodeferry config init <A 的 kubeconfig> <B 的 kubeconfig>
-# 会把集群名、CA 指纹与完整控制面列表都推导出来。
+# 本文件里的地址一律用 192.0.2.0/24（RFC 5737 文档地址段）：示例不属于任何真实环境，
+# 照着改即可，也不存在"忘记脱敏"的问题。
+
+# ——— 必须写的两处：listen.address 与 clusters ———
+
+listen:
+  # 必须是**节点能连到的具体 IP**：不写 0.0.0.0，也不写域名。
+  # 它同时是服务端证书的 SAN（`nodeferry ca init` 取这个值签发），agent 拨号时
+  # 拿它核对"连的是不是真 hub"，因此写错等于所有节点都入不了网。
+  address: 192.0.2.10
+  port: 27443                # 默认 27443；特权段/NodePort 段/临时端口段都会被拒绝
 
 clusters:
-  # 每个集群三件事：名字、全部控制面 IP、CA 指纹。没有任何一项需要"手算"——
-  # 指纹的算法就写在下面注释里，也可以由 kubespray 的 kubeconfig 或控制面上的 ca.crt 得到。
-  - name: cluster-a          # 名字随意起，只用于 --from/--to 与日志
+  # 每个集群三件事：名字、全部控制面 IP、CA 指纹。集群名只用于 --from/--to 与日志；
+  # 具体用哪份 kubeconfig 由 `kubeconfigDir/<集群名>.conf` 的约定决定，不在这里逐条写。
+  - name: cluster-a
     controlPlanes: [192.0.2.31, 192.0.2.32, 192.0.2.33]
-    # ↑ 节点侧 nginx-proxy upstream 的期望值：**必须写全**，
-    #   少写一台就等于少一个 apiserver 入口（验收会拿这个列表核对节点）。
+    # ↑ 节点侧 nginx-proxy upstream 的期望值：**必须写全**，少写一台就等于少一个
+    #   apiserver 入口（验收会拿这个列表核对节点）。
     # apiServer: 192.0.2.31   # 可省：默认取 controlPlanes 的第一个
     caFingerprint: 1f0c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e9a8b
   - name: cluster-b
@@ -40,21 +44,56 @@ clusters:
 #     | openssl pkey -pubin -outform der | sha256sum
 # 它是"这台节点属于哪套集群"的唯一判据：写错不会报错，只会让节点被判成"位置不明"。
 
+# ——— 入网名单：哪台机器可以进来 ———
+
+identity:
+  # 预登记名单：机器必须在这里，agent 才可能入网（投了凭据也会被拒）。
+  # machineId 是节点 /etc/machine-id 的内容（32 位小写十六进制）。
+  enrolled:
+    - machineId: 0123456789abcdef0123456789abcdef
+      name: gpu-a1            # 只是给人看的，不参与准入
+      note: 2026-01 从 cluster-b 搬来
+  # revoked:                  # 拒绝名单：优先于预登记名单（踢一台机器只需写这里）
+  #   - machineId: fedcba9876543210fedcba9876543210
+  #     name: gpu-old
+  # 允许入网/续期的对端网段。留空 = 这道门禁不生效（hub 启动时会 Warn 一句）；
+  # 它不承担身份（身份由 machineId 承担），只防"一枚本该在节点网段里用的凭据从别处被用掉"。
+  allowedCIDRs: [192.0.2.0/24]
+
+# ——— 护栏：不可逆窗口的宽度与冷却 ———
+
+limits:
+  # 同时处于**不可逆窗口**的机器数上限（不是"同时处理的台数"：只读与验收不占窗口）。
+  # 上限 100；`move --concurrency` 只能在它之下收窄，放宽要改这里。
+  cutoverConcurrency: 50
+  # 写入拍的准入宽度（prep 会重启 containerd），默认 10。
+  prepConcurrency: 10
+  # 冷却期：刚搬来的节点在源集群里年龄小于它，本批跳过（防"刚搬来又搬回去"）。
+  # 0 = 不设冷却（只用于演练）。
+  cooldown: 2h
+  # 访问每个集群 apiserver 的限速（每集群一个客户端、各自计数）。
+  # client-go 的默认值会把大批次限成龟速，所以这里给的是明确值：默认 50 / 100，上限 500 / 1000。
+  apiQPS: 50
+  apiBurst: 100
+
 # ——— 以下是可选覆盖项，默认值都能直接用 ———
-#
-# toolsDir: ~/.nodeferry/tools   # 节点工作目录（默认值）：staging、动作日志、窗口内 join 凭据
-#                               # 都放这里；`~` 按**各主机自己的 $HOME** 展开
-#                               # （默认 root 即 /root/.nodeferry/tools），想固定位置就写绝对路径
-# logLevel: info            # debug | info | warn | error
-# logFormat: text           # text | json
-#
-# move:
-#   readyTimeout: 300s      # 等待目标集群 Ready 的上限
-#   # 单步执行超时；0 = 不限制（默认）。verify 要等节点 Ready + cilium-agent 收敛，
-#   # 配得太小会把健康但收敛慢的集群判成超时失败。
-#   stepTimeout: 0
-#   # 批量（--nodes）同时处理几台。它直接等于"最坏情况下同时在不可逆窗口的机器数"：
-#   # 上限 100（超限按用法错误退 2，不静默钳值），1 = 原来的"一次一台"。
-#   concurrency: 4
-#   # 这里刻意没有"代理镜像"之类的配置项：镜像一律取自节点上现成的 nginx-proxy.yml，
-#   # 工具不提供镜像、也不猜镜像（猜的后果是 join 那一刻 kubelet 联网去拉）。
+
+# minAgentVersion: 0.7.0      # hub 愿意接受的最低 agent 版本；留空 = 与 hub 自身版本一致
+# kubeconfigDir: ~/.nodeferry/kubeconfig   # 登记 kubeconfig 的目录（默认值）：按 `<集群名>.conf` 取名
+# pki:                        # `nodeferry ca init` 生成的 CA 与服务端证书（默认值如下）
+#   caCert: ~/.nodeferry/pki/ca.crt        # 要分发给各节点（信任锚）
+#   caKey: ~/.nodeferry/pki/ca.key         # 私钥必须留在执行机上
+#   serverCert: ~/.nodeferry/pki/hub.crt   # SAN = listen.address + 本机主机名
+#   serverKey: ~/.nodeferry/pki/hub.key
+# socket: ~/.nodeferry/hub.sock            # 提交面（默认值）：hub 监听，move / status 连接
+# log:
+#   level: info               # debug | info | warn | error（默认 info）
+#   format: text              # text | json（默认 text）
+
+# move 是**本机客户端**（move / status / hub dispatch）的设置：它们与 hub 同机，
+# 读的就是本文件，因此这里只有"等多久"；连哪儿取上面的 socket。
+move:
+  # 等待批次结束的上限；0 = 不限制（默认）。
+  # 为什么默认不限：一次搬运可能跑十几分钟，客户端超时只会把"还在跑"误报成失败，
+  # 而用户看到失败就会重跑——那才是真正的破坏。要看进度用 `nodeferry status`。
+  timeout: 0

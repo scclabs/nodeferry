@@ -196,8 +196,8 @@
 
 | 项 | 决定 |
 |---|---|
-| 路径约定 | `~/.nodeferry/kubeconfig/<集群名>.conf`（与 `~/.nodeferry/config.yaml` 同级同风格） |
-| 配置里记什么 | 集群名 + 约定路径；**不复刻 kubeconfig 内容**，不把 CA/凭据抄进 `config.yaml` |
+| 路径约定 | `~/.nodeferry/kubeconfig/<集群名>.conf`（与 `~/.nodeferry/nodeferry.yaml` 同级同风格） |
+| 配置里记什么 | 集群名 + 约定路径；**不复刻 kubeconfig 内容**，不把 CA/凭据抄进 `nodeferry.yaml` |
 | 谁负责落盘 | 现有的 `nodeferry config init <kubeconfig>...` 仍是**唯一入口**：校验 CA 指纹、推导集群短名、写注册表，并把文件落到上述约定路径 |
 | hub 侧 | 只按集群名找文件，**不再要求传路径** |
 | 命名冲突 | 沿用 `internal/setup` 现有规则（剥 `.conf`/`.kubeconfig`/… 扩展名；`admin`/`config`/`kubeconfig` 属通用名不可用则按路径推导，仍冲突则加序号） |

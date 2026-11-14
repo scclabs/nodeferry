@@ -20,6 +20,50 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **配置面收敛成"每台机器一份文件"**（**破坏性变更：升级步骤见本节末尾的"迁移"**）：执行机上的 hub 与
+  `move` / `status` / `hub dispatch` 合并读同一份 `~/.nodeferry/nodeferry.yaml`（原 `hub.yaml`），`move`
+  的 `timeout` 收进它的 `move:` 子段；节点的 `agent.yaml` 不变。提交面 `socket` 从此**只有一处**——
+  "hub 监听 A、客户端连 B"这类只能靠日志猜的假故障在结构上不再可能。`move` / `status` / `hub dispatch`
+  只校验 `socket` 与 `move` 段（不要求 `listen.address`/名单/证书就绪），所以执行机还没配完时 `status`
+  依旧能用来排障。示例见 [`examples/nodeferry.yaml`](examples/nodeferry.yaml)（新 schema）与
+  [`examples/agent.yaml`](examples/agent.yaml)（新增）。
+
+### Removed
+
+- **删掉 v0.6.x 的旧配置 `~/.nodeferry/config.yaml` 与整个 `internal/config` 包**：过渡期已结束——这份
+  文件最后只剩下"给 `move` 当集群非空的门禁"和"给 `--config` 找个落点"两个用途，而它自己的 `Registry()`
+  早已没有任何调用方。`config init` 不再生成它。
+- **删掉 `~/.nodeferry/move.yaml`（`internal/rolecfg/move.go`）与根命令的 `--config` 标志**：`move` 不再
+  有自己的文件；`--config` 会让人以为配置位置可选，而落点一直是固定的 `$HOME/.nodeferry/`（一份文件、
+  没有第二个开关）。
+- **删掉只为生成旧配置存在的 `setup.Render`、`setupNoClusters`、`App.Cfg` 与零调用的 `App.Registry()`**。
+
+### Fixed
+
+- **`move` 的用法错误不再被"配置读不到"抢先**：标志校验移进 cobra 的 `Args`（执行顺序：校验参数 →
+  读配置 → `RunE`），写错参数的人先拿到退出码 2，而不是一个会把人引向环境排查的报错。
+
+### 迁移（0.7.x → 0.7.2）
+
+**顺序是 hub 先行、agent 随后**——更新的 agent 会被旧 hub 拒绝，反之亦然，所以顺序不能反（见
+[身份与协议契约](docs/refactor/contract-identity-protocol.md) §3.1）：
+
+1. **执行机**：`mv /root/.nodeferry/hub.yaml /root/.nodeferry/nodeferry.yaml`，把 `~/.nodeferry/move.yaml`
+   与 `~/.nodeferry/config.yaml`（若存在）删掉；在 `nodeferry.yaml` 里把 `minAgentVersion` 临时写成旧版本
+   （例如 `minAgentVersion: 0.7.1`）——否则新 hub 一起来就会把所有还没升级的节点挡在门外。然后
+   `sh deploy/hub-install.sh update`（换二进制 + 单元 + 重启）。
+2. **节点**（逐台，不必停机）：`sh deploy/agent-install.sh update`。`agent.yaml`、`pki/`、`enroll-tokens/`
+   都不用动；脚本发现 `agent.yaml` 与模板一致时会明确写"已是最新（内容一致，未改动）"。
+3. **就绪后再收紧**：`nodeferry status` 看到全部节点都是新版本、`agent-ctl.sh doctor` 全过之后，把
+   `minAgentVersion` 改回 `""`（留空 = 跟随 hub 自身版本）并重启 hub。这一步是"最低支持版本"的**提升**，
+   它是人的决定，不是升级动作的副作用。
+
+### Added
+
+- **部署面 `deploy/`**：hub 与 agent 的 systemd 单元，执行机脚本 `hub-install.sh`、节点脚本 `agent-install.sh`（目录规范 / install / update / uninstall + 接入自检）与 `agent-ctl.sh`（`doctor` 只读体检），以及 [deploy/README.md](deploy/README.md) 的部署步骤（执行机与节点各一段可直接照抄的命令序列）。二进制的安装规则仍只有 `install.sh` 一份，新脚本只调用它。
+
 ## [0.7.1] - 2026-11-14
 
 ### Changed

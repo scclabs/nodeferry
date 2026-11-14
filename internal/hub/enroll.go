@@ -217,7 +217,7 @@ func (s *Server) IssueEnrollmentToken(machineID string, force bool) (identity.To
 	node, ok := s.cfg.Identity.CanAccept(id)
 	if !ok {
 		return identity.TokenFile{}, "", fmt.Errorf("machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）："+
-			"先把它登记进 hub.yaml 的 identity.enrolled，再签发凭据——否则这份凭据投到节点上也会被拒绝", id)
+			"先把它登记进 nodeferry.yaml 的 identity.enrolled，再签发凭据——否则这份凭据投到节点上也会被拒绝", id)
 	}
 	fp, err := identity.Fingerprint(s.caPEM)
 	if err != nil {
@@ -418,5 +418,5 @@ func (s *Server) checkPeerSegment(ctx context.Context, phase, machineID string) 
 	}
 	return status.Errorf(codes.PermissionDenied,
 		"%s：对端 IP %s（machine-id %s）不在 identity.allowedCIDRs（%s）内：这道门禁防的是凭据被拿到别的网段使用。"+
-			"若这台机器确实该能入网，把它的网段加进 hub.yaml", phase, ip, machineID, s.allowedText)
+			"若这台机器确实该能入网，把它的网段加进 nodeferry.yaml", phase, ip, machineID, s.allowedText)
 }

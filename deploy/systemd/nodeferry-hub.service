@@ -1,0 +1,35 @@
+# nodeferry hub 的 systemd 单元（执行机生产形态）
+#
+# 装到 /etc/systemd/system/nodeferry-hub.service。推荐用 deploy/hub-install.sh install 安装：
+# 它会按实际的项目根替换本文件里的路径（默认就是下面写的 /root/.nodeferry）。
+#
+# 为什么必须写 Environment=HOME=/root：两台机器的配置固定从 ~/.nodeferry/ 找
+# （internal/rolecfg 的落点常量，见 deploy/README.md 的目录规范），而 systemd 交给进程的
+# HOME 未必是运行用户的家目录——真机 2026-11-14 踩过：单元里不写它，nodeferry.yaml 与凭据一个都找不到。
+#
+# hub **不需要 root**：配置校验阶段就会拒绝特权端口（<1024）与其余端口禁区。上面这份以 root
+# 跑是**目录约定**（/root/.nodeferry）；换成别的用户时，HOME 与 ExecStart 的路径都要一起改。
+[Unit]
+Description=nodeferry hub（执行机上的唯一调度者：本机提交面 unix socket + 节点面 mTLS）
+Documentation=https://github.com/scclabs/nodeferry/blob/main/docs/runbook.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=HOME=/root
+ExecStart=/root/.nodeferry/bin/nodeferry hub serve
+Restart=always
+# 5 秒而不是 2 秒：socket 被占用时 hub 会拒绝启动（就是"已经有一个 hub 在跑"的判据），
+# 配上 Restart=always 会变成每 2 秒一次的抢跑；拉长间隔后，systemd 的启动限流会把它
+# 停在 failed 上——那正是"配置错了要人来看"的状态，而不是安静地空转。
+RestartSec=5
+# 收到 SIGTERM 会温和收尾：在途 RPC 最多等几秒，然后强停并删掉 socket。
+# 上限给足，避免 systemd 在收尾中间 SIGKILL——那会留下一个谁也连不上的 socket 文件。
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# 一个 hub 同时持有全部节点的 mTLS 连接与心跳（几百台的量级）。
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -295,7 +295,7 @@ func listenHint(err error, l rolecfg.Listen) string {
 		return fmt.Sprintf("地址 %s 不属于本机任何网卡：listen.address 必须是**本机持有**且节点能连到的 IP（契约 §4 要求 IP 字面量，"+
 			"不写 0.0.0.0 也不写域名），先 `ip addr` 核对一遍", l.Addr())
 	default:
-		return "核对 hub.yaml 的 listen.address / listen.port（必须是本机持有的具体 IP，端口默认 27443）以及本进程的权限"
+		return "核对 nodeferry.yaml 的 listen.address / listen.port（必须是本机持有的具体 IP，端口默认 27443）以及本进程的权限"
 	}
 }
 

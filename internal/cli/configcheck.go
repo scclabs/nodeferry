@@ -11,8 +11,11 @@ import (
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
 
-// 三个角色的名字。CLI 只认这三个，别的一律当用法错误。
-var roleNames = []string{"hub", "agent", "move"}
+// 两个角色的名字。CLI 只认这两个，别的一律当用法错误。
+//
+// 没有第三个：执行机上的 move / status / hub dispatch 读的就是 hub 那一份
+// nodeferry.yaml（见 internal/rolecfg 包注释），因此不存在"move 角色的配置"。
+var roleNames = []string{"hub", "agent"}
 
 // roleCheck 是一次"这个角色的配置能不能用"的结果。
 //
@@ -25,31 +28,30 @@ type roleCheck struct {
 	Err    error
 }
 
-// newConfigCheckCmd 检查新角色配置（hub/agent/move）。
+// newConfigCheckCmd 检查两台机器的配置（hub/agent）。
 //
 // 它与 `config init` 是配套的：init 生成骨架，check 回答"现在这份能不能跑"。
-// 不带 --role 时三个角色都查一遍，因为"改了 hub.yaml 却忘了 agent.yaml"很常见。
+// 不带 --role 时两个都查一遍，因为"改了 nodeferry.yaml 却忘了 agent.yaml"很常见。
 func (a *App) newConfigCheckCmd() *cobra.Command {
 	var role string
 	cmd := &cobra.Command{
 		Use:   "check",
-		Short: "检查三个角色的配置能不能用",
-		Long: `按角色读取各自的配置文件并整体校验，一次报出所有问题。
+		Short: "检查两台机器的配置能不能用",
+		Long: `按机器读取各自的配置文件并整体校验，一次报出所有问题。
 
-三个角色的文件（默认都在 ~/.nodeferry/ 下，可用 $HOME 改变落点）：
-  hub.yaml     hub：监听、CA、名单、集群注册表、护栏
-  agent.yaml   agent：hub 地址、信任锚、状态目录、心跳
-  move.yaml    move：提交 socket、等待超时
+两个文件（默认都在 ~/.nodeferry/ 下，可用 $HOME 改变落点）：
+  nodeferry.yaml   执行机：hub 的监听、CA、名单、集群注册表、护栏 + move/status 的提交 socket 与超时
+  agent.yaml       节点：hub 地址、信任锚、状态目录、心跳
 
 文件不存在**不算错**：那是"还没生成配置"的正常状态，此时用默认值继续，
-由校验决定这份默认配置能不能跑。所以 hub.yaml 不存在时会失败（默认值凑不出
-一个能跑的 hub：没有 listen.address），而 move.yaml 不存在时能通过（默认值就是可用的）。
+由校验决定这份默认配置能不能跑。所以 nodeferry.yaml 不存在时会失败（默认值凑不出
+一个能跑的 hub：没有 listen.address），而 agent.yaml 不存在时能通过（默认值就是可用的）。
 
-配置文件是严格解析的：写错的键、别的角色的键都会被拒绝，不会被静默忽略。
+配置文件是严格解析的：写错的键、别的机器的键都会被拒绝，不会被静默忽略。
 
 退出码：0 全部可用；1 有角色不可用；2 用法错误。`,
 		Args: noArgs,
-		// 这条命令必须能在"v0.6.x 的 config.yaml 还没生成/已损坏"时使用。
+		// 这条命令必须能在"配置还没生成/已损坏"时使用：它就是用来回答这个问题的。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			roles := roleNames
@@ -88,7 +90,7 @@ func (a *App) newConfigCheckCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&role, "role", "", "只检查一个角色：hub|agent|move")
+	cmd.Flags().StringVar(&role, "role", "", "只检查一台机器：hub|agent")
 	return cmd
 }
 
@@ -102,8 +104,8 @@ func (a *App) checkRole(role string) roleCheck {
 		l, err := rolecfg.LoadAgent(rolecfg.Options{})
 		return roleCheck{Role: "agent", Path: l.Path, Exists: l.Exists, Err: err}
 	default:
-		l, err := rolecfg.LoadMove(rolecfg.Options{})
-		return roleCheck{Role: "move", Path: l.Path, Exists: l.Exists, Err: err}
+		// roleNames 是唯一入口，上面的编译期断言保证两者同步；走到这里说明断言被绕过了。
+		panic(errors.New("checkRole 不认识角色 " + role))
 	}
 }
 
@@ -111,7 +113,7 @@ func (a *App) checkRole(role string) roleCheck {
 var _ = func() bool {
 	for _, r := range roleNames {
 		switch r {
-		case "hub", "agent", "move":
+		case "hub", "agent":
 		default:
 			panic(errors.New("roleNames 与 checkRole 不同步: " + r))
 		}

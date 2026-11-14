@@ -2,12 +2,9 @@ package cli
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/nodeferry/internal/config"
 	"github.com/scclabs/nodeferry/internal/setup"
 )
 
@@ -19,13 +16,14 @@ func (a *App) newConfigCmd() *cobra.Command {
 		Use:   "config",
 		Short: "配置工具（从 kubeconfig 生成集群注册表）",
 		Long: `从 kubeconfig 推导集群注册表，生成一份可以直接用的配置文件
-（~/.nodeferry/config.yaml —— 工具只读这一个位置）。
+（~/.nodeferry/nodeferry.yaml —— 位置固定，没有第二个开关）。
 
 工具负责所有能算出来的东西：集群短名、CA 指纹、完整控制面列表、apiServer。你只需要给出
 kubeconfig——集群名与地址始终来自你的输入，工具不预设任何集群，也不会替某一套环境写死地址。`,
 		Args: noArgs,
-		// 只有本命令跳过"配置里必须有集群"这一条（AllowEmptyClusters）：其余形态校验照旧。
-		PersistentPreRunE: func(*cobra.Command, []string) error { return a.setupNoClusters() },
+		// 只读到"提交面 socket 与日志"这一层：config init 恰恰发生在集群还没登记的时候，
+		// 要求配置里已经有集群等于让生成配置这件事无法从零开始（见 setupClient）。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.setupClient() },
 	}
 	cmd.AddCommand(a.newConfigInitCmd())
 	cmd.AddCommand(a.newConfigCheckCmd())
@@ -54,16 +52,15 @@ func (a *App) newConfigInitCmd() *cobra.Command {
 手边没有 kubeconfig 时，先从任一控制面取一份（工具访问 API 与读 CA 都靠它）：
   scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 
-生成到这三个位置（目录会自动创建）：
-  ~/.nodeferry/config.yaml                v0.6.x 的旧配置（过渡期仍生成：move 启动时加载校验，config check 不读）
-  ~/.nodeferry/hub.yaml 的 clusters        hub 的集群注册表（C/S 版从这里取集群身份）
+生成到这两个位置（目录会自动创建）：
+  ~/.nodeferry/nodeferry.yaml 的 clusters  执行机的集群注册表（hub 从这里取集群身份）
   ~/.nodeferry/kubeconfig/<集群名>.conf    hub 按约定读的登记凭据（契约 §5.2）
 
-config.yaml 与 hub.yaml 不含任何密钥（只有集群名、控制面 IP、CA 指纹），已存在时拒绝覆盖
-——要重来就先删掉它。登记 kubeconfig 里含凭据，落盘权限 0600，内容与来源不同也不会覆盖
+nodeferry.yaml 不含任何密钥（只有集群名、控制面 IP、CA 指纹），已存在的 clusters 会被这份登记覆盖
+——它的内容全部来自你给的 kubeconfig；登记 kubeconfig 里含凭据，落盘权限 0600，内容与来源不同也不会覆盖
 （那可能是运维手工换过的凭据，覆盖等于悄悄换掉「这份配置是谁的」）。
 
-生成后还要做一件事：编辑 hub.yaml 填上 listen.address（**节点能连到的那个 IP**），
+生成后还要做一件事：编辑 nodeferry.yaml 填上 listen.address（**节点能连到的那个 IP**），
 再跑 nodeferry config check --role hub 确认这份配置能跑。`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
@@ -73,48 +70,20 @@ config.yaml 与 hub.yaml 不含任何密钥（只有集群名、控制面 IP、C
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// 写哪儿：--config 说了算，否则就是配置的唯一位置。
-			out := a.Flags.configPath
-			if out == "" {
-				var err error
-				if out, err = config.ConfigPath(); err != nil {
-					return err
-				}
-			}
 			resolved, err := setup.Resolve(cmd.Context(), setup.Options{Log: a.Log}, args)
 			if err != nil {
-				return err
-			}
-			if err := writeConfigFile(out, setup.Render(resolved)); err != nil {
 				return err
 			}
 			hubPath, kcDir, err := a.landRoleArtifacts(resolved)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(a.Out, "已生成 %s（%d 套集群，不含任何密钥）\n", out, len(resolved))
-			fmt.Fprintf(a.Out, "已写入 hub 配置 %s，登记 kubeconfig 复制到 %s/（每套集群一个 <集群名>.conf）\n",
-				hubPath, kcDir)
+			fmt.Fprintf(a.Out, "已把 %d 套集群写进执行机配置 %s（不含任何密钥）\n", len(resolved), hubPath)
+			fmt.Fprintf(a.Out, "登记 kubeconfig 复制到 %s/（每套集群一个 <集群名>.conf，含凭据，0600）\n", kcDir)
 			fmt.Fprintf(a.Out, "下一步：编辑 %s 填上 listen.address（节点能连到的那个 IP），再跑 %s config check --role hub\n",
 				hubPath, cmd.Root().Name())
-			fmt.Fprintf(a.Out, "（%s 仍然生成：v0.6.x 的命令读它，U5 删除 SSH 全链后只留 hub 那一侧）\n", out)
 			return nil
 		},
 	}
 	return cmd
-}
-
-// writeConfigFile 写配置文件（目录按需创建）：不覆盖已有文件——那可能正在被使用，
-// 也可能是你自己手改过的；要重来就先删掉它。
-func writeConfigFile(path, content string) error {
-	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("%s 已存在：要重新生成请先删掉它", path)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("创建目录 %s: %w", filepath.Dir(path), err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("写 %s: %w", path, err)
-	}
-	return nil
 }

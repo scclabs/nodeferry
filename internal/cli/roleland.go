@@ -14,13 +14,13 @@ import (
 // landRoleArtifacts 把这次推导出的集群身份落到 C/S 重构后的两个位置：
 //
 //	~/.nodeferry/kubeconfig/<集群名>.conf   hub 按约定读的登记凭据（契约 §5.2）
-//	~/.nodeferry/hub.yaml 的 clusters       hub 的集群注册表
+//	~/.nodeferry/nodeferry.yaml 的 clusters  执行机配置里的集群注册表
 //
-// 为什么是"加载 hub.yaml 再整体写回"而不是"往文件里追加一段 YAML"：
+// 为什么是"加载 nodeferry.yaml 再整体写回"而不是"往文件里追加一段 YAML"：
 // 追加会产生重复的键（第二次 append 之后 YAML 里就有两个 clusters），
 // 而 YAML 对重复键的处理是"后者生效"——于是配置看起来对、跑起来是另一回事。
 //
-// hub.yaml 此时可能还不存在（首次配置）：LoadHub 用默认值兜底，
+// nodeferry.yaml 此时可能还不存在（首次配置）：LoadHub 用默认值兜底，
 // 写出来的骨架缺 listen.address，这由 `config check --role hub` 明确指出来。
 func (a *App) landRoleArtifacts(resolved []setup.Resolved) (hubPath, kubeconfigDir string, err error) {
 	kubeconfigDir, err = rolecfg.KubeconfigDir()

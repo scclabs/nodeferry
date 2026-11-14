@@ -32,7 +32,7 @@ import (
 // 越能回答"我该用哪一个"。
 //
 // 与 agent 同理：这几条命令的 PersistentPreRunE 是空的——它们读的是 rolecfg 的
-// hub.yaml，不该先被 v0.6.x 的 config.yaml 拦住。
+// nodeferry.yaml，根命令不该再叠一层与它们无关的前置条件。
 func (a *App) newHubCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hub",
@@ -59,7 +59,7 @@ func (a *App) newHubServeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "serve",
 		Short: "启动 hub（常驻，直到被中断）",
-		Long: `加载 ~/.nodeferry/hub.yaml → 建提交面 socket（含启动自检）→ 监听节点面 → 服务。
+		Long: `加载 ~/.nodeferry/nodeferry.yaml → 建提交面 socket（含启动自检）→ 监听节点面 → 服务。
 
 启动自检（契约 contract-submit.md §1）：
   * socket 已存在且能连上 → **拒绝启动**（已有 hub 在跑，两个 hub 抢一个提交面
@@ -122,7 +122,7 @@ func (a *App) newHubTokenIssueCmd() *cobra.Command {
 		Short: "为某台机器签一枚入网凭据",
 		Long: `为 --machine-id 指定的机器生成一枚 token 并落到 hub 侧的原件目录。
 
-前提：这台机器必须已经在 hub.yaml 的 identity.enrolled 名单里（否则凭据投到节点上
+前提：这台机器必须已经在 nodeferry.yaml 的 identity.enrolled 名单里（否则凭据投到节点上
 也会被准入拒绝——这里提前拦住，省掉一次"节点上失败、回 hub 查原因"的往返）。
 
 签发后把该文件投放给节点（路径见输出），节点首次启动会用它入网。`,
@@ -282,7 +282,7 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 		return usagef("缺 --from/--to：批次记录方向（冷却判据要读源集群）；先写清楚，别让日志留下一个不知道从哪搬到哪的批次")
 	}
 
-	loadedMove, err := rolecfg.LoadMove(rolecfg.Options{})
+	loadedMove, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
 		return err
 	}
@@ -290,7 +290,8 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 	conn, err := hub.DialSubmit(ctx, sock)
 	if err != nil {
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`），且两边读的是同一个 socket（来自 %s）", err, loadedMove.Path))
+			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份，"+
+				"写在本机执行机配置里（来自 %s）", err, loadedMove.Path))
 	}
 	defer func() { _ = conn.Close() }()
 

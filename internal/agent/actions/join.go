@@ -377,7 +377,14 @@ func joinFinalize(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	}
 	// 重启与改写无关：kubeadm join 之后 kubelet 必须重启才会加载新身份，所以即便 hub 说
 	// "不要动 server"，这一步也照做。
-	for _, unit := range []string{"daemon-reload", "enable", "restart"} {
+	// daemon-reload **不接单元名**：`systemctl daemon-reload kubelet` 会被 systemd 判
+	// "Too many arguments." 并以退出码 1 失败——2026-11-14 真机上 join 就卡在这一步
+	// （kubeadm 已经成功、节点也已经注册，却因为这句收尾命令把整批记成失败）。
+	// 它刷新的是全部单元定义，与具体单元无关，所以单独跑一次。
+	if _, err := d.Node.RunOK(ctx, "systemctl", "daemon-reload"); err != nil {
+		return fmt.Errorf("systemctl daemon-reload 失败: %w", err)
+	}
+	for _, unit := range []string{"enable", "restart"} {
 		if _, err := d.Node.RunOK(ctx, "systemctl", unit, "kubelet"); err != nil {
 			return fmt.Errorf("systemctl %s kubelet 失败: %w", unit, err)
 		}

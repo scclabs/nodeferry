@@ -155,7 +155,7 @@ func joinDefaults(n *fakeNode) {
 	n.cmd("hostname", "exec-01")
 	n.cmd("systemctl is-active containerd", "active")
 	n.cmd("systemctl is-active kubelet", "active")
-	n.cmd("systemctl daemon-reload kubelet", "")
+	n.cmd("systemctl daemon-reload", "")
 	n.cmd("systemctl enable kubelet", "")
 	n.cmd("systemctl restart kubelet", "")
 	n.cmd("kubeadm version -o short", "v1.30.0")
@@ -514,18 +514,26 @@ func TestJoinSuccessFinalizesAndDropsCredentials(t *testing.T) {
 	}
 
 	// 收尾三条命令都要跑到，且顺序是 daemon-reload → enable → restart。
+	//
+	// **daemon-reload 不带单元名**：`systemctl daemon-reload kubelet` 在真机上被 systemd
+	// 判 "Too many arguments." 并返回 1，2026-11-14 的 join 就是被它记成失败的（此前的
+	// 假节点把这条非法命令行登记成成功，于是用例反而钉住了 bug）。
 	lines := rec.all()
 	var unitLines []string
 	for _, l := range lines {
-		// 只挑"systemctl <动> kubelet"这三条：is-active 与 cat 是采集用的只读命令，不算收尾。
-		if strings.HasPrefix(l, "systemctl ") && strings.HasSuffix(l, " kubelet") &&
-			!strings.Contains(l, "is-active") && !strings.Contains(l, "cat") {
+		// 只挑收尾那三条：is-active 与 cat 是采集用的只读命令，不算收尾。
+		if l == "systemctl daemon-reload" ||
+			(strings.HasPrefix(l, "systemctl ") && strings.HasSuffix(l, " kubelet") &&
+				!strings.Contains(l, "is-active") && !strings.Contains(l, "cat")) {
 			unitLines = append(unitLines, l)
 		}
 	}
-	wantUnits := []string{"systemctl daemon-reload kubelet", "systemctl enable kubelet", "systemctl restart kubelet"}
+	wantUnits := []string{"systemctl daemon-reload", "systemctl enable kubelet", "systemctl restart kubelet"}
 	if strings.Join(unitLines, "|") != strings.Join(wantUnits, "|") {
 		t.Fatalf("收尾命令不对:\n got=%v\nwant=%v", unitLines, wantUnits)
+	}
+	if strings.Contains(strings.Join(lines, "|"), "systemctl daemon-reload kubelet") {
+		t.Fatal("daemon-reload 不能带单元名：systemd 会以 \"Too many arguments.\" 失败")
 	}
 
 	if deps.Node.FileExists(joinSpecPath(deps)) {

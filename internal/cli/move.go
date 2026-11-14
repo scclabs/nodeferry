@@ -108,7 +108,7 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 	f.StringVar(&nodesFile, "nodes", "", "节点清单文件（每行一台，# 注释）")
 	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只能收窄 hub 配置里的值；0 = 用配置值）")
 	f.BoolVar(&forceCooling, "force-cooling", false, "放宽冷却（不绕过并发与熔断；只用于确认节点已稳定）")
-	f.BoolVar(&detach, "detach", false, "提交后就返回，不跟着看进度（用 `nodeferry status --batch <id>` 看）")
+	f.BoolVar(&detach, "detach", false, "提交后就返回，不跟着看进度（用 nodeferry status --batch <id> 看）")
 	f.StringVar(&reportFile, "report", "", "把本次的机器可读结论写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读输出）")
 	return cmd
 }

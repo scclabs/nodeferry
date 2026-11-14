@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/wire"
@@ -319,4 +320,31 @@ func TestNoSecondMechanism(t *testing.T) {
 			t.Fatalf("move 不该再有 --%s：护栏在 hub 侧，一个客户端开关就能改变窗口宽度等于没有护栏", gone)
 		}
 	}
+}
+
+// TestNoFlagUsageIsHijackedByBackticks 守住"标志帮助里不许出现反引号"。
+//
+// 为什么值得一条测试：pflag 把帮助文本里**第一对反引号里的内容**当成占位符，用来替换
+// `--flag <type>` 那一段。于是 `"提交后返回（用 `nodeferry status --batch <id>` 看）"`
+// 会渲染成 `--detach nodeferry status --batch <id>   提交后返回…`——类型位置变成一句话，
+// 读起来像参数要带个值，实际它是 bool。
+//
+// 这条不是凭空想的：2026-11-14 的真机验收（docs/refactor/acceptance-record-live.md）
+// 在 `nodeferry move --help` 上直接看到了这个渲染，才回头补的这条测试。
+func TestNoFlagUsageIsHijackedByBackticks(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	var walk func(c *cobra.Command, path string)
+	walk = func(c *cobra.Command, path string) {
+		c.Flags().VisitAll(func(f *pflag.Flag) {
+			if strings.ContainsRune(f.Usage, '`') {
+				t.Errorf("%s --%s 的帮助里出现了反引号：pflag 会把反引号里的内容当成占位符，"+
+					"渲染出来的类型位置会变成一句话。改成不带反引号的写法。用法原文: %q",
+					path, f.Name, f.Usage)
+			}
+		})
+		for _, sub := range c.Commands() {
+			walk(sub, path+" "+sub.Name())
+		}
+	}
+	walk(root, "nodeferry")
 }

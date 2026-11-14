@@ -1,0 +1,134 @@
+// HubSubmit 服务：本机提交面（move → hub）。
+//
+// 语义见 docs/refactor/contract-submit.md：这是**第二处跨进程契约面**（第一处是
+// NodeAgent，见 agent.proto）。不冻结它，U2 的提交面服务端与 U4 的 move 客户端
+// 并行开发必然漂移——理由与 U1 冻结 NodeChannel 完全同构。
+//
+// 方向：hub 是唯一监听方，move 是唯一调用方；两者都跑在执行机上，经 unix socket
+// 通信（`~/.nodeferry/hub.sock`），**不提供远程提交入口**。
+// 鉴权由内核承担（对端 uid，见契约 §1），因此这里没有 TLS、也没有任何凭据字段。
+syntax = "proto3";
+
+package nodeferry.v1;
+
+import "nodeferry/v1/agent.proto";
+import "nodeferry/v1/common.proto";
+
+option go_package = "github.com/scclabs/nodeferry/internal/wire;wire";
+
+// HubSubmit 只做三件事：提交、查状态、看进度。
+//
+// 刻意不提供「单台直连执行」「取消某台动作」「改并发」这类入口：
+//   - 单台 = 只有一台的批次（计划 §4 U4：架构上永远只存在一个调度者）；
+//   - 取消与改并发意味着批次内可变，而并发只在批次开始时定一次（方案 §3.4）。
+service HubSubmit {
+  // Submit 提交一批任务，同步返回「受理了什么、跳过了什么」。
+  //
+  // 就绪核对（清单唯一性、agent 在线、版本达标、machine-id 与预登记一致、拒绝名单、
+  // 冷却）在 hub 内完成；**任一节点不通过即整批拒绝**（按「没执行」返回，退出码归
+  // contract-cli-errors.md §1 的槽位 3），不进入任何破坏性步骤。
+  rpc Submit(SubmitRequest) returns (SubmitResponse);
+  // Status 查在线视图与批次进度；batch_id 为空 = 返回全部。
+  rpc Status(StatusRequest) returns (StatusResponse);
+  // Watch 订阅进度事件（move 的进度展示用它），直到流关闭或批次终态。
+  rpc Watch(StatusRequest) returns (stream Event);
+}
+
+message SubmitRequest {
+  // 批次 ID；空 = hub 生成。生成规则由 hub 定，调用方只当它是不透明标识。
+  string batch_id = 1;
+  // 源集群名（冷却判据要从源集群读 Node 年龄）。
+  string from_cluster = 2;
+  // 目标集群名。
+  string to_cluster = 3;
+  // 节点清单：每项是 IP 或 node 名，沿用 `--nodes` 文件的行格式（方案 §3.4）。
+  repeated string nodes = 4;
+  // 动作子序列（按给定顺序执行）；空 = 流水线默认 prep / cutover / join / verify。
+  //
+  // 允许子集是**刻意**的：单动作排障（只跑 facts、连发两次 prep 验幂等、只跑 reset）
+  // 全靠它，而不是靠第二条绕过调度的路径。hub 只校验「都在白名单内」，不替调用方
+  // 推断前置动作——窗口内只能向前，方向由调用方负责说清。
+  repeated Action actions = 5;
+  // 并发（0 = 取 hub 配置默认）；只影响 B 段信号量宽度，不改 prep 的写入拍上限。
+  int32 concurrency = 6;
+  // 强制抢占：一次性放行被冷却拦下的节点（方案 §3.4）。只放宽冷却，不绕过并发与熔断。
+  bool force_cooling = 7;
+  // 调用方二进制版本（VERSION 的 x.y.z）。move 与 hub 是同一个二进制，必须相等。
+  string client_version = 8;
+  // 调用方协议版本（major.minor，↔ 本 proto 包名 nodeferry.v1）。major 不一致即拒绝。
+  string protocol_version = 9;
+}
+
+message SubmitResponse {
+  string batch_id = 1;
+  // 受理的节点数（进入调度的台数）。
+  int32 accepted = 2;
+  // 被跳过的节点与原因（就绪核对 / 冷却 / 拒绝名单）。跳过不计入失败。
+  repeated NodeSkip skipped = 3;
+  string hub_version = 4;
+}
+
+// NodeSkip 是「这台没被受理」的可复核理由：节点标识 + machine-id（若已解析到）+ 原因。
+message NodeSkip {
+  string node = 1;
+  string machine_id = 2;
+  string reason = 3;
+}
+
+message StatusRequest {
+  // 空 = 全部批次 + 在线视图。
+  string batch_id = 1;
+}
+
+message StatusResponse {
+  string hub_version = 1;
+  // 在线视图：hub 内存里的连接与心跳（契约 §3.2 的「连续 3 次未收到即判离线」）。
+  repeated NodeStatus nodes = 2;
+  repeated BatchStatus batches = 3;
+}
+
+// NodeStatus 是**在线视图**，不是节点健康：健康与否由 facts 与集群 API 判定
+// （contract-identity-protocol.md §3.2）。
+message NodeStatus {
+  string machine_id = 1;
+  // 预登记名单里给人看的名字（未登记时为空）。
+  string name = 2;
+  // 连接的对端地址（host:port）。
+  string address = 3;
+  string agent_version = 4;
+  bool online = 5;
+  int64 last_heartbeat_unix = 6;
+  // 该节点在此刻在跑的批次里的动作状态（没有批次时为空）。
+  repeated ActionState actions = 7;
+}
+
+message BatchStatus {
+  string batch_id = 1;
+  string from_cluster = 2;
+  string to_cluster = 3;
+  // running / succeeded / failed / skipped
+  string state = 4;
+  int64 started_unix = 5;
+  repeated NodeProgress nodes = 6;
+}
+
+message NodeProgress {
+  string node = 1;
+  string machine_id = 2;
+  // pending / running / done / failed / skipped / unknown
+  string state = 3;
+  repeated ActionState actions = 4;
+  // 非正常出口的原因（跳过 / 失败 / 未知）
+  string reason = 5;
+}
+
+// Event 是进度流的一帧：只报「谁、哪个动作、到了什么状态」，不重复传结果体
+// （结果体由 Status 查，避免把大 payload 反复推给客户端）。
+message Event {
+  int64 unix = 1;
+  string batch_id = 2;
+  string node = 3;
+  string action = 4;
+  string state = 5;
+  string message = 6;
+}

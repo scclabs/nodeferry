@@ -25,7 +25,7 @@
 | 定义落点 | `proto/nodeferry/v1/*.proto`（`common` / `facts` / `actions` / `agent`）；**message 定义是参数/结果结构的唯一事实源**，生成物在 `internal/wire` 并入库（`make proto` 重新生成，CI 与构建都不需要 protoc） |
 | 服务名 | `nodeferry.v1.NodeAgent` |
 | 入站监听 | agent **不新增任何入站监听**；只有 hub 监听（§4） |
-| move 提交面 | 本机 unix socket `~/.nodeferry/hub.sock`，鉴权用 `SO_PEERCRED`；**不提供远程提交入口** |
+| move 提交面 | 本机 unix socket `~/.nodeferry/hub.sock`，鉴权用 `SO_PEERCRED`；**不提供远程提交入口**（协议见[本机提交面契约](contract-submit.md)） |
 
 **与[动作契约](contract-actions.md) §1 的对应关系**（消除歧义）：那里的 `Envelope{ActionID, Action, Payload []byte}` 是 Go 侧的**语义速记**；上线时 `Payload` 就是该动作 args message 的 **protobuf 序列化体**，不是 JSON 文本。JSON 只用于本地配置与 `--report` 报告，不上线。
 

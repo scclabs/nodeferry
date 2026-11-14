@@ -11,7 +11,7 @@
 |---|---|
 | 角色 | 三个进程形态之一：`hub`（决策与调度）、`agent`（节点执行）、`move`（提交任务的瘦客户端） |
 | 角色配置 | 每个角色**各自**的一份 YAML；文件不共用，键可以不同 |
-| 提交面 | hub 监听的 unix socket `~/.nodeferry/hub.sock`，move 通过它提交任务（见[身份与协议契约](contract-identity-protocol.md) §1） |
+| 提交面 | hub 监听的 unix socket `~/.nodeferry/hub.sock`，move 通过它提交任务（见[本机提交面契约](contract-submit.md)） |
 | 退出码 | 进程退出码，是运维接口（cron / 告警只看得到它） |
 | 预登记名单 / 拒绝名单 | 按 `machine-id` 索引的两份名单，落在 hub 配置里（语义见[身份与协议契约](contract-identity-protocol.md) §2.1） |
 
@@ -74,7 +74,7 @@
 | 项 | 默认值 | 说明 |
 |---|---|---|
 | `hub.yaml` / `agent.yaml` / `move.yaml` | 见 §3 | 三个角色的配置 |
-| `hub.sock` | move 的提交面 | hub 监听、move 连接（unix socket） |
+| `hub.sock` | move 的提交面 | hub 监听、move 连接（unix socket，协议见[本机提交面契约](contract-submit.md)） |
 | `kubeconfig/<集群名>.conf` | hub 按集群名找的登记凭据 | 权限 0600（含客户端证书与私钥）；`config init` 按此约定投放 |
 | `state/` | agent 的本地进度目录 | 结果先落盘、后回执（[身份与协议契约](contract-identity-protocol.md) §3.3） |
 | `pki/` | hub：`ca.crt` `ca.key` `hub.crt` `hub.key`；agent：`agent.crt` `agent.key` `hub-ca.crt` | 证书 0644、私钥 0600、目录 0700 |

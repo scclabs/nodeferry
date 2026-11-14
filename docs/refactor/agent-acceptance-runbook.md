@@ -16,7 +16,7 @@
 |---|---|---|
 | 0.1 | `nodeferry agent run --once` | 退出码 0；日志出现 Enroll/Hello 与"动作流已建立" |
 | 0.2 | `nodeferry agent recover --dry-run` | 退出码 0；输出"没有可收尾的东西"（此刻还没下发过动作） |
-| 0.3 | hub 侧 `nodeferry status`（U2 提供） | 两台节点都显示在线、心跳新鲜 |
+| 0.3 | hub 侧 `nodeferry status`（U2 提供，经[本机提交面](contract-submit.md)查在线视图） | 两台节点都显示在线、心跳新鲜 |
 | 0.4 | 节点侧 `ls -l ~/.nodeferry/state` | 进度账文件存在（append-only JSONL）；权限 0600/目录 0700 |
 
 **为什么先跑 0.2**：带外收尾是"hub 不可达"时唯一的自愈路径。在一切正常时就确认它可用，

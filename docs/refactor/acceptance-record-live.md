@@ -209,6 +209,7 @@
 - **没证明的**：本演练**没有**在真机上拿到一次"recover 从窗口走到全绿"的完整成功——
   两次都停在 kubeadm 自己的阶段上，原因分别是目标集群里同名 Node 对象还在（步骤 3）与
   演练过程中手工清过节点文件、`kubelet.conf` 与自举凭据已经不自洽（步骤 4）。
+  **这两条在第二轮（GPU 环境）都补上了**：一次完整的"recover 从窗口走到全绿"，现场与判据见 §14.3。
 - **演练本身修出来的两处产品缺陷**（§2 第 7 条与第 8 条）都已经在真机上复验：
   半程身份的现场单发 `join` → 重跑 kubeadm → 客户端证书出现、kubelet `active`、
   server 改写、凭据删除、节点 `Ready`（`cs/evidence-08-half-identity-54.txt`）。
@@ -218,7 +219,8 @@
 | 段落 | 状态 | 原因 |
 | --- | --- | --- |
 | §1.3 `registryMirror` 反例（临时改名 `hosts.toml`） | 未跑 | 要动生产节点的 `/etc/containerd/certs.d`；本窗口只做了 `verify`/`join` 那几处反例 |
-| §2.3 GPU 检查 | 不适用 | 本窗口的五台节点都没有 GPU（`nvidia-smi` 不存在），该检查按"N/A"记 |
+| §2.3 GPU 检查 | **已补跑**（§14） | 第一轮的五台节点都没有 GPU（`nvidia-smi` 不存在），当时按 "N/A" 记；第二轮在两台 8×RTX 4090 上按 §2.3 逐项跑过 |
+| 目标集群**没有** GPU 供给方的往返 | 未跑 | 本轮目标集群装了 gpu-operator、容量会回来；"没有供给方就静默降级成无 GPU 节点"那一格没有造（理由见 §14.1） |
 | §3.2 备份回滚演练 | 未跑 | 需要"搬一半失败再回滚"的现场；`cutover` 的备份目录已在真机上核对过内容 |
 | 多控制面部分不可用 | 未跑 | 要摘掉一台控制面，超出本窗口范围 |
 
@@ -237,7 +239,6 @@
 ## 12. 结论
 
 - `facts` / `prep` / `cutover` / `join` / `verify` / `reset` 六个动作、`move` / `dispatch` /
-- `facts` / `prep` / `cutover` / `join` / `verify` / `reset` 六个动作、`move` / `dispatch` /
   `status` / `agent recover` 四条命令都在真机上跑过；`cd39cca` 那一轮五台全绿，此后又追加两轮
   （清同名 Node 与 CSR、冷却判据、CA 自愈）在 `9826dd7` 上重跑，**机器上现在跑的就是 `9826dd7`**。
 - 真机跑出来的 11 处缺陷全部修掉并各带一条守卫测试；其中 4 处（#6 #7 #8 #9）是**只有真机
@@ -247,6 +248,7 @@
 - 但"工程整体完成度"要连另两处清单一起看：本文件 §10 的未跑段落，以及 `docs/requirements.md` §I
   的四处已知缺口（其中两处是功能缺口）。汇总口径在[开发计划](dev-plan-by-boundary.md) §11：
   **U0–U5 全部收口，S1–S3 完成，S4 部分（20/50/100 档压测与 systemd 托管未做），S5（500 台）未做**。
+  §14 把 S3 出口条件里"GPU 节点真机往返一致（按实际资源 2 台）"那条证据补齐了。
 
 ## 13. 值得单独立项的发现（不在本轮范围）
 
@@ -358,4 +360,126 @@
    effectiveActions="prep → join → verify" droppedCutover`，join 成功、节点重新成为
    `mlops` 的 Ready 成员（上表最后一行）。**顺带撞出第三个缺口**：源登记已经被清理删掉，
    而冷却判据把它当成"判据读不到"→ 整批拒绝，重跑压根进不来（见发现 3 的 2026-11-14
-   修正）——三处判据是同一件事的三面：*我不再知道它曾经在哪* ≠ *它不该继续往前*。
+  修正）——三处判据是同一件事的三面：*我不再知道它曾经在哪* ≠ *它不该继续往前*。
+
+## 14. GPU 环境复验：两台 8×RTX 4090 节点往返（2026-11-14 晚）
+
+第一轮（§0–§13）的五台节点都没有 GPU，S3 出口条件里“**GPU 节点真机往返一致（按实际资源 2 台）**”
+没有证据，§2.3 的 GPU 检查只能记 “N/A”。这一轮把那一半补上：**两台各带 8×RTX 4090 的节点**在
+`maas` / `mlops` 之间做了完整往返（含两跳），并补做了一次**走通全程**的带外 `recover` 演练。
+
+> **现场（占位；真实地址对照表不放进仓库）**：执行机 `exec-02`（`198.51.100.10`，`maas` 的控制面之一）。
+> 这**不是** §0 的 `exec-01` 那套环境：集群短名同为 `maas` / `mlops`，实体不同（`maas` 侧另有
+> `gpu-a3` / `gpu-a4` 两台 GPU 节点未参与本轮）。被测节点 `gpu-a1` / `gpu-a2`
+> （`198.51.100.51` / `.52`），每台 8×RTX 4090、宿主驱动 `595.104.02`。
+> 证据文件在 `exec-02` 的 `~/.nodeferry/acceptance-14/`，下文按 `acceptance-14/…` 引用；
+> 被测产物 `f6f5bc0`（`exec-02` 与两台节点上装的就是这一版）。
+
+### 14.1 往返与 GPU 容量
+
+两条 `move`（日志 `acceptance-14/s7-hop1.txt` / `s7-hop2-g0008.txt`，报告 `s7-hop1.json` / `s7-hop2-g0008.json`）：
+
+| 批次 | 方向 | 逐动作耗时 | 结果 |
+| --- | --- | --- | --- |
+| `b-20261114T070511-0004` | `maas` → `mlops`（两台） | facts 2s → prep 2s → cutover 10s → join 2s → verify 5s | 全部成功（**20 秒**） |
+| `b-20261114T070750-0005` | `mlops` → `maas`（`gpu-a2`，带 `--force-cooling`） | facts 3s → prep 6s → cutover 9s → join 2s → verify 4s | 全部成功（**18 秒**） |
+
+容量与现场（`baseline-pre.txt` / `s7-hop1-check.txt` / `after-all.txt`）：
+
+| 阶段 | 这两台在 `maas` 的 `nvidia.com/gpu` | 在 `mlops` | 节点侧卡数 | 宿主驱动 | `config.toml` sha256 |
+| --- | --- | --- | --- | --- | --- |
+| 搬之前（基线） | 8 / 8 | 不在 | 8 | `595.104.02` | `08a248656be72d13…` |
+| `prep` 跑过两遍之后 | — | — | 8 | — | `427108f5866d881e…`（换成目标集群那份） |
+| hop1 落地 `mlops` 后 | 两台都不在 | 8 / 8（约 1 分钟内回来） | 8 | `595.104.02` | `427108f5866d881e…` |
+| hop2 之后 | `gpu-a2`=8 | 不在 | 8 | — | — |
+| 带外演练之后 | **8 / 8** | 不在（墓碑已清） | 8 | `595.104.02` | **`08a248656be72d13…`（与基线逐字节相同）** |
+
+三点值得写下来：
+
+1. **容量不会自己跨集群跟着走**：节点进 `mlops` 的**头一分钟**里 `nvidia.com/gpu` 是 `0`
+   （算子 DaemonSet `0/1`，正在起），起齐之后回到 `8`。也就是说 §H 那条“目标集群没有 GPU 供给方
+   就会静默降级成无 GPU 节点”的风险是**条件性**的：有供给方（本例：目标集群也装了 gpu-operator）
+   就会回来，没有就真的不会回来——后者本轮**没有造**（见 §10 新增的一行）。
+2. **宿主驱动全程没被动过**：驱动版本、`/dev/nvidia0..7`、`lspci` 的 NVIDIA 行数、
+   `/etc/kubernetes/pki` 软链、`clientCAFile` 指向，搬之前之后逐项相同；全程没有出现
+   `/run/nvidia/nvidia-driver.state`（算子没走“往宿主装驱动”那条路）。
+3. **`config.toml` 最后回到与基线逐字节相同**：末了一遍 `prep` 的“目标”是 `maas`，落地后 sha256
+   回到 `08a248656be72d13…`。这比“字段对得上”硬——它同时说明 `prep` 写下去的是目标控制面那份，
+   而不是自己攒的一份。
+
+### 14.2 `prep` 不抹 GPU 注入（§2.3 的判据第一次在真机上成立）
+
+旧脚本的典型事故是整份覆盖 `containerd` 配置，把 GPU 节点上的 nvidia 运行时抹掉。本轮按 §2.3
+逐项核对（`acceptance-14/s2-prep-full.txt`，两台一致）：
+
+| 判据 | prep 前 | prep 两遍后 |
+| --- | --- | --- |
+| `/etc/containerd/conf.d/99-nvidia.toml` | 在位，sha `d909db97896b85c0…` | **在位，sha 不变** |
+| `imports = ["/etc/containerd/conf.d/*.toml"]` | 第 1 行 | **仍在**（落到第 9 行，内容不变） |
+| `nvidia-smi -L` 行数 | 8 | 8 |
+| `config.toml.bak-*` 份数 | 0 | **1**（第二遍没有再堆） |
+
+第二遍 `prep` 只用了 **29 毫秒**（`action=prep` 两条日志的时间差）：幂等 = 第二次没得改。
+
+### 14.3 带外 `recover`：这一次拿到了“从窗口走到全绿”
+
+§9 记的是**没跑成**：两次演练都停在 kubeadm 自己的阶段上。本轮按 [runbook](agent-acceptance-runbook.md)
+§8.4 的口径重做，拿到了完整成功（`acceptance-14/s8-drill6.txt`）：
+
+| 步骤 | 现场 |
+| --- | --- |
+| 造现场 | 下发 `cutover,join`（`mlops` → `maas`），**在 cutover 跑的中途** `kill -9` hub（批次 `b-20261114T072346-0001`） |
+| 窗口凭据 | 节点本地 `join-spec.json`，1323 字节、`0600`；签发时刻在 cutover **之前**（`tokenId=uabfyb`，`caCertHash=sha256:963d10e7…` = 目标集群 `maas` 的 CA） |
+| 半途现场 | `kubelet` **inactive**、`/etc/kubernetes/kubelet.conf` **不存在**，且 hub 全程死亡 |
+| `recover --dry-run` | 只打印计划：`把窗口内的入网做完（凭据来自节点本地 join-spec.json，目标 198.51.100.10:6443）` + `结果写回本地进度账`，末行明说**进度账未被写入** |
+| `recover` | `带外收尾完成。` → `[成功] join（local-recover/gpu-a1/join）kubelet.conf 生成=true，节点注册（本地判据）=false` |
+| 之后节点侧 | `kubelet` active、`join-spec.json` **已消失**、`kubelet.conf` 的 server 是 `https://localhost:6443` |
+| 之后集群侧 | `maas` 里出现 `gpu-a1` 且 `Ready`，CSR `csr-j7nsh` 由 `system:bootstrap:uabfyb` **已批准、已签发** |
+| 再跑一次 | `没有可收尾的东西：节点本地没有窗口内的 join 凭据…`（干净幂等） |
+
+`节点注册（本地判据）=false` 是**当场**的判据、不是失败：几秒后集群侧就看到了这台 Ready 节点。
+这与 [runbook](agent-acceptance-runbook.md) §4.2 的口径一致——注册与否由 hub / 集群侧确认。
+
+同一个演练还顺带把 §8.3 的**反向**判据钉住了（`acceptance-14/s8-drill4.txt`）：join 已经在飞的时候
+`kill -9`，节点会**本地把在飞的那个动作跑到收尾**（它进了目标集群），随后在“本地没有凭据”的状态下
+跑 `recover`，它只报告 `没有可收尾的东西`，**没有**去清身份、也没有改代理指向。
+
+### 14.4 两条门禁各自拦下了一次误发（正面证据）
+
+本轮有两次下发压根没出去，理由都正当——这种“必须拒绝而不是盲发”的判据平时不容易拿到证据：
+
+- `acceptance-14/s8-drill3-dispatch.txt`：`在源集群的 Node 年龄 1m47s < 冷却期 2h0m0s` →
+  `未执行`（退出码 3，逐条打印原因）。这是 §13 发现 3 那个冷却修正之后，第一次在**真实往返**里
+  被它挡在门外。
+- `acceptance-14/s8-drill5-dispatch.txt`：hub 刚重启 4 秒、agent 还没来得及回连，
+  `IP … 上没有在线的 agent` → 整批拒绝。就绪核对按“hub 看到的对端地址”判，不猜。
+
+### 14.5 本轮新发现与观察
+
+1. **按 `--wait` 只发 `cutover` 造不出 recover 现场**（`acceptance-14/s8-drill.txt`）：批次一结束
+   hub 就回收了引导 token，随后 `recover` 的 kubeadm 以
+   `could not find a JWS signature in the cluster-info ConfigMap for token ID "29bexn"` 结束。
+   这条与 [runbook](agent-acceptance-runbook.md) §8.4 第一条**一字不差**，属于文档已经写明的坑、
+   不是新缺陷；写在这里是因为它很容易第一次就踩中（本轮第一钻就踩了，而且踩得很像产品缺陷）。
+2. **`recover` 在“凭据还在、join 持续失败”时会挂住**（**待查，未判定为缺陷**）：第一钻失败后
+   紧接着再跑一次 `recover`，90 秒没有返回，`timeout` 只杀掉了本地 `ssh`，节点上那个
+   `nodeferry agent recover` 进程还在（`pgrep` 可见），手动清掉后一切正常。成功路径（§14.3）与
+   无凭据路径（§14.3 末行 / §8.3）都是干净空转，所以这一格只在“窗口凭据有效、kubeadm 反复失败”
+   时出现——下次进真机值得专门复现一次。
+3. **`kubelet.conf.bak-*` 会随真实换集群累积**：本轮 `gpu-a1` 上留下 6 份，对应 6 次**真实**的
+   换集群 join（每次 `kubelet.conf` 的 CA 与客户端证书都要换，留备份是应当的）；
+   [runbook](agent-acceptance-runbook.md) §4.4 那条“不得堆出第二份”说的是**幂等重跑**不许再堆，
+   两者不是一回事。
+
+### 14.6 本轮覆盖面与收尾
+
+- 本轮重跑的是 **GPU 相关判据 + 端到端两跳 + 带外 `recover`**（§1 / §2 / §7 / §8 的 GPU 版本）。
+  §3–§6 的各条破坏性反例（含 `reset` 本身、§1.3 的 `registryMirror` 反例、备份回滚、多控制面
+  部分不可用）沿用第一轮 §1–§7 的结论，**没有**在 GPU 环境重做。
+- 收尾状态：两台节点都已回到 `maas`（`Ready`、角色标签 `node-role.kubernetes.io/gpu=true`、
+  `nvidia.com/gpu=8`、`config.toml` 与基线逐字节相同）；`mlops` 回到原来的三台控制面；
+  演练里被 `kill -9` 留下的 `mlops` 墓碑由人工按文档口径清掉（正常路径下 hub 自己会在
+  `cutover` 成功后清它，本轮是 hub 先死了）。
+- 遗留物：两台节点上各留一份 `~/.nodeferry/`（配置、mTLS 身份、进度账、`tools/` 下的备份与
+  kubeadm 日志），**没有 systemd 单元**（不会随重启自启）；验收结束时 `exec-02` 上的 hub 与两台
+  节点上的 agent 进程都已停掉。

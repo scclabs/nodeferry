@@ -1,0 +1,189 @@
+package hub
+
+import (
+	"context"
+	"errors"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/version"
+	"github.com/scclabs/nodeferry/internal/wire"
+)
+
+// Hello 处理连路上的第一次交互：版本协商 + 把会话记进在线视图（契约 §3.1）。
+//
+// 它同时是"这条连路上是谁"的声明点：证书身份与 Hello 里的 machine-id 必须一致，
+// 否则拒绝——准入用的是证书，而后续所有判断（派发、对账）用的都是会话里的身份，
+// 两者不一致就等于让证书身份形同虚设。
+func (s *Server) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.HelloResponse, error) {
+	certID, ok := peerMachineID(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "Hello 必须走 mTLS：这条连接没有可校验的客户端身份")
+	}
+	reqID, err := identity.CanonicalMachineID(req.GetMachineId())
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "Hello 里的 machine-id 非法: %v", err)
+	}
+	if reqID != certID {
+		return nil, status.Errorf(codes.PermissionDenied,
+			"Hello 声称的 machine-id %s 与证书里的 %s 不一致：身份以证书为准，谎报直接拒绝", reqID, certID)
+	}
+
+	resp := s.negotiate(req)
+	if !resp.GetAccepted() {
+		s.log.Warn("拒绝 agent 连接", "machineId", certID, "agentVersion", req.GetBinaryVersion(),
+			"protocol", protocolText(req), "reason", resp.GetReason())
+		return resp, nil
+	}
+
+	node, _ := s.cfg.Identity.CanAccept(certID)
+	s.sessions.hello(certID, node.Name, peerAddr(ctx), req.GetBinaryVersion())
+	s.log.Info("agent 已连接", "machineId", certID, "name", node.Name, "addr", peerAddr(ctx),
+		"agentVersion", req.GetBinaryVersion())
+	return resp, nil
+}
+
+// protocolText 把 Hello 里的协议两段拼回 "major.minor"（日志与提示用）。
+//
+// proto 把协议拆成两个 uint32 而不是一个字符串：这样"版本号不是字符串"在类型上就成立，
+// 解析失败这条路根本不存在。这里只在**展示**时拼回文本。
+func protocolText(req *wire.HelloRequest) string {
+	return version.ProtocolVersion{Major: int(req.GetProtocolMajor()), Minor: int(req.GetProtocolMinor())}.String()
+}
+
+// negotiate 是版本协商的唯一实现（契约 §3.1）。
+//
+// 三条判据，方向各不相同，别合并成一条：
+//
+//   - **协议 major 必须相等**：major 变了意味着信封语义变了，任何一方都不该猜。
+//   - **agent 低于 hub 的最低支持版本 → 拒绝并回报最低版本**：让运维一眼看出该升到哪个版本。
+//   - **agent 高于 hub → 也拒绝**：新 agent 可能带着 hub 不认识的字段与语义来，
+//     而 hub 是决策方——用旧判断处理新语义，比连不上更危险。
+func (s *Server) negotiate(req *wire.HelloRequest) *wire.HelloResponse {
+	minVersion, err := s.cfg.EffectiveMinAgentVersion(version.Version)
+	if err != nil {
+		// 配置校验会先拦下这种写法；能走到这里说明配置是绕过校验塞进来的。
+		// 拒绝连接并说明原因，比"用一段猜出来的最低版本"放行安全。
+		return &wire.HelloResponse{
+			HubBinaryVersion: version.Version,
+			Reason:           "hub 自己的最低 agent 版本配置不可用：" + err.Error(),
+		}
+	}
+	hubProto := version.CurrentProtocol()
+	resp := &wire.HelloResponse{
+		MinSupportedBinaryVersion: minVersion,
+		HubBinaryVersion:          version.Version,
+		HubProtocolMajor:          uint32(hubProto.Major),
+		HubProtocolMinor:          uint32(hubProto.Minor),
+	}
+
+	peerProto := version.ProtocolVersion{Major: int(req.GetProtocolMajor()), Minor: int(req.GetProtocolMinor())}
+	if !peerProto.Compatible(hubProto) {
+		resp.Reason = "协议 major 不一致（agent=" + peerProto.String() + "，hub=" + hubProto.String() +
+			"）：major 变了意味着信封语义变了，双方都不该猜着往下走"
+		return resp
+	}
+	agentVersion := req.GetBinaryVersion()
+	cmp, err := version.Compare(agentVersion, minVersion)
+	if err != nil {
+		resp.Reason = "agent 版本号无法解析（" + agentVersion + "）：" + err.Error()
+		return resp
+	}
+	if cmp < 0 {
+		resp.Reason = "agent 版本 " + agentVersion + " 低于 hub 的最低支持版本 " + minVersion
+		return resp
+	}
+	if cmp, err := version.Compare(agentVersion, version.Version); err == nil && cmp > 0 {
+		resp.Reason = "agent 版本 " + agentVersion + " 高于 hub 版本 " + version.Version +
+			"：新 agent 可能带 hub 不认识的语义，先升 hub 再升 agent"
+		return resp
+	}
+	resp.Accepted = true
+	return resp
+}
+
+// Heartbeat 收一次心跳，只刷新在线视图。
+//
+// 心跳不携带任何"要做什么"的信息：动作与状态各走各的（`ActionChannel` / `ReportState`）。
+// 把进度塞进心跳会让"离线"与"动作卡住"无法区分。
+func (s *Server) Heartbeat(ctx context.Context, req *wire.HeartbeatRequest) (*wire.HeartbeatResponse, error) {
+	certID, ok := peerMachineID(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "Heartbeat 必须走 mTLS")
+	}
+	// 请求体里的 machine-id 与证书不一致时按证书处理并留痕：心跳只回答"谁还活着"，
+	// 为它拒整条连接反而会掩盖真正的入网/权限问题。
+	if reqID, err := identity.CanonicalMachineID(req.GetMachineId()); err != nil || reqID != certID {
+		s.log.Warn("心跳里的 machine-id 与证书不一致", "certMachineId", certID, "declared", req.GetMachineId())
+	}
+	if !s.sessions.heartbeat(certID) {
+		// 会话不在视图里通常是两种情况：hub 刚重启（心跳比 Hello 先到），
+		// 或这条连接已被重连替换。proto 的心跳响应里没有"请你补报"这种字段，
+		// 因此这里只留痕——agent 的 Hello 与 ReportState 是独立调用，各自会到。
+		s.log.Debug("收到未知会话的心跳", "machineId", certID, "addr", peerAddr(ctx))
+	}
+	return &wire.HeartbeatResponse{HubBinaryVersion: version.Version}, nil
+}
+
+// ReportState 收下 agent 重连后补报的本地进度（契约 §3.5）。
+//
+// 切片1 只存进在线视图；按它对账（清理孤儿记录、判断"越窗未知"）在切片2。
+// 存之前先做**取值校验**（contract.DecodeStates）：非法状态字一律拒绝，
+// 不猜成 pending——状态字是 hub 后续判断的输入，"猜"会把不确定性变成错误决策。
+func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) (*wire.ReportStateResponse, error) {
+	certID, ok := peerMachineID(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "ReportState 必须走 mTLS")
+	}
+	states, err := contract.DecodeStates(req.GetStates())
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "上报的本地进度里有非法取值: %v", err)
+	}
+	if !s.sessions.setReported(certID, states) {
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"这台 agent（machine-id %s）还没在 hub 的在线视图里：先调 Hello 再报进度（hub 重启后视图是空的）", certID)
+	}
+	s.log.Info("收到本地进度补报", "machineId", certID, "actions", len(states))
+	return &wire.ReportStateResponse{Accepted: true}, nil
+}
+
+// ActionChannel 是动作下发与回执的唯一通道（契约 §1、§2）。
+//
+// 这条流是**长连接**：agent 一上线就建立，直到进程退出或网络断开。hub 在派发时
+// 从在线视图里取它，因此这里要做三件事：挂上视图、跑唯一的读循环、断开时摘下来。
+//
+// "唯一的读循环"是硬约束：`contract.GRPCChannel.Run` 退出前不许有人再读这条流，
+// 否则回执会被读到一半、对不上号。因此 attach 失败（已有流）时直接拒绝第二条流，
+// 而不是"再开一个通道"。
+func (s *Server) ActionChannel(stream wire.NodeAgent_ActionChannelServer) error {
+	ctx := stream.Context()
+	machineID, ok := peerMachineID(ctx)
+	if !ok {
+		return status.Error(codes.Unauthenticated, "ActionChannel 必须走 mTLS")
+	}
+	// batchID 先留空：agent 常驻，而批次是**事后**才有的（见 contract.GRPCChannel.SetBatchID）。
+	ch := contract.NewGRPCChannel(stream, "")
+	if !s.sessions.attachChannel(machineID, ch) {
+		return status.Errorf(codes.AlreadyExists,
+			"machine-id %s 已经有一条动作流：一条连接只允许一条（两个读者会让回执归属变成运气）", machineID)
+	}
+	defer s.sessions.detachChannel(machineID, ch)
+
+	s.log.Info("动作流已建立", "machineId", machineID, "addr", peerAddr(ctx))
+	err := ch.Run(ctx)
+	if n := ch.Unmatched(); n > 0 {
+		// 对不上号的回执意味着"hub 这边没有等这个 actionId 的人"——批次被取消、
+		// 或 hub 重启过。丢了是**安全**的（节点有本地事实、幂等键在节点上），
+		// 但必须留痕：否则将来"动作发下去了却没有结果"会无从查起。
+		s.log.Warn("丢弃了对不上号的动作回执", "machineId", machineID, "count", n)
+	}
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, contract.ErrChannelClosed) {
+		s.log.Warn("动作流异常结束", "machineId", machineID, "err", err)
+		return err
+	}
+	s.log.Info("动作流已结束", "machineId", machineID)
+	return nil
+}

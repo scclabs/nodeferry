@@ -1,0 +1,376 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/wire"
+)
+
+// 批次与单动作派发的运行态都在本文件：**全部只活在内存里**。
+//
+// 为什么不落盘（计划 §6）：节点是唯一事实源。hub 记的是"我下发了什么、谁回了什么"，
+// 而"到底做了没有"由 agent 的本地进度账回答。落盘会让两处事实有机会互相否认，
+// 而 hub 那份一定更旧。hub 重启后：批次没了 → 人重提交（actionId 变 → 节点按新幂等键
+// 重新判断），agent 重连 → ReportState 把本地进度补回来（契约 §3.5）。
+
+// ErrBatchRunning 表示已有批次在跑（契约 contract-submit.md §3.2 第 6 条：批次锁）。
+//
+// 为什么整批拒绝而不是排队：一次迁移必须能从退出码判断"这次到底动了几台"。
+// 排队会让第二次提交在**别的时间**开始执行，而人以为它是立刻开始的。
+var ErrBatchRunning = errors.New("已有批次在运行")
+
+// Task 是一次单动作派发。
+//
+// 单动作是**最小**单位而不是特例：一台机器的整个批次也是由一串 Task 组成的，
+// 因此"排障时只跑一个动作"与"跑完整流水线"走的是同一条代码路径（计划 §4 U4：
+// 架构上永远只存在一个调度者，没有 --node 这种第二入口）。
+type Task struct {
+	BatchID   string
+	MachineID string
+	Name      string
+	Action    contract.Action
+	// Args 是已按 Action 解码的参数。切片1 由调用方给出（提交面把 payload 解出来），
+	// 切片2 才由 hub 自己装配（现取运行时配置、发 bootstrap token、解析清单地址）。
+	Args any
+}
+
+// TaskResult 是一次派发的结果。
+type TaskResult struct {
+	BatchID   string
+	MachineID string
+	Name      string
+	Action    contract.Action
+	State     contract.State
+	Value     any
+	Reason    string
+	Started   time.Time
+	Finished  time.Time
+}
+
+// Ok 报告这次派发是否成功落地。
+func (r TaskResult) Ok() bool { return r.State == contract.StateSucceeded }
+
+// DispatchTask 把单个动作送到某台机器并等回执。
+//
+// 它**不做就绪核对**（在线、名单、冷却、并发都是提交面的事，契约 §3.2）：那些判断
+// 决定"这批要不要受理"，一旦受理，调度器只负责把既定的事做完。把两者混在一起，
+// 就会出现"受理了但派发时又被某个护栏拦下"的二义状态。
+//
+// 唯一的例外是"取不到动作流"：这不是护栏，而是**受理时的就绪状况变了**
+// （agent 掉线）。它返回 unknown 而不是 failed——hub 不知道节点动没动手，
+// 而"不知道"与"失败"在报告里必须区分（契约 §3.5）。
+func (s *Server) DispatchTask(ctx context.Context, t Task) TaskResult {
+	res := TaskResult{
+		BatchID:   t.BatchID,
+		MachineID: t.MachineID,
+		Name:      t.Name,
+		Action:    t.Action,
+		Started:   s.now(),
+	}
+	defer func() { res.Finished = s.now() }()
+
+	ch, ok := s.sessions.channel(t.MachineID)
+	if !ok {
+		res.State = contract.StateUnknown
+		res.Reason = fmt.Sprintf("这台 agent 现在没有可用的动作流（machine-id %s）：动作没有送达，无法判断节点动没动手", t.MachineID)
+		return res
+	}
+	ch.SetBatchID(t.BatchID)
+	s.log.Info("下发动作", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action)
+
+	value, err := ch.Dispatch(ctx, contract.Node{Name: t.Name, MachineID: t.MachineID}, t.Action, t.Args)
+	if err != nil {
+		res.State, res.Reason = classifyDispatchError(err)
+		s.log.Warn("动作未成功", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action,
+			"state", res.State, "err", err)
+		return res
+	}
+	res.State = contract.StateSucceeded
+	res.Value = value
+	s.log.Info("动作完成", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action)
+	return res
+}
+
+// classifyDispatchError 把派发错误翻成状态字。
+//
+// 三条去路，判据是"节点有没有可能已经动过手"：
+//
+//   - 动作执行了但失败（ActionFailedError）→ failed，原因原样带回去；
+//   - 流断了 / 上下文被取消 → unknown：**不能**当失败，否则报告会把"没拿到结果"
+//     写成"搬坏了"，而两者的运维动作完全不同；
+//   - 其余（编码失败、参数类型不符）→ failed，因为这类错误在执行前就发生了。
+func classifyDispatchError(err error) (contract.State, string) {
+	var failed *contract.ActionFailedError
+	switch {
+	case errors.As(err, &failed):
+		return contract.StateFailed, failed.Reason
+	case errors.Is(err, contract.ErrChannelClosed),
+		errors.Is(err, context.Canceled),
+		errors.Is(err, context.DeadlineExceeded):
+		return contract.StateUnknown, fmt.Sprintf("等待回执时动作流中断或等待被取消：结果未知，不得当成失败，也不得盲目重发（%v）", err)
+	default:
+		return contract.StateFailed, err.Error()
+	}
+}
+
+// batchNode 是受理后**钉死**的一台机器（契约 §3.3：批次的清单条目在受理时就变成 machine-id，
+// B 段不再解析）。
+type batchNode struct {
+	Entry     string // 清单原文（报告里回显，便于人对照自己写的清单）
+	MachineID string
+	Name      string
+}
+
+// nodeProgress 是批次里一台机器的进度。
+type nodeProgress struct {
+	node    batchNode
+	state   string // pending / running / done / failed / unknown / skipped
+	reason  string
+	actions []contract.ActionState
+}
+
+// batch 是一个批次的运行态。
+type batch struct {
+	spec       BatchSpec
+	startedAt  time.Time
+	finishedAt time.Time
+	state      string // running / succeeded / failed
+	progress   []nodeProgress
+
+	mu sync.Mutex
+}
+
+// BatchSpec 是受理后的批次：节点已解析为 machine-id，动作子序列已校验。
+type BatchSpec struct {
+	ID           string
+	FromCluster  string
+	ToCluster    string
+	Nodes        []batchNode
+	Actions      []contract.Action
+	Concurrency  int
+	ForceCooling bool
+}
+
+// batches 是批次注册表（内存）。
+type batches struct {
+	mu    sync.Mutex
+	byID  map[string]*batch
+	order []string
+
+	now func() time.Time
+	// subs 是 Watch 的订阅者：订阅键是批次 ID，空串表示"订阅所有批次"。
+	subs   map[string]map[int]chan *wire.Event
+	nextID int
+}
+
+func newBatches(now func() time.Time) *batches {
+	return &batches{byID: make(map[string]*batch), subs: make(map[string]map[int]chan *wire.Event), now: now}
+}
+
+// create 登记一个新批次。ID 重复即拒绝：调用方给的 batch_id 若撞上在跑的批次，
+// 说明有人在拿一个已用过的批次标识——那会让 actionId 撞车，进而让节点把上一次的
+// 结果当成这一次的（幂等键重复使用最危险的后果）。
+func (bs *batches) create(spec BatchSpec) (*batch, error) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	if _, exists := bs.byID[spec.ID]; exists {
+		return nil, fmt.Errorf("批次 ID %s 已存在（hub 内存里还有它的运行态）：换一个 ID，或等它跑完——同一个批次 ID 重复提交会让 actionId 撞车", spec.ID)
+	}
+	b := &batch{spec: spec, startedAt: bs.now(), state: "running"}
+	for _, n := range spec.Nodes {
+		b.progress = append(b.progress, nodeProgress{node: n, state: "pending"})
+	}
+	bs.byID[spec.ID] = b
+	bs.order = append(bs.order, spec.ID)
+	return b, nil
+}
+
+func (bs *batches) get(id string) (*batch, bool) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	b, ok := bs.byID[id]
+	return b, ok
+}
+
+// list 返回全部批次的快照，按登记顺序（人按时间读）。
+func (bs *batches) list() []*batch {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	out := make([]*batch, 0, len(bs.order))
+	for _, id := range bs.order {
+		if b, ok := bs.byID[id]; ok {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// running 报告此刻还有没有批次在跑（Watch 用它决定"全部批次终态了就收流"）。
+func (bs *batches) running() bool {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	for _, b := range bs.byID {
+		b.mu.Lock()
+		running := b.state == "running"
+		b.mu.Unlock()
+		if running {
+			return true
+		}
+	}
+	return false
+}
+
+// subscribe 订阅事件。batchID 为空 = 订阅所有批次。
+//
+// 订阅者拿到的是**带缓冲**的通道：慢的观察者（终端卡住、忘了收）不能拖住调度——
+// 满了就丢事件并留痕，"看进度"这件事失败不该影响节点上正在发生的事（契约 §5）。
+func (bs *batches) subscribe(batchID string) (<-chan *wire.Event, func()) {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	bs.nextID++
+	id := bs.nextID
+	ch := make(chan *wire.Event, 64)
+	if bs.subs[batchID] == nil {
+		bs.subs[batchID] = make(map[int]chan *wire.Event)
+	}
+	bs.subs[batchID][id] = ch
+	cancel := func() {
+		bs.mu.Lock()
+		defer bs.mu.Unlock()
+		if subs, ok := bs.subs[batchID]; ok {
+			if c, ok := subs[id]; ok {
+				delete(subs, id)
+				close(c)
+			}
+		}
+	}
+	return ch, cancel
+}
+
+// publish 把一个事件推给所有相关订阅者。
+func (bs *batches) publish(ev *wire.Event) {
+	bs.mu.Lock()
+	targets := make([]chan *wire.Event, 0, len(bs.subs[""])+len(bs.subs[ev.GetBatchId()]))
+	for _, c := range bs.subs[""] {
+		targets = append(targets, c)
+	}
+	for _, c := range bs.subs[ev.GetBatchId()] {
+		targets = append(targets, c)
+	}
+	bs.mu.Unlock()
+	for _, c := range targets {
+		select {
+		case c <- ev:
+		default:
+			// 丢事件是**有意**的：事件只是展示，事实在 Status 里，重新查一次就有。
+			// 反过来（阻塞）会让一个卡住的终端决定节点什么时候开始搬。
+		}
+	}
+}
+
+// setNodeState 更新一台机器的状态并发事件。
+func (b *batch) setNodeState(bs *batches, node batchNode, state, reason string) {
+	b.mu.Lock()
+	for i := range b.progress {
+		if b.progress[i].node.MachineID == node.MachineID {
+			b.progress[i].state = state
+			b.progress[i].reason = reason
+		}
+	}
+	b.mu.Unlock()
+	bs.publish(&wire.Event{
+		Unix:    bs.now().Unix(),
+		BatchId: b.spec.ID,
+		Node:    node.Name,
+		State:   state,
+		Message: reason,
+	})
+}
+
+// recordAction 把一次动作结果记进批次进度并发事件。
+func (b *batch) recordAction(bs *batches, res TaskResult) {
+	node := contract.Node{Name: res.Name, MachineID: res.MachineID}
+	rec := contract.NewActionState(contract.ActionID(res.BatchID, node, res.Action), res.Action, res.Started)
+	switch res.State {
+	case contract.StateSucceeded:
+		payload, err := contract.EncodeResult(res.Action, res.Value)
+		if err != nil {
+			// 结果已经拿回来了，只是压不回线格式。这时**不能**记 failed：那会把
+			// "做成了"报成"做坏了"。记 unknown 并带上编码错误（问题在 hub 这侧）。
+			rec = rec.Unknown("动作成功但结果无法编码: "+err.Error(), res.Finished)
+		} else {
+			rec = rec.Succeeded(payload, res.Finished)
+		}
+	case contract.StateUnknown:
+		rec = rec.Unknown(res.Reason, res.Finished)
+	default:
+		rec = rec.Failed(res.Reason, res.Finished)
+	}
+	b.mu.Lock()
+	for i := range b.progress {
+		if b.progress[i].node.MachineID == res.MachineID {
+			b.progress[i].actions = append(b.progress[i].actions, rec)
+		}
+	}
+	b.mu.Unlock()
+	bs.publish(&wire.Event{
+		Unix:    bs.now().Unix(),
+		BatchId: b.spec.ID,
+		Node:    res.Name,
+		Action:  res.Action.String(),
+		State:   string(rec.State),
+		Message: rec.FailureReason(),
+	})
+}
+
+// finish 把批次置为终态并发事件。
+func (b *batch) finish(bs *batches, state string) {
+	b.mu.Lock()
+	b.state = state
+	b.finishedAt = bs.now()
+	b.mu.Unlock()
+	bs.publish(&wire.Event{
+		Unix:    bs.now().Unix(),
+		BatchId: b.spec.ID,
+		State:   state,
+		Message: "批次结束",
+	})
+}
+
+// snapshot 生成提交面要的批次快照。
+func (b *batch) snapshot() *wire.BatchStatus {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := &wire.BatchStatus{
+		BatchId:     b.spec.ID,
+		FromCluster: b.spec.FromCluster,
+		ToCluster:   b.spec.ToCluster,
+		State:       b.state,
+		StartedUnix: b.startedAt.Unix(),
+	}
+	for _, p := range b.progress {
+		np := &wire.NodeProgress{
+			Node:      p.node.Entry,
+			MachineId: p.node.MachineID,
+			State:     p.state,
+			Reason:    p.reason,
+		}
+		if len(p.actions) > 0 {
+			ws, err := contract.EncodeStates(p.actions)
+			if err != nil {
+				// 进度记录都是 hub 自己刚构造的，编码失败意味着本包与契约脱节。
+				// Status 只是观察面，不该因此整体失败——但要让人看见这条不可读。
+				np.Reason = fmt.Sprintf("%s [hub 无法把进度搬回线格式: %v]", np.Reason, err)
+			} else {
+				np.Actions = ws
+			}
+		}
+		out.Nodes = append(out.Nodes, np)
+	}
+	return out
+}

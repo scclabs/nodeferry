@@ -69,6 +69,27 @@ func NewGRPCChannel(stream Stream, batchID string) *GRPCChannel {
 	}
 }
 
+// SetBatchID 换绑当前批次。
+//
+// 为什么需要它：agent 是**常驻**的，它拨入并开出动作流时通常还没有任何批次（节点开机就
+// 连上来了），而 actionId 的第一段是批次 ID。把批次 ID 钉死在流建立的那一刻，等于要求
+// "先有批次、再有连接"——那与 agent 的常驻模型相反。因此批次 ID 必须在**派发的那一刻**取，
+// 这里只提供换绑。
+//
+// 并发安全：与 run() 的读循环、以及可能同时进行的派发共用同一把锁。
+func (c *GRPCChannel) SetBatchID(batchID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.batchID = batchID
+}
+
+// currentBatchID 在锁内读批次 ID（run 派生 actionId 时用）。
+func (c *GRPCChannel) currentBatchID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.batchID
+}
+
 // Run 是这条流唯一的读者：把回执按 actionId 交给等待者，流一结束就唤醒所有在途动作。
 //
 // hub 的 ActionChannel 处理体直接返回它的结果——Run 返回即代表这条 agent 连接的动作面关闭。
@@ -207,9 +228,21 @@ func (c *GRPCChannel) Reset(ctx context.Context, node Node, args ResetArgs) (Res
 	return r, nil
 }
 
+// Dispatch 是"按动作名派发"的通用入口：参数已按该动作解码，结果原样返回。
+//
+// 为什么上面已有六个 typed 方法还需要它：hub 侧还有一类调用方并不预先知道是哪个动作——
+// 本机提交面的单动作派发、排障入口，以及"按 actions 子序列执行"的批次循环，拿到的都是
+// 动作名 + payload。把"动作名 → typed 方法"的映射写在调度器里，等于给同一件事两个实现
+// （第二个实现迟早漏掉新增动作），所以这里把六个方法共用的那个出口开出来。
+//
+// 参数与结果的类型校验仍由 EncodeArgs/DecodeResult 负责（codec.go），本函数不做第二遍。
+func (c *GRPCChannel) Dispatch(ctx context.Context, node Node, a Action, args any) (any, error) {
+	return c.run(ctx, node, a, args)
+}
+
 // run 是六个动作共用的唯一出口。
 func (c *GRPCChannel) run(ctx context.Context, node Node, a Action, args any) (any, error) {
-	id := ActionID(c.batchID, node, a)
+	id := ActionID(c.currentBatchID(), node, a)
 
 	payload, err := EncodeArgs(a, args)
 	if err != nil {

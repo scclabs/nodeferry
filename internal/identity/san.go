@@ -118,3 +118,26 @@ func ParseCertPEM(certPEM []byte) (*x509.Certificate, error) {
 	}
 	return cert, nil
 }
+
+// ParseCSRPEM 解析 PEM 文本里的证书请求（CSR）。
+//
+// 与 ParseCertPEM 同形、同样只解第一个块：CSR 是 agent 提交的**输入**，
+// hub 要先把它的 machine-id 读出来，才能核对"这枚 token 是发给哪台机器的"。
+// 这里不做签名校验——校验由 identity.CA.IssueClientFromCSR 在真正签发那一步做
+// （那里的 CheckSignature 是必须的；这一步只是读一个字段）。
+func ParseCSRPEM(csrPEM []byte) (*x509.CertificateRequest, error) {
+	block, _ := pem.Decode(csrPEM)
+	if block == nil {
+		return nil, fmt.Errorf("不是合法的 PEM CSR：缺少 -----BEGIN CERTIFICATE REQUEST----- 块（agent 应提交 PEM 文本，而不是 DER 或 base64）")
+	}
+	switch block.Type {
+	case "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST":
+	default:
+		return nil, fmt.Errorf("PEM 块类型是 %q，不是 CSR：identity.ParseCSRPEM 只接受 CERTIFICATE REQUEST", block.Type)
+	}
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("解析 CSR DER 失败: %w", err)
+	}
+	return csr, nil
+}

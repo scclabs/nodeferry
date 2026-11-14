@@ -4,7 +4,12 @@
 > 判据取**节点本地事实**与**目标集群 API 结果**，**不与旧通道输出比对**（开发计划 §9 第一条：
 > 不做新旧对照测试——那会把"两边一致"当成正确性，而两边都错时它不报）。
 >
-> **前提**：U2（hub）已能把六个动作经 `ActionChannel` 下发；agent 已入网（`agent run --once` 能过）。
+> **前提**：U2（hub）已能经 `ActionChannel` 下发动作；agent 已入网（`agent run --once` 能过）。
+> **分片前提（2026-11-17）**：U2 切片1 只装配得出一类动作的参数——`facts`（它不带参数），
+> 因此 **§0 与 §1 在切片1 就能跑**；`prep`/`cutover`/`join`/`verify` 的参数要读集群、现取控制面配置、
+> 生成 bootstrap token，属**切片2**（[开发计划](dev-plan-by-boundary.md) §4 U2 的出口条件修订）。
+> 逐动作下发用 `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`——
+> 它是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路。
 > 本文里的地址与名字一律是占位：`192.0.2.x`、`gpu-a1`/`gpu-a2`、`cp-a*`。执行前替换成现场值。
 >
 > **证据留存**：每条判据的原始输出（命令 + stdout）贴进验收记录；`nodeferry` 侧一律带
@@ -14,6 +19,8 @@
 
 | 步骤 | 命令（在对应机器上） | 期望 |
 |---|---|---|
+| 0.0a | hub 侧 `nodeferry hub token issue --machine-id <id>` | 退出码 0；打印凭据原件路径与 CA 指纹（把该文件投放给该节点，落到它的 `~/.nodeferry/enroll.yaml`） |
+| 0.0b | hub 侧 `nodeferry hub serve` | 常驻；日志出现监听地址与提交面 socket 路径（先跑它，后面的步骤才有可连的 hub） |
 | 0.1 | `nodeferry agent run --once` | 退出码 0；日志出现 Enroll/Hello 与"动作流已建立" |
 | 0.2 | `nodeferry agent recover --dry-run` | 退出码 0；输出"没有可收尾的东西"（此刻还没下发过动作） |
 | 0.3 | hub 侧 `nodeferry status`（U2 提供，经[本机提交面](contract-submit.md)查在线视图） | 两台节点都显示在线、心跳新鲜 |

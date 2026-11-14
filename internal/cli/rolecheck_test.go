@@ -13,6 +13,8 @@ import (
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
+	"github.com/scclabs/nodeferry/internal/wire"
+	"google.golang.org/grpc"
 )
 
 // roleHome 把 $HOME 指向临时目录并返回 ~/.nodeferry 的真实路径。
@@ -38,6 +40,35 @@ func shortSock(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return filepath.Join(dir, "hub.sock")
+}
+
+// startSubmitFace 在 sock 上起一个**真的**提交面（gRPC 服务端）并返回收尾函数。
+//
+// 为什么不用裸 net.Listen：status 现在说的是提交面协议（Submit/Status/Watch），
+// 一个只会 accept 的 listener 证明不了它能工作——测试停在那一层的话，
+// 协议一侧改坏了它照样绿。这里只替掉 hub 的实现，RPC 名、字段与线格式都走 wire。
+func startSubmitFace(t *testing.T, sock string) func() {
+	t.Helper()
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("监听 %s 失败: %v", sock, err)
+	}
+	gs := grpc.NewServer()
+	wire.RegisterHubSubmitServer(gs, stubSubmit{})
+	go func() { _ = gs.Serve(lis) }()
+	return func() {
+		gs.Stop()
+		_ = lis.Close()
+	}
+}
+
+// stubSubmit 是提交面的最小服务端：只把 Status 答上来（CLI 的 status 只要这一条）。
+type stubSubmit struct {
+	wire.UnimplementedHubSubmitServer
+}
+
+func (stubSubmit) Status(context.Context, *wire.StatusRequest) (*wire.StatusResponse, error) {
+	return &wire.StatusResponse{HubVersion: "0.0.0-test"}, nil
 }
 
 func writeRoleFile(t *testing.T, path, content string) {
@@ -204,11 +235,8 @@ func TestStatusReachable(t *testing.T) {
 	sock := shortSock(t)
 	// 先写配置文件：它会创建 ~/.nodeferry 目录，socket 才有地方绑。
 	writeRoleFile(t, filepath.Join(dir, "move.yaml"), "socket: "+sock+"\n")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatalf("监听 %s 失败: %v", sock, err)
-	}
-	defer ln.Close()
+	stop := startSubmitFace(t, sock)
+	defer stop()
 
 	app := NewApp()
 	var out bytes.Buffer
@@ -227,11 +255,8 @@ func TestStatusDoesNotDependOnLegacyConfig(t *testing.T) {
 	dir := roleHome(t)
 	sock := shortSock(t)
 	writeRoleFile(t, filepath.Join(dir, "move.yaml"), "socket: "+sock+"\n")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
+	stop := startSubmitFace(t, sock)
+	defer stop()
 
 	// 放一份**非法**的旧配置：status 不该被它拦住（旧命令才有这个依赖）。
 	writeRoleFile(t, filepath.Join(dir, "config.yaml"), "clusters: []\n")

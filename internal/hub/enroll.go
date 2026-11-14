@@ -1,0 +1,422 @@
+package hub
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/wire"
+)
+
+// ClientCertValidity 是签发给 agent 的客户端证书有效期。
+//
+// 1 年（8760h）与 kubeadm 叶子证书对齐（契约 §2.2 第 3 条）：不是"随手挑的时长"，
+// 而是让节点上的两套证书寿命一致——否则 agent 证书先过期会让一台**集群侧完全正常**
+// 的节点突然失去被下发的资格，而那种故障看起来像网络问题。
+const ClientCertValidity = 8760 * time.Hour
+
+// tokenStore 是 hub 侧的入网凭据台账：**它就是那批投放给节点的 token 文件本身**。
+//
+// 为什么不另立一份账：每台机器一枚 token，投出去的副本与 hub 手上的原件是同一份内容
+// （identity.TokenFile）。再记一份"我发过哪些 token"就等于给同一件事两个事实源，
+// 而它们一定会漂移（换了 CA、改了地址、重发过一枚）。这里按 machine-id 找原件，
+// 找不到就是"这台机器没人给它发过凭据"。
+//
+// 唯一必须留在内存里的是**消费关系**（token → machine-id）：它回答"这枚凭据是不是
+// 被另一台机器拿去用了"。丢了会怎样：hub 重启后同一枚 token 可以被另一台机器用一次——
+// 但前提是攻击者同时拿到 token、并且能把 machine-id 伪造成预登记名单里的另一台
+// （证书与准入都按 machine-id 绑定），因此这条内存状态的丢失不构成单点突破。
+type tokenStore struct {
+	dir string
+
+	mu       sync.Mutex
+	consumed map[string]string // token ID → machine-id（先到先得）
+}
+
+func newTokenStore(dir string) *tokenStore {
+	return &tokenStore{dir: dir, consumed: make(map[string]string)}
+}
+
+// Path 返回某台机器的入网凭据原件路径。
+func (t *tokenStore) Path(machineID string) (string, error) {
+	id, err := identity.CanonicalMachineID(machineID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(t.dir, id+".yaml"), nil
+}
+
+// Verify 校验一次入网请求带的 token。
+//
+// 判据四条：原件在、内容能解析、token 与原件逐字节一致（常量时间比较）、
+// 这枚 token 没被**另一台**机器用掉。同机重复使用是允许的——那正是契约 §2.4
+// 要求的"重新入网与首次入网同一条路径"（重装、丢私钥时凭据来源必须可重复获取）。
+func (t *tokenStore) Verify(machineID, tokenStr string) error {
+	path, err := t.Path(machineID)
+	if err != nil {
+		return err
+	}
+	tf, err := identity.LoadTokenFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("这台机器没有待用的入网凭据（找不到 %s）：先在 hub 上跑 `nodeferry hub token issue --machine-id %s`，"+
+				"把生成的 %s 投放给节点（cloud-init / 平台 metadata），或核对 machine-id 是否写成了另一台机器的", path, machineID, path)
+		}
+		return err
+	}
+	want, err := identity.ParseToken(tf.Token)
+	if err != nil {
+		return fmt.Errorf("入网凭据原件 %s 里的 token 非法: %w", path, err)
+	}
+	got, err := identity.ParseToken(tokenStr)
+	if err != nil {
+		// 不把解析细节回给对端也能排障：错误文本里只有格式问题，没有凭据内容。
+		return fmt.Errorf("请求里的 token 格式非法: %w", err)
+	}
+	if !want.Equal(got) {
+		return fmt.Errorf("token 与这台机器的入网凭据不一致（凭据 ID %s）：核对投放给节点的 %s 是不是这一份", want.ID, path)
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if owner, used := t.consumed[want.ID]; used && owner != machineID {
+		return fmt.Errorf("这枚凭据已经被另一台机器（%s）用过了：每台机器一枚，请为 %s 重新签发一枚（`nodeferry hub token issue`）",
+			owner, machineID)
+	}
+	t.consumed[want.ID] = machineID
+	return nil
+}
+
+// Issue 为某台机器生成一枚入网凭据并落到 hub 侧的原件目录。
+//
+// 文件内容就是节点要收到的那一份（identity.TokenFile）：hub 地址、token、hub CA
+// 证书与指纹。因此"投放"这一步不需要第二个工具——把这份文件放到节点上即可。
+func (t *tokenStore) Issue(machineID, hubAddr string, caPEM []byte, caFingerprint string, force bool) (identity.TokenFile, string, error) {
+	path, err := t.Path(machineID)
+	if err != nil {
+		return identity.TokenFile{}, "", err
+	}
+	id, _ := identity.CanonicalMachineID(machineID)
+	if !force {
+		if _, err := os.Stat(path); err == nil {
+			return identity.TokenFile{}, path, fmt.Errorf("入网凭据 %s 已存在：它可能已经投放给节点了，覆盖会让节点上那份作废。"+
+				"确定要换一枚就加 --force（换完记得重新投放）", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return identity.TokenFile{}, path, fmt.Errorf("检查 %s 是否存在失败: %w", path, err)
+		}
+	}
+	tok, err := identity.NewToken()
+	if err != nil {
+		return identity.TokenFile{}, path, err
+	}
+	tf := identity.TokenFile{
+		Hub:           hubAddr,
+		Token:         tok.String(),
+		CACertPEM:     string(caPEM),
+		CAFingerprint: caFingerprint,
+		MachineID:     id,
+	}
+	if err := tf.Validate(); err != nil {
+		// 自己刚拼的东西校验不过 = 编程错误（例如 CA 证书为空），必须当场炸，
+		// 不能把一份不可用的凭据投出去再让节点报"信任锚为空"。
+		return identity.TokenFile{}, path, fmt.Errorf("生成的入网凭据自身不合法: %w", err)
+	}
+	if err := tf.Save(path); err != nil {
+		return identity.TokenFile{}, path, err
+	}
+	return tf, path, nil
+}
+
+// Issued 返回 hub 侧已有原件的 machine-id 列表（供 `hub token list` 之类的排障）。
+func (t *tokenStore) Issued() ([]string, error) {
+	entries, err := os.ReadDir(t.dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("读入网凭据目录 %s 失败: %w", t.dir, err)
+	}
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		out = append(out, strings.TrimSuffix(name, ".yaml"))
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// issuance 是一次已签发证书的记录。
+//
+// 它只活在内存里，用途有两个：同一 CSR 的重放要回报**同一张**证书（契约 §2.2 第 4 条、
+// §2.3 的幂等），以及告诉调用方"这台机器此前已经有身份了"（already_enrolled）。
+// 丢了会怎样：重放会签出一张新证书（同密钥、同 SAN，功能等价），already_enrolled 变 false。
+// 两者都不影响正确性，因此它不需要落盘。
+type issuance struct {
+	certPEM  []byte
+	notAfter time.Time
+	pubFP    string
+}
+
+type issuances struct {
+	mu        sync.Mutex
+	byMachine map[string]issuance
+}
+
+func newIssuances() *issuances { return &issuances{byMachine: make(map[string]issuance)} }
+
+// replay 返回与给定公钥匹配的那次签发（同一 CSR 的重放）。
+func (i *issuances) replay(machineID, pubFP string) (issuance, bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	rec, ok := i.byMachine[machineID]
+	if !ok || rec.pubFP != pubFP {
+		return issuance{}, false
+	}
+	return rec, true
+}
+
+// seen 报告这台机器此前有没有签发记录（用于 already_enrolled）。
+func (i *issuances) seen(machineID string) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	_, ok := i.byMachine[machineID]
+	return ok
+}
+
+func (i *issuances) record(machineID string, rec issuance) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.byMachine[machineID] = rec
+}
+
+// IssueEnrollmentToken 为某台机器签发一枚入网凭据（CLI `hub token issue` 的实现）。
+//
+// 两道前提检查都发生在这里，而不是等 agent 来入网时才报错：先要这台机器在预登记
+// 名单里（否则签出来的凭据一定会被准入拦下），且 hub 自己得先有 CA。
+func (s *Server) IssueEnrollmentToken(machineID string, force bool) (identity.TokenFile, string, error) {
+	id, err := identity.CanonicalMachineID(machineID)
+	if err != nil {
+		return identity.TokenFile{}, "", fmt.Errorf("machine-id 非法: %w", err)
+	}
+	node, ok := s.cfg.Identity.CanAccept(id)
+	if !ok {
+		return identity.TokenFile{}, "", fmt.Errorf("machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）："+
+			"先把它登记进 hub.yaml 的 identity.enrolled，再签发凭据——否则这份凭据投到节点上也会被拒绝", id)
+	}
+	fp, err := identity.Fingerprint(s.caPEM)
+	if err != nil {
+		return identity.TokenFile{}, "", fmt.Errorf("计算 hub CA 指纹失败: %w", err)
+	}
+	tf, path, err := s.tokens.Issue(id, s.cfg.Listen.Addr(), s.caPEM, fp, force)
+	if err != nil {
+		return identity.TokenFile{}, path, err
+	}
+	s.log.Info("已签发入网凭据", "machineId", id, "name", node.Name, "path", path)
+	return tf, path, nil
+}
+
+// EnrollmentTokens 列出已经签出凭据的 machine-id（CLI `hub token list` 用）。
+//
+// 只列 machine-id、不回 token 本身：token 是凭据，它的唯一合法去向是 0600 的原件文件
+// 与投放给节点的那份副本，从不经过 stdout（stdout 会进日志、进工单、进聊天记录）。
+func (s *Server) EnrollmentTokens() ([]string, error) { return s.tokens.Issued() }
+
+// Enroll 处理首次入网（契约 §2.2）。
+//
+// 校验顺序刻意与契约一致，且**每一条失败都给出可照做的下一步**——入网失败是
+// "500 台节点第一次上线"时最常遇到的错误，错误文本就是运维文档。
+func (s *Server) Enroll(ctx context.Context, req *wire.EnrollRequest) (*wire.EnrollResponse, error) {
+	machineID, err := identity.CanonicalMachineID(req.GetMachineId())
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "入网请求里的 machine-id 非法: %v", err)
+	}
+	node, ok := s.cfg.Identity.CanAccept(machineID)
+	if !ok {
+		return nil, status.Errorf(codes.PermissionDenied,
+			"machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）：这是入网的第一步，"+
+				"未登记的机器不会拿到任何证书", machineID)
+	}
+	if err := s.checkPeerSegment(ctx, "enroll", machineID); err != nil {
+		return nil, err
+	}
+	if err := s.tokens.Verify(machineID, req.GetToken()); err != nil {
+		return nil, status.Errorf(codes.Unauthenticated, "入网凭据校验失败: %v", err)
+	}
+	pubFP, err := csrPublicKeyFingerprint(req.GetCsrPem())
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "入网请求里的 CSR 不可用: %v", err)
+	}
+	if err := csrIdentityMatches(req.GetCsrPem(), machineID); err != nil {
+		return nil, status.Errorf(codes.PermissionDenied, "%v", err)
+	}
+
+	// 重放：同一台机器、同一把公钥再来一次 → 回报**同一张**证书，不重新签发。
+	if rec, ok := s.issued.replay(machineID, pubFP); ok {
+		s.log.Info("入网重放：回报上次签发的证书", "machineId", machineID, "name", node.Name)
+		return enrollResponse(rec, s.caPEM, true), nil
+	}
+	prior := s.issued.seen(machineID)
+
+	certPEM, notAfter, err := s.signClientCSR(req.GetCsrPem())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "签发客户端证书失败: %v", err)
+	}
+	s.issued.record(machineID, issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP})
+	s.log.Info("已签发 agent 客户端证书", "machineId", machineID, "name", node.Name,
+		"addr", peerAddr(ctx), "alreadyEnrolled", prior, "notAfter", notAfter.UTC().Format(time.RFC3339))
+	return enrollResponse(issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP}, s.caPEM, prior), nil
+}
+
+// Renew 处理续期（契约 §2.3）：在已建立的 mTLS 上提交 CSR。
+//
+// 身份取**证书**而不是请求体：请求体是调用方自己填的，证书是本 hub 签发的。
+// 两者不一致时以证书为准并直接拒绝——否则一张合法证书就能替另一台机器续期。
+func (s *Server) Renew(ctx context.Context, req *wire.RenewRequest) (*wire.RenewResponse, error) {
+	cert, ok := peerCert(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "续期必须走 mTLS：这条连接没有可校验的客户端证书")
+	}
+	certID, err := identity.MachineIDFromCert(cert)
+	if err != nil {
+		return nil, status.Errorf(codes.PermissionDenied, "对端证书里没有 nodeferry 身份: %v", err)
+	}
+	reqID, err := identity.CanonicalMachineID(req.GetMachineId())
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "续期请求里的 machine-id 非法: %v", err)
+	}
+	if reqID != certID {
+		return nil, status.Errorf(codes.PermissionDenied,
+			"续期请求里的 machine-id %s 与证书里的 %s 不一致：证书才是身份，请求体不是（一张合法证书不得替别的机器续期）",
+			reqID, certID)
+	}
+	node, ok := s.cfg.Identity.CanAccept(certID)
+	if !ok {
+		return nil, status.Errorf(codes.PermissionDenied,
+			"machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）：拒绝续期即拒绝该节点继续被下发动作", certID)
+	}
+	if err := s.checkPeerSegment(ctx, "renew", certID); err != nil {
+		return nil, err
+	}
+	pubFP, err := csrPublicKeyFingerprint(req.GetCsrPem())
+	if err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "续期请求里的 CSR 不可用: %v", err)
+	}
+	if err := csrIdentityMatches(req.GetCsrPem(), certID); err != nil {
+		return nil, status.Errorf(codes.PermissionDenied, "%v", err)
+	}
+	if rec, ok := s.issued.replay(certID, pubFP); ok {
+		s.log.Info("续期重放：回报上次签发的证书", "machineId", certID, "name", node.Name)
+		return &wire.RenewResponse{ClientCertPem: rec.certPEM, CertNotAfterUnix: rec.notAfter.Unix()}, nil
+	}
+	certPEM, notAfter, err := s.signClientCSR(req.GetCsrPem())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "签发续期证书失败: %v", err)
+	}
+	s.issued.record(certID, issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP})
+	s.log.Info("已签发续期证书", "machineId", certID, "name", node.Name, "notAfter", notAfter.UTC().Format(time.RFC3339))
+	return &wire.RenewResponse{ClientCertPem: certPEM, CertNotAfterUnix: notAfter.Unix()}, nil
+}
+
+// signClientCSR 签发一张客户端证书，返回证书 PEM 与到期时刻。
+func (s *Server) signClientCSR(csrPEM []byte) ([]byte, time.Time, error) {
+	certPEM, err := s.ca.IssueClientFromCSR(csrPEM, ClientCertValidity)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	leaf, err := identity.ParseCertPEM(certPEM)
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("解析刚签发的证书失败（CA 实现与解析器不一致）: %w", err)
+	}
+	return certPEM, leaf.NotAfter, nil
+}
+
+// enrollResponse 拼装入网响应：证书 + 信任锚 + 到期时间 + 是否已入网过。
+func enrollResponse(rec issuance, caPEM []byte, alreadyEnrolled bool) *wire.EnrollResponse {
+	return &wire.EnrollResponse{
+		ClientCertPem:    rec.certPEM,
+		CaCertPem:        caPEM,
+		CertNotAfterUnix: rec.notAfter.Unix(),
+		AlreadyEnrolled:  alreadyEnrolled,
+	}
+}
+
+// csrPublicKeyFingerprint 算 CSR 公钥的指纹（SPKI DER 的 sha256）。
+//
+// 用途只有一个：判断"这是不是同一把密钥的**重放**"。用公钥而不是整个 CSR：
+// CSR 的自签名是 ECDSA，同一把密钥两次生成的签名不同，拿 CSR 整体做键会让
+// "重放"永远判不出来，从而每次都重新签发。
+func csrPublicKeyFingerprint(csrPEM []byte) (string, error) {
+	csr, err := identity.ParseCSRPEM(csrPEM)
+	if err != nil {
+		return "", err
+	}
+	der, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
+	if err != nil {
+		return "", fmt.Errorf("序列化 CSR 公钥失败: %w", err)
+	}
+	sum := sha256.Sum256(der)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// csrIdentityMatches 核对 CSR 里的 machine-id 与请求声称的是否一致。
+//
+// 为什么必须查：token 是按 machine-id 发的（"这枚凭据属于这台机器"），而证书身份
+// 取自 CSR 的 SAN。若两者可以不一致，一张为 A 发的 token 就能给 B 签出证书——
+// 身份绑定在这里被绕过，后面所有按 machine-id 的判断全部失去意义。
+func csrIdentityMatches(csrPEM []byte, machineID string) error {
+	csr, err := identity.ParseCSRPEM(csrPEM)
+	if err != nil {
+		return fmt.Errorf("CSR 不可用: %w", err)
+	}
+	got, err := identity.MachineIDFromCSR(csr)
+	if err != nil {
+		return fmt.Errorf("CSR 里没有 nodeferry 身份（SAN 缺少 URI:nodeferry://node/<machine-id>）: %w", err)
+	}
+	if got != machineID {
+		return fmt.Errorf("CSR 里的 machine-id %s 与请求声称的 %s 不一致：凭据按 machine-id 发放，"+
+			"签给不一致的机器等于把身份绑定绕过去", got, machineID)
+	}
+	return nil
+}
+
+// checkPeerSegment 是"对端 IP 在允许网段"这道门禁（契约 §2.2 第 3 条）。
+//
+// 它**不承担身份**（身份由 machine-id 承担，契约 §2.1）：它只防"串台"——
+// 一枚本该在节点网段使用的凭据从别处被用掉。因此：
+//
+//   - 配置了网段就强制；
+//   - 没配置时不做判断（启动时已 Warn 一次，好让"这道门禁没开"是个可见的事实，
+//     而不是一个只有读代码才知道的默认值）。
+func (s *Server) checkPeerSegment(ctx context.Context, phase, machineID string) error {
+	if len(s.allowed) == 0 {
+		return nil
+	}
+	ip := peerIP(ctx)
+	if ip == nil {
+		return status.Errorf(codes.PermissionDenied, "%s：取不到对端 IP，而 identity.allowedCIDRs 配了网段（%s）：拒绝", phase, s.allowedText)
+	}
+	for _, n := range s.allowed {
+		if n.Contains(ip) {
+			return nil
+		}
+	}
+	return status.Errorf(codes.PermissionDenied,
+		"%s：对端 IP %s（machine-id %s）不在 identity.allowedCIDRs（%s）内：这道门禁防的是凭据被拿到别的网段使用。"+
+			"若这台机器确实该能入网，把它的网段加进 hub.yaml", phase, ip, machineID, s.allowedText)
+}

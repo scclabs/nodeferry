@@ -19,7 +19,7 @@
 
 | 项 | 决定 |
 |---|---|
-| 传输 | unix socket `~/.nodeferry/hub.sock`（路径取自 move 配置的 `socket`，hub 用同一份默认值），**gRPC over UDS**（HTTP/2） |
+| 传输 | unix socket `~/.nodeferry/hub.sock`（**两端各读自己配置里的 `socket`**：`hub.yaml` 与 `move.yaml`，默认值相同），**gRPC over UDS**（HTTP/2） |
 | 线格式 | protobuf；与 agent 那条线同一套编解码。JSON 仍只用于本地配置与 `--report`（[身份与协议契约](contract-identity-protocol.md) §1） |
 | 加密 | **不做 TLS**。这条链路不出机器，两端是同一台机器上同一个 uid 的进程；引入证书只多一份要维护与轮换的凭据，而下面那条 uid 检查是内核对连接的断言，伪造不了 |
 | 鉴权 | 对端 **uid == hub 进程的 uid**（Linux `SO_PEERCRED`，macOS `LOCAL_PEERCRED`）。不匹配即拒绝，日志记下对端 uid 与地址 |
@@ -27,6 +27,8 @@
 | 启动自检 | socket 已存在且**能连上** → 拒绝启动（已有 hub 在跑，不抢）；连不上 → 视为残留，删除后重建 |
 | 远程提交 | **不提供**。不做 TCP 转发，也不接受 socket 路径之外的目标；运维与 hub 同机（[CLI 契约](contract-cli-errors.md) §4） |
 | 被拒时 | move 按"真实失败"退出（码 1），不是"未执行"——连不上才是码 4 |
+
+**路径为什么两端都要能配**（2026-11-17 实现期修订）：原先只有 move 侧有 `socket`，hub 侧写死默认值——于是"hub 监听 A、move 连 B"这种现场只能靠日志猜，而两端的路径本来就是**同一个地址**。现在 `hub.yaml` 与 `move.yaml` 各有一个 `socket`，默认值同为 `~/.nodeferry/hub.sock`（通常两边都不用写）；不一致时是两份明摆着的值，而不是一处隐式约定。变更规则 §7 照此包含该字段。
 
 **为什么鉴权不做成第二种凭据**：这里要回答的问题只有一个——"调用方是不是这台机器上能读 `hub.sock` 的那个 uid"。证书回答的是"对端是谁"，它更强，但**更强的那部分在这条链路上没有对象**：能连上 0600 的 socket 的进程，本来就已经是同一个 uid。真正的风险是"误把提交面暴露到网络上"，防它靠的是"不做远程入口"这一条，不是凭据。
 

@@ -1,0 +1,90 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+)
+
+// 本文件是提交面的鉴权（契约 contract-submit.md §1）：**对端 uid == hub 进程的 uid**。
+//
+// 为什么不复用 agent 那条线的证书：这条链路上要回答的问题只有一个——"调用方是不是
+// 这台机器上能读这个 0600 socket 的那个 uid"。证书回答的是"对端是谁"，它更强，
+// 但更强的那部分在这里没有对象：能连上这个 socket 的进程本来就已经是同一个 uid。
+// 真正的风险是"把提交面暴露到网络上"，防它靠的是"不做远程入口"这一条。
+//
+// uid 从**内核**取（SO_PEERCRED / LOCAL_PEERCRED），不是对端自报的字段：
+// 自报的 uid 等于没有鉴权。因此本文件按平台分实现（peercred_*.go），
+// 不支持的平台直接拒绝——"看起来能用但不校验"是最坏的一种兼容。
+
+// unixCreds 是提交面的 TransportCredentials：握手时做 uid 断言。
+//
+// 为什么做成 credentials 而不是拦截器：gRPC 的拦截器拿不到底层连接，
+// 而 uid 只能从底层 socket 取。放在握手里还有第二个好处——不匹配的连接**根本建立不起来**，
+// 不必让每一个 RPC 各自记得检查。
+type unixCreds struct{}
+
+func (unixCreds) ClientHandshake(context.Context, string, net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	// 本进程只用服务端一侧；客户端（move）有自己的实现路径（U4）。
+	return nil, nil, fmt.Errorf("提交面服务端不做客户端握手")
+}
+
+func (unixCreds) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	uid, err := peerUID(rawConn)
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, nil, fmt.Errorf("取提交面对端 uid 失败，拒绝连接（无法确认调用方身份时不能放行）: %w", err)
+	}
+	self := os.Getuid()
+	if uid != self {
+		_ = rawConn.Close()
+		return nil, nil, fmt.Errorf("提交面只接受本进程同一个 uid 的调用方：对端 uid=%d，hub uid=%d（对端地址 %s）",
+			uid, self, rawConn.RemoteAddr())
+	}
+	return rawConn, unixAuthInfo{uid: uid, addr: rawConn.RemoteAddr().String()}, nil
+}
+
+func (unixCreds) Info() credentials.ProtocolInfo {
+	return credentials.ProtocolInfo{SecurityProtocol: "unix", SecurityVersion: "1"}
+}
+
+func (unixCreds) Clone() credentials.TransportCredentials { return unixCreds{} }
+
+// OverrideServerName 是 credentials 接口要求的空实现：unix socket 没有"服务器名"，
+// 目标就是那条路径本身。
+func (unixCreds) OverrideServerName(string) error { return nil }
+
+// unixAuthInfo 是握手后挂在连接上的身份信息（供审计日志读取）。
+type unixAuthInfo struct {
+	uid  int
+	addr string
+}
+
+func (a unixAuthInfo) AuthType() string { return "unix-peercred" }
+
+// String 让审计日志里能看到"谁"。
+func (a unixAuthInfo) String() string { return "uid=" + strconv.Itoa(a.uid) + " addr=" + a.addr }
+
+// peerUnixInfo 从 ctx 里取调用方 uid 与地址，用于审计留痕（契约 §3.3）。
+func peerUnixInfo(ctx context.Context) (uid, addr string) {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return "unknown", ""
+	}
+	addr = ""
+	if p.Addr != nil {
+		addr = p.Addr.String()
+	}
+	if info, ok := p.AuthInfo.(unixAuthInfo); ok {
+		return strconv.Itoa(info.uid), addr
+	}
+	if p.AuthInfo != nil {
+		return p.AuthInfo.AuthType(), addr
+	}
+	return "unknown", addr
+}

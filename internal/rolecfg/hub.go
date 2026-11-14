@@ -67,6 +67,12 @@ type Hub struct {
 	MinAgentVersion string `yaml:"minAgentVersion"`
 	// KubeconfigDir 是登记 kubeconfig 的目录，默认 ~/.nodeferry/kubeconfig。
 	KubeconfigDir string `yaml:"kubeconfigDir"`
+	// Socket 是提交面（hub 监听、move 连接）的 unix socket，默认 ~/.nodeferry/hub.sock。
+	//
+	// 为什么 hub 这份配置里也要有它：**它是两端共享的一个地址**。只让 move 能配，
+	// 就会出现"hub 监听 A、move 连 B"这种只能靠日志猜的现场；两边都写在配置里，
+	// 不一致时至少是两份明摆着的值（默认值相同，通常两边都不用写）。
+	Socket string `yaml:"socket"`
 }
 
 // Listen 是 hub 的监听地址。
@@ -160,6 +166,12 @@ func (l Limits) validate() error {
 type Identity struct {
 	Enrolled []Node `yaml:"enrolled"`
 	Revoked  []Node `yaml:"revoked"`
+	// AllowedCIDRs 是入网/续期时允许的对端网段（契约 §2.2 第 3 条的"对端 IP 在允许网段"）。
+	//
+	// 它**不承担身份**（身份由 machine-id 承担，契约 §2.1）：只防"一枚本该在节点网段
+	// 使用的凭据从别处被用掉"。留空 = 这道门禁不生效——hub 启动时会 Warn 一句，
+	// 让"门禁没开"是个可见的事实，而不是只有读代码才知道的默认值。
+	AllowedCIDRs []string `yaml:"allowedCIDRs"`
 }
 
 // Node 是名单条目。Name 与 Note 只是给人看的，不参与准入判断。
@@ -176,6 +188,11 @@ type Node struct {
 // 换了机器名但忘了删旧条目，静默取一条会让"这台到底能不能进"无法从配置读出来。
 func (in Identity) Validate() error {
 	var errs []error
+	for i, c := range in.AllowedCIDRs {
+		if _, _, err := net.ParseCIDR(strings.TrimSpace(c)); err != nil {
+			errs = append(errs, fmt.Errorf("identity.allowedCIDRs[%d] 的 %q 不是合法网段: %w（要写成 CIDR，例如 192.0.2.0/24；写成单个 IP 或主机名都会被拒绝）", i, c, err))
+		}
+	}
 	enrolled := make(map[string]string, len(in.Enrolled))
 	canon := func(field string, list []Node, out map[string]string) {
 		for i, n := range list {
@@ -248,6 +265,29 @@ func (in Identity) CanAccept(machineID string) (Node, bool) {
 	return in.IsEnrolled(machineID)
 }
 
+// AllowedNetworks 解析 identity.allowedCIDRs，返回解析好的网段与一份用于提示的原文。
+//
+// 解析放在这里、而不是让每个使用点各跑一遍 net.ParseCIDR：判据"哪些网段算数"
+// 只该有一处实现，而配置校验（Validate）与运行期检查必须用同一份口径。
+// 全部网段都解析失败时返回空切片——配置校验已经会报错，运行期只需知道"没有生效的网段"。
+func (in Identity) AllowedNetworks() ([]*net.IPNet, []string) {
+	var nets []*net.IPNet
+	var text []string
+	for _, c := range in.AllowedCIDRs {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		_, n, err := net.ParseCIDR(c)
+		if err != nil {
+			continue
+		}
+		nets = append(nets, n)
+		text = append(text, c)
+	}
+	return nets, text
+}
+
 // DefaultHub 返回 hub 配置的默认值（不含任何集群与名单）。
 func DefaultHub() (Hub, error) {
 	pki, err := PKIDir()
@@ -258,10 +298,15 @@ func DefaultHub() (Hub, error) {
 	if err != nil {
 		return Hub{}, err
 	}
+	sock, err := SocketPath()
+	if err != nil {
+		return Hub{}, err
+	}
 	return Hub{
 		Log: DefaultLog(),
 		// Listen.Address 故意留空：它必须由人写出"节点能连到的那个 IP"，默认值给不出来。
 		Listen: Listen{Port: DefaultPort},
+		Socket: sock,
 		PKI: HubPKI{
 			CACert:     filepath.Join(pki, "ca.crt"),
 			CAKey:      filepath.Join(pki, "ca.key"),
@@ -290,6 +335,7 @@ func (h Hub) Validate() error {
 		{"pki.serverCert", h.PKI.ServerCert},
 		{"pki.serverKey", h.PKI.ServerKey},
 		{"kubeconfigDir", h.KubeconfigDir},
+		{"socket", h.Socket},
 	} {
 		if err := validatePathLike(p.field, p.path); err != nil {
 			errs = append(errs, err)
@@ -392,4 +438,5 @@ func (h *Hub) expandPaths() {
 	h.PKI.ServerCert = Expand(h.PKI.ServerCert)
 	h.PKI.ServerKey = Expand(h.PKI.ServerKey)
 	h.KubeconfigDir = Expand(h.KubeconfigDir)
+	h.Socket = Expand(h.Socket)
 }

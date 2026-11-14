@@ -101,6 +101,13 @@ func (a Action) wireAction() (wire.Action, error) {
 	return wire.Action_UNSPECIFIED, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
 }
 
+// ActionFromWire 是 actionFromWire 的导出形态：提交面（move → hub）也要把请求里的
+// 动作枚举翻成白名单动作，而那条链路在 internal/hub 里。
+//
+// 为什么导出而不是让 hub 自己写一张表：映射表是**契约的一部分**（枚举 ↔ 白名单），
+// 两份表迟早会有一份漏掉新增动作——而"漏掉"的表现是那个动作被静默拒绝或静默放行。
+func ActionFromWire(w wire.Action) (Action, error) { return actionFromWire(w) }
+
 // actionFromWire 把线格式的枚举值翻译成白名单动作；UNSPECIFIED 与未知名都拒绝。
 func actionFromWire(w wire.Action) (Action, error) {
 	if a, ok := wireActionNames[w]; ok {

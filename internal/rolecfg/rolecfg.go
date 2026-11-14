@@ -56,6 +56,10 @@ const (
 	PKIDirName = "pki"
 	// EnrollFileName 是随 agent 一起投放的一次性入网凭据，同时携带信任锚（契约 §2.2）。
 	EnrollFileName = "enroll.yaml"
+	// EnrollTokensDirName 是 hub 侧入网凭据目录：<machine-id>.yaml，与节点侧 enroll.yaml 同格式。
+	// 它是**投放物**而不是运维配置：500 台就是 500 份一次性凭据，塞进 hub.yaml 会让
+	// 配置体积与秘密数量一起膨胀。
+	EnrollTokensDirName = "enroll-tokens"
 )
 
 // 三个角色都认的环境变量（覆盖配置文件里的 log 段）。
@@ -99,8 +103,15 @@ func StateDir() (string, error) { return pathIn(StateDirName) }
 // PKIDir 是 hub 与 agent 的证书目录。
 func PKIDir() (string, error) { return pathIn(PKIDirName) }
 
-// EnrollPath 是随 agent 投放的一次性入网凭据文件。
+// EnrollPath 是随 agent 投放的一次性入网凭据文件（**节点侧**的落点）。
 func EnrollPath() (string, error) { return pathIn(EnrollFileName) }
+
+// EnrollTokensDir 是 hub 侧入网凭据的落地目录：每台机器一枚，按 machine-id 命名。
+//
+// 目录里的文件与节点上收到的 enroll.yaml 是同一份格式（identity.TokenFile）：
+// hub 侧那份是**原件**，节点侧那份是投放出去的副本。hub 校验入网请求时读的就是原件，
+// 因此不存在"第二份 token 台账"要维护。
+func EnrollTokensDir() (string, error) { return pathIn(EnrollTokensDirName) }
 
 // KubeconfigDir 是登记 kubeconfig 的目录。
 func KubeconfigDir() (string, error) { return pathIn(KubeconfigDirName) }

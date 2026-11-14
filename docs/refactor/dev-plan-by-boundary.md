@@ -92,10 +92,15 @@
 
 | 片 | 内容 | 出口条件 |
 |---|---|---|
-| 切片1 最小可下发 | hub 常驻进程与 mTLS 监听（启动自检端口合法性与占用）· 六个 RPC 的**服务端**（`Hello` 版本协商 / `Heartbeat` / `Enroll` / `Renew` / `ActionChannel` / `ReportState`）· 连接准入（`rolecfg.Identity.CanAccept`）· 入网在线签发与 enrollment token 签发 · 在线视图 · 提交面服务端与单动作下发 | [验收 runbook](agent-acceptance-runbook.md) §0 全过，六个动作各能下发一次 |
+| 切片1 最小可下发 | hub 常驻进程与 mTLS 监听（启动自检端口合法性与占用）· 六个 RPC 的**服务端**（`Hello` 版本协商 / `Heartbeat` / `Enroll` / `Renew` / `ActionChannel` / `ReportState`）· 连接准入（`rolecfg.Identity.CanAccept`）· 入网在线签发与 enrollment token 签发 · 在线视图 · 提交面服务端与单动作下发 | [验收 runbook](agent-acceptance-runbook.md) §0 全过，且 `facts` 能经提交面下发到一台真机并取回结果（**其余五个动作的参数装配属切片2**，理由见下一条） |
 | 切片2 批次与护栏 | 就绪核对（清单 → 地址 + `machine-id`）· `Locate` 决策接线 · 并发（`prep` / `cutover` 两个信号量）· 熔断 · 冷却 · 限速 · 异步验收 · 断连对账 · 决策类审计 · 只读 Pod 现取运行时配置 · bootstrap token API 化 | fake agent 下跑通完整批次（含并发/熔断/冷却的确定性用例） |
-
 **为什么必须切成两片**：U3 的真机验收卡在切片1，而切片2 的护栏参数只有真机数字才能调；把两者绑成一坨，等于让"能下发"这件事被护栏的实现细节拖住。
+
+**出口条件的一处修订（2026-11-17，切片1 实现期间）**：原写"六个动作各能下发一次"，但六个动作里只有 `facts` 不带参数——`prep`/`cutover`/`join`/`verify` 的参数要**读集群、现取控制面配置、生成 bootstrap token**，那正是切片2 的内容。若把"六动作都能下发"当切片1 的出口，切片1 就再也离不开切片2，分片等于没分。裁定：**切片1 的出口 = runbook §0 全过 + `facts` 经提交面下发到真机并取回结果**（这已经把"能下发"这条链路证完）；逐动作验证（runbook §1–§6）随切片2 的参数装配走。hub 对还不能装配参数的动作**返回明确原因、且不派发**——不回退成"发一个空参数让节点去报参数错误"，那会把 hub 的能力缺口伪装成节点的拒绝。
+
+**落进展（2026-11-17，U2 切片1）**：`internal/hub` 落地为一个包（`doc.go` 边界声明 · `server.go` 生命周期与监听 · `admission.go` 连接准入 · `session.go` 在线视图 · `enroll.go` 入网/续期在线签发 · `actionchannel.go` 六个 RPC · `batch.go` 批次与流水线 · `submit.go` 提交面服务端 · `run.go` 批次驱动与进程启动 · `submitcreds.go` 与 `peercred_{linux,darwin,other}.go` 提交面 uid 鉴权 · `submitclient.go` 提交面客户端）。四处口径按契约收口：① 版本协商比的是**二进制版本**（`version.Version`）与协议 major，不是 `version.String()`（后者带 commit/平台后缀，拿它比会永远不等）；② 提交面鉴权取**内核**给的对端 uid（`SO_PEERCRED` / `LOCAL_PEERCRED`），没有实现的平台**拒绝启动**而不是降级成"只看文件权限"；③ 批次锁争用时已登记的批次会被撤掉（`batches.discard`），否则 `status` 会永远显示一个从没跑过、也永远不会跑的 running；④ 仅存的入网凭据是 hub 侧那份原件（`enroll-tokens/<machine-id>.yaml`），没有第二份 token 台账。切片1 的批次循环**串行**执行（`concurrency > 1` 时告警，信号量属切片2），一台失败即停这台、其余继续，批次结论按台累计。
+
+**切片1 的本地入口（验收要用）**：`nodeferry hub serve`（常驻）· `nodeferry hub token issue|list`（入网凭据的原件）· `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`（**排障用的单动作下发**：内部就是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路）· `nodeferry status` 改为查提交面的 `Status` RPC，输出在线视图与批次运行态。
 
 ### U3 agent
 

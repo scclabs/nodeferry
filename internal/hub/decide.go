@@ -178,7 +178,10 @@ func dropForDecision(loc contract.LocateResult, actions []contract.Action) map[c
 		if has(contract.ActionCutover) {
 			drop[contract.ActionCutover] = "节点已是目标集群的完整成员，不需要再开窗口（" + loc.Reason + "）"
 		}
-		if has(contract.ActionJoin) {
+		// 例外：本地还留着窗口凭据时保留 join。这时的 join 不碰集群身份，只跑收尾
+		// （改 server、重启 kubelet、**删本地凭据**）——裁掉它就等于把明文 token 永远留在节点上。
+		// 判据来自事实（facts.JoinSpecPresent），不是拿“再跑一遍也没坏处”当借口。
+		if has(contract.ActionJoin) && loc.NextAction != contract.ActionJoin {
 			drop[contract.ActionJoin] = "节点已是目标集群的完整成员，不需要再加入（" + loc.Reason + "）"
 		}
 		if has(contract.ActionPrep) {

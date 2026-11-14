@@ -60,6 +60,15 @@ func TestLocate(t *testing.T) {
 			wantAction: ActionVerify,
 		},
 		{
+			// 窗口凭据还在本地 = 上一次 join 没走到收尾。这时必须保留 join：
+			// 它是唯一会删掉那份明文凭据的动作（真机 2026-11-14 的缺陷）。
+			name: "已是完整成员、但本地还留着窗口凭据：保留 join 收尾",
+			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true,
+				KubeletState: "active", ProxyUpstreams: to.ControlPlanes, JoinSpecPresent: true},
+			wantPath:   PathVerifyOnly,
+			wantAction: ActionJoin,
+		},
+		{
 			name:       "干净节点：没有身份、没有代理",
 			facts:      nodefacts.Facts{Hostname: "gpu-b1", KubeletState: "inactive"},
 			wantPath:   PathNoSource,

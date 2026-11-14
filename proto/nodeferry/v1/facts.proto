@@ -52,6 +52,10 @@ message Facts {
 
   // GPU 相关事实：普通节点上全为空/零，属正常。
   GPUFacts gpu = 20;
+
+  // 本地还留着窗口凭据（<tools>/join-spec.json）：上一次 join 没走到收尾。
+  // 它是"必须再跑一次 join 收尾"的判据——收尾里有删凭据这一步，漏了明文 token 就一直躺在节点上。
+  bool join_spec_present = 21;
 }
 
 // EnvFacts 是节点的环境类事实，全部来自只读命令（判据与分级见 docs/requirements.md）。

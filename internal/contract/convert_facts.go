@@ -53,6 +53,7 @@ func factsToWire(f nodefacts.Facts) *wire.Facts {
 		RuncVersion:          f.RuncVersion,
 		Env:                  envFactsToWire(f.Env),
 		Gpu:                  gpuFactsToWire(f.GPU),
+		JoinSpecPresent:      f.JoinSpecPresent,
 	}
 }
 
@@ -82,6 +83,7 @@ func factsFromWire(w *wire.Facts) nodefacts.Facts {
 		RuncVersion:          w.GetRuncVersion(),
 		Env:                  envFactsFromWire(w.GetEnv()),
 		GPU:                  gpuFactsFromWire(w.GetGpu()),
+		JoinSpecPresent:      w.GetJoinSpecPresent(),
 	}
 }
 

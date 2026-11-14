@@ -90,6 +90,9 @@ func sampleFacts() nodefacts.Facts {
 		RuncVersion:          "1.1.12",
 		Env:                  sampleEnvFacts(),
 		GPU:                  sampleGPUFacts(),
+		// 样本取"窗口凭据还在"：它是 JoinSpecPresent 的**非零**值，
+		// 否则 TestCodecRoundTrip 会以为这个字段本来就不会被带上线。
+		JoinSpecPresent: true,
 	}
 }
 

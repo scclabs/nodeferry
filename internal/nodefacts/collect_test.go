@@ -761,6 +761,31 @@ func TestCollectFactsRejectsUnresolvedTildeToolsDir(t *testing.T) {
 	}
 }
 
+func TestCollectFactsReportsLeftoverJoinSpec(t *testing.T) {
+	// 窗口凭据（<ToolsDir>/join-spec.json）在不在，是一条**判据**：它在的时候决策拍必须保留
+	// join 收尾，否则那份明文 token 永远留在节点上（真机 2026-11-14 的缺陷）。
+	node := newFakeNode(t)
+	node.cmd("hostname", "exec-01\n", nil)
+	tools := "/opt/nodeferry/tools"
+
+	facts, err := CollectFacts(context.Background(), node.env(), Options{Host: "10.0.0.3", ToolsDir: tools})
+	if err != nil {
+		t.Fatalf("采集失败: %v", err)
+	}
+	if facts.JoinSpecPresent {
+		t.Fatal("没有 join-spec.json 时必须是 false")
+	}
+
+	node.write(tools+"/"+JoinSpecFileName, `{"URL":"192.0.2.10:6443","Token":"aaa.bbb"}`)
+	facts, err = CollectFacts(context.Background(), node.env(), Options{Host: "10.0.0.3", ToolsDir: tools})
+	if err != nil {
+		t.Fatalf("采集失败: %v", err)
+	}
+	if !facts.JoinSpecPresent {
+		t.Fatal("join-spec.json 存在时必须是 true")
+	}
+}
+
 func TestCollectFactsRejectsInvalidCACert(t *testing.T) {
 	node := newFakeNode(t)
 	node.cmd("hostname", "bad-ca\n", nil)

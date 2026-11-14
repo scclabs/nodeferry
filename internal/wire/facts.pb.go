@@ -64,9 +64,12 @@ type Facts struct {
 	// 环境类事实：与集群身份无关，只回答"这台机器是否满足前提条件"。
 	Env *EnvFacts `protobuf:"bytes,19,opt,name=env,proto3" json:"env,omitempty"`
 	// GPU 相关事实：普通节点上全为空/零，属正常。
-	Gpu           *GPUFacts `protobuf:"bytes,20,opt,name=gpu,proto3" json:"gpu,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Gpu *GPUFacts `protobuf:"bytes,20,opt,name=gpu,proto3" json:"gpu,omitempty"`
+	// 本地还留着窗口凭据（<tools>/join-spec.json）：上一次 join 没走到收尾。
+	// 它是"必须再跑一次 join 收尾"的判据——收尾里有删凭据这一步，漏了明文 token 就一直躺在节点上。
+	JoinSpecPresent bool `protobuf:"varint,21,opt,name=join_spec_present,json=joinSpecPresent,proto3" json:"join_spec_present,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Facts) Reset() {
@@ -237,6 +240,13 @@ func (x *Facts) GetGpu() *GPUFacts {
 		return x.Gpu
 	}
 	return nil
+}
+
+func (x *Facts) GetJoinSpecPresent() bool {
+	if x != nil {
+		return x.JoinSpecPresent
+	}
+	return false
 }
 
 // EnvFacts 是节点的环境类事实，全部来自只读命令（判据与分级见 docs/requirements.md）。
@@ -645,7 +655,7 @@ var File_nodeferry_v1_facts_proto protoreflect.FileDescriptor
 
 const file_nodeferry_v1_facts_proto_rawDesc = "" +
 	"\n" +
-	"\x18nodeferry/v1/facts.proto\x12\fnodeferry.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbf\x06\n" +
+	"\x18nodeferry/v1/facts.proto\x12\fnodeferry.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xeb\x06\n" +
 	"\x05Facts\x12\x12\n" +
 	"\x04host\x18\x01 \x01(\tR\x04host\x12\x1a\n" +
 	"\bhostname\x18\x02 \x01(\tR\bhostname\x12=\n" +
@@ -669,7 +679,8 @@ const file_nodeferry_v1_facts_proto_rawDesc = "" +
 	"\x12containerd_version\x18\x11 \x01(\tR\x11containerdVersion\x12!\n" +
 	"\frunc_version\x18\x12 \x01(\tR\vruncVersion\x12(\n" +
 	"\x03env\x18\x13 \x01(\v2\x16.nodeferry.v1.EnvFactsR\x03env\x12(\n" +
-	"\x03gpu\x18\x14 \x01(\v2\x16.nodeferry.v1.GPUFactsR\x03gpu\"\xce\t\n" +
+	"\x03gpu\x18\x14 \x01(\v2\x16.nodeferry.v1.GPUFactsR\x03gpu\x12*\n" +
+	"\x11join_spec_present\x18\x15 \x01(\bR\x0fjoinSpecPresent\"\xce\t\n" +
 	"\bEnvFacts\x12%\n" +
 	"\x0ecgroup_version\x18\x01 \x01(\tR\rcgroupVersion\x12%\n" +
 	"\x0ekernel_release\x18\x02 \x01(\tR\rkernelRelease\x12\x17\n" +

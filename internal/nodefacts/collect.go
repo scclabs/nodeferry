@@ -3,6 +3,7 @@ package nodefacts
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -40,6 +41,13 @@ const (
 	// criSocket 是 containerd 的固定 socket（旧的 cri-dockerd 路径不支持，也不打算支持）。
 	criSocket = "unix:///run/containerd/containerd.sock"
 )
+
+// JoinSpecFileName 是节点上窗口凭据的文件名（`<ToolsDir>/join-spec.json`）。
+//
+// 导出它是因为**两侧都要用它**：动作侧（internal/agent/actions）写它、删它，
+// 事实侧要判"它还在不在"（Facts.JoinSpecPresent）。各写一遍字符串，迟早会出现
+// "事实说没有、动作在删另一个文件"这类两处各自正确、合起来错的分叉。
+const JoinSpecFileName = "join-spec.json"
 
 // sysctlKeys 是 A 类门禁关心的内核参数；判据与分级见 docs/requirements.md。
 //
@@ -91,6 +99,8 @@ func CollectFacts(ctx context.Context, env *Env, opts Options) (Facts, error) {
 		KubeletVersion:       nthField(env.Output(ctx, "kubelet", "--version"), 2),
 		ContainerdVersion:    nthField(env.Output(ctx, "containerd", "--version"), 3),
 		RuncVersion:          nthField(firstLine(env.Output(ctx, "runc", "--version")), 3),
+		// 窗口凭据只看"在不在"：内容含明文 token，采集侧一个字都不读。
+		JoinSpecPresent: env.FileExists(filepath.Join(opts.ToolsDir, JoinSpecFileName)),
 	}
 	f.Env = collectEnvFacts(ctx, env, hostname, proxyImage)
 	f.GPU = collectGPUFacts(ctx, env)

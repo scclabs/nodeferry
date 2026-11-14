@@ -32,6 +32,12 @@ func TestDropForDecisionTrimsActions(t *testing.T) {
 			wantDrop: []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin},
 		},
 		{
+			// 完整成员 + 本地还留着窗口凭据：join 必须保住（它负责删凭据），cutover/prep 照裁。
+			name:     "完整成员但凭据未清：保住 join 收尾",
+			loc:      contract.LocateResult{Path: contract.PathVerifyOnly, NextAction: contract.ActionJoin, Reason: "凭据还在"},
+			wantDrop: []contract.Action{contract.ActionPrep, contract.ActionCutover},
+		},
+		{
 			name:     "中断在窗口内：只裁掉 cutover（向前走完 join）",
 			loc:      contract.LocateResult{Path: contract.PathNoSource, NextAction: contract.ActionJoin, Reason: "代理已改指"},
 			wantDrop: []contract.Action{contract.ActionCutover},

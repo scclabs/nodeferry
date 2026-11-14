@@ -53,6 +53,19 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 	// 一、已是目标集群的完整成员：只做验收。
 	// 必须先判这一条——它同时满足"有 CA"与"有 kubelet.conf"，晚判就会被当成有源节点拆一遍。
 	if facts.KubeletConf && facts.CAFingerprint == to.CAFingerprint {
+		// 例外：本地还留着窗口凭据（上一次 join 没走到收尾）。
+		//
+		// 这时**必须**再跑一次 join，但它的用途只剩收尾：join 见 kubelet.conf 已存在就不碰
+		// kubeadm，只做"改 server + 重启 kubelet + 删本地凭据"。不保留这一步的话，
+		// delete 凭据永远不会发生——真机 2026-11-14 就是这样把明文 bootstrap token 留在了节点上。
+		if facts.JoinSpecPresent {
+			return LocateResult{
+				Path:       PathVerifyOnly,
+				NextAction: ActionJoin,
+				Reason: fmt.Sprintf("节点已是目标集群 %s 的完整成员，但本地还留着窗口凭据：%s 只走收尾（改 server、重启 kubelet、删凭据），不碰集群身份",
+					to.Name, ActionJoin),
+			}
+		}
 		return LocateResult{
 			Path:       PathVerifyOnly,
 			NextAction: ActionVerify,

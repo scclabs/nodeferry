@@ -58,6 +58,14 @@ type Facts struct {
 
 	// GPU 是 GPU 相关事实：普通节点上全为空/零，属正常。
 	GPU GPUFacts `json:"gpu"`
+
+	// JoinSpecPresent 表示节点上还留着窗口凭据（<ToolsDir>/join-spec.json）。
+	//
+	// 为什么它必须进事实：join 的收尾里有"删掉本地凭据"这一步，而收尾只在动作真的跑起来时
+	// 才发生。上一次 join 中断在收尾之前（例如 kubeadm 已成功、收尾命令失败）时，节点已经是
+	// 目标集群的**完整成员**——再跑一遍清单时决策拍会说"不需要 join"，于是删凭据这一步
+	// 永远轮不到，明文 bootstrap token 就一直躺在节点上。这条事实就是那个例外。
+	JoinSpecPresent bool `json:"joinSpecPresent"`
 }
 
 // EnvFacts 是节点的环境类事实，全部来自只读命令。

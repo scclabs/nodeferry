@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 )
 
 // joinSpecFile 是窗口内本地 join 凭据的文件名（放在 ToolsDir 下）。
@@ -19,7 +20,7 @@ import (
 //
 // 为什么是 JSON 而不是旧的 `KEY=VALUE` 脚本：Go 原生实现里没有任何 shell 去 `.` 这个文件，
 // 直接复用 `contract.JoinSpec` 就少一份格式定义——格式漂移只会发生在"又写了一份解析"的时候。
-const joinSpecFile = "join-spec.json"
+const joinSpecFile = nodefacts.JoinSpecFileName
 
 // JoinSpecFile 是本地 join 凭据的文件名。导出它是因为带外 `agent recover` 的报告要提到这个名字
 // （报告是给人看的，说"凭据在 join-spec.json"比说一个内部常量更清楚）。

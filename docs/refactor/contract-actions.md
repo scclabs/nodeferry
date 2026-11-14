@@ -258,6 +258,8 @@ type LocateResult struct {
 }
 ```
 
+**窗口凭据例外**：已是目标集群完整成员、但节点上还留着 `join-spec.json`（`Facts.JoinSpecPresent`）时，`Locate` 仍给 `NextAction = join`。这时的 `join` 只做收尾（`kubeadm` 不跑、集群身份不动），而收尾里有**删本地凭据**这一步——`join` 一旦被裁掉，那份明文 token 就再没有机会被清掉。
+
 **落地**：`internal/contract/locate.go`（纯函数；表驱动用例穷举全部状态）。状态枚举共四个：`source` / `no-source` / `verify-only` / `ambiguous`——最后一个是「不能自动判定」（带着完整集群身份但 CA 不在注册表里，或注册表里两套集群共用 CA），此时 `NextAction` 为空，hub 必须按跳过处理并留痕，不许猜一条路走。新增状态时按 §6 第 4 条同时更新 hub 与 agent 的处理分支。
 
 **为什么不能各写一份**：同一问题的两份实现必然漂移，本仓库已发生过——同一身份判据现在散在 `nodefacts/facts.go`（采集）、`move/gates.go`（判定）、`nodeferry-node-join.sh` 的 `chk_identity()`（bash）三处，其中 bash 与 Go 已漂移过（`secondhop_test.go` 就是为钉这类漂移而存在的）。C/S 之后 hub 与 agent 是两个可独立升级的进程，各写一份就只能靠人记。

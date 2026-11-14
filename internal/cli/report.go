@@ -177,11 +177,18 @@ func reportNodeOf(n *wire.NodeProgress) ReportNode {
 		Reason:    n.GetReason(),
 	}
 	for _, a := range n.GetActions() {
+		// 成功时**不写 reason**（契约 §2.1）：成败看 state，reason 是给人照做的那句话。
+		// 成功动作的 Result 里装的是编码后的结果载荷（proto 字节），照着印出来就是
+		// 一屏看不懂的乱码——真机 2026-11-14 的报告里就混着这样一段。
+		var reason string
+		if a.GetState() != "succeeded" {
+			reason = string(a.GetResult())
+		}
 		out.Actions = append(out.Actions, ReportAction{
 			Action:    actionNameOf(a.GetAction()),
 			State:     a.GetState(),
 			UpdatedAt: unixRFC3339(a.GetUpdatedAtUnix()),
-			Reason:    string(a.GetResult()),
+			Reason:    reason,
 		})
 	}
 	return out
@@ -209,7 +216,9 @@ func actionNameOf(wa wire.Action) string {
 
 // unixRFC3339 把 unix 秒转成 RFC3339；0 表示"没有这个时间"，留空而不是印 1970。
 func unixRFC3339(sec int64) string {
-	if sec == 0 {
+	// 非正数一律当"没有这个时间"：契约说未落盘就省略。零值 time.Time 的 Unix()
+	// 是 -62135596800，漏出去会印成 `0001-01-01T08:05:43+08:05`（真机上出现过）。
+	if sec <= 0 {
 		return ""
 	}
 	return time.Unix(sec, 0).Format(time.RFC3339)

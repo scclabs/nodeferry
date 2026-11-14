@@ -117,7 +117,7 @@ hub 那一拍的作用不是"替 agent 决定"，而是**在开窗口之前就�
 | `facts` | `FactsArgs{}` | 无参数 |
 | `prep` | `PrepArgs{Runtime}` | 现取目标集群控制面（只读 Pod，见 §2.2）；每批次每集群一次，批次内复用。取不到**且控制面本来就什么都没有**才算 `Runtime = nil`；否则这一台失败 |
 | `cutover` | `CutoverArgs{To, OldCP, Join}` | `To` 来自注册表（含 `ControlPlanes` 全量：只给一个入口会让节点只认一台控制面）；`OldCP` = 源集群 `apiServer`（源集群不在注册表里时给空串——门禁把"拿不到"当作不阻断的形态偏离）；`Join.URL` = `<目标 apiServer>:6443`（kubeadm 的端点写法：它自己会补 `https://`，带 scheme 会被判 `too many colons in address`） |
-| `join` | `JoinArgs{Spec}` | **同批次有 `cutover` 时留空**（凭据已在节点本地 `join-spec.json`，少传一次少一次泄露机会）；单独下发时才现场补发一张 |
+| `join` | `JoinArgs{Spec}` | **这一台真的会跑 `cutover` 时留空**（凭据已在节点本地 `join-spec.json`，少传一次少一次泄露机会）；否则（批次里没有 `cutover`，**或决策拍把它裁掉了**）hub 现场补发一张。裁剪是逐台的："批次里有 cutover"不等于"这一台会跑 cutover"，裁掉它的那一方必须把凭据补上（真机 2026-11-14：reset 过的节点代理仍指向目标 → 决策拍裁掉 cutover → join 报"没收到过 cutover 下发的凭据"）|
 | `verify` | `VerifyArgs{Expect, PullImages:false}` | `Expect.CAFingerprint` = 目标集群注册表指纹；`Expect.APIServer` 恒为 `localhost:6443`（节点本地入口，下发控制面 IP 会假失败） |
 | `reset` | `ResetArgs{}`（空 = 按节点本地事实全清） | hub 不替调用方填目标集合，并留一条 Warn：`reset` 不在默认流水线内 |
 
@@ -258,7 +258,10 @@ type LocateResult struct {
 }
 ```
 
-**窗口凭据例外**：已是目标集群完整成员、但节点上还留着 `join-spec.json`（`Facts.JoinSpecPresent`）时，`Locate` 仍给 `NextAction = join`。这时的 `join` 只做收尾（`kubeadm` 不跑、集群身份不动），而收尾里有**删本地凭据**这一步——`join` 一旦被裁掉，那份明文 token 就再没有机会被清掉。
+**窗口凭据例外（两个方向）**：`Facts.JoinSpecPresent` 是"窗口还能不能接着往前走"的另一半条件——代理指向目标只说明窗口开过，不说明凭据还在。
+
+- 已是目标集群完整成员、但本地还留着 `join-spec.json`：仍给 `NextAction = join`。这时的 `join` 只做收尾（`kubeadm` 不跑、集群身份不动），而收尾里有**删本地凭据**这一步——`join` 一旦被裁掉，那份明文 token 就再没有机会被清掉。
+- 没有集群身份、代理已指向目标、**但本地没有凭据**：给 `NextAction = cutover`（重开窗口拿凭据），不能只说"接着做完 join"——`join` 的凭据正是 `cutover` 写下去的那一份，它不在就无从下手（真机 2026-11-14：`reset` 过的节点代理仍指向目标，决策拍裁掉 `cutover`，整条流水线停在"没收到过 cutover 下发的凭据"）。
 
 **落地**：`internal/contract/locate.go`（纯函数；表驱动用例穷举全部状态）。状态枚举共四个：`source` / `no-source` / `verify-only` / `ambiguous`——最后一个是「不能自动判定」（带着完整集群身份但 CA 不在注册表里，或注册表里两套集群共用 CA），此时 `NextAction` 为空，hub 必须按跳过处理并留痕，不许猜一条路走。新增状态时按 §6 第 4 条同时更新 hub 与 agent 的处理分支。
 

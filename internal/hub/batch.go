@@ -65,8 +65,13 @@ func (r TaskResult) Ok() bool { return r.State == contract.StateSucceeded }
 // 唯一的例外是"取不到动作流"：这不是护栏，而是**受理时的就绪状况变了**
 // （agent 掉线）。它返回 unknown 而不是 failed——hub 不知道节点动没动手，
 // 而"不知道"与"失败"在报告里必须区分（契约 §3.5）。
-func (s *Server) DispatchTask(ctx context.Context, t Task) TaskResult {
-	res := TaskResult{
+// 注意返回值**必须是具名的**：下面的 defer 靠它把 Finished 写回调用方。
+// 具名之前这里是 `return res` + `defer func(){ res.Finished = s.now() }()`，
+// 而 defer 改动的是局部副本——返回值早就被复制走了。于是每个动作的 Finished
+// 都是零值，报告里的 updatedAt 印成 `0001-01-01T08:05:43+08:05`
+// （`time.Time{}.Unix()` = -62135596800 再按 Asia/Shanghai 的 LMT 格式化）。
+func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
+	res = TaskResult{
 		BatchID:   t.BatchID,
 		MachineID: t.MachineID,
 		Name:      t.Name,

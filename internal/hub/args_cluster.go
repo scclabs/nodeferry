@@ -62,10 +62,24 @@ func (s *Server) cutoverArgs(ctx context.Context, b *batch) (contract.CutoverArg
 
 // joinArgs 是 `join` 的参数：同批次有 cutover 时**不带凭据**（本地文件里已有），
 // 否则现场补发一张（那是"重跑 join"的场景）。
-func (s *Server) joinArgs(ctx context.Context, b *batch) (contract.JoinArgs, error) {
-	for _, a := range b.spec.Actions {
-		if a == contract.ActionCutover {
-			return contract.JoinArgs{}, nil
+// joinArgs 装配 join 的凭据。
+//
+// 凭据的来路只有两条，判据是"这一台**会不会跑 cutover**"：
+//
+//   - 会跑：凭据由 cutover 现场签发并落在节点本地（0600 的 join-spec.json），join 不带凭据；
+//   - 不跑（批次里没有 cutover，**或决策拍把它裁掉了**）：hub 必须自己带一张新鲜的，
+//     否则节点只会回"没收到过 cutover 下发的凭据"，整条流水线停在原地——2026-11-14 真机
+//     就是这样：reset 过的节点代理仍指向目标，决策拍判定"窗口已开、接着做完 join"并裁掉
+//     cutover，而本地那份凭据早被 reset 清掉了。
+//
+// "批次里有 cutover"不等于"这一台会跑 cutover"：裁剪是逐台的。谁决定裁掉 cutover，
+// 谁就得把 join 需要的凭据补上——决策与供给必须是同一个人的事。
+func (s *Server) joinArgs(ctx context.Context, b *batch, d *decision) (contract.JoinArgs, error) {
+	if _, dropped := d.dropped(contract.ActionCutover); !dropped {
+		for _, a := range b.spec.Actions {
+			if a == contract.ActionCutover {
+				return contract.JoinArgs{}, nil
+			}
 		}
 	}
 	to, err := s.clusterOf(b.spec.ToCluster, "目标")
@@ -80,7 +94,7 @@ func (s *Server) joinArgs(ctx context.Context, b *batch) (contract.JoinArgs, err
 	if err != nil {
 		return contract.JoinArgs{}, err
 	}
-	s.log.Info("单独下发 join：现场补发窗口凭据", "batchId", b.spec.ID, "cluster", to.Name,
+	s.log.Info("join 自带给凭据（本台不跑 cutover）：现场补发窗口凭据", "batchId", b.spec.ID, "cluster", to.Name,
 		"tokenId", cred.TokenID, "spec", joinSpecSummary(cred.Spec))
 	return contract.JoinArgs{Spec: cred.Spec}, nil
 }

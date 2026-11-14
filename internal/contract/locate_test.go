@@ -75,8 +75,17 @@ func TestLocate(t *testing.T) {
 			wantAction: ActionCutover,
 		},
 		{
-			name:       "干净节点、代理已指目标：上次中断在窗口内，继续 join",
+			// 代理指向目标 ≠ 窗口还能接着走：窗口凭据是 cutover 写下去的，
+			// 它不在（reset 之后就是这样）就必须重开窗口，否则 join 无从下手。
+			name:       "干净节点、代理已指目标、但本地没有窗口凭据：必须重开窗口",
 			facts:      nodefacts.Facts{KubeletState: "inactive", ProxyUpstreams: to.ControlPlanes},
+			wantPath:   PathNoSource,
+			wantAction: ActionCutover,
+		},
+		{
+			name: "干净节点、代理已指目标、窗口凭据在本地：上次中断在窗口内，继续 join",
+			facts: nodefacts.Facts{KubeletState: "inactive", ProxyUpstreams: to.ControlPlanes,
+				JoinSpecPresent: true},
 			wantPath:   PathNoSource,
 			wantAction: ActionJoin,
 		},

@@ -189,7 +189,7 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 				return outcomeSkipped
 			}
 		}
-		args, err := s.argsFor(ctx, b, a)
+		args, err := s.argsFor(ctx, b, d, a)
 		if err != nil {
 			s.recordSyntheticFailure(b, n, a, err.Error())
 			if isWindowAction(a) {
@@ -307,7 +307,7 @@ func (s *Server) recordSyntheticFailure(b *batch, n batchNode, a contract.Action
 //
 // **装配不出来就返回错误**，绝不回退成"发一个空参数让节点去报参数错"：
 // 那会把 hub 的能力缺口伪装成"节点拒绝了这次动作"，两边都查不出真相。
-func (s *Server) argsFor(ctx context.Context, b *batch, a contract.Action) (any, error) {
+func (s *Server) argsFor(ctx context.Context, b *batch, d *decision, a contract.Action) (any, error) {
 	switch a {
 	case contract.ActionFacts:
 		return contract.FactsArgs{}, nil
@@ -318,7 +318,7 @@ func (s *Server) argsFor(ctx context.Context, b *batch, a contract.Action) (any,
 	case contract.ActionCutover:
 		return s.cutoverArgs(ctx, b)
 	case contract.ActionJoin:
-		return s.joinArgs(ctx, b)
+		return s.joinArgs(ctx, b, d)
 	case contract.ActionVerify:
 		return s.verifyArgs(b)
 	case contract.ActionReset:

@@ -76,10 +76,23 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 	// 二、干净节点：没有 CA、也没有 kubelet.conf。
 	if facts.CAFingerprint == "" && !facts.KubeletConf {
 		if proxyPointsTo(facts, to) {
+			// 代理指向目标只是"窗口开着"的一半条件：另一半是**窗口凭据还在本地**。
+			// 凭据不在时（reset 之后、或上一次 cutover 没把凭据写下去）绝不能只说“接着做完 join”：
+			// join 的凭据正是 cutover 写下去的那一份，少了它就无从下手。2026-11-14 真机就撞上这个：
+			// reset 过的节点代理仍指向目标集群，决策拍把 cutover 裁掉，join 只能报
+			// “节点没收到过 cutover 下发的凭据”，整条流水线停在原地。
+			if !facts.JoinSpecPresent {
+				return LocateResult{
+					Path:       PathNoSource,
+					NextAction: ActionCutover,
+					Reason: fmt.Sprintf("节点上没有集群身份、代理已指向目标（%s），但本地没有窗口凭据："+
+						"必须重开窗口拿到凭据，否则 %s 无从下手", to.Name, ActionJoin),
+				}
+			}
 			return LocateResult{
 				Path:       PathNoSource,
 				NextAction: ActionJoin,
-				Reason:     "节点上没有集群身份、代理已指向目标控制面：上次中断在窗口内，继续向前做完 join",
+				Reason:     "节点上没有集群身份、代理已指向目标控制面、窗口凭据在本地：上次中断在窗口内，继续向前做完 join",
 			}
 		}
 		return LocateResult{

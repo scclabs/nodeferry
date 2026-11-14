@@ -137,6 +137,46 @@ func TestEmitReportToFile(t *testing.T) {
 	}
 }
 
+// TestReportKeepsSucceededActionsFreeAndTimestampsSane 钉住报告里两个"看起来像细节"的坑。
+//
+// 真机来由（2026-11-14 一次 move 的报告）：成功动作的 reason 印出了编码后的 proto 结果字节
+// （一屏乱码），updatedAt 印成 `0001-01-01T08:05:43+08:05`（零值 time.Time 的 Unix()）。
+// 报告是给脚本与工单读的，"多印了两行"在这里是**不可读**，不是冗余。
+func TestReportKeepsSucceededActionsFreeAndTimestampsSane(t *testing.T) {
+	status := &wire.BatchStatus{BatchId: "b-1", State: "failed",
+		Nodes: []*wire.NodeProgress{{Node: "a", State: "failed", Reason: "join 失败",
+			Actions: []*wire.ActionState{
+				{Action: wire.Action_FACTS, State: "succeeded",
+					Result: []byte("\n\x0fcn-a1\x12\x0fcn-a1"), UpdatedAtUnix: 1763000000},
+				{Action: wire.Action_JOIN, State: "failed",
+					Result: []byte("kubeadm join 失败: exit status 1"), UpdatedAtUnix: 0},
+			}}}}
+	rep := newMoveReport("9.9.9", status, nil)
+	raw := rep.Batches[0].Nodes[0].Actions
+
+	if raw[0].Reason != "" {
+		t.Errorf("成功动作不该带 reason（那是结果载荷字节，不是给人看的），实际 %q", raw[0].Reason)
+	}
+	if raw[0].UpdatedAt == "" {
+		t.Error("落盘过的动作必须带 updatedAt")
+	}
+	if raw[1].Reason != "kubeadm join 失败: exit status 1" {
+		t.Errorf("失败动作的 reason 必须是原因原文，实际 %q", raw[1].Reason)
+	}
+	if raw[1].UpdatedAt != "" {
+		// 契约：未落盘则省略。零值时间戳在报告里必须消失，不是印成 0001 年。
+		t.Errorf("没有落盘时间的动作不该印 updatedAt，实际 %q", raw[1].UpdatedAt)
+	}
+	// 整个报告里不允许出现零值时间的痕迹（那条 LMT 偏移只在 0001 年出现）。
+	blob, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatalf("序列化报告失败: %v", err)
+	}
+	if strings.Contains(string(blob), "0001-01-01") {
+		t.Errorf("报告里出现了零值时间戳: %s", blob)
+	}
+}
+
 // TestEmitReportIsNoopWithoutSpecOrResult 锁定两个静默分支：
 // 没给 --report、或压根没有结果可写，都不该产生任何输出——报告永远不改变行为。
 func TestEmitReportIsNoopWithoutSpecOrResult(t *testing.T) {

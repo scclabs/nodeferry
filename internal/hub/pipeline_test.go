@@ -383,6 +383,57 @@ func TestJoinWithoutCutoverCarriesCredentials(t *testing.T) {
 	}
 }
 
+// TestJoinCarriesCredentialsWhenCutoverIsTrimmed 钉住"谁裁掉 cutover，谁就补上凭据"。
+//
+// 真机来由（2026-11-14，§7 一次 move）：reset 过的节点代理仍指向目标，决策拍据此裁掉 cutover
+// 并只下发 join；而 joinArgs 当时只看"批次里有没有 cutover"，于是既不带凭据、节点本地那份也早被
+// reset 清掉——join 只能失败："节点没收到过 cutover 下发的凭据"。裁剪是逐台的，
+// "批次里有 cutover"不等于"这一台会跑 cutover"。
+func TestJoinCarriesCredentialsWhenCutoverIsTrimmed(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	agent := newRecordingAgent()
+	// 完整成员 + 本地还留着窗口凭据：Locate 保留 join（收尾要删凭据），裁掉 cutover。
+	agent.facts = nodefacts.Facts{CAFingerprint: testClusterBFingerprint, KubeletConf: true,
+		KubeletState: "active", JoinSpecPresent: true}
+	f.connectAgent(t, ctx, agent)
+	tw := stubTokenWriter(f)
+	stubRuntimeFetch(f)
+	stubSourceCluster(f)
+	stubGatePasses(f)
+
+	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_FACTS, wire.Action_CUTOVER, wire.Action_JOIN},
+	})
+	if snap.GetState() != "succeeded" {
+		t.Fatalf("批次应当成功（cutover 被裁、join 自带凭据），实际 %q（%+v）", snap.GetState(), snap)
+	}
+	if got := agent.callCount(contract.ActionCutover); got != 0 {
+		t.Fatalf("cutover 被裁掉了，不该被派发，实际派发 %d 次", got)
+	}
+	jn, ok := agent.got(contract.ActionJoin)
+	if !ok {
+		t.Fatal("join 参数没到节点")
+	}
+	jargs, _ := jn.(contract.JoinArgs)
+	if jargs.Spec.Token == "" || jargs.Spec.URL == "" {
+		t.Fatalf("cutover 被裁掉时 hub 必须自己把凭据交给 join，实际 %+v", jargs.Spec)
+	}
+	if !strings.Contains(jargs.Spec.URL, ":") {
+		t.Fatalf("凭据里的 URL 要是 kubeadm 端点形态，实际 %q", jargs.Spec.URL)
+	}
+	tw.mu.Lock()
+	created := len(tw.created)
+	tw.mu.Unlock()
+	if created == 0 {
+		t.Fatal("应当现场签发一张窗口凭据")
+	}
+}
+
 func TestCutoverFailsWithoutTokenCapability(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())

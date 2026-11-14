@@ -147,7 +147,7 @@ func TestVerifyHealthyTreeReportsEveryCheckOK(t *testing.T) {
 		{Name: verifyCheckCAFingerprint, OK: true,
 			Detail: "节点 /etc/kubernetes/ssl/ca.crt 的 CA 公钥 sha256 = " + caFP + "，与 hub 给的期望一致"},
 		{Name: verifyCheckKubeletServer, OK: true,
-			Detail: "/etc/kubernetes/kubelet.conf 的 server: = https://10.0.0.1:6443，与 hub 给的期望一致"},
+			Detail: "/etc/kubernetes/kubelet.conf 的 server: = https://10.0.0.1:6443，与 hub 给的期望一致（端点 10.0.0.1:6443）"},
 		{Name: verifyCheckClientCertCN, OK: true,
 			Detail: "客户端证书 CN = system:node:gpu-a1，与主机名一致（来源 /var/lib/kubelet/pki/kubelet-client-current.pem）"},
 		{Name: verifyCheckKubeletPort, OK: true,
@@ -158,6 +158,33 @@ func TestVerifyHealthyTreeReportsEveryCheckOK(t *testing.T) {
 			Detail: `https://10.0.0.1:6443/healthz 可通（curl 退出码 0，响应 "ok"）`},
 	}
 	verifyAssertChecks(t, res, want)
+}
+
+func TestVerifyKubeletServerAcceptsEndpointAndURLForms(t *testing.T) {
+	// 节点文件里是 URL（kubelet 要的就是 URL），hub 给的期望是端点（与 JoinSpec.URL /
+	// healthz 探针同一个写法）。真机第一次 verify 就是在这个差别上报了假 FAIL：
+	//   server: = https://localhost:6443，hub 给的期望 = localhost:6443 → 不通过
+	tests := []struct {
+		name      string
+		nodeValue string
+		expect    string
+		wantOK    bool
+	}{
+		{"hub 给端点、节点写 URL（真机形态）", "https://localhost:6443", "localhost:6443", true},
+		{"两边都是端点", "localhost:6443", "localhost:6443", true},
+		{"两边都是 URL", "https://10.0.0.1:6443", "https://10.0.0.1:6443", true},
+		{"入口真的不同：必须报不通过", "https://10.0.0.1:6443", "localhost:6443", false},
+		{"端口不同：必须报不通过", "https://localhost:6444", "localhost:6443", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			res := verifyKubeletServerCheck(nodefacts.Facts{KubeletServer: tc.nodeValue},
+				contract.VerifyExpect{APIServer: tc.expect})
+			if res.OK != tc.wantOK {
+				t.Fatalf("OK = %v，期望 %v（detail: %s）", res.OK, tc.wantOK, res.Detail)
+			}
+		})
+	}
 }
 
 // TestVerifyMissingTreeReportsEveryCheckFailed 把"缺文件的树"上每条结论同样写死。

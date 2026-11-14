@@ -45,6 +45,8 @@ type recordingAgent struct {
 	facts nodefacts.Facts
 	// hook 在每次动作**执行前**被调用（测试用它卡住某个动作、观察此刻的批次状态）。
 	hook func(contract.Action)
+	// verify 是 verify 动作要回的验收结论（默认零值 = 一条检查项都没有）。
+	verify contract.VerifyResult
 }
 
 func newRecordingAgent() *recordingAgent {
@@ -83,7 +85,7 @@ func (a *recordingAgent) RunAction(_ context.Context, req contract.Envelope) ([]
 	case contract.ActionJoin:
 		return contract.EncodeResult(req.Action, contract.JoinResult{})
 	case contract.ActionVerify:
-		return contract.EncodeResult(req.Action, contract.VerifyResult{})
+		return contract.EncodeResult(req.Action, a.verify)
 	case contract.ActionReset:
 		return contract.EncodeResult(req.Action, contract.ResetResult{})
 	default:
@@ -179,6 +181,56 @@ func (f *fixture) submitAndWait(t *testing.T, ctx context.Context, req *wire.Sub
 	}, "批次应当跑完")
 	b, _ := f.srv.batches.get(resp.GetBatchId())
 	return b.snapshot()
+}
+
+// TestVerifyFailureFailsTheBatch 钉住"验收结论由 hub 判"。
+//
+// 真机来由（2026-11-14）：verify 有一条检查项不通过，而批次照样报"全部成功"、退出码 0——
+// agent 只报比对结论（CheckResult.OK=false），判"这台算不算过关"是 hub 的事。
+// 不判的话，验收这个动作等于没有出口：没人看得到 FAIL，也没人因此停下。
+func TestVerifyFailureFailsTheBatch(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	agent := newRecordingAgent()
+	agent.verify = contract.VerifyResult{Checks: []contract.CheckResult{
+		{Name: "ca-fingerprint", OK: true, Detail: "对得上"},
+		{Name: "kubelet-server", OK: false, Detail: "kubelet 连的不是期望的 API 入口"},
+	}}
+	f.connectAgent(t, ctx, agent)
+	stubSourceCluster(f)
+	stubGatePasses(f)
+
+	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_FACTS, wire.Action_VERIFY},
+	})
+	if snap.GetState() != "failed" {
+		t.Fatalf("批次状态 = %q，期望 failed（一条 FAIL 的验收不能被报成成功：%+v）", snap.GetState(), snap)
+	}
+	node := snap.GetNodes()[0]
+	if node.GetState() != "failed" {
+		t.Fatalf("节点状态 = %q，期望 failed", node.GetState())
+	}
+	reason := node.GetReason()
+	if !strings.Contains(reason, "kubelet-server") || !strings.Contains(reason, "验收未通过") {
+		t.Fatalf("失败原因要点明是哪一条检查项没过，实际: %q", reason)
+	}
+	if strings.Contains(reason, "ca-fingerprint") {
+		t.Fatalf("通过了的检查项不该进失败原因，实际: %q", reason)
+	}
+	// 动作进度里那一条 verify 也必须记成 failed（不是 succeeded）。
+	var sawVerifyFailed bool
+	for _, a := range node.GetActions() {
+		if a.GetAction() == wire.Action_VERIFY && a.GetState() == "failed" {
+			sawVerifyFailed = true
+		}
+	}
+	if !sawVerifyFailed {
+		t.Fatalf("verify 的进度状态应当是 failed，实际: %+v", node.GetActions())
+	}
 }
 
 func TestFullPipelineArgsReachTheAgent(t *testing.T) {

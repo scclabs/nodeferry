@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,8 +93,39 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) TaskResult {
 	}
 	res.State = contract.StateSucceeded
 	res.Value = value
-	s.log.Info("动作完成", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action)
+	// 验收的结论写在**结果里**（一组 CheckResult），不在“动作跑没跑成”上：agent 只报比对结论，
+	// 判“这台到底算不算通过”是 hub 的事（契约 §2.5）。不判的话，一条 FAIL 的验收会让批次报成
+	// “全部成功”、退出码 0，而现场那台机器其实没过关——真机第一次跑 verify 时，一条假 FAIL
+	// 就这样被藏在了结果里（见 acceptance-record-live.md）。
+	if t.Action == contract.ActionVerify {
+		if vr, ok := value.(contract.VerifyResult); ok {
+			if failed := failedVerifyChecks(vr.Checks); len(failed) > 0 {
+				res.State = contract.StateFailed
+				res.Reason = "验收未通过：" + strings.Join(failed, "；")
+			}
+		}
+	}
+	s.log.Info("动作完成", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action,
+		"state", res.State)
 	return res
+}
+
+// failedVerifyChecks 把“不通过的检查项”翻成给人看的一句话（名字 + 原因）。
+//
+// 只列不通过的：全通过时返回空，调用方不往 reason 里写东西（报告契约规定成功时省略 reason）。
+func failedVerifyChecks(checks []contract.CheckResult) []string {
+	var out []string
+	for _, c := range checks {
+		if c.OK {
+			continue
+		}
+		detail := strings.TrimSpace(c.Detail)
+		if detail == "" {
+			detail = "没有给出原因"
+		}
+		out = append(out, c.Name+"（"+detail+"）")
+	}
+	return out
 }
 
 // classifyDispatchError 把派发错误翻成状态字。

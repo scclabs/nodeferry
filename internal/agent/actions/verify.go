@@ -159,9 +159,15 @@ func verifyCAFingerprintCheck(facts nodefacts.Facts, expect contract.VerifyExpec
 	}
 }
 
-// verifyKubeletServerCheck 判 kubelet.conf 里的 server: 是否等于 hub 给的期望 API 入口。
+// verifyKubeletServerCheck 判 kubelet.conf 里的 server: 是否与 hub 给的期望 API 入口一致。
 //
-// 这里是**字面比对**（去空白后），不做"host 不同但指向同一集群"的推断：契约说 hub 给期望、
+// 比对前把**两侧都归一成端点形态**（`host:port`）：节点文件里写的是 URL
+// （`https://localhost:6443`，kubelet 要的就是 URL），而 hub 给的期望是端点
+// （`localhost:6443`，与 JoinSpec.URL / healthz 探针同一个写法）。不归一的话，
+// 一台完全健康的节点会被报成“kubelet 连的不是期望的 API 入口”——2026-11-14 真机
+// 第一次跑 verify 就是这个假 FAIL。
+//
+// 归一之后仍是字面比对（不做“host 不同但指向同一集群”的推断）：契约说 hub 给期望、
 // agent 只比对。hub 下发前要按目标节点的 kubelet 约定填这个值（kubespray worker 会被
 // join 改写为 localhost:6443，控制面则是自己的地址），填错了这里就该报不通过。
 func verifyKubeletServerCheck(facts nodefacts.Facts, expect contract.VerifyExpect) contract.CheckResult {
@@ -176,13 +182,14 @@ func verifyKubeletServerCheck(facts nodefacts.Facts, expect contract.VerifyExpec
 		return contract.CheckResult{Name: name,
 			Detail: fmt.Sprintf("读不到 %s 里的 server:（文件不存在或没有该字段），期望 %s",
 				verifyKubeletConfPath, want)}
-	case got == want:
+	case joinEndpoint(got) == joinEndpoint(want):
 		return contract.CheckResult{Name: name, OK: true,
-			Detail: fmt.Sprintf("%s 的 server: = %s，与 hub 给的期望一致", verifyKubeletConfPath, got)}
+			Detail: fmt.Sprintf("%s 的 server: = %s，与 hub 给的期望一致（端点 %s）",
+				verifyKubeletConfPath, got, joinEndpoint(want))}
 	default:
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("%s 的 server: = %s，hub 给的期望 = %s：kubelet 连的不是期望的 API 入口",
-				verifyKubeletConfPath, got, want)}
+			Detail: fmt.Sprintf("%s 的 server: = %s（端点 %s），hub 给的期望 = %s：kubelet 连的不是期望的 API 入口",
+				verifyKubeletConfPath, got, joinEndpoint(got), want)}
 	}
 }
 

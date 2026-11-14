@@ -214,8 +214,19 @@ func (a *Agent) Run(ctx context.Context) error {
 		case err == nil:
 			// 会话正常收尾：hub 关了流（或 ctx 被取消）。重启一次会话即可。
 			a.log().Warn("与 hub 的会话已结束，准备重连")
-		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil:
+		case ctx.Err() != nil:
+			// 父 ctx 被取消（Ctrl-C / SIGTERM / `--once` 的自检完成）：安静收尾，
+			// 退出码 0 是**这一刻**的正确结论，不是"连不上就当没事"。
 			return ctx.Err()
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			// 会话内部的取消/超时（拨号 10s 未就绪、单次 RPC 超时）**不是**该退出的信号：
+			// hub 暂时不可达正是要退避重连的情形。
+			//
+			// 这一条曾经与上面那条写在同一个 case 里、并 `return ctx.Err()`：拨号超时命中它时
+			// 父 ctx 还活着，于是 Run 返回 **nil**，`agent run` 把它当成正常结束、退出码 0——
+			// 现网表现是"hub 停掉十几秒后 agent 自己静默退了"，而日志里最后一句还写着
+			// "将退避重连"（2026-11-14 真机验收，见 docs/refactor/acceptance-record-live.md）。
+			a.log().Warn("与 hub 的连接中断，将退避重连", "err", err, "attempt", attempt)
 		case isFatal(err):
 			// 准入被拒、协议不可用这类「重试也不会变」的失败：退出，
 			// 让 systemd 与节点日志里留下一条明确的失败（而不是一片重连告警）。

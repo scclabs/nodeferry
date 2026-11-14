@@ -3,12 +3,15 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/scclabs/nodeferry/internal/backoff"
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
@@ -402,4 +405,47 @@ func TestHeartbeatInterval(t *testing.T) {
 	}
 	cancel()
 	_ = waitRun(t, done)
+}
+
+// TestRunKeepsRetryingWhenDialTimesOut 锁住"拨号超时属于可重试的断连"。
+//
+// 现场来由（2026-11-14 真机验收）：hub 停掉之后 agent **没有重连**，而是十几秒后静默退出
+// （systemd 记到的结果是 `Deactivated successfully`、退出码 0），日志最后一句却还写着
+// "与 hub 的连接中断，将退避重连"。根因在 Run 的 switch：`context.DeadlineExceeded` 与
+// "父 ctx 已取消"原本写在同一格里、并 `return ctx.Err()`——拨号 10s 超时命中它时父 ctx
+// 还活着，Run 于是返回 **nil**，被上层当成正常收尾。
+//
+// 这条用例不碰网络：注入的 Dial 直接返回与 dial.Dial 超时同形的错误（包着
+// context.DeadlineExceeded）。判据是"它必须拨第二次"——超时之后还在重连，而不是退出。
+func TestRunKeepsRetryingWhenDialTimesOut(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.trustHubCA(t)
+	env.writeEnrolledCert(t, 0)
+
+	opts := env.defaults()
+	var dials atomic.Int32
+	opts.Dial = func(_ context.Context, cfg dialConfig) (Pipe, error) {
+		dials.Add(1)
+		return nil, fmt.Errorf("连接 hub %s 超时/失败（10s 内未就绪）: %w", cfg.Hub, context.DeadlineExceeded)
+	}
+	// 退避钉到毫秒级：这条用例要问的是"会不会重连"，不是"等了多久"。
+	opts.Backoff = backoff.Config{Base: time.Millisecond, Max: 2 * time.Millisecond, Factor: 2, Jitter: 0}
+
+	_, cancel, done := startAgent(t, opts)
+	deadline := time.Now().Add(5 * time.Second)
+	for dials.Load() < 2 && time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("拨号超时之后 Run 直接返回了（err=%v）：它必须退避重连。"+
+				"真机上这一条的表现就是「hub 一挂，agent 静默退出」", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if got := dials.Load(); got < 2 {
+		t.Fatalf("5s 内只拨了 %d 次：拨号超时被当成了收尾，没有重连", got)
+	}
+	cancel()
+	if err := waitRun(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatalf("取消之后 Run 应当只返回 context.Canceled，实际 %v", err)
+	}
 }

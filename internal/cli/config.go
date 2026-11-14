@@ -45,17 +45,17 @@ func (a *App) newConfigInitCmd() *cobra.Command {
   controlPlanes ← API 里带控制面角色的节点 InternalIP（**完整列表**，节点代理 upstream 的期望值）
   apiServer     ← 控制面列表的第一个
 
-注意 kubeconfig 里的 server 常常是 LB VIP 或域名，而工具要 SSH 进控制面节点执行 kubeadm、
-读 ca.crt，因此 server 只用来访问 API，不会被当成控制面。
+注意 kubeconfig 里的 server 常常是 LB VIP 或域名，而控制面列表是给节点的代理 upstream 用的
+（节点连的必须是真实的控制面地址）；server 只用来访问 API，不会被当成控制面。
 
 示例：
   nodeferry config init ~/.kube/a.conf ~/.kube/b.conf
 
-手边没有 kubeconfig 时，先从任一控制面取一份（工具运行期本来就依赖这条 SSH 通路）：
+手边没有 kubeconfig 时，先从任一控制面取一份（工具访问 API 与读 CA 都靠它）：
   scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 
 生成到这三个位置（目录会自动创建）：
-  ~/.nodeferry/config.yaml                v0.6.x 的配置（过渡期仍生成：旧命令读它）
+  ~/.nodeferry/config.yaml                v0.6.x 的旧配置（过渡期仍生成：config check 会读它）
   ~/.nodeferry/hub.yaml 的 clusters        hub 的集群注册表（C/S 版从这里取集群身份）
   ~/.nodeferry/kubeconfig/<集群名>.conf    hub 按约定读的登记凭据（契约 §5.2）
 

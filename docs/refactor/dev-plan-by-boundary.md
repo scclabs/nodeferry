@@ -120,6 +120,8 @@
 
 **落进展（2026-11-17，U2 切片2 第四批：断连对账 · 验收不占窗口）**：`ReportState` 的补报不再只进在线视图，而是**对账批次进度**（`internal/hub/reconcile.go`）——补报覆盖 hub 的 `unknown`（节点是"它自己动没动手"的权威）、两侧终态不一致时以节点为准并 Warn（那是一条要查的线索）、对不上任何记录的补报计入日志的"孤儿"而不是报错。窗口许可改为 **`join` 成功即归还**（不再等整条流水线跑完）：后面的 `verify` 是只读的，让它占着许可只会把"同时开着的窗口数"拖长。
 
+**落进展（2026-11-17，U5 第三批：脚本面与用户文档）**：`deploy/scheduled-ferry/`（cron 版定时摆渡：`tick-a/b/win.sh`、`summarize.sh`、`calendar.tsv` 与它的 README）与 `docs/scheduled-ferry-test.md` 删除，`docscheck` 的"台账列契约"检查（那条检查的全部对象就是那三份脚本）随之退役。README 重写为用户面向新架构的版本：一个调度者与两处契约面、六个动作与决策拍、护栏与旋钮（并发/冷却/熔断/限速/批次锁）、门禁五级、三个角色配置文件、安全模型（节点面 mTLS + 提交面 uid 鉴权）、退出码 0–4、`--report` 新 schema、`status` 与 `hub dispatch` 的排障入口。CLI 的内置帮助文本同样收敛（根命令与 `config init` 里残留的"SSH 互信前提""依赖 SSH 通路"等表述删除）。
+
 **落进展（2026-11-17，U5 第二批：删 SSH 执行链）**：`internal/move`（7.9k 行）与 `internal/sshx` 整体删除，CLI 侧 `--ssh-user` / `App.SSH()` / `~/.nodeferry/ssh` 复用目录、`config.yaml` 的 `ssh:` 一节（含 4 个 `NODEFERRY_SSH_*` 环境变量）一并摘掉——老配置里残留的 `ssh:` 键现在会被**未知键拒绝**（有意：留一个没人读的段只会让人以为它还在生效）。`cluster.FromControlPlane`/`Executor`、`nodefacts` 的 SSH 采集路径（内嵌脚本、`Executor`、`parseKV`/`parseEnvFacts`/`parseGPUFacts`）删除，agent 只走 `CollectFacts` 的本地采集。
 
 版本类判据搬到 `internal/gate/versions.go`：支持区间（1.34–1.36）、containerd ≥ 2.0.0 基线、"读不到 kubelet 版本即硬失败"进入决策拍（与 `docs/compatibility.md` 的支持矩阵由测试互锁）。**已知缺口**：与**目标集群** apiserver 的版本比较 / kubelet skew / kubeadm 版本约束没有搬过来——它们需要目标控制面版本，旧实现是 SSH 读 admin.conf 时顺带取的，那条通路已不存在；补法是让 hub 从目标集群 API 读版本再传进 `gate.Fails`（不能在客户端留一条 SSH 读法）。
@@ -222,7 +224,7 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 | 3 | 执行机到目标集群 API server 是否直连可达 | 控制面 API 化的前提（旧路是靠 SSH 读 kubeconfig 再改写 server） | ✅ **已实测通过**（2026-11-13，exec-01：maas `192.0.2.10:6443`、mlops `192.0.2.23:6443` 均 HTTP 200 且 `kubectl version` 退出码 0） |
 | 4 | containerd 配置的本地副本从哪来、怎么刷新 | ~~由 hub 下发的唯一来源~~ | ✅ **已闭合：取消"本地副本"这个设计**（原先设想的"刷新命令 + 指纹记录"随之作废）。按"现取优先"走——每次 prep 从**目标集群控制面节点的原始文件**现读，**不保存、不刷新、不留指纹**（零维护）。取法：只读 Pod（`hostPath: /` → `/host`，`nodeName` 钉住控制面，`--rm` 用完即删），镜像用节点上已有的 `busybox`（`sh`+`tar` 齐备，无新增离线依赖）。已实测跑通。 |
 
-> 地址与主机名一律写占位（`192.0.2.0/24` 与 `exec-01` / `cp-a*` / `cp-b*` / `gpu-a*` / `gpu-b*` 等角色名）：具体地址属于环境，不属于项目（约定同 [scheduled-ferry-test.md](../scheduled-ferry-test.md)）。
+> 地址与主机名一律写占位（`192.0.2.0/24` 与 `exec-01` / `cp-a*` / `cp-b*` / `gpu-a*` / `gpu-b*` 等角色名）：具体地址属于环境，不属于项目（约定沿用旧定时摆渡测试文档的写法；该文档随 U5 删除）。
 
 ## 9. 明确不做
 

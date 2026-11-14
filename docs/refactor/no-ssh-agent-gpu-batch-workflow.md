@@ -12,7 +12,7 @@
 | 目标集群 | **maas** | 控制面 `exec-01/cp-a2/cp-a3`；GPU 节点 `gpu-a1`、`gpu-a2` |
 | 迁移对象 | `gpu-b2`（`192.0.2.32`） | 8 张 GPU，当前属于 mlops |
 
-> **地址与主机名一律写占位**（`192.0.2.0/24` 与角色名 `exec-01` / `cp-a*` / `cp-b*` / `gpu-a*` / `gpu-b*`）：具体地址属于环境，不属于项目（约定同 [scheduled-ferry-test.md](../scheduled-ferry-test.md)）。
+> **地址与主机名一律写占位**（`192.0.2.0/24` 与角色名 `exec-01` / `cp-a*` / `cp-b*` / `gpu-a*` / `gpu-b*`）：具体地址属于环境，不属于项目（约定沿用旧定时摆渡测试文档的写法；该文档随 U5 删除）。
 
 搬迁方向：**mlops → maas**（`gpu-b2` 从 mlops 搬到 maas）。
 

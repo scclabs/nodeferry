@@ -318,4 +318,4 @@ P1 已按下面的清单实现并过了 `make ci`（含 `-race`）：
 B 向（带 `--force`）墙钟 **44.7 s**，同日串行基线 126.1 s / 130.8 s；`--plan` 并发 **3.5 s** vs
 `--concurrency=1` **6.8 s**。完整记录（含报告头字段与产物路径）见
 [verification.md](../verification.md) §0.1，上线记录见
-[deploy/scheduled-ferry/README.md](../../deploy/scheduled-ferry/README.md)。
+`deploy/scheduled-ferry/README.md`（该目录随 U5 删除）。

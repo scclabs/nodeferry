@@ -11,14 +11,19 @@
 
 在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡物理 GPU 计算节点：节点上的
 "集群身份"只有几处（`kubelet.conf`、`ssl/ca.crt`、客户端证书、代理 upstream），换掉再 `kubeadm join`
-即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 40 秒**（0.4.0 真机实测 38.4–43.2 秒/台，非 GPU 环境）。清单与依据见
-[docs/design.md](docs/design.md)。
+即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 40 秒**（0.4.0 真机实测 38.4–43.2 秒/台，非 GPU 环境）。
 
-业务命令只有 `move`（搬节点）与 `version`；`config init` 是一次性动作。
+**架构上永远只存在一个调度者**：执行机上的 `hub`。它同时是唯一的监听方（节点面 mTLS + 本机提交面
+unix socket），并发、熔断、冷却、限速、批次锁都由它一侧说了算；`move` 只提交并看进度，`agent` 只**出站**
+拨号回 hub、在自己那台机器上执行动作。没有 SSH 全链，也没有"绕过 hub 的单台旁路"——直连节点意味着
+进程内的第二个调度者，而那几个护栏保护的是**不可逆窗口**。
+
+业务命令只有 `move`（搬节点）、`status`（看现状）与 `version`；`hub` / `agent` / `ca` / `config` 是部署动作与
+一次性动作。
 
 ## 安装
 
-**控制面（没有 Go 工具链）**：把仓库根的 [install.sh](install.sh) 与产物放在同一个目录，它只有三个动作：
+**执行机与节点（没有 Go 工具链）**：把仓库根的 [install.sh](install.sh) 与产物放在同一个目录，它只有三个动作：
 
 ```bash
 sh install.sh install      # 安装到 /root/.nodeferry/bin/nodeferry
@@ -29,7 +34,7 @@ sh install.sh uninstall    # 卸载（连同备份一起删）
 产物取同目录下的 `nodeferry-linux-amd64`（找不到就取 `nodeferry`），同名 `.sha256` 存在即校验、
 不存在只警告。落盘走"临时文件 + 原子改名"，装完自动跑一次 `version` 自检；目标已存在时 `install`
 不覆盖，而是提示改用 `update`。默认装到 `/root/.nodeferry/bin`——项目约定所有相关内容都收在
-`/root/.nodeferry/` 下（配置、节点清单、锁、日志、脚本与二进制同处一处）；这个位置**不在 PATH 上**，
+`/root/.nodeferry/` 下（配置、PKI、状态、日志、脚本与二进制同处一处）；这个位置**不在 PATH 上**，
 调用一律走绝对路径。只有临时验证想换目录时才用 `NODEFERRY_BIN_DIR`。**它不联网下载**——
 Release 资产的下载域名在实验网里不可达，请把产物与脚本一起送过去。
 
@@ -45,285 +50,199 @@ make install        # 安装到 /root/.nodeferry/bin
 工具链版本以 `go.mod` 为准；受限环境（不能写全局 GOPATH）先 `source ./.goenv`（它会把
 GOROOT 与 `go.mod` 要求对不上时直接 `unset`，见下）。
 
-构建前会自检 `go` 与它使用的 `GOROOT` 是否同一套安装（`make verify-toolchain`）。两者混用时
-（典型：官方 pkg 安装器写进 shell 配置的 `export GOROOT="/usr/local/go"` 是一套旧 Go，而 `go`
-来自另一套），构建会喷出上百行 `compile: version ... does not match go tool version ...`，
-单上看像是代码或依赖坏了；现在只给一句 `unset GOROOT` 的提示。
-
 ## 快速开始
 
-```bash
-nodeferry config init ~/.kube/a.conf ~/.kube/b.conf       # 一次性：登记两套集群
-nodeferry move --node 192.0.2.54 --to cluster-b --plan    # 零副作用预检（源集群自动判定）
-nodeferry move --node 192.0.2.54 --from cluster-a --to cluster-b   # 真实执行
-nodeferry move status --node 192.0.2.54                   # 只读现状：属于谁 / 落脚是否完好
-nodeferry move --node 192.0.2.54 --to cluster-a           # 撤销：反向再搬一次
+四步：登记集群 → 建 CA → 起 hub → 给节点入网，然后就可以反复搬。
 
-nodeferry move --nodes nodes.txt --to cluster-b --plan    # 多台：先预检整批
-nodeferry move --nodes nodes.txt --to cluster-b           # 再执行（可中断、可重跑）
+```bash
+# 1) 执行机上：从 kubeconfig 生成集群注册表（hub.yaml 的 clusters + 登记凭据）
+nodeferry config init ~/.kube/a.conf ~/.kube/b.conf
+nodeferry config check                       # 三个角色的配置一次全查
+
+# 2) 建 hub 的 CA 与服务端证书（SAN 取 hub.yaml 的 listen.address）
+nodeferry ca init
+
+# 3) 起 hub：唯一监听方（节点面 mTLS + 本机提交面 ~/.nodeferry/hub.sock）
+nodeferry hub serve
+
+# 4) 给一台节点签发入网 token，把凭据与二进制投放到节点，再在节点上跑 agent
+nodeferry hub token issue --machine-id <机器的 machine-id>
+nodeferry agent run                          # 在节点上：只出站拨号，不开任何入站监听
+
+# 5) 搬一台（先确认提交面可达与在线视图，再提交）
+nodeferry status
+nodeferry move --from cluster-a --to cluster-b --node 192.0.2.54
+nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 ```
 
-`move` 是幂等的：中断在任何一步都能重跑续跑；**`--from` 是断言，身份已变时按提示去掉它再跑**（工具会打印确切命令）。
+`move` 是**幂等**的：hub 在开窗口之前先看清每台机器的现状（事实 → 门禁 → 定位），因此重跑同一条命令
+只会处理还没成的那些——已经是目标集群成员的机器只做验收，窗口内中断的机器接着往前做完。
+一台也是一批（`--node X`），护栏照常生效。
 
-## 只有一条编排命令
+## 架构：一个调度者，两处契约面
 
-判定读节点上的 CA 指纹与 `kubelet.conf`、与注册表比对，三种结果三条路径、同一个命令：
+| 契约面 | 谁跟谁 | 传输与鉴权 | 契约 |
+| --- | --- | --- | --- |
+| **节点面** | hub ↔ agent | mTLS（TLS 1.3），六个 RPC：`Hello`/`Heartbeat`/`Enroll`/`Renew`/`ActionChannel`/`ReportState` | [身份与协议契约](docs/refactor/contract-identity-protocol.md) |
+| **提交面** | move ↔ hub | 本机 unix socket `~/.nodeferry/hub.sock`（0600，目录 0700），鉴权 = 对端 uid 必须等于 hub 的 uid（内核 `SO_PEERCRED`/`LOCAL_PEERCRED`），**不提供 TCP 提交入口** | [提交面契约](docs/refactor/contract-submit.md) |
 
-| 判定 | 路径 | 步骤 |
+- hub 不碰节点本地事实、不落动作台账：**节点是唯一事实源**（动作结果先落节点本地进度、再回报），
+  hub 重启后靠 agent 重连与补报恢复视图；批次运行态不落盘，要重新提交。
+- agent 未入网时读一次性 token 文件（cloud-init / 平台 metadata 投放），凭它调 `Enroll` 换正式证书；
+  入网后一律 mTLS，信任锚取 `agent.yaml` 的 `trustAnchor.caCert`。两者都没有时**拒绝连接**。
+- `status` 报的"在线"只证明**通道活着**，不代表节点健康——节点健不健康要看 `facts` 与集群 API 的结论。
+
+## 一次搬运发生什么
+
+六个动作，默认流水线四条：**`prep → cutover → join → verify`**（`facts` 是只读的现状采集，`reset` 不在
+默认流水线里，只有显式点名才会跑）。
+
+| 动作 | 做什么 | 窗口 |
 | --- | --- | --- |
-| 已是目标集群的成员 | 只做验收 | `verify`（纯只读，重跑一次就是一次体检） |
-| 属于某套已注册集群 | 有源 | `preflight → target-prep → cutover → join → verify` |
-| 不属于任何集群 | 无源 | `preflight → target-prep → node-prep → join → verify` |
+| `facts` | 只读采集节点本地事实（身份、运行时、CNI、GPU、版本） | 只读 |
+| `prep` | 目标侧准备：引导 token（走 API 写 Secret）、按需下发运行时配置与镜像加速 | 写入拍（会重启 containerd，宽度默认比窗口窄一档） |
+| `cutover` | **打开不可逆窗口**：停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标 | 窗口 |
+| `join` | `kubeadm join` 进目标集群；**成功那一刻窗口关闭** | 窗口 |
+| `verify` | 验收：Ready · CiliumNode 的 IPAM · cilium-agent 就绪 · 代理 upstream | 只读（不占窗口） |
+| `reset` | 按节点本地事实清理全部身份（不可逆，需显式点名） | 窗口 |
 
-- `--from` 是**可选断言**：写了就必须与判定结果一致，防复制粘贴时敲错源集群；
-- 节点上存在"不属于目标集群"的**完整**旧身份时默认**拒绝**（那正是会串集群的情形），确认复用加 `--reset`；
-- 无源路径覆盖：新节点上线、重装后接入、被从源集群摘除、源集群不可达、上次 `move` 中途失败留下的孤儿。
+**决策拍**：开窗口之前，hub 先对每台机器拍一次决策——采 `facts` → 跑门禁 → 用 CA 指纹在注册表里
+**定位**它现在属于谁 → 据此裁剪动作序列（已是目标成员的只留 `verify`；窗口内中断的直接 `join`；
+判不了归属的**整台跳过并留痕**）。所以"这台该不该搬、从哪一步接着走"由现场决定，不由命令行决定。
 
-多台用 **`--nodes <列表文件>`**（每行一个 IP 或 node 名，`#` 注释）：**并发执行**，同时最多 4 台
-（`--concurrency` 可调，1–100；1 就是原来的"一次一台"）。**一台失败不中断其余**，结尾给出结果表与
-逐台的重跑命令。结果表与 `--report` 的 `items[]` 恒按列表顺序（与完成顺序无关）。中断时还在跑的
-机器算**失败**（它们被碰过、可能停在 limbo），尚未开始的才是"未执行"（表里分开标出）。
+**护栏**（都在 hub 侧，客户端只能收窄、不能放宽）：
 
-## 前提
+| 护栏 | 语义 | 旋钮 |
+| --- | --- | --- |
+| 并发 | 同时处于**不可逆窗口**的机器数上限（不是"同时处理的台数"：只读与验收不占窗口） | `hub.yaml` 的窗口宽度；`move --concurrency` 只能收窄 |
+| 冷却 | 源集群里该 `Node` 年龄 < 2 小时的机器本批跳过（刚搬来的别马上搬回去） | 只读批次不适用；`--force-cooling` 放宽 |
+| 熔断 | 连续 2 台在 B 段失败即暂停放行新窗口（跳过不加计数、也不清零；成功清零） | `hub.yaml` |
+| 限速 | hub 访问每个集群 apiserver 的 QPS/Burst（client-go 默认值会把大批次限成龟速） | `hub.yaml` 的 `limits.apiQPS`/`apiBurst` |
+| 批次锁 | 同一台执行机上不允许两个搬运作业对撞 | 提交面：整批拒绝 → 退出码 3 |
+
+## 前提（门禁）
 
 工具**只搬运身份，不安装组件、不提供镜像**——节点侧的代理清单（含镜像）、运行时资产、CNI 插件必须
 已经就位；因此节点上**不留任何副本**，摘除就是删除旧身份文件（没有快照、没有归档）。裸机（只有 OS +
-IP）的先决准备见 [`docs/runbook.md` §3.6](docs/runbook.md)。
+IP）的先决准备见 [运行手册](docs/refactor/agent-acceptance-runbook.md)。
 
-五级前提，判据每次现算：
+判据每次现算，一处定义（`internal/gate`）三处调用（hub 的决策拍、agent 动手前的本地复核、排障入口）：
 
-| 前提 | 判据（每次现算） | 不满足时 | 放行开关 |
-| --- | --- | --- | --- |
-| 身份归属 | 节点 CA 指纹 + `kubelet.conf` / kubelet 状态 | 归属不明、或带另一套集群的完整身份 → **拒绝** | `--reset` |
-| 环境形态 | 系统 · 运行时 · CNI 与本地代理 · kubelet | 缺任何一项 → **硬失败，不给开关** | — |
-| 源集群 | CA == 注册表 · `/readyz` · node 对象 · 非 DaemonSet 负载 | 负载未确认 → **拒绝**（搬走会打断它们） | `--force` |
-| 目标集群 | CA == 注册表 · `/readyz` · 版本与运行时 · 同名残留 | 偏离、或残留归属不明 → **拒绝** | `--allow-skew`、`--allow-runtime-drift` |
-| GPU 栈 | `nvidia-smi` · 驱动 · MIG · 目标有没有 device plugin | 有风险 → **只警告**（拦不住对岸的配置问题） | — |
+| 前提 | 判据（每次现算） | 不满足时 |
+| --- | --- | --- |
+| 身份归属 | 节点 CA 指纹 + `kubelet.conf` / kubelet 状态 | 归属不明 → **整台跳过**（不碰它） |
+| 环境形态 | 系统与内核 · cgroup v2 · 运行时 · CNI 与本地代理 · kubelet 配置 · **版本区间**（kubelet 1.34–1.36、containerd ≥ 2.0.0） | 缺任何一项 → **硬失败，不给开关** |
+| 源集群 | CA == 注册表 · `/readyz` · node 对象 · 非 DaemonSet 负载 | 负载未确认 → **拒绝**（搬走会打断它们） |
+| 目标集群 | CA == 注册表 · `/readyz` · 同名残留 | 偏离或残留归属不明 → **拒绝** |
+| GPU 栈 | `nvidia-smi` · 驱动 · MIG · 目标有没有 device plugin | 有风险 → **只警告**（拦不住对岸的配置问题） |
 
-## 平移的 5 个步骤
-
-![工作原理：身份平移的 5 个步骤](docs/how-it-works.svg)
-
-**顺序即安全**：破坏性动作只有相邻的两步——有源是 `cutover`、无源是 `node-prep`，打开不可逆窗口，`join`
-关上它；token 等"稍后必需的东西"全部在窗口打开前备好。有源路径的 `cutover` 内部顺序固定：**停 kubelet →
-删源集群记录 → 销毁旧身份 → 代理指向目标**（理由见 [docs/design.md](docs/design.md)）。每步都是
-**Do → Ver**，入口门禁集中在 `preflight`：任一步不过就停下，并打印可照抄的下一步命令。
-
-**搬完的判据**：Ready · CiliumNode 有 IPAM 且地址块属于目标池 · cilium-agent 就绪 · 代理 upstream == 目标控制面。
+**取不到值 = 失败**：所有**判据**都要求两侧非空且格式合法，杜绝"空值比较通过"的假绿灯。反过来，
+判据之外的**冗余交叉校验**取不到值只能算"这次跳过"（WARN），不能把已经成立的判据翻成失败——
+假红灯会诱导操作者去撤销一次本来就成功的搬迁。
 
 ## 配置
 
-优先级 **命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**。配置**严格解析**：未知键
-（拼错的键名、旧版本删掉的配置段）会直接报错并点名。配置**默认只有一个位置**：
-`~/.nodeferry/config.yaml`；`--config <路径>` 可以显式指向别处（逃生门），但**没有搜索顺序**、
-没有环境变量——省掉"我改的那份为什么没生效"。
+三个角色各自一份文件，默认都在 `~/.nodeferry/` 下，也可以按 `$HOME` 改落点；`config check` 一次
+全查（`--role hub|agent|move` 只查一个）：
 
-远端工作目录（`toolsDir`）默认 **`~/.nodeferry/tools`**：节点脚本、join-env、staging、
-日志与代理备份都落在那儿（与执行机上的 `~/.nodeferry/bin` 同属一套约定）。`~` 按**各主机自己的
-`$HOME` 展开**（默认 root 即 `/root/.nodeferry/tools`）；要固定位置就写绝对路径，例如 `toolsDir: /srv/nodeferry`。
+| 文件 | 谁读 | 关键字段 |
+| --- | --- | --- |
+| `hub.yaml` | hub | `listen.address/port`（必须是节点能连到的**具体 IP**，默认端口 27443）· `pki`（`ca init` 生成）· `identity.enrolled`（预登记名单）· `clusters`（名字/控制面/CA 指纹）· `limits`（护栏）· `socket`（提交面） |
+| `agent.yaml` | agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：staging、动作日志、窗口内 join 凭据都落在那儿） |
+| `move.yaml` | move | `socket`（提交面，两端必须同一个值）· `timeout`（等批次结束的上限，默认 0 = 不限） |
 
-**不用手写**：`nodeferry config init ~/.kube/a.conf ~/.kube/b.conf`——输入只有 kubeconfig
-（一个文件里有多个集群也行），其余全部推导：
+还有一份 **v0.6.x 的旧配置 `~/.nodeferry/config.yaml`**：`config init` 在过渡期仍会生成它，
+`config check` 也仍读它（它记着集群注册表的最初形态）；新命令不再依赖它，U5 之后 SSH 一节已被删除。
 
-| 推导项 | 来源 |
-| --- | --- |
-| 集群短名 | kubeconfig 里的 cluster 名（缺失、重复或过于通用时用文件路径推导） |
-| `caFingerprint` | kubeconfig 的 CA 公钥 DER 的 sha256（离线算出，不碰集群） |
-| `controlPlanes` | API 里带控制面角色的节点 InternalIP——**完整列表**，节点代理 upstream 的期望值 |
-| `apiServer` | 控制面列表的第一个 |
-
-生成的文件只有集群名、控制面 IP 与 CA 指纹，**不含任何密钥**，且走与运行期同一套校验（集群名重复、
-共用 CA、控制面 IP 冲突当场拦住）。kubeconfig 的 `server` 常是 LB VIP 或域名，而工具要 SSH 进控制面节点，
-因此它只用来访问 API。没有 kubeconfig 就先取一份：
-`scp root@<控制面 IP>:/etc/kubernetes/admin.conf ./cluster-b.conf`。
-
-手写也行，**必须写的只有 `clusters`**，其余全有默认值（完整清单见
-[`examples/nodeferry.yaml`](examples/nodeferry.yaml)）：
-
-```yaml
-clusters:
-  - name: cluster-b                                       # --from/--to 的取值，名字随你起
-    controlPlanes: [192.0.2.21, 192.0.2.22, 192.0.2.23]   # 必须写全：节点 nginx-proxy 的 upstream 期望值
-    caFingerprint: 1f0c…e9a7                              # 公钥 DER 的 sha256（64 位小写十六进制，此处仅占位）
-```
-
-指纹是"这台节点属于哪套集群"的唯一判据，算法就一行：
-`openssl x509 -in ca.crt -pubkey -noout | openssl pkey -pubin -outform der | sha256sum`。
-`ssh.user`/`ssh.port` 留空即不传 `-l`/`-p`，把"连谁"交给执行机的 `~/.ssh/config`。常用环境变量：
-`NODEFERRY_SSH_USER`、`NODEFERRY_LOG_LEVEL`、`NODEFERRY_TOOLS_DIR`。
+文件不存在**不算错**（那是"还没生成配置"的正常状态，用默认值继续，由校验决定这份默认配置能不能跑）。
+配置**严格解析**：写错的键、别的角色的键都会被拒绝并点名，不会被静默忽略。优先级是
+**命令行参数 > `NODEFERRY_*` 环境变量 > 配置文件 > 内置默认值**；常用环境变量有 `NODEFERRY_LOG_LEVEL`、
+`NODEFERRY_LOG_FORMAT`。
 
 **代理镜像不由工具提供**：渲染本机代理时用的镜像一律取自节点上现成的 `nginx-proxy.yml`（读不出来就是
-预检硬失败）——凭空挑一个镜像等于把"联网拉镜像"塞进 join 那一刻。节点本地没有该镜像时预检会明确提示。
+门禁硬失败）——凭空挑一个镜像等于把"联网拉镜像"塞进 join 那一刻。节点本地没有该镜像时门禁会明确提示。
 
 ## 安全模型
 
-- **SSH 互信是使用前提**：工具不管理密钥、known_hosts 或校验策略，只调用系统 `ssh`（`BatchMode=yes`，
-  绝不交互），执行机的 `~/.ssh/config`、agent、ProxyJump 直接生效；**节点 → 目标控制面的第二跳**也要能
-  免密 SSH（`verify` 的冗余 CA 交叉校验走这一跳），预检探一次，不通只 WARN 并给出修法，不影响搬迁本身
-  （报错对照表见 [`docs/runbook.md`](docs/runbook.md)）；
-- **token 不进命令行、不进日志**：以 0600 写在控制面，临时下发到节点 0600，`join` 步骤后立即删除；
-- **CA 必须对得上**：每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，并校验 `kubeadm` 给出的
-  `--discovery-token-ca-cert-hash` 属于目标集群 CA；
-- **取不到值 = 失败**：所有**判据**（决定节点属于哪个集群的那种比较）都要求两侧非空且格式合法，
-  杜绝"空值比较通过"的假绿灯。反过来，判据之外的**冗余交叉校验**取不到值只能算"这次跳过"（WARN），
-  不能把已经成立的判据翻成失败——假红灯会诱导操作者去撤销一次本来就成功的搬迁。
+- **节点面 mTLS（TLS 1.3）**：hub 在线签发入网与续期证书；agent 校验"连的是不是真 hub"只看**信任锚**
+  （`trustAnchor.caCert`，可另填 `fingerprint` 做冗余核对），没有"连上了就信"这条路径；
+- **提交面不出机器**：unix socket（文件 0600、目录 0700），鉴权是内核对连接的断言——对端 uid 必须
+  等于 hub 的 uid；**不做 TCP 转发**，运维与 hub 同机；
+- **token 不进命令行、不进日志**：以 0600 落在 hub 侧，投放给节点后由 agent 读取，入网成功即失效；
+- **CA 必须对得上**：hub 每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，`join` 的
+  `--discovery-token-ca-cert-hash` 也由目标集群 CA 离线算出；
+- **hub 不以 root 运行**：监听端口在配置校验阶段就拒绝特权端口、NodePort 段与 Linux 临时端口段。
 
 ## 退出码
 
 | 码 | 含义 |
 | --- | --- |
-| 0 | 成功 |
-| 1 | 业务失败：配置/注册表非法或缺失、门禁未通过、`move` 任一步失败、`move status` 发现异常 |
-| 2 | 用法错误：参数或标志写错 |
-| 3 | 本次未执行（跳过）：批次锁被占、节点正被另一次搬运占用、或整批被中断。被跳过的节点**没有被碰过**，重跑即可 |
+| 0 | 成功（"已经在目标集群、本次只做验收"也记 0） |
+| 1 | 业务失败：配置/注册表非法或缺失、门禁未通过、批次的节点真的失败了、`status` 发现异常 |
+| 2 | 用法错误：参数、标志、子命令写错 |
+| 3 | 本次**未执行**：整批被就绪核对拒绝，或全部节点都被跳过（冷却/熔断）。被跳过的节点**没有被碰过**，重跑即可 |
+| 4 | **连不上 hub 的提交面**：hub 没启动或 socket 不一致——什么都没提交，重跑即可 |
 
-3 与 1 刻意分开："没执行"不该计入成功率分母，也不该触发上层的熔断计数。一次批量里只要
-真有节点失败就退 1（失败优先于跳过）；具体明细看结果表或日志。
+3 与 1 刻意分开："没执行"不该计入成功率分母，也不该触发上层的熔断计数。4 单列的理由是
+"hub 不可达"与"节点失败"的处置完全不同：前者没进入任何破坏性步骤，后者可能已经动过节点。
+分类不出来时一律 1——绝不能让一个没人认识的错误"退 0"。完整契约见
+[CLI 与退出码契约](docs/refactor/contract-cli-errors.md)。
 
 日志走 stderr，报告走 stdout；`--log-format json` 便于接日志系统，脚本判成败看退出码。
 
-text 格式（缺省）是 `time=… level=… 属性… msg=<原文到最后>`：属性在前、**msg 在最后且不加引号**，
-所以远端原文（kubeadm 那种成对引号的输出）原样保留，`msg=` 之后整段就是消息。远端输出按行首标记
-定级别（`[WARN]`/`W` → WARN，`[FAIL]`/`[ERROR]`/`E` → ERROR）；超长清单（例如已终结的 Pod）在
-INFO 里只列前 5 项 + 总数，完整清单加 `--log-level debug` 看。kubelet 的 journal 原文
-（`journalctl` 取回的近期错误，值里带 klog 自己写的反斜杠转义）同样不进默认输出，默认只报行数，
-加 `--log-level debug` 看原文——**那些 `\"` 是 kubelet/klog 原文自带的，不是本工具加的**。
-
 ## 机器可读结果（`--report`）
 
-退出码只回答"这次整体怎么样"；要看**每一台**的判定与结论，用 `--report`：
+退出码只回答"这次整体怎么样"；要看**每一台**的结论，用 `--report`：
 
 ```sh
-nodeferry move --nodes nodes.txt --to maas --report /root/.nodeferry/logs/last.json
-nodeferry move --nodes nodes.txt --to maas --plan --report - | jq '.items[] | {node, path, outcome}'
+nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt --report /root/.nodeferry/logs/last.json
+nodeferry status --batch <批次 id> --report - | jq '.batches[0].nodes[] | {node, state, reason}'
 ```
 
-报告是**纯输出物**：写文件或 stdout，不落任何工具状态，也不改变退出码（写失败只提示，
-不会把一次成功的搬运翻成失败）。`--report -` 写 stdout 时会抑制表格等人类可读输出，
-保证整份 stdout 就是一份 JSON。`move status` 用同一套 schema，改用 `nodes` 字段。
+报告是**纯输出物**：写文件或 stdout，不落任何工具状态，也**不改变退出码**（写失败只提示，不会把一次
+成功的搬运翻成失败）。`--report -` 写 stdout 时，人读输出（进度、表格）改走 stderr——管道里只剩结果。
+`status` 与 `move` 用**同一套 schema**（同一份 `wire.StatusResponse`），字段冻结在
+[机器可读报告契约](docs/refactor/contract-report.md)（代码里新增字段而契约没写会被 `make ci` 拦下）。
 
 关键字段：
 
 | 字段 | 含义 |
 | --- | --- |
 | `schema` | 格式版本（当前 `nodeferry.report/v1`）；字段只增不改语义，改语义换版本 |
-| `exitCode` | 与进程退出码同源（0/1/3），只拿到文件的消费方也能判定 |
-| `items[].outcome` | `ok` / `failed` / `skipped` / `planned` 四者互斥 |
-| `items[].skipReason` | 仅 `skipped` 有值：`busy`（节点被占）/ `batch_locked`（批次锁被占）/ `interrupted`（整批被中断） |
-| `items[].migrationDone` | 失败发生在所有破坏性步骤之后（搬迁动作已走完、只剩验收）；据此决定重跑验收还是反向搬 |
-| `summary` | 逐项计数；**跳过单独计数，不并进 `failed`** |
+| `kind` | `status`（只读查询）或 `move`（一次搬运） |
+| `batches[].state` | `running` / `succeeded` / `failed` / `skipped`；结果未知时是 `unknown` |
+| `batches[].accepted` | 真正进入窗口的机器数（被跳过的**不计入**） |
+| `batches[].skipped[]` | **受理阶段**就被跳过的机器与原因（冷却/熔断）——它们在逐台结果里没有记录 |
+| `batches[].nodes[].state` | `pending` / `running` / `done` / `failed` / `skipped` / `unknown` |
+| `nodes[].actions[]` | 这台机器逐个动作的状态、落盘时间与原因（失败原因就是给人照做的那句话） |
+| `nodes[].online` / `lastHeartbeat` | 心跳只证通道活着，**不等于节点健康** |
 
-完整字段（含公共头、`items[]` 全部键、`status` 的 `nodes[]` 全部键）与版本策略冻结在
-[`docs/ferry/contract.md`](docs/ferry/contract.md)——那里是输出契约的唯一事实源，
-本节只列脚本最常用的几个。
-
-`move status` 的 `nodes[]` 里，事实是**结构化**的（不必再解析 `notes` 文本）：
-
-| 字段 | 含义 |
-| --- | --- |
-| `cluster` / `clusterKind` | 归属集群；`clusterKind` 说身份完不完整：`member` / `half-join` / `bootstrap` / `detached` / `unregistered` |
-| `caFingerprint` | 节点实际信任的 CA（公钥 sha256） |
-| `kubeletState` / `kubeletConf` / `bootstrapKubeletConf` | `kubelet` 状态；两个 conf 是否存在（`half-join` 就是"有 CA 没 kubelet.conf"） |
-| `clientCertCN` / `certDaysLeft` | 客户端证书 CN 与剩余天数（负=已过期） |
-| `hasLocalProxy` / `proxyUpstreams` / `kubeletServer` | **必须成对看**：`hasLocalProxy` 说这台机器**该不该**有本地代理，`proxyUpstreams` 说实际指向哪。控制面 `hasLocalProxy` 缺省（=false）且无 upstream 是**正常**；计算节点 `hasLocalProxy=true` 但 upstream 为空才是故障 |
-| `kubeletVersion` / `containerdVersion` / `gpuDevices` | 版本与 GPU 设备数（`gpuDevices` 缺省=0，即无 GPU） |
-| `health` / `notes` | 人读文本：`health` 是问题清单，`notes` 是事实说明。**措辞会变，不要拿它做断言** |
-
-> **零值约定**：bool/int 事实字段带 `omitempty`，**缺省即 false/0**（例如 `hasLocalProxy` 缺省表示这台机器不需要代理）。
-> 但 `error` 非空表示采集失败——那时其余事实一律缺省，**不得**把缺省读成"采到了、值就是 false"。
-
-## 定时执行（crontab）
-
-执行机上操作，以 root、装在 `/root/.nodeferry/` 为例。
-
-**生产形态：按时间窗自动切换**（工作日 07:00–20:00 在 maas、其余时间——含节假日与调休——在 mlops）。
-照 [`deploy/scheduled-ferry/README.md`](deploy/scheduled-ferry/README.md) 落 `tick-win.sh` 与 `calendar.tsv`，
-crontab 只有两行：
-
-```cron
-0 7  * * * sh /root/.nodeferry/bin/tick-win.sh
-0 20 * * * sh /root/.nodeferry/bin/tick-win.sh
-```
-
-cron **每天都要触发**：调休可能落在周末、假日可能落在工作日；非窗口时刻的触发会退化成只读验收，
-不改动任何东西。验收判据是"危险失败 = 0"（台账第 11 列，列序见上面那份 README）；
-日历文件每年要更新一次，缺了或过期脚本会拒搬并告警，不会猜。
-
-### 测试形态：15 分钟往返压测（历史，别当生产用）
-
-它每 7.5 分钟真搬一次（每个方向 15 分钟一次；一天约 190 次真搬、96 个完整往返），用来压稳定性与台账口径；**生产环境不要照抄**。下面几步保留给
-**新环境 / 重装**参考。
-
-**1. 备好目录与文件**
+## 观察现状与排障入口
 
 ```sh
-install -d -m 0755 /root/.nodeferry/bin /root/.nodeferry/logs
-sh install.sh install        # 装二进制（见上文）
-ls /root/.nodeferry/bin/nodeferry /root/.nodeferry/config.yaml /root/.nodeferry/nodes.txt
+nodeferry status                                    # 在线视图 + 批次进度（连不上 hub 退 4）
+nodeferry status --batch <id>                       # 只看一个批次
+nodeferry hub dispatch --node X --action facts \
+    --from cluster-a --to cluster-b --wait          # 单动作排障（走同一个提交面、同一批护栏）
 ```
 
-**2. 落脚本**（在检出仓库的机器上跑，`<执行机>` 换成实际主机）
-
-```sh
-scp deploy/scheduled-ferry/tick-a.sh deploy/scheduled-ferry/tick-b.sh \
-    deploy/scheduled-ferry/summarize.sh root@<执行机>:/root/.nodeferry/bin/
-ssh root@<执行机> 'chmod 0755 /root/.nodeferry/bin/*.sh &&
-  sh -n /root/.nodeferry/bin/tick-a.sh && sh -n /root/.nodeferry/bin/tick-b.sh && echo 语法自检通过'
-```
-
-**3. 改两个脚本顶部的变量**
-
-| 变量 | tick-a.sh | tick-b.sh |
-|---|---|---|
-| `FROM` / `TO` | 源集群 → 目标集群（名字同 `config.yaml`） | 反过来 |
-| `DIR` | `A`（日志前缀） | `B` |
-| `ROOT` | `/root/.nodeferry`（装到别处才改） | 同左 |
-
-**4. 验证（两条都要过）**
-
-先空环境预演（零副作用），`--from` / `--to` 用第 3 步填的那对集群名：
-
-```sh
-env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  /root/.nodeferry/bin/nodeferry move --nodes /root/.nodeferry/nodes.txt --from maas --to mlops --plan
-```
-
-再手工各跑一次：
-
-```sh
-ssh root@<执行机> 'sh /root/.nodeferry/bin/tick-a.sh; echo "退出码=$?"; tail -1 /root/.nodeferry/logs/tally.tsv'
-ssh root@<执行机> 'sh /root/.nodeferry/bin/tick-b.sh; echo "退出码=$?"; tail -1 /root/.nodeferry/logs/tally.tsv'
-```
-
-退出码 `0`、台账末行第 3 列为 `0`，即成功。
-
-**5. 装 crontab**
-
-```sh
-crontab -e
-```
-
-```cron
-*/15 * * * * sh /root/.nodeferry/bin/tick-a.sh
-7-59/15 * * * * sh /root/.nodeferry/bin/tick-b.sh
-```
-
-产物在 `/root/.nodeferry/logs/`：`A-<日期>.log`、`A-<日期>.jsonl`、`tally.tsv`（每轮新增一行）。
-统计：`/root/.nodeferry/bin/summarize.sh --list`。判据与排查见 [定时往返摆渡测试](docs/scheduled-ferry-test.md)。
+`hub dispatch` **不是旁路**：它就是普通批次，单台单动作只是它的最小形态。所有批次（含排障批次）
+都走 hub 的并发/熔断/冷却/限速，因此"排障"永远不会变成绕过护栏的第二次改动。
 
 ## 开发与文档
 
 ```bash
-make ci      # 格式检查 + go vet + go test -race + 文档/脚本一致性 + 构建（与 CI 完全一致）
+make ci      # 格式检查 + go vet + go test -race + 文档一致性 + 构建（与 CI 完全一致）
 make badges  # 改完 VERSION / go.mod 后重写 README 页头徽章（漏跑会被 docs-check 拦下）
 make help    # 查看全部目标
 ```
 
 版本号唯一事实源是 `VERSION`（`x.y.z`，`v` 前缀只属于 git tag），发版流程见 [CHANGELOG.md](CHANGELOG.md)。
-其余文档：[设计](docs/design.md) · [使用前提](docs/requirements.md) · [兼容性](docs/compatibility.md) ·
-[真机往返验证](docs/verification.md) · [定时往返摆渡测试](docs/scheduled-ferry-test.md) · [运行手册](docs/runbook.md) ·
-[上层协调器与节点摆渡 PRD](docs/ferry/README.md)（需求/核对/执行/契约/架构提案五层）；
-执行侧仍以 [design.md](docs/design.md) 为准。
+当前设计与契约在 `docs/refactor/`：[总体计划与边界](docs/refactor/dev-plan-by-boundary.md) ·
+[身份与协议](docs/refactor/contract-identity-protocol.md) · [提交面](docs/refactor/contract-submit.md) ·
+[动作与门禁](docs/refactor/contract-actions.md) · [CLI 与退出码](docs/refactor/contract-cli-errors.md) ·
+[机器可读报告](docs/refactor/contract-report.md) · [真机验收手册](docs/refactor/agent-acceptance-runbook.md)。
+兼容范围（含唯一支持的部署形态）见 [docs/compatibility.md](docs/compatibility.md)。
 
 页头三个徽章是**静态**的（值写在 URL 里）：本仓库是私有仓库，shields.io 的 `github/*` 动态徽章
 回源查不到数据，只会渲染成红色的 `repo not found`。它们的取值由 `make badges` 从 `VERSION` /

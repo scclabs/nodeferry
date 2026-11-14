@@ -7,7 +7,6 @@
 //	B. 表格列数自洽（同一张表里每行的竖线数一致）
 //	C. 报告契约齐全（`internal/cli/report.go` 里每个 JSON 字段都写进了 contract-report.md）
 //	D. README 页头徽章与事实源一致（版本号 ← VERSION、Go 版本 ← go.mod、许可证名 ← LICENSE）
-//	E. cron 入口脚本的台账列契约逐字一致（tick-a / tick-b / tick-win 各带一份拷贝）
 //
 // C 是"新增了字段却忘了冻进契约"的守门人：契约是跨层消费面，漏一个字段就意味着
 // 协调器实现者查不到它。
@@ -96,7 +95,6 @@ func main() {
 	}
 	problems = append(problems, checkReportContract(root)...)
 	problems = append(problems, checkBadges(root)...)
-	problems = append(problems, checkTallyContract(root)...)
 
 	if len(problems) > 0 {
 		fmt.Fprintf(os.Stderr, "一致性检查未通过（%d 项）：\n", len(problems))
@@ -106,7 +104,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "\n修完再提交。规则见 tools/docscheck/main.go 的注释。")
 		os.Exit(1)
 	}
-	fmt.Printf("一致性检查通过：%d 份文档；链接、表格、报告契约、页头徽章、台账列契约均自洽。\n", len(docs))
+	fmt.Printf("一致性检查通过：%d 份文档；链接、表格、报告契约、页头徽章均自洽。\n", len(docs))
 }
 
 // checkLinks 校验相对链接指向的文件存在。
@@ -320,55 +318,6 @@ func checkReportContract(root string) []string {
 	}
 	if total == 0 {
 		out = append(out, fmt.Sprintf("%s 里没解析出任何 json tag，检查器会假通过", reportSource))
-	}
-	return out
-}
-
-// tallyContractScripts 是三份 cron 入口脚本；它们各自带一份"报告 → 12 列台账"的 jq 程序。
-var tallyContractScripts = []string{
-	"deploy/scheduled-ferry/tick-a.sh",
-	"deploy/scheduled-ferry/tick-b.sh",
-	"deploy/scheduled-ferry/tick-win.sh",
-}
-
-// checkTallyContract 断言三份脚本里的台账段一致（只比内容、忽略缩进：tick-win.sh 外面多一层 DRY_RUN 分支）。
-func checkTallyContract(root string) []string {
-	const (
-		startMark = `jq -r --arg ts "$TS"` // 台账段起点
-		endMark   = "台账解析失败"               // 起点之后的第一处终点（解析失败兜底行）
-		fallback  = "无报告文件"                // 另一条兜底分支，也必须仍在
-	)
-	segs := make(map[string]string, len(tallyContractScripts))
-	for _, rel := range tallyContractScripts {
-		data, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			return []string{fmt.Sprintf("读不到 %s: %v", rel, err)}
-		}
-		src := string(data)
-		var seg []string
-		for _, ln := range strings.Split(src, "\n") {
-			if len(seg) == 0 && !strings.Contains(ln, startMark) {
-				continue
-			}
-			seg = append(seg, strings.TrimSpace(ln))
-			if strings.Contains(ln, endMark) {
-				break
-			}
-		}
-		if len(seg) == 0 {
-			return []string{fmt.Sprintf("%s: 找不到台账段（应以 %s 开头）", rel, startMark)}
-		}
-		if !strings.Contains(src, fallback) {
-			return []string{fmt.Sprintf("%s: 找不到台账兜底分支 %q", rel, fallback)}
-		}
-		segs[rel] = strings.Join(seg, "\n")
-	}
-	var out []string
-	base := tallyContractScripts[0]
-	for _, rel := range tallyContractScripts[1:] {
-		if segs[rel] != segs[base] {
-			out = append(out, fmt.Sprintf("%s: 台账段与 %s 不一致（列序/列数是跨脚本契约，三处必须同改）", rel, base))
-		}
 	}
 	return out
 }

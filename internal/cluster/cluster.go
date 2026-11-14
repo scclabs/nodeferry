@@ -3,7 +3,7 @@
 // 与 bash 版的关键差别：
 //   - 不再 shell 调用 kubectl（不再有 jsonpath 引号被二次解析、版本差异、PATH 依赖）；
 //   - CA 指纹由 Go 解析证书公钥后算 sha256，不依赖节点上的 openssl 与管道拼接；
-//   - 控制面 kubeconfig 通过 SSH 读取并**改写 server 为直连 IP**，不依赖控制面主机名。
+//   - 登记 kubeconfig 直接读文件；控制面 IP 一律取自 API 的节点 InternalIP，不依赖 server 主机名。
 package cluster
 
 import (

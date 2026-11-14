@@ -19,7 +19,7 @@
 4. **真正的风险不在并发原语，在两处"并发之后才显形"的东西**：
    ① 目标控制面的**整批重复扇出**——每台节点都会做 6–8 条与节点完全无关的 root SSH（读 `admin.conf`、
    读 CA、问 `$HOME`、采集控制面事实、比对运行时文件哈希…），100 台就是近千条；② 报告 `elapsedMs`
-   的口径——[contract.md](../ferry/contract.md) 写的是"本次实际总耗时"，当前实现是**逐台求和**，
+   的口径——`docs/ferry/contract.md`（该目录随 U5 删除） 写的是"本次实际总耗时"，当前实现是**逐台求和**，
    串行时二者近似相等，并发后差 N 倍。**已定：语义一个字不改，只把实现修对**（见 §4 / §6 D1）。
 5. **建议分两期**：P1 = 并发执行 + 保序 + 日志归因 + 契约口径（可上线，约 0.5–1 天，含文档纪律）；
    P2 = 批次级共享缓存（把控制面扇出从 O(N) 降到 O(1)，等真上 100 台再做）。
@@ -213,7 +213,7 @@ s.Log = s.Log.With("nodeName", s.NodeName, "nodeIP", s.NodeIP)
 还有一条既有局限要在文档里说清：`flock` 只管**同一台执行机**。并发度提高会放大"两台执行机各带 4 台"
 的碰撞面，批次锁对此无能为力——这一点现在写在 `lock.go` 与 `design.md` 里，改完要重新强调一遍。
 
-## 4. 契约影响（[contract.md](../ferry/contract.md)）
+## 4. 契约影响（旧契约 `docs/ferry/contract.md`，该目录随 U5 删除）
 
 | 字段 | 现状 | 并发后 | 处理 |
 | --- | --- | --- | --- |
@@ -305,9 +305,10 @@ P1 已按下面的清单实现并过了 `make ci`（含 `-race`）：
 - [design.md](../design.md) §5 与 §7 第 3 条
 - [runbook.md](../runbook.md)（批量结果表后的五条要点；"起多个进程"那条要降级/删除）
 - [verification.md](../verification.md)（实测口径注明"顺序执行"）
-- [ferry/prd.md](../ferry/prd.md)、[ferry/p0-checklist.md](../ferry/p0-checklist.md)、
-  [ferry/control-plane.md](../ferry/control-plane.md)、[ferry/dev-plan.md](../ferry/dev-plan.md)
-- [ferry/contract.md](../ferry/contract.md)（字段表）
+- 旧的 `docs/ferry/`（`prd.md`、`p0-checklist.md`、`control-plane.md`、`dev-plan.md`、`contract.md`）：
+  
+  `docs/ferry/control-plane.md`、`docs/ferry/dev-plan.md`
+- `docs/ferry/contract.md`（字段表）
 - `deploy/scheduled-ferry/README.md` + `summarize.sh` + `tick-a/b/win.sh`（若采纳 D1b 的 `concurrency`；
   `docs/scheduled-ferry-test.md` 里的 `jq` 示例一并改）
 - `CHANGELOG.md` 的 `[Unreleased]`

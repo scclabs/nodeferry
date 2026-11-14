@@ -120,6 +120,10 @@
 
 **落进展（2026-11-17，U2 切片2 第四批：断连对账 · 验收不占窗口）**：`ReportState` 的补报不再只进在线视图，而是**对账批次进度**（`internal/hub/reconcile.go`）——补报覆盖 hub 的 `unknown`（节点是"它自己动没动手"的权威）、两侧终态不一致时以节点为准并 Warn（那是一条要查的线索）、对不上任何记录的补报计入日志的"孤儿"而不是报错。窗口许可改为 **`join` 成功即归还**（不再等整条流水线跑完）：后面的 `verify` 是只读的，让它占着许可只会把"同时开着的窗口数"拖长。
 
+**落进展（2026-11-17，U5 第四批：文档收敛，U5 完成）**：`docs/ferry/`（0.4.0 冻结的上层协调器 PRD/核对/计划/契约/架构提案六份文档）与 `docs/how-it-works.svg`（旧的 5 步 SSH 流程图）删除——它们的输出契约已被 `docs/refactor/contract-report.md` 取代，其余内容描述的是已被替换掉的形态。`docs/design.md`（分层、一个决策者与决策拍、动作裁剪、不变量 I1–I5、失败恢复表、hub 侧护栏一览）、`docs/requirements.md`（A/B/C/D 按 `internal/gate` 的实际判据重写，E/F 换成"提交面 + 集群侧前提"，G 记录目标集群版本判据这个缺口）、`docs/runbook.md`（部署三角色、CA 与入网、systemd、提交与观察、失败处理、hub 重启与 agent 掉线语义）按 hub/agent 形态重写；`docs/verification.md` 标注为**历史测量记录**（只有"约 40 秒/台"这个身份平移本身的量级仍然可用，当前验收走 `agent-acceptance-runbook.md`）；`examples/nodeferry.yaml`、CHANGELOG 与 research 文档里的链接一并收敛。
+
+**U5 完成判据核对**：源码面（`internal/move`/`internal/sshx`/`cluster.FromControlPlane`/`nodefacts` 的 SSH 采集路径/CLI 的 `--ssh-user` 与 `App.SSH()` 全删）、配置面（`ssh:` 一节与 4 个 `NODEFERRY_SSH_*` 环境变量删除，残留键被未知键拒绝）、脚本面（`deploy/scheduled-ferry/` 与内嵌节点脚本删除）、文档面（README/design/requirements/runbook 重写，ferry 主题区删除）四处核对通过：全仓 `ssh` 只剩三类合法出现——运维自己敲的 `ssh <节点>` 排障命令、文件/仓库名（`no-ssh-agent-gpu-batch*.md`、OpenSSH 兼容性说明）、以及明确标注的历史说明。
+
 **落进展（2026-11-17，U5 第三批：脚本面与用户文档）**：`deploy/scheduled-ferry/`（cron 版定时摆渡：`tick-a/b/win.sh`、`summarize.sh`、`calendar.tsv` 与它的 README）与 `docs/scheduled-ferry-test.md` 删除，`docscheck` 的"台账列契约"检查（那条检查的全部对象就是那三份脚本）随之退役。README 重写为用户面向新架构的版本：一个调度者与两处契约面、六个动作与决策拍、护栏与旋钮（并发/冷却/熔断/限速/批次锁）、门禁五级、三个角色配置文件、安全模型（节点面 mTLS + 提交面 uid 鉴权）、退出码 0–4、`--report` 新 schema、`status` 与 `hub dispatch` 的排障入口。CLI 的内置帮助文本同样收敛（根命令与 `config init` 里残留的"SSH 互信前提""依赖 SSH 通路"等表述删除）。
 
 **落进展（2026-11-17，U5 第二批：删 SSH 执行链）**：`internal/move`（7.9k 行）与 `internal/sshx` 整体删除，CLI 侧 `--ssh-user` / `App.SSH()` / `~/.nodeferry/ssh` 复用目录、`config.yaml` 的 `ssh:` 一节（含 4 个 `NODEFERRY_SSH_*` 环境变量）一并摘掉——老配置里残留的 `ssh:` 键现在会被**未知键拒绝**（有意：留一个没人读的段只会让人以为它还在生效）。`cluster.FromControlPlane`/`Executor`、`nodefacts` 的 SSH 采集路径（内嵌脚本、`Executor`、`parseKV`/`parseEnvFacts`/`parseGPUFacts`）删除，agent 只走 `CollectFacts` 的本地采集。

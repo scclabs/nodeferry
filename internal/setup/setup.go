@@ -7,12 +7,12 @@
 //	API 里的控制面节点           → controlPlanes（**必须完整**：节点侧 nginx-proxy 的 upstream）
 //	控制面列表的第一个           → apiServer（取 CA、签 token 的那个控制面）
 //
-// 为什么坚持用 kubeconfig 而不是"给控制面 IP 让工具 SSH 去读"：kubeconfig 同时带来 CA 与凭据，
+// 为什么坚持用 kubeconfig 而不是"给控制面 IP 让工具自己去找凭据"：kubeconfig 同时带来 CA 与凭据，
 // 是唯一能**离线**算准指纹、又不用猜的输入；而且它的 cluster 名可以直接当集群名。
 //
-// 一个必须避开的坑：kubeconfig 里的 server 常常是 **LB VIP 或域名**，而工具要 SSH 进控制面
-// 节点执行 kubeadm 取 token、读 ca.crt。因此 server 只用来访问 API，控制面 IP 一律取自
-// API 返回的节点 InternalIP（见 controlPlanesOf）。
+// 一个必须避开的坑：kubeconfig 里的 server 常常是 **LB VIP 或域名**，而节点侧代理的 upstream
+// 必须是真实的控制面地址。因此 server 只用来访问 API，控制面 IP 一律取自 API 返回的节点
+// InternalIP（见 controlPlanesOf）。
 package setup
 
 import (
@@ -343,7 +343,7 @@ func Render(resolved []Resolved) string {
 	b.WriteString("# 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值\n")
 	b.WriteString("# 严格解析：未知键会直接报错并点名，不会被静默忽略\n")
 	b.WriteString("#\n")
-	b.WriteString("# 其余可选项（toolsDir、ssh、move、日志）都有可用的默认值，见 examples/nodeferry.yaml。\n")
+	b.WriteString("# 其余可选项（toolsDir、move、日志）都有可用的默认值，见 examples/nodeferry.yaml。\n")
 	b.WriteString("#\n")
 	b.WriteString("# 身份来源：\n")
 	for _, r := range resolved {

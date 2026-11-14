@@ -1,14 +1,18 @@
-# nodeferry 配置示例
+# nodeferry 配置示例（v0.6.x 的旧配置：过渡期仍生成、仍被 config check 读取）
 #
-# 用法：cp examples/nodeferry.yaml ~/.nodeferry/config.yaml 后按实际环境修改。
+# 用法：`nodeferry config init <kubeconfig…>` 会生成这一份；也可以 cp examples/nodeferry.yaml
+#       ~/.nodeferry/config.yaml 后按实际环境修改。
 # 位置：~/.nodeferry/config.yaml（默认位置；--config <路径> 可指向别处，但没有搜索顺序）
 # 覆盖优先级：命令行参数 > NODEFERRY_* 环境变量 > 本文件 > 内置默认值
 # 注意：环境变量只覆盖下面这几个键，**不是每个键都有**——
-#   NODEFERRY_LOG_LEVEL / NODEFERRY_LOG_FORMAT / NODEFERRY_TOOLS_DIR
-#   NODEFERRY_SSH_USER / NODEFERRY_SSH_PORT / NODEFERRY_SSH_CONNECT_TIMEOUT
-#   NODEFERRY_SSH_COMMAND_TIMEOUT / NODEFERRY_STEP_TIMEOUT
-# 其余键（clusters、move.readyTimeout、move.allowSkew 等）只能写在本文件或走命令行参数。
-# 严格解析：未知键（拼错的键名、已删除的配置段）会直接报错并点名，不会被静默忽略
+#   NODEFERRY_LOG_LEVEL / NODEFERRY_LOG_FORMAT / NODEFERRY_TOOLS_DIR / NODEFERRY_STEP_TIMEOUT
+# 其余键（clusters、move.readyTimeout 等）只能写在本文件或走命令行参数。
+# 严格解析：未知键（拼错的键名、已删除的配置段）会直接报错并点名，不会被静默忽略。
+#   U5 删掉了整条 SSH 执行链，因此本文件里**不再有 ssh: 一节**：老配置里残留的 ssh: 会被
+#   未知键拒绝——留一个没人读的段只会让人以为它还在生效。
+#
+# 三个角色（hub / agent / move）各自读自己的文件：`~/.nodeferry/hub.yaml`、`agent.yaml`、
+# `move.yaml`；本文件只是 v0.6.x 的过渡形态，`config check` 会一并校验。
 #
 # 本文件里的地址一律用 192.0.2.0/24（RFC 5737 文档地址段）：示例不是任何一套真实环境，
 # 照着改就行，也不存在"忘记脱敏"的问题。
@@ -23,8 +27,8 @@ clusters:
   # 指纹的算法就写在下面注释里，也可以由 kubespray 的 kubeconfig 或控制面上的 ca.crt 得到。
   - name: cluster-a          # 名字随意起，只用于 --from/--to 与日志
     controlPlanes: [192.0.2.31, 192.0.2.32, 192.0.2.33]
-    # ↑ 工具 SSH 的目标，也是节点侧 nginx-proxy upstream 的期望值：**必须写全**，
-    #   少写一台就等于少一个 apiserver 入口（verify 会拿这个列表核对节点）。
+    # ↑ 节点侧 nginx-proxy upstream 的期望值：**必须写全**，
+    #   少写一台就等于少一个 apiserver 入口（验收会拿这个列表核对节点）。
     # apiServer: 192.0.2.31   # 可省：默认取 controlPlanes 的第一个
     caFingerprint: 1f0c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e9a8b
   - name: cluster-b
@@ -38,28 +42,19 @@ clusters:
 
 # ——— 以下是可选覆盖项，默认值都能直接用 ———
 #
-# toolsDir: ~/.nodeferry/tools   # 远端工作目录（默认值）：脚本、日志、staging、备份都放这里；
-#                               # `~` 按**各主机自己的 $HOME** 展开（默认 root 即 /root/.nodeferry/tools），
-#                               # 想固定位置就写绝对路径（例如 /srv/nodeferry）
+# toolsDir: ~/.nodeferry/tools   # 节点工作目录（默认值）：staging、动作日志、窗口内 join 凭据
+#                               # 都放这里；`~` 按**各主机自己的 $HOME** 展开
+#                               # （默认 root 即 /root/.nodeferry/tools），想固定位置就写绝对路径
 # logLevel: info            # debug | info | warn | error
 # logFormat: text           # text | json
-#
-# ssh:
-#   # 工具只调用系统 ssh：密钥、agent、known_hosts、ProxyJump 都沿用执行机现有的互信。
-#   # 这两项留空即"不传 -l/-p"，完全交给执行机的 ~/.ssh/config 决定连谁。
-#   user: root
-#   port: 22
-#   connectTimeout: 8s      # 单次连接的 ConnectTimeout
-#   commandTimeout: 60s     # 单条远端命令的上限（不是整步的上限）
 #
 # move:
 #   readyTimeout: 300s      # 等待目标集群 Ready 的上限
 #   # 单步执行超时；0 = 不限制（默认）。verify 要等节点 Ready + cilium-agent 收敛，
 #   # 配得太小会把健康但收敛慢的集群判成超时失败。
 #   stepTimeout: 0
-#   allowSkew: false        # 允许 kubelet/运行时版本与目标集群不一致
 #   # 批量（--nodes）同时处理几台。它直接等于"最坏情况下同时在不可逆窗口的机器数"：
-#   # 上限 16（超限按用法错误退 2，不静默钳值），1 = 原来的"一次一台"。
+#   # 上限 100（超限按用法错误退 2，不静默钳值），1 = 原来的"一次一台"。
 #   concurrency: 4
 #   # 这里刻意没有"代理镜像"之类的配置项：镜像一律取自节点上现成的 nginx-proxy.yml，
 #   # 工具不提供镜像、也不猜镜像（猜的后果是 join 那一刻 kubelet 联网去拉）。

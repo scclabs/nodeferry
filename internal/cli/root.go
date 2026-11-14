@@ -171,7 +171,7 @@ func Execute(ctx context.Context) int {
 			if !ok {
 				code = exitcode.Failure
 			}
-			// 错误文本里常嵌远端原文（ssh stderr、kubelet 日志），先剥掉 ANSI 控制码：
+			// 错误文本里常嵌远端原文（kubeadm/kubelet 日志），先剥掉 ANSI 控制码：
 			// 这条路径直接写终端、不走 slog，因此不经过 logging.New 的兜底。
 			fmt.Fprintf(app.ErrOut, "错误: %s\n", logging.StripANSI(err.Error()))
 			return code

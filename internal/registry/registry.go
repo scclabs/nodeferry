@@ -25,7 +25,7 @@ type Cluster struct {
 	Name string `yaml:"name" json:"name"`
 	// APIServer 是控制面主节点 IP：拉取 CA、签发 bootstrap token、执行 kubectl 等价操作都走它。
 	// **可以留空**，此时取 ControlPlanes 的第一个（见 New）——多控制面集群里"用哪一台"通常无所谓，
-	// 真要钉住某一台（例如只有它能 SSH）再显式写。
+	// 真要钉住某一台（例如只有它的凭据可用）再显式写。
 	APIServer string `yaml:"apiServer" json:"apiServer"`
 	// ControlPlanes 是全部控制面 IP；节点侧 nginx-proxy 的 upstream 必须与它完全一致。
 	ControlPlanes []string `yaml:"controlPlanes" json:"controlPlanes"`

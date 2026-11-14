@@ -1,785 +1,385 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/nodeferry/internal/config"
-	"github.com/scclabs/nodeferry/internal/move"
-	"github.com/scclabs/nodeferry/internal/registry"
-	"github.com/scclabs/nodeferry/internal/sshx"
+	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/exitcode"
+	"github.com/scclabs/nodeferry/internal/hub"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
+	"github.com/scclabs/nodeferry/internal/wire"
 )
 
-// nodeInput 是"要处理哪几台"的两种输入：单台 --node，多台 --nodes 文件。
+// newMoveCmd 是搬运命令：**提交 + 看进度**，仅此两件事（计划 §4 U4）。
 //
-// 只有这两种，没有第三种；两者互斥且必须给一个——批量是不可逆作业，入口要窄。
-type nodeInput struct {
-	repeated []string // --node（只允许一次；给多次是笔误，直接拦）
-	file     string   // --nodes <列表文件>
+// 它不直连节点、不自带调度、不保留"绕过 hub 的单台旁路"：
+//
+//   - 直连节点意味着进程内的第二个调度者，hub 的并发/熔断/冷却/限速/批次锁在它身上
+//     全部失效——而那几个护栏保护的是**不可逆窗口**，它们被绕过的代价不是"慢一点"；
+//   - 单台排障不需要旁路：**一台也是一批**（`--node X`），护栏照常生效；
+//   - 因此"能不能跑"只有一个答案来源：hub 的受理结论（就绪核对的逐条理由）。
+//
+// 一次调用做三件事：读 move.yaml 找提交面 → `Submit` → 跟着 `Watch` 看进度。
+// 退出码（CLI 契约 §1）：0 全部成功；1 有节点失败；3 未执行（整批被拒 / 全部没轮到）；
+// 4 连不上 hub（提交面不可达，什么都没提交）；2 用法错。
+func (a *App) newMoveCmd() *cobra.Command {
+	var (
+		to           string
+		from         string
+		nodeFlag     []string
+		nodesFile    string
+		concurrency  int32
+		forceCooling bool
+		detach       bool
+	)
+	cmd := &cobra.Command{
+		Use:   "move --to <目标集群> --from <源集群> (--node <机器> | --nodes <文件>)",
+		Short: "把节点搬到目标集群（提交给 hub，并跟着看进度）",
+		Long: `把一台或多台节点搬到 --to 指定的集群。任务提交给 hub，本命令只负责提交与看进度。
+
+节点怎么给：
+  --node <machine-id|预登记名字|IP|node 名>   可重复给多台；一台也是一批（护栏照常生效）
+  --nodes <文件>                              每行一台，# 注释
+
+方向必须写全（--from 与 --to）：批次要记录"从哪搬到哪"，而冷却判据读的正是源集群里
+Node 的年龄——没有源集群这个名字，这道护栏就没有输入。
+
+动作序列不由本命令决定：一次搬运就是 hub 的默认流水线（prep → cutover → join → verify）。
+hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 定位），因此"这台该不该搬、
+该从哪一步接着走"由现场决定，不由命令行的参数决定——重跑同一条命令是安全的：
+已经是目标集群成员的机器只做验收，窗口内中断的机器接着往前做完。
+
+默认跟着看进度（事件流，逐动作一行）。--detach 则只提交不跟随，用
+  ` + "`nodeferry status --batch <id>`" + ` 自己看。
+
+退出码：
+  0  全部成功
+  1  有节点失败（逐台原因在进度与最后一段汇总里）
+  2  用法错（缺参数、--node 与 --nodes 同时给、并发度为负）
+  3  未执行：整批被就绪核对拒绝，或全部节点都被跳过（**没有任何动作被下发**）
+  4  连不上 hub 的提交面（hub 没启动 / socket 不一致）——什么都没提交，重跑即可
+
+注意：本命令不提供 ` + "`--plan`" + ` 这种"预检"开关。预检要看的两件事本来就是只读动作——
+` + "`nodeferry status`" + ` 看在线视图，` + "`nodeferry hub dispatch --node <机器> --action facts`" + ` 看一台机器的现状；
+再加一个"看起来像预检、实际是第二次判定"的入口，只会多一处会与现场不一致的结论。
+`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// 标志校验发生在**读配置之前**：写错参数的人不该先撞上"配置文件读不到"。
+			nodes, err := moveNodeInput(nodeFlag, nodesFile)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(to) == "" {
+				return usagef("缺 --to：要搬到哪个集群（用注册表里的集群名；`nodeferry config check` 能看到有哪些）")
+			}
+			if strings.TrimSpace(from) == "" {
+				return usagef("缺 --from：这些机器现在属于哪个集群。批次要记录方向，冷却判据读的也正是源集群里 Node 的年龄" +
+					"（不确定就先跑 `nodeferry hub dispatch --node <机器> --action facts` 看现状）")
+			}
+			if concurrency < 0 {
+				return usagef("--concurrency 不能为负（0 = 用 hub 配置里的窗口宽度）")
+			}
+			return a.runMove(cmd.Context(), moveRequest{
+				nodes: nodes, from: strings.TrimSpace(from), to: strings.TrimSpace(to),
+				concurrency: concurrency, forceCooling: forceCooling, detach: detach,
+			})
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&to, "to", "", "目标集群名（注册表里的名字）")
+	f.StringVar(&from, "from", "", "源集群名（这些机器现在属于的集群）")
+	f.StringArrayVar(&nodeFlag, "node", nil, "要搬的机器（machine-id/预登记名字/IP/node 名），可重复")
+	f.StringVar(&nodesFile, "nodes", "", "节点清单文件（每行一台，# 注释）")
+	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只能收窄 hub 配置里的值；0 = 用配置值）")
+	f.BoolVar(&forceCooling, "force-cooling", false, "放宽冷却（不绕过并发与熔断；只用于确认节点已稳定）")
+	f.BoolVar(&detach, "detach", false, "提交后就返回，不跟着看进度（用 `nodeferry status --batch <id>` 看）")
+	return cmd
 }
 
-// resolve 把输入解析成节点列表。它在 Args 阶段执行，因此"没给节点""给了两种""文件读不了"
-// 都是用法错误（退出码 2），发生在加载配置、连集群之前。
-func (in nodeInput) resolve(cmd *cobra.Command) ([]string, error) {
-	switch {
-	case len(in.repeated) > 1:
-		return nil, usagef("--node 只能给一次（单台）；多台请用 --nodes <列表文件>")
-	case len(in.repeated) == 1 && in.file != "":
-		return nil, usagef("--node 与 --nodes 只能二选一：单台用 --node，多台用 --nodes <列表文件>")
-	case len(in.repeated) == 0 && in.file == "":
-		return nil, usagef("%s 需要节点：单台用 --node <IP|名字>，多台用 --nodes <列表文件>", cmd.CommandPath())
-	case len(in.repeated) == 1:
-		n := strings.TrimSpace(in.repeated[0])
-		if n == "" {
-			return nil, usagef("--node 不能为空")
+// moveRequest 是一次搬运请求（已校验过的形态）。
+type moveRequest struct {
+	nodes        []string
+	from         string
+	to           string
+	concurrency  int32
+	forceCooling bool
+	detach       bool
+}
+
+// moveNodeInput 解析"要搬哪几台"。
+//
+// 两种写法二选一，且必须给一个：没有节点的搬运请求没有意义，而"忘了给"与"给空了"
+// 都应当在本地立刻拦下（提交出去只会得到一条更绕的拒绝原因，还让人的注意力从
+// 参数跑到了 hub 的报错上）。
+func moveNodeInput(nodeFlag []string, nodesFile string) ([]string, error) {
+	if nodesFile != "" && len(nodeFlag) > 0 {
+		return nil, usagef("--node 与 --nodes 只能二选一：少量机器用 --node（可重复），成批用 --nodes <文件>")
+	}
+	var nodes []string
+	if nodesFile != "" {
+		loaded, err := readNodeList(nodesFile)
+		if err != nil {
+			return nil, err
 		}
-		return []string{n}, nil
+		nodes = loaded
+	} else {
+		for _, n := range nodeFlag {
+			if s := strings.TrimSpace(n); s != "" {
+				nodes = append(nodes, s)
+			}
+		}
 	}
-	data, err := os.ReadFile(in.file)
-	if err != nil {
-		return nil, usagef("读取节点列表 %s: %v", in.file, err)
-	}
-	nodes, err := move.ParseNodeList(data)
-	if err != nil {
-		return nil, usagef("节点列表 %s: %v", in.file, err)
+	if len(nodes) == 0 {
+		return nil, usagef("没给要搬的机器：用 --node <machine-id|预登记名字|IP|node 名>（可重复）或 --nodes <文件>")
 	}
 	return nodes, nil
 }
 
-// reportStdout 是 `--report` 的特殊取值：报告写 stdout。
+// readNodeList 读节点清单文件：每行一台，# 之后是注释。
 //
-// 写 stdout 时**抑制人读输出**（结果表等），否则报告会与表格混在一起、连 jq 都读不了。
-// 错误提示仍走 stderr：它是给人看的诊断，不属于报告的机器可读契约。
-const reportStdout = "-"
-
-func (a *App) newMoveCmd() *cobra.Command {
-	var (
-		in                nodeInput
-		nodes             []string // Args 里解析好，RunE 直接用
-		from              string
-		to                string
-		plan              bool
-		force             bool
-		allowSkew         bool
-		allowRuntimeDrift bool
-		reset             bool
-		readyTimeout      time.Duration
-		tokenTTL          time.Duration
-		stepTimeout       time.Duration
-		concurrency       int // --concurrency：只在批量路径生效；0 = 没给 → 取配置
-		lockFile          string
-		reportFile        string
-		fromList          bool // 节点是用 --nodes <列表文件> 给的（哪怕只有一台）
-	)
-	// opts 组装一次执行的选项。
-	//
-	// 超时类旗标采用"**显式写过才覆盖配置**"：它们的默认值只是给人看的提示，
-	// 不写就以配置为准。此前无条件传旗标默认值，等于把配置里的 move.readyTimeout
-	// 变成死配置（旗标默认 5m 永远 > 0，move.Run 的"<=0 才取配置"永远不触发）。
-	opts := func(cmd *cobra.Command, node string) move.Options {
-		o := move.Options{
-			Node: node, From: from, To: to,
-			Plan: plan, Force: force, Reset: reset,
-			AllowSkew: allowSkew, AllowRuntimeDrift: allowRuntimeDrift,
-			// 批次锁不在这里设：只有批量路径取它，由 runOne / runBatch 各自补上（见 batchLock）。
-		}
-		o.ReadyTimeout, o.TokenTTL, o.StepTimeout = resolveTimeouts(
-			cmd.Flags().Changed, readyTimeout, tokenTTL, stepTimeout)
-		// 并发度同理：0 = 没给 → 取配置 move.concurrency。只有批量路径用它，单台路径会明确提示不适用。
-		o.Concurrency = concurrency
-		return o
-	}
-	args := func(cmd *cobra.Command, args []string) error {
-		if err := noArgs(cmd, args); err != nil {
-			return err
-		}
-		list, err := in.resolve(cmd)
-		if err != nil {
-			return err
-		}
-		nodes = list
-		fromList = in.file != ""
-		// --concurrency 是**用法层面**的取值：趁早拒（退 2），不要等到连上集群才发现。
-		// 上限的理由见 config.MaxConcurrency：这个数字就是"最坏情况下同时处于不可逆窗口的机器数"。
-		if cmd.Flags().Changed("concurrency") && (concurrency < 1 || concurrency > config.MaxConcurrency) {
-			return usagef("--concurrency %d 非法（合法区间 1-%d）：它等于最坏情况下同时处于不可逆窗口的节点数",
-				concurrency, config.MaxConcurrency)
-		}
-		return nil
-	}
-
-	// runOne 是单台路径：与批量共用同一套实现，只是不打印汇总表。
-	runOne := func(cmd *cobra.Command, node string) error {
-		reg, err := a.Registry()
-		if err != nil {
-			return err
-		}
-		client, err := a.SSH()
-		if err != nil {
-			return err
-		}
-		started := time.Now()
-		o := opts(cmd, node)
-		// 批次锁只在批量路径里取：单台是交互式手动搬运。给了 --lock 就明说"本次没取"，
-		// 不静默忽略——否则人会以为手动这一刻不会被定时作业插进来。
-		lock, notice := batchLock(false, lockFile)
-		if notice != "" {
-			fmt.Fprintf(a.ErrOut, "提示：%s\n", notice)
-		}
-		o.LockFile = lock
-		// 同一个道理：单台路径给了 --concurrency 也要说清本次没生效（不静默忽略）。
-		if n := batchConcurrencyNotice(false, cmd.Flags().Changed("concurrency")); n != "" {
-			fmt.Fprintf(a.ErrOut, "提示：%s\n", n)
-		}
-		res, err := move.Run(cmd.Context(), o, a.Cfg, reg, client, a.Log)
-		// 与批量同源：报告是这一次运行的事实快照，失败也要留下（含 limbo 判据）。
-		rep := move.NewReport(move.ReportKindApply, version.Version, to, plan, started)
-		rep.AddItem(node, res, err, time.Since(started))
-		// 不写 BatchLockFile：这条路径没取批次锁，写了就是谎报（契约里"空 = 没取锁"）。
-		rep.SetExitCode(rep.EffectiveExitCode())
-		a.writeReport(reportFile, rep)
-
-		if err != nil {
-			if res != nil {
-				for _, h := range failureHints(res) {
-					fmt.Fprintln(a.ErrOut, h)
-				}
-			}
-			return err
-		}
-		if res.Path == move.PathVerifyOnly && !quietForReport(reportFile) {
-			fmt.Fprintf(a.Out, "\n节点已经是 %s 的成员：本次只做验收（无任何改动）\n", res.To)
-		}
-		return nil
-	}
-
-	runBatch := func(cmd *cobra.Command) error {
-		reg, err := a.Registry()
-		if err != nil {
-			return err
-		}
-		client, err := a.SSH()
-		if err != nil {
-			return err
-		}
-		what := "迁移"
-		if plan {
-			what = "预检"
-		}
-		bo := opts(cmd, "")
-		// 并发度在这里算一次：既要打印出来（窗口宽度就是这个作业的风险面），也要在报告里留证。
-		conc, err := move.EffectiveConcurrency(bo.Concurrency, a.Cfg.Move.Concurrency, len(nodes))
-		if err != nil {
-			return usagef("%v", err)
-		}
-		if !quietForReport(reportFile) {
-			fmt.Fprintf(a.Out, "批量%s %d 台 → %s（并发 %d，最坏 %d 台同时处于不可逆窗口）\n",
-				what, len(nodes), to, conc, conc)
-		}
-		started := time.Now()
-		lock, _ := batchLock(true, lockFile)
-		bo.LockFile = lock
-		items, err := move.RunBatch(cmd.Context(), bo, nodes, a.Cfg, reg, client, a.Log)
-		if !quietForReport(reportFile) {
-			a.printBatchTable(items, to, conc, time.Since(started))
-		}
-		// 报告在**判定退出码之前**生成：报告是这一次运行的事实快照，
-		// 无论成败都要留下（cron 场景下它就是唯一的结构化凭据）。
-		rep := move.NewReport(move.ReportKindApply, version.Version, to, plan, started)
-		rep.AddItems(items)
-		rep.BatchLockFile = lock
-		rep.Concurrency = conc
-		rep.SetExitCode(rep.EffectiveExitCode())
-		a.writeReport(reportFile, rep)
-
-		if err != nil {
-			// 中断：剩下的节点没有被动过（表里已标出），已做的部分重跑同一份列表即可接着走。
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				// 但**已经在跑的机器是被碰过的**（可能停在 limbo），它们算失败而不是"未执行"：
-				// 用"整批已中断"把它们盖过去，既与报告里的 exitCode 打架，也会让看表的人
-				// 以为这几台没动过。所以有失败时按失败退（1）——失败优先于跳过。
-				if n := countFailed(items); n > 0 {
-					return fmt.Errorf("%d 台未完成：原因见上表与日志，逐台重跑即可（幂等，只处理那一台）", n)
-				}
-				return skipf(errors.New("批量已中断：未执行的节点没有被动过；重跑同一份列表即可接着走（幂等）"))
-			}
-			return err
-		}
-		// 失败优先于跳过：一次批量里只要真失败过，就退 1——别让"跳过"把真问题盖住。
-		// 两者都没有才是全成功（退 0）。全部跳过（如批次锁被占）由下面的分支退 3。
-		if n := countFailed(items); n > 0 {
-			return fmt.Errorf("%d 台未完成：原因见上表与日志，逐台重跑即可（幂等，只处理那一台）", n)
-		}
-		if n := countSkippedAll(items); n > 0 {
-			return skipf(fmt.Errorf("%d 台未执行（本次没有改动它们）：%s", n, skipSummary(items)))
-		}
-		return nil
-	}
-
-	cmd := &cobra.Command{
-		Use:   "move",
-		Short: "把计算节点搬到指定集群（自动判定它当前在哪；可重复执行）",
-		Long: `把节点搬到 --to 指定的集群。单台用 --node，多台用 --nodes <列表文件>。
-节点当前是什么状态由工具自动判定（读节点上的 CA 指纹与 kubelet.conf），因此不需要先选命令、
-也不需要先声明源集群：
-
-  已是目标集群的成员  → 只做验收 1 步（纯只读：重跑一遍就是一次体检）
-  属于集群 A          → 有源 5 步（第 3 步 cutover 一次性完成摘除与转向）：
-                        preflight → target-prep → cutover → join → verify
-  不属于任何集群      → 无源 5 步（新节点上线 / 孤儿节点 / 上一次 join 没做完）：
-                        preflight → target-prep → node-prep（需要时才动作）→ join → verify
-
---from 是可选断言：写了就要求与判定结果一致，不一致直接拒绝（防敲错源集群）；不写则由工具判定。
-节点已经是目标集群成员时，这条断言不再拦人：本次只做验收（纯只读），于是"重跑同一条命令"
-对已完成的节点也成立——批量执行到一半失败、重跑整批是安全的。
-
-批量（--nodes <列表文件>，每行一个 IP 或 node 名，# 注释）：
-  · 并发执行：同时最多 --concurrency 台（默认 4，上限 ` + fmt.Sprint(config.MaxConcurrency) + `；1 = 一次一台），这个数字同时就是"最坏情况下同时处于不可逆窗口的机器数"；
-  · 一台失败不中断其余（每台都有独立门禁与独立窗口），结尾汇总并以非 0 退出；
-  · 先 --plan 预检整批，看一眼每台的判定与门禁结论，再真实执行。
-
-无状态、幂等：工具不落任何本地状态。每一步都能安全重做，重跑命令就是续跑——
-中断在任何一步，直接再执行一次同样的命令即可；已经做完的步骤不会被重复破坏（判定按
-节点现状重新选路），需要清理的半成品残留会被自动清理。
-
-顺序即安全：target-prep（token、按需推送配置）等非破坏性动作全部在破坏性动作之前完成，
-因此中途失败不会把节点留在"既回不去也进不来"的状态。
-想撤销一次搬迁就反向再搬一次（撤销就是一次普通的 move）。前提是**两个集群的控制面都健康**
-（目标侧有问题就拒绝执行），因此节点上不留任何副本：cutover 直接删除旧身份文件。
-A→B 与 B→A 走的是同一条命令。`,
-		Args: args,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if shouldUseBatchPath(len(nodes), fromList) {
-				return runBatch(cmd)
-			}
-			return runOne(cmd, nodes[0])
-		},
-	}
-	f := cmd.Flags()
-	pf := cmd.PersistentFlags()
-	pf.StringArrayVar(&in.repeated, "node", nil, "节点 IP 或 node 名（单台；只给一次）")
-	pf.StringVar(&in.file, "nodes", "", "节点列表文件：每行一个 IP 或 node 名（# 注释；多台用它）")
-	pf.StringVar(&from, "from", "", "源集群名：move 用它做断言，status 用它定位同名节点；不写则按节点身份自动判定")
-	// --to 是本命令的本地标志：status 不需要它，若挂成持久标志就只能"持久必填"，
-	// 那会连 status 一起要求 --to。挂本地标志后 MarkFlagRequired 才真正生效。
-	f.StringVar(&to, "to", "", "目标集群名（必填）")
-	f.BoolVar(&plan, "plan", false, "只做预检并打印计划（零副作用）")
-	// 风险确认开关是 move 的**本地**标志：它们只在对应门禁真的要跑的那次生效，不做任何记忆；
-	// 忘掉其中任何一个的后果都是"拒绝执行并指名该加哪个"。
-	// 曾经挂成持久标志，理由是"status 也用得到"——但 status 的健康清单只由"连不上控制面"
-	// 与"落地验收不过"构成（internal/move/status.go），根本不含门禁结论；挂过去只会变成
-	// "接受了却什么都不做"。定位到指定集群用的是 --from，那一个才需要 status 也能写。
-	f.BoolVar(&force, "force", false, "放行源集群上的非 DaemonSet 负载（会让这些 Pod 中断）")
-	f.BoolVar(&allowSkew, "allow-skew", false, "放行 kubelet/运行时版本不一致")
-	f.BoolVar(&allowRuntimeDrift, "allow-runtime-drift", false, "放行 containerd/CNI 文件差异")
-	f.BoolVar(&reset, "reset", false, "节点上有完整的旧身份时：删除后重做（不留副本；不清则拒绝执行）")
-	f.DurationVar(&readyTimeout, "ready-timeout", 5*time.Minute, "等待节点在目标集群 Ready 的上限（不写则取配置 move.readyTimeout）")
-	f.DurationVar(&tokenTTL, "token-ttl", 24*time.Hour, "bootstrap token 有效期（不写则 24h）")
-	f.DurationVar(&stepTimeout, "step-timeout", 0, "单个搬运步骤的超时上限（0=不限；不写则取配置 move.stepTimeout，其默认也是 0=不限）")
-	// 并发度是 move 的本地标志：它只在批量路径（--nodes）生效，而且直接等于"最坏情况下同时处于
-	// 不可逆窗口的机器数"。不写就取配置（默认 4）；上限 config.MaxConcurrency 在 Args 里拦（用法错误退 2）。
-	f.IntVar(&concurrency, "concurrency", 0, fmt.Sprintf("批量同时处理的节点数上限（1-%d；不写则取配置 move.concurrency，默认 4）", config.MaxConcurrency))
-	// 批次锁是 move 的本地标志，但它跨**调用**生效：只有批量路径（`--nodes <文件>`，文件里
-	// 只有一台也算批量）会取它；`--node` 是单台交互路径、不取锁，给了 `--lock` 会明确提示而不是
-	// 静默忽略。它关的是"同一台执行机上两个搬迁作业对撞"。
-	// status 不取它：只读查询没有不可逆窗口，不需要互斥；而搬迁进行中恰恰是最该能查现状的
-	// 时候，让查询"跳过"反而是坏掉的能力。挂成持久标志只会变成"接受了却什么都不做"。
-	// 不设默认值：不写就是不取锁——交互式手动搬运不该被一把自动作业的锁挡住。
-	f.StringVar(&lockFile, "lock", "", "批次锁文件：取不到就跳过（退出码 3）；不写则不取锁")
-	// 报告是**纯输出物**：写文件或 stdout，不落任何工具状态，也不改变退出码。
-	// 挂持久标志，status（只读）也能用同一套 schema 输出。
-	pf.StringVar(&reportFile, "report", "", "把机器可读结果写成 JSON 到该文件；给 - 则写 stdout（此时抑制表格）")
-
-	// 目标集群必填交给 cobra 校验：这样漏写时的报错发生在加载配置/连集群之前，
-	// 并且被 isUsageErr 认成用法错误（退出码 2），不会伪装成业务失败。
-	// 节点输入（--node / --nodes）由上面的 Args 校验，同样发生在配置加载之前。
-	if err := cmd.MarkFlagRequired("to"); err != nil {
-		panic(err)
-	}
-
-	a.addStatusCmd(cmd, &in, &nodes, &from, &reportFile)
-	return cmd
-}
-
-// writeReport 输出机器可读报告。
-//
-// 两条硬约束：
-//   - **不改变退出码**。写失败只提示、不把一次成功的搬运翻成失败（假红灯），
-//     否则告警会引导操作者去撤销一次本来就成功的搬迁。
-//   - **只写这一个出口**。`-` 走 stdout，其余当路径（目录不存在时按 0700 建好）。
-//
-// 其余情况（--report 没给、没有结果可写）都是静默 no-op。
-func (a *App) writeReport(spec string, rep *move.Report) {
-	if spec == "" || rep == nil {
-		return
-	}
-	if spec == reportStdout {
-		if err := rep.WriteJSONTo(a.Out); err != nil {
-			fmt.Fprintf(a.ErrOut, "写报告到 stdout 失败: %v\n", err)
-		}
-		return
-	}
-	if dir := filepath.Dir(spec); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			fmt.Fprintf(a.ErrOut, "创建报告目录 %s 失败: %v\n", dir, err)
-			return
-		}
-	}
-	f, err := os.Create(spec)
+// 空行与注释必须被容忍：这份清单通常是手写或从工单里粘出来的，
+// 因为一行注释就整批拒绝是最没必要的那种失败。
+func readNodeList(path string) ([]string, error) {
+	fh, err := os.Open(path)
 	if err != nil {
-		fmt.Fprintf(a.ErrOut, "写报告 %s 失败: %v\n", spec, err)
-		return
+		return nil, usagef("读节点清单 %s 失败: %v", path, err)
 	}
-	defer f.Close()
-	if err := rep.WriteJSONTo(f); err != nil {
-		fmt.Fprintf(a.ErrOut, "写报告 %s 失败: %v\n", spec, err)
+	defer func() { _ = fh.Close() }()
+	var out []string
+	sc := bufio.NewScanner(fh)
+	for sc.Scan() {
+		text := sc.Text()
+		if i := strings.Index(text, "#"); i >= 0 {
+			text = text[:i]
+		}
+		if text = strings.TrimSpace(text); text != "" {
+			out = append(out, text)
+		}
 	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("读节点清单 %s 失败: %w", path, err)
+	}
+	if len(out) == 0 {
+		return nil, usagef("节点清单 %s 里没有任何节点（空行与 # 注释不算）", path)
+	}
+	return out, nil
 }
 
-// quietForReport 报告写 stdout 时抑制人读输出（表格、汇总、提示）。
-func quietForReport(spec string) bool { return spec == reportStdout }
+func (a *App) runMove(ctx context.Context, req moveRequest) error {
+	loadedMove, err := rolecfg.LoadMove(rolecfg.Options{})
+	if err != nil {
+		return err
+	}
+	conn, err := hub.DialSubmit(ctx, loadedMove.Config.Socket)
+	if err != nil {
+		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
+			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`），且 hub.yaml 与 move.yaml 的 socket 是同一个"+
+				"（本机读的是 %s）", err, loadedMove.Path))
+	}
+	defer func() { _ = conn.Close() }()
+	return a.moveWith(ctx, wire.NewHubSubmitClient(conn), req, loadedMove.Config.Timeout.Std())
+}
 
-// addStatusCmd 挂上唯一的作业侧子命令：只读的现状剖面。
+// moveWith 是"提交 + 看进度"的全部逻辑（连接之外的每一步）。
 //
-// 不提供列表类命令：工具不存状态，现状用 status 现算现报。
-func (a *App) addStatusCmd(cmd *cobra.Command, in *nodeInput, nodes *[]string, from *string, reportFile *string) {
-	cmd.AddCommand(&cobra.Command{
-		Use:   "status",
-		Short: "只读报告节点现状（属于谁 / 落脚是否完好）",
-		Long: `现算现报：读节点的 CA 指纹、身份文件、代理 upstream 与运行状态，
-与集群注册表比对后回答两个问题——这台机器现在属于谁、它落脚是否完好。
+// 与连接分开放，是为了这一段能被单独测：它是这个命令的行为本体（受理怎么报、
+// 跳过怎么打、退出码怎么定），而"能不能连上 socket"是环境问题，不该成为
+// 测不到前者的理由。
+func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req moveRequest, timeout time.Duration) error {
 
-单台（--node）打印完整剖面；多台（--nodes <列表文件>）打印一张汇总表——只读，可以放心先跑一遍。
+	// 动作序列不填 = hub 的默认流水线（契约 §3.1）。move 少一个"动作"旋钮，
+	// 就少一种"有人用搬运命令跑了半条流水线"的现场；逐动作排障是 `hub dispatch` 的事。
+	resp, err := client.Submit(ctx, &wire.SubmitRequest{
+		FromCluster:     req.from,
+		ToCluster:       req.to,
+		Nodes:           req.nodes,
+		Concurrency:     req.concurrency,
+		ForceCooling:    req.forceCooling,
+		ClientVersion:   version.Version,
+		ProtocolVersion: version.CurrentProtocol().String(),
+	})
+	if err != nil {
+		return submitError(err)
+	}
+	if resp.GetAccepted() == 0 {
+		// 整批拒绝 = 本次未执行（退 3）：逐条原因就是运维照着处理的那句话。
+		for _, sk := range resp.GetSkipped() {
+			fmt.Fprintf(a.ErrOut, "未执行：%s %s\n", entryLabel(sk), sk.GetReason())
+		}
+		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**（照上面的逐条原因处理后重跑）"))
+	}
+	batchID := resp.GetBatchId()
+	fmt.Fprintf(a.Out, "已受理：批次 %s，节点 %d 台，动作 %s\n",
+		batchID, resp.GetAccepted(), actionsTextOf(nil))
+	// 被按台跳过的（冷却）打在 stderr：受理了但没跑的那几台，正是事后最容易被误读的地方。
+	for _, sk := range resp.GetSkipped() {
+		fmt.Fprintf(a.ErrOut, "本批跳过：%s %s\n", entryLabel(sk), sk.GetReason())
+	}
+	if req.detach {
+		fmt.Fprintf(a.Out, "已提交（未跟随）：nodeferry status --batch %s\n", batchID)
+		return nil
+	}
 
-退出码：0 = 未发现问题；1 = 有异常（便于放进脚本/告警）。
+	// 跟着看进度：事件流负责"正在发生什么"，最终结论仍以 Status 为准——
+	// 事件可能因为流断而缺尾巴，而退出码不能靠推测。
+	followErr := a.followBatch(ctx, client, batchID, timeout)
+	final, err := a.finalStatus(ctx, client, batchID)
+	if err != nil {
+		// 拿不到最终状态 = 结果未知。既不能当成功，也不能当失败：退 1 会把"不知道"
+		// 写成"搬坏了"，而运维的下一步动作完全不同（契约 §3.5 的口径：
+		// 不得当成失败，也不得盲目重发）。
+		return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
+			"批次 %s 的最终状态取不到（%v；跟随过程: %v）：结果未知，先 `nodeferry status --batch %s` 看，再决定下一步",
+			batchID, err, followErr, batchID))
+	}
+	return a.reportMoveResult(batchID, final)
+}
 
---report <文件> 用与 move 相同的 schema 输出结构化结果（给 "-" 则写 stdout，此时抑制表格）。`,
-		Args: func(c *cobra.Command, args []string) error {
-			if err := noArgs(c, args); err != nil {
-				return err
-			}
-			list, err := in.resolve(c)
-			if err != nil {
-				return err
-			}
-			*nodes = list
-			return nil
-		},
-		RunE: func(c *cobra.Command, _ []string) error {
-			reg, err := a.Registry()
-			if err != nil {
-				return err
-			}
-			client, err := a.SSH()
-			if err != nil {
-				return err
-			}
-			if len(*nodes) == 1 {
-				started := time.Now()
-				st, err := move.RunStatus(c.Context(), move.StatusOptions{Node: (*nodes)[0], From: *from},
-					a.Cfg, reg, client, a.Log)
-				// 只读路径也用同一份报告 schema：status 报告用 nodes，不带执行语义字段。
-				rep := move.NewReport(move.ReportKindStatus, version.Version, "", false, started)
-				if err != nil {
-					rep.AddNodeError((*nodes)[0], err)
-				} else {
-					rep.AddNodes([]move.NodeStatus{*st})
-				}
-				if err == nil && !st.OK() {
-					rep.SetExitCode(1)
-				}
-				a.writeReport(*reportFile, rep)
-				if err != nil {
-					return err
-				}
-				if !quietForReport(*reportFile) {
-					a.printNodeStatus(st)
-				}
-				if !st.OK() {
-					return fmt.Errorf("节点 %s 有 %d 项异常", st.NodeName, len(st.Health))
-				}
+// followBatch 订阅 `Watch` 并把进度打成连续的行。
+//
+// 为什么用 Watch 而不是轮询：一次搬运是十几分钟里发生几十件事的过程，轮询只能给出
+// "现在长什么样"，而人要看的是"刚刚发生了什么、卡在哪一步"（CLI 契约 §2 把连续进度
+// 显示划给 move；`hub dispatch --wait` 那种轮询是排障入口的另一回事）。
+func (a *App) followBatch(ctx context.Context, client wire.HubSubmitClient, batchID string, timeout time.Duration) error {
+	watchCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		watchCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	stream, err := client.Watch(watchCtx, &wire.StatusRequest{BatchId: batchID})
+	if err != nil {
+		return err
+	}
+	started := map[string]time.Time{}
+	for {
+		ev, err := stream.Recv()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			rows, err := a.collectStatus(c, *nodes, *from, reg, client)
-			if !quietForReport(*reportFile) {
-				a.printStatusTable(rows)
-			}
-			rep := move.NewReport(move.ReportKindStatus, version.Version, "", false, time.Now())
-			for _, r := range rows {
-				if r.err != nil || r.st == nil {
-					rep.AddNodeError(r.node, r.err)
-					continue
-				}
-				rep.AddNodes([]move.NodeStatus{*r.st})
-			}
-			if bad := countBadStatus(rows); bad > 0 {
-				rep.SetExitCode(1)
-			}
-			a.writeReport(*reportFile, rep)
-			if err != nil {
-				return err
-			}
-			if bad := countBadStatus(rows); bad > 0 {
-				return fmt.Errorf("%d 台有异常（明细见上表；单台完整剖面用 nodeferry move status --node <IP>）", bad)
-			}
+			return err
+		}
+		if ev.GetBatchId() != batchID {
+			// 订阅模型允许推别的批次（batch_id 为空 = 全部）：不是本批次的事件
+			// 就不混进这次搬运的输出里。
+			continue
+		}
+		a.printEvent(ev, started)
+		if isBatchDoneEvent(ev) {
 			return nil
-		},
-	})
-}
-
-// statusRow 是批量 status 的一行。
-type statusRow struct {
-	node string
-	st   *move.NodeStatus
-	err  error
-}
-
-// collectStatus 逐台只读收集现状。
-//
-// 一台查不动（SSH 不通）不影响其余：批量看现状本来就是为了先发现"哪几台有问题"。
-// 收集与呈现分开：报告（机器可读）与表格（人读）都从这一份 rows 派生，口径不会分叉。
-func (a *App) collectStatus(cmd *cobra.Command, nodes []string, from string,
-	reg *registry.Registry, client *sshx.Client) ([]statusRow, error) {
-
-	rows := make([]statusRow, 0, len(nodes))
-	for _, n := range nodes {
-		if err := cmd.Context().Err(); err != nil {
-			return nil, err
-		}
-		st, err := move.RunStatus(cmd.Context(), move.StatusOptions{Node: n, From: from}, a.Cfg, reg, client, a.Log)
-		rows = append(rows, statusRow{node: n, st: st, err: err})
-	}
-	return rows, nil
-}
-
-// badStatus 判定一行是否属于"有异常"：采集失败与落地健康问题都算。
-func badStatus(r statusRow) bool {
-	if r.err != nil || r.st == nil {
-		return true
-	}
-	return !r.st.OK()
-}
-
-// countBadStatus 统计有异常的台数（供退出码与汇总共用同一个口径）。
-func countBadStatus(rows []statusRow) int {
-	bad := 0
-	for _, r := range rows {
-		if badStatus(r) {
-			bad++
-		}
-	}
-	return bad
-}
-
-// printStatusTable 打印人读汇总表。
-func (a *App) printStatusTable(rows []statusRow) {
-	table := make([][]string, 0, len(rows))
-	for _, r := range rows {
-		switch {
-		case r.err != nil:
-			table = append(table, []string{r.node, "-", "查询失败", truncate(r.err.Error(), 90)})
-		case r.st == nil:
-			table = append(table, []string{r.node, "-", "查询失败", "-"})
-		default:
-			table = append(table, []string{r.node, ownership(r.st), statusWord(r.st), firstProblem(r.st)})
-		}
-	}
-	bad := countBadStatus(rows)
-	fmt.Fprintln(a.Out)
-	writeTable(a.Out, []string{"节点", "归属", "状态", "说明"}, table)
-	fmt.Fprintf(a.Out, "\n共 %d 台：正常 %d，异常 %d\n", len(rows), len(rows)-bad, bad)
-}
-
-// ownership 把"属于谁 + 身份完不完整"合成一列。
-func ownership(st *move.NodeStatus) string {
-	owner := st.Cluster
-	if owner == "" {
-		owner = "-"
-	}
-	if st.ClusterKind != "" && st.ClusterKind != "member" {
-		return owner + "/" + st.ClusterKind
-	}
-	return owner
-}
-
-func statusWord(st *move.NodeStatus) string {
-	if !st.OK() {
-		return fmt.Sprintf("异常(%d)", len(st.Health))
-	}
-	return "正常"
-}
-
-func firstProblem(st *move.NodeStatus) string {
-	if len(st.Health) == 0 {
-		return ""
-	}
-	return truncate(st.Health[0], 90)
-}
-
-// printBatchTable 打印批量迁移的结果表。
-//
-// 表要回答的问题只有一个：**哪几台没成、为什么**。因此失败行的说明必须自带原因，
-// 末尾再给出可以直接照抄的重跑命令——查日志是下一步，不该是理解结果的前提。
-func (a *App) printBatchTable(items []move.BatchItem, to string, conc int, elapsed time.Duration) {
-	rows := make([][]string, 0, len(items))
-	ok, failed, skipped := 0, 0, 0
-	for _, it := range items {
-		path, result, note := "-", "", ""
-		switch {
-		case it.Skipped:
-			skipped++
-			result, note = "未执行", skipNote(it)
-		case it.Err != nil:
-			failed++
-			result = "失败"
-			if it.Result != nil && it.Result.Planned {
-				result = "预检失败"
-			}
-			note = failureReason(it)
-		case it.Result != nil && it.Result.Planned:
-			ok++
-			result = "预检通过"
-			if it.Result.Path == move.PathVerifyOnly {
-				note = "已是目标集群成员，只做验收（只读）"
-			}
-		default:
-			ok++
-			result = "成功"
-			if it.Result != nil && it.Result.Path == move.PathVerifyOnly {
-				note = "已是目标集群成员，只做了验收"
-			}
-		}
-		if it.Result != nil {
-			path = string(it.Result.Path)
-		}
-		elapsed := "-"
-		if !it.Skipped {
-			elapsed = it.Elapsed.Round(100 * time.Millisecond).String()
-		}
-		rows = append(rows, []string{it.Node, path, result, elapsed, truncate(skipPrefix(it)+note, 90)})
-	}
-	fmt.Fprintln(a.Out)
-	writeTable(a.Out, []string{"节点", "路径", "结果", "耗时", "说明"}, rows)
-	fmt.Fprintf(a.Out, "\n共 %d 台：成功 %d，失败 %d", len(items), ok, failed)
-	if skipped > 0 {
-		fmt.Fprintf(a.Out, "，未执行 %d", skipped)
-		for _, r := range []struct {
-			reason move.SkipReason
-			label  string
-		}{
-			{move.SkipBatchLocked, "批次锁被占"},
-			{move.SkipBusy, "节点被占"},
-			{move.SkipInterrupted, "已中断"},
-		} {
-			if n := countSkipped(items, r.reason); n > 0 {
-				fmt.Fprintf(a.Out, "（%s %d）", r.label, n)
-			}
-		}
-	}
-	fmt.Fprintln(a.Out)
-	fmt.Fprintf(a.Out, "并发 %d，实际总耗时 %s\n", conc, elapsed.Round(time.Second))
-	fmt.Fprintln(a.Out)
-	// 重跑命令按台给出：批量失败后最需要的是"只处理没成的那几台"，而不是重跑整批。
-	for _, it := range items {
-		if it.Failed() {
-			fmt.Fprintf(a.Out, "重跑 %s：nodeferry move --node %s --to %s\n", it.Node, it.Node, to)
 		}
 	}
 }
 
-// failureReason 把一次失败压缩成表里的一行：优先"哪一步 + 为什么"。
-func failureReason(it move.BatchItem) string {
-	if it.Result != nil && it.Result.FailedAt != "" {
-		return it.Result.FailedAt + ": " + it.Err.Error()
-	}
-	return it.Err.Error()
-}
-
-// skipNote 说明一台为什么没执行；区分原因，不合并成一句"已中断"。
-func skipNote(it move.BatchItem) string {
-	switch it.SkipReason {
-	case move.SkipBatchLocked:
-		return "批次锁被占：另有批量作业在跑，本次一台都没执行"
-	case move.SkipBusy:
-		return "节点锁被占：这台已有另一次搬运在跑，本次没碰它"
-	case move.SkipInterrupted:
-		return "整批已中断，这台没有被动过"
-	}
-	return "没有被动过"
-}
-
-// skipPrefix 在表格的说明列前加一个短标记，让"没执行"一眼可辨。
-func skipPrefix(it move.BatchItem) string {
-	if !it.Skipped {
-		return ""
-	}
-	return "[" + string(it.SkipReason) + "] "
-}
-
-// countSkippedAll 统计本次一共多少台没被执行（三种原因合计）。
-func countSkippedAll(items []move.BatchItem) int {
-	n := 0
-	for _, it := range items {
-		if it.Skipped {
-			n++
-		}
-	}
-	return n
-}
-
-// skipSummary 把跳过原因压成一行，供退出码 3 的提示使用。
-func skipSummary(items []move.BatchItem) string {
-	parts := make([]string, 0, 3)
-	for _, r := range []struct {
-		reason move.SkipReason
-		label  string
-	}{
-		{move.SkipBatchLocked, "批次锁被占"},
-		{move.SkipBusy, "节点被占"},
-		{move.SkipInterrupted, "被中断"},
-	} {
-		if n := countSkipped(items, r.reason); n > 0 {
-			parts = append(parts, fmt.Sprintf("%s %d 台", r.label, n))
-		}
-	}
-	return strings.Join(parts, "，")
-}
-
-// countSkipped 统计因指定原因被跳过的台数。
-func countSkipped(items []move.BatchItem, reason move.SkipReason) int {
-	n := 0
-	for _, it := range items {
-		if it.Skipped && it.SkipReason == reason {
-			n++
-		}
-	}
-	return n
-}
-
-func countFailed(items []move.BatchItem) int {
-	n := 0
-	for _, it := range items {
-		if it.Failed() {
-			n++
-		}
-	}
-	return n
-}
-
-// printNodeStatus 打印节点现状剖面。
-func (a *App) printNodeStatus(st *move.NodeStatus) {
-	fmt.Fprintf(a.Out, "节点 %s(%s)  采集于 %s\n",
-		st.NodeName, st.NodeIP, st.CollectedAt.Format("2006-01-02 15:04:05"))
-	for _, n := range st.Notes {
-		fmt.Fprintf(a.Out, "  · %s\n", n)
-	}
-	if len(st.Health) > 0 {
-		fmt.Fprintf(a.Out, "\n异常（%d）:\n", len(st.Health))
-		for _, h := range st.Health {
-			fmt.Fprintf(a.Out, "  ✗ %s\n", h)
-		}
+// printEvent 打印一条进度事件。
+func (a *App) printEvent(ev *wire.Event, started map[string]time.Time) {
+	node := dashIfEmpty(ev.GetNode())
+	action := ev.GetAction()
+	key := node + "/" + action
+	state := ev.GetState()
+	when := time.Unix(ev.GetUnix(), 0).Format("15:04:05")
+	if action == "" {
+		// 批次级事件（结束）：单独一行，不跟动作名。
+		fmt.Fprintf(a.Out, "%s  批次 %s\n", when, batchStateText(state))
 		return
 	}
-	fmt.Fprintf(a.Out, "\n未发现问题。\n")
+	if state == string(contract.StateRunning) || state == string(contract.StatePending) {
+		started[key] = time.Unix(ev.GetUnix(), 0)
+		fmt.Fprintf(a.Out, "%s  %s  %s …\n", when, node, action)
+		return
+	}
+	elapsed := ""
+	if t0, ok := started[key]; ok {
+		elapsed = "（" + shortDuration(time.Unix(ev.GetUnix(), 0).Sub(t0)) + "）"
+	}
+	fmt.Fprintf(a.Out, "%s  %s  %s %s%s\n", when, node, action, stateText(state), elapsed)
+	if msg := ev.GetMessage(); msg != "" {
+		fmt.Fprintf(a.Out, "             ↳ %s\n", msg)
+	}
 }
 
-// failureHints 给出失败后可以照抄的下一步命令。
+// isBatchDoneEvent 判事件是不是"批次结束了"。
 //
-// 恢复的入口只有两个动作：把同一条命令再跑一次（幂等，
-// 工具会按节点现状接着走），或者反向再搬一次（撤销）。两个都直接用 IP——
-// 节点处于 limbo 时按名字可能根本解析不了。
-func failureHints(res *move.Result) []string {
-	node := res.NodeIP
-	if node == "" {
-		node = res.NodeName
+// 判据是"没有 action 字段 + 状态是终态"：hub 的批次级事件就是这么发的
+// （动作级事件一定带 action），因此不会把某个动作的成功误当成整批结束——
+// 那会让命令在窗口中途就返回一个"成功"。
+func isBatchDoneEvent(ev *wire.Event) bool {
+	if ev.GetAction() != "" {
+		return false
 	}
-	done := res.MigrationDone()
-	var hints []string
-	if done {
-		// 破坏性步骤都走完了，失败的只是验收（验收纯只读）。这时“搬迁失败”这个主语是错的，
-		// 更不能把“掉头”当成等价选项摆出来：那会为一次本来正确的搬迁再开一次不可逆窗口。
-		hints = append(hints, "搬迁动作已执行完毕（cutover + join 均完成），失败的只是验收；验收只读，没有改动节点。")
-	}
-	hints = append(hints, fmt.Sprintf("重跑: nodeferry move --node %s --to %s    # 幂等：按节点现状接着走", node, res.To))
-	if res.From != "" {
-		hint := fmt.Sprintf("掉头: nodeferry move --node %s --to %s    # 撤销 = 反向再搬一次", node, res.From)
-		if done {
-			hint += "（仅在确认这次搬迁本身有问题时才需要）"
-		}
-		hints = append(hints, hint)
-	}
-	return append(hints, fmt.Sprintf("现状: nodeferry move status --node %s", node))
-}
-
-// batchLock 决定这条路径实际取不取批次锁，以及要不要给人一句提示。
-//
-// 批次锁只在**批量路径**（`--nodes <文件>`，文件里只有一台也算批量）里取：单台 `--node` 是交互式
-// 手动搬运，不该被一把自动作业的锁挡住。这里把"给了 `--lock` 却不取"显式转成一句提示——旗标被
-// 静默忽略、报告里又写着取了一把没取的锁，比拒绝更糟：人会以为手动这一刻不会被定时作业插进来。
-func batchLock(batch bool, lockFile string) (lock, notice string) {
-	if batch {
-		return lockFile, ""
-	}
-	if lockFile == "" {
-		return "", ""
-	}
-	return "", "本路径不取批次锁：--lock 只在 --nodes 批量路径生效（单台 --node 是交互式搬运），本次未取锁"
-}
-
-// batchConcurrencyNotice 决定单台路径要不要为 --concurrency 提示一句。
-//
-// 与 batchLock 同款：并发度只在**批量路径**生效，单台 --node 是交互式搬运、本来就只有一台。
-// 给了却不说，人会以为那一台是按并发搬的（“我设了 4，怎么还是串行”）；但也确实不该让一个
-// 对本次无意义的旗标把命令拒掉。
-func batchConcurrencyNotice(batch, changed bool) string {
-	if batch || !changed {
-		return ""
-	}
-	return "本路径不用并发度：--concurrency 只在 --nodes 批量路径生效（单台 --node 就是 1 台），本次按 1 台执行"
-}
-
-// resolveTimeouts 决定三个超时的最终取值：**只有命令行显式给过才覆盖配置**。
-//
-// changed 通常就是 cmd.Flags().Changed。没给过的项返回零值（StepTimeout 返回 nil），
-// 由 move.Run / runStepLimited 回落到配置。判据必须是"有没有给过"而不是"值是不是零"：
-//   - --ready-timeout 的旗标默认值是 5m，非零；拿"值非零"当判据就等于永远覆盖配置，
-//     配置里的 move.readyTimeout 会变成死配置。
-//   - --step-timeout 的 0 本身就有意义（不限），拿 0 当"没给"就没法表达"明确不限"。
-func resolveTimeouts(changed func(string) bool, readyTimeout, tokenTTL, stepTimeout time.Duration) (time.Duration, time.Duration, *time.Duration) {
-	var ready, ttl time.Duration
-	if changed("ready-timeout") {
-		ready = readyTimeout
-	}
-	if changed("token-ttl") {
-		ttl = tokenTTL
-	}
-	var step *time.Duration
-	if changed("step-timeout") {
-		v := stepTimeout // 取地址前先落变量，避免把循环/共享变量交出去
-		step = &v
-	}
-	return ready, ttl, step
-}
-
-// shouldUseBatchPath 决定走批量路径还是单台路径。
-//
-// 判据是**输入形式**（`--nodes` 还是 `--node`），不是节点个数。原先按 len(nodes)==1 判断，
-// 于是 `--nodes one.txt`（列表里恰好一台）被派到单台路径，而**批次锁只在批量路径里取**——
-// `--lock` 就被静默忽略了：两个并发的定时作业用单台列表时会同时开跑，与该旗标
-// "取不到就跳过"的承诺不符。列表里只有一台也是批量作业。
-//
-// 单台路径的语义（交互式、不取批次锁）留给 `--node`，那才是它的本意。
-func shouldUseBatchPath(nodeCount int, fromList bool) bool {
-	if fromList {
+	switch ev.GetState() {
+	case "succeeded", "failed", "skipped":
 		return true
+	default:
+		return false
 	}
-	return nodeCount > 1
+}
+
+// finalStatus 取批次的最终状态（退出码的唯一依据）。
+func (a *App) finalStatus(ctx context.Context, client wire.HubSubmitClient, batchID string) (*wire.BatchStatus, error) {
+	resp, err := client.Status(ctx, &wire.StatusRequest{BatchId: batchID})
+	if err != nil {
+		return nil, err
+	}
+	b := findBatch(resp.GetBatches(), batchID)
+	if b == nil {
+		return nil, fmt.Errorf("hub 的批次注册表里没有 %s（hub 重启过？）", batchID)
+	}
+	return b, nil
+}
+
+// reportMoveResult 按最终状态给结论与退出码，并逐台列出没成功的机器。
+//
+// 三分类（CLI 契约 §1 的 0 / 1 / 3）在这里落地：
+//
+//	0  全部成功
+//	1  有节点失败——逐台原因必须打出来，运维照它去现场
+//	3  全部未执行（都被跳过）——没有任何东西被改动
+func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus) error {
+	var done, failed, skipped int
+	for _, n := range b.GetNodes() {
+		switch n.GetState() {
+		case "done":
+			done++
+		case "skipped":
+			skipped++
+		default:
+			// 剩下的都按"没成"算并逐台打出来：报告要能直接回答"哪几台成了"。
+			// state=unknown（窗口内结果未知）也落在这里——它更该被人看到，而不是
+			// 被归进"跳过"那一栏当作没动手。
+			failed++
+		}
+	}
+	fmt.Fprintf(a.Out, "\n批次 %s：%s（成功 %d，失败 %d，跳过 %d）\n",
+		batchID, batchStateText(b.GetState()), done, failed, skipped)
+	for _, n := range b.GetNodes() {
+		if n.GetState() == "done" {
+			continue
+		}
+		fmt.Fprintf(a.ErrOut, "%s %s：%s\n", dashIfEmpty(n.GetNode()), nodeStateText(n.GetState()), n.GetReason())
+	}
+	fmt.Fprintf(a.Out, "逐台明细：nodeferry status --batch %s\n", batchID)
+
+	switch {
+	case failed > 0:
+		return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
+			"%d 台没搬成（%d 台成功）：逐台原因见上。重跑同一条命令只会处理还没成的那些"+
+				"（hub 按节点现状接着走，已完成的机器只做验收）", failed, done))
+	case done == 0:
+		return skipf(fmt.Errorf("本批 %d 台全部被跳过：没有任何节点被改动（原因见上）", skipped))
+	default:
+		return nil
+	}
 }

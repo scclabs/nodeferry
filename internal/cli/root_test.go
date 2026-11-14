@@ -122,25 +122,21 @@ func TestWriteReportIsNoopWithoutSpecOrResult(t *testing.T) {
 }
 
 // TestReportFlagIsRegistered 锁定 --report 存在且默认空（不写报告是默认行为）。
-func TestReportFlagIsRegistered(t *testing.T) {
+// TestMoveHasNoReportFlagYet 锁住一件**有意的阶段性缺失**：U4 把 move 换成"提交 + 看进度"
+// 之后，旧的 `--report`（JSON 报告）暂时摘掉了。
+//
+// 为什么不顺手换一个 schema 继续叫 --report：那份 JSON 的字段是**冻结过的契约**
+// （docs/ferry/contract.md + docscheck 的 C 检查），换内容不换名字等于让契约静默失效——
+// 读它的人（告警、工单机器人）会拿到一个字段对不上的文件而毫无提示。
+// 迁移（新报告契约 + docscheck 锚点）是 U5 的事，在那之前**宁可不提供**。
+func TestMoveHasNoReportFlagYet(t *testing.T) {
 	mv := findMoveCmd(t, NewApp().NewRootCmd())
-	f := mv.InheritedFlags().Lookup("report")
-	if f == nil {
-		f = mv.Flags().Lookup("report")
-	}
-	if f == nil {
-		t.Fatal("move 应当有 --report 旗标")
-	}
-	if f.DefValue != "" {
-		t.Fatalf("--report 默认值必须为空，实际 %q", f.DefValue)
+	if f := mv.Flags().Lookup("report"); f != nil {
+		t.Error("U4 之后 move 不再有 --report：旧 JSON 契约随 internal/move 一起在 U5 迁移，" +
+			"阶段性地摘掉比换内容不换名字安全")
 	}
 }
 
-// TestIsSkipErr 锁定"跳过 → 退出码 3"的判定：它决定脚本/告警能不能把"没执行"
-// 从失败里摘出来。判据是哨兵错误，不是错误文本。
-//
-// 这两条路径都要覆盖：命令层自己包出来的 skipError，以及万一某条路径忘了包、
-// 直接把业务包的哨兵错误透出来的情况——后者绝不能退化成退出码 1。
 func TestIsSkipErr(t *testing.T) {
 	if !isSkipErr(skipf(errors.New("批次锁被占"))) {
 		t.Error("skipf 包出来的错误必须算跳过")
@@ -164,20 +160,6 @@ func TestIsSkipErr(t *testing.T) {
 
 // TestBatchLockFlagIsRegistered 锁定 --lock 的存在与"不设默认值"：
 // 不写就是不取锁——交互式手动搬运不该被自动作业的锁挡住。
-func TestBatchLockFlagIsRegistered(t *testing.T) {
-	mv := findMoveCmd(t, NewApp().NewRootCmd())
-	f := mv.InheritedFlags().Lookup("lock")
-	if f == nil {
-		f = mv.Flags().Lookup("lock")
-	}
-	if f == nil {
-		t.Fatal("move 应当有 --lock 批次锁旗标")
-	}
-	if f.DefValue != "" {
-		t.Fatalf("--lock 默认值必须为空（表示不取锁），实际 %q", f.DefValue)
-	}
-}
-
 // findMoveCmd 找到 move 子命令（root 下直接挂着它）。
 func findMoveCmd(t *testing.T, root *cobra.Command) *cobra.Command {
 	t.Helper()
@@ -202,30 +184,34 @@ func TestArgValidators(t *testing.T) {
 	}
 }
 
-// TestMoveRequiresTo 锁住两件事：漏写 --to 必须是**用法错误**（走 isUsageErr，退出码 2），
-// 而不是加载配置、连上集群之后才回报的业务失败；同时 status 不该被 --to 连累（它只回答现状）。
-func TestMoveRequiresTo(t *testing.T) {
-	// 配置写在唯一位置（$HOME/.nodeferry/config.yaml）：这条命令要在"配置完全正常"的
-	// 前提下报用法错误，而不是因为找不到配置才失败。
+// TestMoveRequiresUsageErrors 锁住三件事：漏写 --to/--from 与"没给机器"都必须是**用法错误**
+// （走 isUsageErr，退出码 2），发生在加载配置、连 hub 之前——写错参数的人不该先撞上
+// "连不上 hub"，那会让人以为是环境问题。
+func TestMoveRequiresUsageErrors(t *testing.T) {
 	writeHomeConfig(t, "logLevel: info\n"+anyClusterYAML)
-
-	root := NewApp().NewRootCmd()
-	root.SetArgs([]string{"move", "--node", "1.2.3.4"})
-	err := root.Execute()
-	if err == nil {
-		t.Fatal("漏写 --to 应当报错")
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"漏写 --to", []string{"move", "--from", "cluster-a", "--node", "1.2.3.4"}},
+		{"漏写 --from", []string{"move", "--to", "cluster-b", "--node", "1.2.3.4"}},
+		{"没给机器", []string{"move", "--to", "cluster-b", "--from", "cluster-a"}},
+		{"--node 与 --nodes 同时给", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--nodes", "f.txt"}},
+		{"并发度为负", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--concurrency", "-1"}},
 	}
-	var ue *usageError
-	if !errors.As(err, &ue) && !isUsageErr(err) {
-		t.Fatalf("漏写 --to 应当是用法错误（退出码 2），实际 %v", err)
-	}
-
-	status, _, err := NewApp().NewRootCmd().Find([]string{"move", "status"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if status.Flags().Lookup("to") != nil || status.InheritedFlags().Lookup("to") != nil {
-		t.Error("status 不应要求 --to")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := NewApp().NewRootCmd()
+			root.SetArgs(tc.args)
+			err := root.Execute()
+			if err == nil {
+				t.Fatal("应当报错")
+			}
+			var ue *usageError
+			if !errors.As(err, &ue) && !isUsageErr(err) {
+				t.Fatalf("应当是用法错误（退出码 2），实际 %v", err)
+			}
+		})
 	}
 }
 
@@ -269,22 +255,19 @@ func TestJoinCommandIsGone(t *testing.T) {
 	}
 }
 
-// TestMoveHelpStatesAutoDetection 锁住 move 的 help 说清了"源集群是判出来的"，
-// 否则用户仍会以为必须写 --from，或者以为工具不处理新节点/孤儿节点。
-func TestMoveHelpStatesAutoDetection(t *testing.T) {
-	root := NewApp().NewRootCmd()
-	var mv *cobra.Command
-	for _, c := range root.Commands() {
-		if c.Name() == "move" {
-			mv = c
-		}
-	}
-	if mv == nil {
-		t.Fatal("找不到 move 子命令")
-	}
-	for _, want := range []string{"自动判定", "有源 5 步", "无源 5 步", "可选断言", "无状态、幂等", "只做验收"} {
+// TestMoveHelpStatesTheSinglePath 锁住 move 的 help 说清了它的定位：
+// **提交给 hub、只有一条通路**、单台也是一批（护栏照常生效）。
+func TestMoveHelpStatesTheSinglePath(t *testing.T) {
+	mv := findMoveCmd(t, NewApp().NewRootCmd())
+	for _, want := range []string{"提交给 hub", "一台也是一批", "默认流水线", "退出码", "--detach"} {
 		if !strings.Contains(mv.Long, want) {
 			t.Errorf("move --help 里应含 %q，实际:\n%s", want, mv.Long)
+		}
+	}
+	// 旧入口不该再出现：预检、单台旁路、报告文件。
+	for _, gone := range []string{"--plan", "--report"} {
+		if f := mv.Flags().Lookup(strings.TrimPrefix(gone, "--")); f != nil {
+			t.Errorf("move 不该再有 %s（新形态是提交一个批次，预检用 status / hub dispatch --action facts）", gone)
 		}
 	}
 }
@@ -293,15 +276,7 @@ func TestMoveHelpStatesAutoDetection(t *testing.T) {
 // 观察现状用 status——不再有 rollback、resume、list 或 --job 这类第二套入口。
 func TestNoSecondMechanism(t *testing.T) {
 	root := NewApp().NewRootCmd()
-	var mv *cobra.Command
-	for _, c := range root.Commands() {
-		if c.Name() == "move" {
-			mv = c
-		}
-	}
-	if mv == nil {
-		t.Fatal("找不到 move 子命令")
-	}
+	mv := findMoveCmd(t, root)
 	for _, c := range mv.Commands() {
 		switch c.Name() {
 		case "rollback":
@@ -312,8 +287,8 @@ func TestNoSecondMechanism(t *testing.T) {
 			t.Fatal("不应存在 list 子命令：工具不存状态")
 		}
 	}
-	// 顶层只留 move 与 version：巡检（audit）、注册表浏览（registry）、SSH 信任管理（ssh）
-	// 都不该再是独立命令——判据在 move 的门禁里，信任是执行机的事。
+	// 顶层只留这几件事：巡检（audit）、注册表浏览（registry）、SSH 信任管理（ssh）
+	// 都不该再是独立命令——判据在 hub 的决策拍里，信任是入网时的事。
 	for _, c := range root.Commands() {
 		switch c.Name() {
 		case "audit", "registry", "ssh", "join":
@@ -325,101 +300,10 @@ func TestNoSecondMechanism(t *testing.T) {
 			t.Fatalf("不应存在 --%s：工具不存状态，没有可指定的作业", flag)
 		}
 	}
-	if mv.Flags().Lookup("reset") == nil {
-		t.Error("--reset 必须保留：它是唯一的显式强制开关")
-	}
-	if !strings.Contains(mv.Long, "反向再搬一次") {
-		t.Errorf("move --help 应说清撤销方式是反向 move，实际:\n%s", mv.Long)
-	}
-	if !strings.Contains(mv.Long, "无状态、幂等") {
-		t.Errorf("move --help 应说清它无状态、幂等，实际:\n%s", mv.Long)
-	}
-}
-
-// TestMoveStatusExists 锁住唯一保留的观察入口：只读的 status。
-func TestMoveStatusExists(t *testing.T) {
-	root := NewApp().NewRootCmd()
-	var status *cobra.Command
-	for _, c := range root.Commands() {
-		if c.Name() != "move" {
-			continue
+	// 本地不再有"绕过 hub 的开关"：批次锁、并发、冷却都在 hub 侧，move 只能收窄。
+	for _, gone := range []string{"lock", "plan", "force", "reset", "allow-skew", "allow-runtime-drift"} {
+		if mv.Flags().Lookup(gone) != nil {
+			t.Fatalf("move 不该再有 --%s：护栏在 hub 侧，一个客户端开关就能改变窗口宽度等于没有护栏", gone)
 		}
-		for _, sub := range c.Commands() {
-			if sub.Name() == "status" {
-				status = sub
-			}
-		}
-	}
-	if status == nil {
-		t.Fatal("move status 必须存在：没有台账之后，它是唯一的现状入口")
-	}
-	// --node/--from 是 move 的持久标志（status 继承），两种写法都应当能用。
-	if status.Flags().Lookup("node") == nil && status.InheritedFlags().Lookup("node") == nil {
-		t.Error("move status 应当接受 --node")
-	}
-	for _, want := range []string{"现算现报", "退出码"} {
-		if !strings.Contains(status.Long, want) {
-			t.Errorf("move status --help 里应含 %q，实际:\n%s", want, status.Long)
-		}
-	}
-}
-
-// TestFailureHints 锁定失败提示里的三条出路：重跑（幂等）、掉头（反向 move）、看现状。
-// 有源时三条都给；无源（没有可回去的源集群）不给掉头。都用 IP——节点处于 limbo 时
-// 按名字可能解析不了。
-func TestFailureHints(t *testing.T) {
-	src := failureHints(&move.Result{From: "cluster-a", To: "cluster-b", NodeName: "cn-1", NodeIP: "192.0.2.54"})
-	joined := strings.Join(src, "\n")
-	if !strings.Contains(joined, "重跑: nodeferry move --node 192.0.2.54 --to cluster-b") {
-		t.Fatalf("应给出重跑命令，实际 %q", joined)
-	}
-	if !strings.Contains(joined, "掉头: nodeferry move --node 192.0.2.54 --to cluster-a") {
-		t.Fatalf("有源时应给出反向 move，实际 %q", joined)
-	}
-	if !strings.Contains(joined, "status --node 192.0.2.54") {
-		t.Fatalf("应指出看现状的命令，实际 %q", joined)
-	}
-
-	noSrc := strings.Join(failureHints(&move.Result{To: "cluster-a", NodeName: "cn-1", NodeIP: "10.0.0.9"}), "\n")
-	if strings.Contains(noSrc, "掉头") {
-		t.Fatalf("无源时没有可回去的源集群，不应给掉头提示，实际 %q", noSrc)
-	}
-
-	// 没有 IP 时退回名字，不能给出空节点标识。
-	nameOnly := strings.Join(failureHints(&move.Result{To: "cluster-a", NodeName: "cn-1"}), "\n")
-	if !strings.Contains(nameOnly, "--node cn-1") {
-		t.Fatalf("没有 IP 时应退回节点名，实际 %q", nameOnly)
-	}
-}
-
-// TestFailureHintsWhenOnlyVerifyFailed 锁定“搬迁已完成、只是验收没过”时的提示主语。
-//
-// 为什么值得单测：真机上出现过一次成功的搬迁被判失败，而失败提示里并列给出“掉头（撤销）”。
-// 照那个提示做就是再开一次不可逆窗口，去回应一个出在自检自身的问题——所以这时必须说清
-// “搬迁动作已完成、失败的只是只读的验收”，并给“掉头”加上前提。
-func TestFailureHintsWhenOnlyVerifyFailed(t *testing.T) {
-	res := &move.Result{
-		Path: move.PathSource, From: "cluster-a", To: "cluster-b",
-		NodeName: "cn-1", NodeIP: "192.0.2.54", FailedAt: "verify",
-	}
-	joined := strings.Join(failureHints(res), "\n")
-	if !strings.Contains(joined, "搬迁动作已执行完毕") {
-		t.Errorf("验收失败时应说明搬迁动作已完成，实际 %q", joined)
-	}
-	if !strings.Contains(joined, "（仅在确认这次搬迁本身有问题时才需要）") {
-		t.Errorf("搬迁已完成时“掉头”必须带上前提，实际 %q", joined)
-	}
-
-	// 反过来：cutover 中途失败时不能说“搬迁已完成”，掉头也不需要加前提。
-	mid := &move.Result{
-		Path: move.PathSource, From: "cluster-a", To: "cluster-b",
-		NodeName: "cn-1", NodeIP: "192.0.2.54", FailedAt: "cutover",
-	}
-	joined = strings.Join(failureHints(mid), "\n")
-	if strings.Contains(joined, "搬迁动作已执行完毕") {
-		t.Errorf("cutover 中途失败不能说搬迁已完成，实际 %q", joined)
-	}
-	if strings.Contains(joined, "（仅在确认这次搬迁本身有问题时才需要）") {
-		t.Errorf("cutover 失败时“掉头”不需要加前提，实际 %q", joined)
 	}
 }

@@ -76,7 +76,21 @@ type Options struct {
 	Context string
 	// Timeout 是单次请求超时。
 	Timeout time.Duration
+	// QPS / Burst 是客户端侧的限速（client-go 的令牌桶）。
+	//
+	// 之所以要可配：client-go 默认 5 QPS / 10 Burst，对"一次拉取全部节点 + 逐台签发 token"
+	// 的执行机太慢（50 台的批次会看起来像卡住）；而不限速又会把 apiserver 的队列顶满，
+	// 连带拖慢**已经进入不可逆窗口**的节点——那才是真正付不起的代价。
+	// 0 表示用下面的兜底值（与旧实现一致）。
+	QPS   int
+	Burst int
 }
+
+const (
+	// defaultQPS / defaultBurst 是没有配置时的兜底（与 U2 之前的巡检行为一致）。
+	defaultQPS   = 50
+	defaultBurst = 100
+)
 
 // New 从 kubeconfig 构造客户端。
 func New(opts Options) (*Client, error) {
@@ -93,9 +107,7 @@ func New(opts Options) (*Client, error) {
 	if opts.Timeout > 0 {
 		rc.Timeout = opts.Timeout
 	}
-	// 掌控 QPS/Burst：巡检会一次拉取全部节点，默认 5 QPS 太慢。
-	rc.QPS = 50
-	rc.Burst = 100
+	applyRateLimits(rc, opts.QPS, opts.Burst)
 
 	fp, err := FingerprintFromRESTConfig(rc)
 	if err != nil {
@@ -146,6 +158,27 @@ func restConfig(opts Options) (*rest.Config, error) {
 		return nil, fmt.Errorf("按 context %q 造客户端配置: %w", opts.Context, err)
 	}
 	return rc, nil
+}
+
+// applyRateLimits 把配置里的限速落到 rest.Config 上（抽出来是为了能单测这段判据）。
+//
+// 两条兜底都是**有意的宽容**：0/负数当"没配"用默认值；Burst < QPS 时对齐到 QPS。
+// 为什么不在这里报错：这一层是"把参数变成客户端"，任何一个数值组合都不该让
+// 整个集群客户端构造失败（那会让 hub 连排障都做不了）。给人看的配置校验在 rolecfg 里。
+func applyRateLimits(rc *rest.Config, qps, burst int) {
+	if qps <= 0 {
+		qps = defaultQPS
+	}
+	if burst <= 0 {
+		burst = defaultBurst
+	}
+	if burst < qps {
+		// 令牌桶的 Burst 小于 QPS 会让"瞬时可用额度"比稳态还小，实际表现是请求被
+		// 无谓地摊平（配反了）。
+		burst = qps
+	}
+	rc.QPS = float32(qps)
+	rc.Burst = burst
 }
 
 // FromControlPlane 通过 SSH 读取控制面的 admin.conf 并直连该控制面 IP。

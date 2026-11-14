@@ -3,6 +3,8 @@ package cluster
 import (
 	"strings"
 	"testing"
+
+	"k8s.io/client-go/rest"
 )
 
 // 判据来自真机形态：池 /13、每节点掩码 24（下面的取值是文档地址，只要求形态一致）。
@@ -52,5 +54,33 @@ func TestPoolContainsCrossClusterResidue(t *testing.T) {
 	err := PoolContains("10.244.0.0/13", 24, "10.255.5.0/24")
 	if err == nil || !strings.Contains(err.Error(), "不在集群池") {
 		t.Fatalf("跨池残留必须被拒绝，实际: %v", err)
+	}
+}
+
+func TestApplyRateLimits(t *testing.T) {
+	// 限速的三条判据：配了就照配的来；没配用兜底；配反了（Burst < QPS）对齐而不是报错。
+	// 为什么值得钉住：这一段的后果是"看起来卡住"或"把 apiserver 顶满"，
+	// 两者都不会在日志里显眼，只会在批次跑得慢的时候变成一个说不清的现象。
+	cases := []struct {
+		name               string
+		qps, burst         int
+		wantQPS, wantBurst int
+	}{
+		{name: "照配的来", qps: 80, burst: 160, wantQPS: 80, wantBurst: 160},
+		{name: "没配用兜底", qps: 0, burst: 0, wantQPS: defaultQPS, wantBurst: defaultBurst},
+		{name: "只有 QPS", qps: 7, burst: 0, wantQPS: 7, wantBurst: defaultBurst},
+		// 只配 Burst 且小于默认 QPS：先取默认 QPS，再被"Burst 不得小于 QPS"对齐上去。
+		{name: "只有 Burst", qps: 0, burst: 12, wantQPS: defaultQPS, wantBurst: defaultQPS},
+		{name: "配反了对齐到 QPS", qps: 30, burst: 5, wantQPS: 30, wantBurst: 30},
+		{name: "负数当没配", qps: -1, burst: -5, wantQPS: defaultQPS, wantBurst: defaultBurst},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := &rest.Config{}
+			applyRateLimits(rc, tc.qps, tc.burst)
+			if int(rc.QPS) != tc.wantQPS || rc.Burst != tc.wantBurst {
+				t.Fatalf("QPS/Burst = %v/%d，期望 %d/%d", rc.QPS, rc.Burst, tc.wantQPS, tc.wantBurst)
+			}
+		})
 	}
 }

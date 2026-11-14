@@ -309,3 +309,42 @@ func TestHubValidateReportsAllProblemsAtOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitsRateLimitsValidation(t *testing.T) {
+	// 限速这两项的错误信息要能自己解释"为什么"：它们最常见的两种形态是
+	// "照抄了 client-go 默认的 5"与"QPS/Burst 写颠倒了"——两种都不会让 hub 起不来，
+	// 只会让批次跑得莫名其妙。
+	t.Run("默认值合法", func(t *testing.T) {
+		home(t)
+		h := validHub(t)
+		if h.Limits.APIQPS != rolecfg.DefaultAPIQPS || h.Limits.APIBurst != rolecfg.DefaultAPIBurst {
+			t.Fatalf("默认限速 = %d/%d，期望 %d/%d", h.Limits.APIQPS, h.Limits.APIBurst,
+				rolecfg.DefaultAPIQPS, rolecfg.DefaultAPIBurst)
+		}
+		if err := h.Validate(); err != nil {
+			t.Fatalf("默认值必须合法: %v", err)
+		}
+	})
+	cases := []struct {
+		name    string
+		qps     int
+		burst   int
+		wantErr string
+	}{
+		{"QPS 为 0（错误信息要解释为什么 5 也算低）", 0, 100, "看起来像卡住"},
+		{"写反了", 200, 50, "写反"},
+		{"QPS 越界", rolecfg.MaxAPIQPS + 1, 100, "越界"},
+		{"Burst 越界", 50, rolecfg.MaxAPIBurst + 1, "越界"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home(t)
+			h := validHub(t)
+			h.Limits.APIQPS, h.Limits.APIBurst = tc.qps, tc.burst
+			err := h.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("应当报错（含 %q），实际: %v", tc.wantErr, err)
+			}
+		})
+	}
+}

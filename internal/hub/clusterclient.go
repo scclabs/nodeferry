@@ -91,6 +91,10 @@ func buildClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
 		// current-context 指向谁完全看源文件（见 cluster.Options.Context）。
 		Context: name,
 		Timeout: clusterTimeout,
+		// 限速来自配置（limits.apiQPS/apiBurst）：client-go 默认 5 QPS 会让"50 台的批次"
+		// 看起来像卡住，而不限速又会顶满 apiserver 的队列、连带拖慢已经进入窗口的节点。
+		QPS:   cfg.Limits.APIQPS,
+		Burst: cfg.Limits.APIBurst,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("构造集群 %q 的客户端失败: %w", name, err)

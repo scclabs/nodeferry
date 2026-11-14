@@ -16,6 +16,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
 	"github.com/scclabs/nodeferry/internal/wire"
+	"time"
 )
 
 // newHubCmd 是执行机侧常驻进程与它的本地运维入口。
@@ -185,48 +186,96 @@ func (a *App) newHubTokenListCmd() *cobra.Command {
 
 func (a *App) newHubDispatchCmd() *cobra.Command {
 	var (
-		node   string
-		action string
-		from   string
-		to     string
+		nodes        []string
+		nodeList     string
+		actionsText  string
+		action       string
+		from         string
+		to           string
+		concurrency  int32
+		forceCooling bool
+		wait         bool
+		waitTimeout  time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "dispatch",
-		Short: "对一台机器下发一个动作（排障入口，走提交面）",
-		Long: `把一个动作下发给一台机器，用于单动作排障（acceptance runbook §1–§6 的逐动作验证）。
+		Short: "下发一个批次（排障入口，走提交面）",
+		Long: `对一台或多台机器下发一段动作序列，用于逐动作排障（acceptance runbook §1–§6）。
 
-它**不是**第二条通路：内部就是"只有一台、只有一个动作"的批次，经同一个提交面、
-同一个调度器、同一条 ActionChannel 下发——单台是批次的一种，而不是特例
-（dev-plan-by-boundary.md §4 U4）。
+它**不是**第二条通路：内部就是"若干台、若干动作"的普通批次，经同一个提交面、
+同一个调度器、同一条 ActionChannel 下发——单台单动作只是批次的一种，
+而不是特例（dev-plan-by-boundary.md §4 U4）。
 
 前提：目标机器在线且已建立动作流（用 nodeferry status 可见）。
 
-退出码：0 受理；3 未执行（就被绪核对拦下，原因逐条打印）；4 连不上 hub；2 用法错误。`,
+退出码：0 受理（--wait 时还要求批次成功）；1 失败；2 用法错误；
+3 未执行（被就绪核对整批拦下，或全部节点被冷却跳过——原因逐条打印）；4 连不上 hub。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.runHubDispatch(cmd.Context(), node, action, from, to)
+			return a.runHubDispatch(cmd.Context(), dispatchRequest{
+				nodes:        append(append([]string(nil), nodes...), splitList(nodeList)...),
+				actionsText:  actionsText,
+				action:       action,
+				from:         from,
+				to:           to,
+				concurrency:  concurrency,
+				forceCooling: forceCooling,
+				wait:         wait,
+				waitTimeout:  waitTimeout,
+			})
 		},
 	}
-	cmd.Flags().StringVar(&node, "node", "", "目标机器：machine-id 或预登记名单里的名字（有哪些看 nodeferry status）")
-	cmd.Flags().StringVar(&action, "action", "", "动作（facts / prep / cutover / join / verify / reset）")
+	cmd.Flags().StringArrayVar(&nodes, "node", nil, "目标机器：machine-id / 预登记名字 / IP / node 名（可重复）")
+	cmd.Flags().StringVar(&nodeList, "nodes", "", "目标机器列表（逗号分隔，等价于重复写 --node）")
+	cmd.Flags().StringVar(&action, "action", "", "单个动作（facts / prep / cutover / join / verify / reset）；与 --actions 二选一")
+	cmd.Flags().StringVar(&actionsText, "actions", "", "动作序列（逗号分隔，按给定顺序执行），例如 prep,cutover,join,verify")
 	cmd.Flags().StringVar(&from, "from", "", "源集群名（注册表里的短名）")
 	cmd.Flags().StringVar(&to, "to", "", "目标集群名（注册表里的短名）")
+	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "并发宽度（只影响 cutover 段；0 = 取 hub 配置默认，且只能比它小）")
+	cmd.Flags().BoolVar(&forceCooling, "force-cooling", false, "一次性放行被冷却拦下的节点（审计里会记下实测年龄）")
+	cmd.Flags().BoolVar(&wait, "wait", false, "留在前台等到批次结束（按 Status 轮询），并打印每台的动作进度")
+	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 30*time.Minute, "等待批次结束的上限（配合 --wait）")
 	return cmd
 }
 
-func (a *App) runHubDispatch(ctx context.Context, node, action, from, to string) error {
-	if strings.TrimSpace(node) == "" {
-		return usagef("缺 --node：要下发到哪台机器（machine-id 或预登记名字；用 `nodeferry status` 看有哪些）")
+// dispatchRequest 是 dispatch 的入参（参数太多，打包传）。
+type dispatchRequest struct {
+	nodes        []string
+	action       string
+	actionsText  string
+	from         string
+	to           string
+	concurrency  int32
+	forceCooling bool
+	wait         bool
+	waitTimeout  time.Duration
+}
+
+// splitList 拆逗号分隔的列表（容忍中英文逗号与空白，忽略空项）。
+//
+// 运维的清单是从表格里粘出来的，"10.0.0.1, 10.0.0.2"（带空格）与
+// "10.0.0.1，10.0.0.2"（中文逗号）都得能用——一个空格让整批拒绝是最没必要的那种失败。
+func splitList(s string) []string {
+	s = strings.ReplaceAll(s, "，", ",")
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
 	}
-	if strings.TrimSpace(action) == "" {
-		return usagef("缺 --action：要下发哪个动作（facts/prep/cutover/join/verify/reset）")
+	return out
+}
+
+func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
+	if len(req.nodes) == 0 {
+		return usagef("缺 --node/--nodes：要下发到哪台机器（machine-id / 预登记名字 / IP / node 名；用 `nodeferry status` 看有哪些）")
 	}
-	parsed, err := contract.ParseAction(action)
+	actions, err := dispatchActions(req.action, req.actionsText)
 	if err != nil {
-		return usagef("%v", err)
+		return err
 	}
-	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" {
-		return usagef("缺 --from/--to：批次记录方向（冷却判据要读源集群，切片2 起生效）；先写清楚，别让日志留下一个不知道从哪搬到哪的批次")
+	if strings.TrimSpace(req.from) == "" || strings.TrimSpace(req.to) == "" {
+		return usagef("缺 --from/--to：批次记录方向（冷却判据要读源集群）；先写清楚，别让日志留下一个不知道从哪搬到哪的批次")
 	}
 
 	loadedMove, err := rolecfg.LoadMove(rolecfg.Options{})
@@ -241,11 +290,14 @@ func (a *App) runHubDispatch(ctx context.Context, node, action, from, to string)
 	}
 	defer func() { _ = conn.Close() }()
 
-	resp, err := wire.NewHubSubmitClient(conn).Submit(ctx, &wire.SubmitRequest{
-		FromCluster:     from,
-		ToCluster:       to,
-		Nodes:           []string{node},
-		Actions:         []wire.Action{wireActionOf(parsed)},
+	client := wire.NewHubSubmitClient(conn)
+	resp, err := client.Submit(ctx, &wire.SubmitRequest{
+		FromCluster:     req.from,
+		ToCluster:       req.to,
+		Nodes:           req.nodes,
+		Actions:         wireActionsOf(actions),
+		Concurrency:     req.concurrency,
+		ForceCooling:    req.forceCooling,
 		ClientVersion:   version.Version,
 		ProtocolVersion: version.CurrentProtocol().String(),
 	})
@@ -259,8 +311,122 @@ func (a *App) runHubDispatch(ctx context.Context, node, action, from, to string)
 		}
 		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**"))
 	}
-	fmt.Fprintf(a.Out, "已受理: 批次 %s，节点 %s，动作 %s\n", resp.GetBatchId(), node, parsed)
-	fmt.Fprintf(a.Out, "查看进度: nodeferry status（批次 %s）\n", resp.GetBatchId())
+	fmt.Fprintf(a.Out, "已受理: 批次 %s，节点 %s，动作 %s\n",
+		resp.GetBatchId(), strings.Join(req.nodes, ","), actionsTextOf(actions))
+	// 被按台跳过的（冷却）也要打出来：受理了但没跑的那几台，正是事后最容易被误读的地方。
+	for _, sk := range resp.GetSkipped() {
+		fmt.Fprintf(a.ErrOut, "本批跳过：%s %s\n", entryLabel(sk), sk.GetReason())
+	}
+	if !req.wait {
+		fmt.Fprintf(a.Out, "查看进度: nodeferry status（批次 %s）\n", resp.GetBatchId())
+		return nil
+	}
+	return a.waitBatch(ctx, client, resp.GetBatchId(), req.waitTimeout)
+}
+
+// dispatchActions 解析"要跑哪些动作"，并保证调用方只给了两种写法之一。
+//
+// 默认（两个都没给）是完整流水线——这是最常见的一次调用，让人必须手打四个动作
+// 只会让"少打一个"变成常态。
+func dispatchActions(action, actionsText string) ([]contract.Action, error) {
+	if action != "" && actionsText != "" {
+		return nil, usagef("--action 与 --actions 只能给一个：前者是单动作排障，后者是动作序列")
+	}
+	if action != "" {
+		parsed, err := contract.ParseAction(action)
+		if err != nil {
+			return nil, usagef("%v", err)
+		}
+		return []contract.Action{parsed}, nil
+	}
+	if actionsText == "" {
+		return nil, nil // 空 = hub 侧按默认流水线 prep/cutover/join/verify 执行
+	}
+	var out []contract.Action
+	for _, name := range splitList(actionsText) {
+		parsed, err := contract.ParseAction(name)
+		if err != nil {
+			return nil, usagef("%v", err)
+		}
+		out = append(out, parsed)
+	}
+	if len(out) == 0 {
+		return nil, usagef("--actions 解析后是空的：例如 prep,cutover,join,verify")
+	}
+	return out, nil
+}
+
+// wireActionsOf 把动作列表搬到线格式。
+func wireActionsOf(actions []contract.Action) []wire.Action {
+	out := make([]wire.Action, 0, len(actions))
+	for _, act := range actions {
+		out = append(out, wireActionOf(act))
+	}
+	return out
+}
+
+// actionsTextOf 把动作列表印成人读的一行。
+//
+// 空列表不是"什么都没做"，而是"hub 的默认流水线"——必须印出来，
+// 否则运维会以为自己漏写了动作。
+func actionsTextOf(actions []contract.Action) string {
+	if len(actions) == 0 {
+		return "（默认流水线 prep,cutover,join,verify）"
+	}
+	parts := make([]string, 0, len(actions))
+	for _, act := range actions {
+		parts = append(parts, string(act))
+	}
+	return strings.Join(parts, ",")
+}
+
+// waitBatch 轮询 Status 直到批次结束。
+//
+// 为什么用轮询而不是 Watch 流：这条命令是**排障入口**，它的全部价值是"打出来的东西
+// 与 status 看到的完全一致"。轮询复用的是同一个 Status（U4 的 move 才需要 Watch
+// 那种连续进度）。间隔 2 秒：人盯得住的刷新率，又不至于把 hub 打满。
+func (a *App) waitBatch(ctx context.Context, client wire.HubSubmitClient, batchID string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		resp, err := client.Status(ctx, &wire.StatusRequest{})
+		if err != nil {
+			return submitError(err)
+		}
+		batch := findBatch(resp.GetBatches(), batchID)
+		if batch == nil {
+			// 批次不在内存里：hub 重启过（运行态不保留），此时真相只在节点上。
+			return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
+				"批次 %s 不在 hub 的内存里了（hub 重启后批次运行态不保留）：去节点上看本地进度，"+
+					"或重新提交一个新的批次", batchID))
+		}
+		a.printBatches([]*wire.BatchStatus{batch})
+		switch batch.GetState() {
+		case "succeeded":
+			return nil
+		case "failed":
+			return exitcode.Wrap(exitcode.Failure, fmt.Errorf("批次 %s 失败：逐台原因见上表", batchID))
+		}
+		if time.Now().After(deadline) {
+			return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
+				"等批次 %s 超过 %s 还没结束：窗口内只能向前，别在这里按 Ctrl-C 就以为停了——"+
+					"去节点上看它走到哪一步，必要时用 `nodeferry status` 持续观察", batchID, timeout))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func findBatch(batches []*wire.BatchStatus, id string) *wire.BatchStatus {
+	for _, b := range batches {
+		if b.GetBatchId() == id {
+			return b
+		}
+	}
 	return nil
 }
 

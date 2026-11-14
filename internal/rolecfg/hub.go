@@ -47,6 +47,18 @@ const (
 	// DefaultCooldown 是刚搬来的节点在多长时间内不允许再被搬走
 	//（运行示例场景 3：Node 年龄小于 2 小时即拒绝，判据由目标集群的 kubelet 决定）。
 	DefaultCooldown = 2 * time.Hour
+	// DefaultAPIQPS / DefaultAPIBurst 是 hub 访问每个集群 apiserver 的限速。
+	//
+	// 为什么必须显式给：client-go 的默认值是 QPS 5 / Burst 10，那是给"一个控制器
+	// 偶尔查一下"用的；按默认值跑 50 台节点的批次，光就绪核对与删记录就会把自己
+	// 限流成龟速（表现为"批次卡住"，最难查的那种）。另一头也不能不限速——
+	// 并发 50 时一次性打上去的请求会把 apiserver 的请求队列顶满，
+	// 而那时**已经进入窗口**的节点会跟着一起变慢。
+	DefaultAPIQPS   = 50
+	DefaultAPIBurst = 100
+	// MaxAPIQPS / MaxAPIBurst 拦笔误（多敲一个零）：限速的意义就是别把 apiserver 打满。
+	MaxAPIQPS   = 500
+	MaxAPIBurst = 1000
 )
 
 // Hub 是 hub 角色的配置：决策与调度所需的**全部**输入。
@@ -142,6 +154,9 @@ type Limits struct {
 	PrepConcurrency int `yaml:"prepConcurrency"`
 	// Cooldown 是刚搬来的节点的冷却期；0 表示不设冷却（演练时用）。
 	Cooldown Duration `yaml:"cooldown"`
+	// APIQPS / APIBurst 是访问每个集群 apiserver 的限速（每集群一个客户端，各自计数）。
+	APIQPS   int `yaml:"apiQPS"`
+	APIBurst int `yaml:"apiBurst"`
 }
 
 func (l Limits) validate() error {
@@ -155,6 +170,19 @@ func (l Limits) validate() error {
 	}
 	if l.Cooldown.Std() < 0 {
 		errs = append(errs, fmt.Errorf("limits.cooldown = %s 不能为负", l.Cooldown))
+	}
+	if l.APIQPS < 1 || l.APIQPS > MaxAPIQPS {
+		errs = append(errs, fmt.Errorf("limits.apiQPS = %d 越界（1-%d）：%d 与 client-go 的默认值一样低，"+
+			"会让批次看起来像卡住；超过 %d 则是在拿 apiserver 的稳定性换速度", l.APIQPS, MaxAPIQPS, 5, MaxAPIQPS))
+	}
+	if l.APIBurst < 1 || l.APIBurst > MaxAPIBurst {
+		errs = append(errs, fmt.Errorf("limits.apiBurst = %d 越界（1-%d）", l.APIBurst, MaxAPIBurst))
+	}
+	if l.APIBurst < l.APIQPS {
+		// Burst < QPS 是可以跑的，但意味着"瞬时只能放 QPS 里的一小部分"，
+		// 与"给突发留余量"的意图相反，几乎总是配置写颠倒了。
+		errs = append(errs, fmt.Errorf("limits.apiBurst = %d 小于 limits.apiQPS = %d：突发额度应当不小于稳态速率"+
+			"（写反了会让每个请求都排队）", l.APIBurst, l.APIQPS))
 	}
 	return errors.Join(errs...)
 }
@@ -318,6 +346,8 @@ func DefaultHub() (Hub, error) {
 			CutoverConcurrency: DefaultCutoverConcurrency,
 			PrepConcurrency:    DefaultPrepConcurrency,
 			Cooldown:           Duration(DefaultCooldown),
+			APIQPS:             DefaultAPIQPS,
+			APIBurst:           DefaultAPIBurst,
 		},
 	}, nil
 }

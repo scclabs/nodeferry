@@ -94,7 +94,41 @@ type RuntimeConfig struct {
 
 **下发时保留目标节点已有的 nvidia 段**（GPU Operator 注入的运行时与 `conf.d` imports）：目标控制面没有 GPU，其 `config.toml` 不含该段，整份覆盖会把 GPU 运行时抹掉。这是唯一需要合并逻辑的地方，且是必需的。
 
-### 2.3 `cutover` —— 打开不可逆窗口（破坏性）
+#### 2.1.1 hub 侧装出来的具体值（2026-11-17 切片2）
+
+六个动作的装配落在 `internal/hub/args.go`（纯函数）、`args_cluster.go`（注册表 + 凭据）、
+`runtimeconfig.go`（现取运行时配置）。**装配不出来就返回错误、不派发**：发一个空参数会让
+节点回一句"参数类型不对"，把 hub 的能力缺口伪装成节点的拒绝。
+
+| 动作 | hub 装出来的值 | 判据/来源 |
+|---|---|---|
+| `facts` | `FactsArgs{}` | 无参数 |
+| `prep` | `PrepArgs{Runtime}` | 现取目标集群控制面（只读 Pod，见 §2.2）；每批次每集群一次，批次内复用。取不到**且控制面本来就什么都没有**才算 `Runtime = nil`；否则这一台失败 |
+| `cutover` | `CutoverArgs{To, OldCP, Join}` | `To` 来自注册表（含 `ControlPlanes` 全量：只给一个入口会让节点只认一台控制面）；`OldCP` = 源集群 `apiServer`（源集群不在注册表里时给空串——门禁把"拿不到"当作不阻断的形态偏离）；`Join.URL` = `https://<目标 apiServer>:6443` |
+| `join` | `JoinArgs{Spec}` | **同批次有 `cutover` 时留空**（凭据已在节点本地 `join-spec.json`，少传一次少一次泄露机会）；单独下发时才现场补发一张 |
+| `verify` | `VerifyArgs{Expect, PullImages:false}` | `Expect.CAFingerprint` = 目标集群注册表指纹；`Expect.APIServer` 恒为 `localhost:6443`（节点本地入口，下发控制面 IP 会假失败） |
+| `reset` | `ResetArgs{}`（空 = 按节点本地事实全清） | hub 不替调用方填目标集合，并留一条 Warn：`reset` 不在默认流水线内 |
+
+**窗口凭据的寿命**：签发于装配 `cutover`（或单独 `join`）的那一刻，**批次结束前回收**（删 `kube-system/bootstrap-token-<id>`）。回收失败只记 Warn 且按残留留痕——批次结论由节点的动作决定，不该被清理失败翻成失败。
+
+### 2.2.1 引导 token：由 hub 用集群 API 现场签发（2026-11-17）
+
+旧路径是 SSH 到控制面跑 `kubeadm token create --print-join-command`。新路径**不再 SSH**：
+hub 直接写一条 `bootstrap.kubernetes.io/token` Secret（`kube-system/bootstrap-token-<id>`，
+`usage-bootstrap-authentication` / `usage-bootstrap-signing` / `auth-extra-groups=system:bootstrappers:kubeadm:default-node-token`），
+kube-apiserver 自己认它。三条理由：
+
+1. **边界**：一张必须 SSH 才能签发的凭据会让"删掉 SSH 全链"永远做不到（[计划](dev-plan-by-boundary.md) §2 的边界表）。
+2. **存活范围**：token 的有效期取 **2 小时**（不是 kubeadm 默认的 24 小时）——它唯一用途是让本次批次在窗口内加入，
+   窗口本身只有几分钟；批次结束后 hub **主动删掉**它（删失败只记 Warn 并留痕，不改批次结果）。
+3. **不落日志**：`JoinSpec` 的 token 只出现在下发给节点的那一份参数里；日志/审计里打印的是 `joinSpecSummary`
+   （`url` / `caCertHash` / `serverOverride` / `token=<已隐去>`），**结构体刻意不实现 `String()`**。
+
+`--discovery-token-ca-cert-hash` 的值不出集群 API 取，而是由注册表里的 `caFingerprint` 直接换算：
+它按定义就是"CA 公钥 SPKI 的 sha256"，与识别集群身份用的是同一个值（见 `nodefacts.KubeadmJoinTokenHashFromPEM` 的真机核对记录）。
+少读一次集群，就少一次"读到的与判据用的不是同一个东西"的机会；形态（64 位小写 hex）在装配时就校验。
+
+## 2.3 `cutover` —— 打开不可逆窗口（破坏性）
 
 | | |
 |---|---|

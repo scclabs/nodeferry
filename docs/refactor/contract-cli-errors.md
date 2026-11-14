@@ -45,14 +45,17 @@
 | `hub serve` | hub 常驻：节点面 mTLS + 本机提交面 unix socket（唯一监听方） | 只读 `hub.yaml` | 0 / 1 |
 | `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `hub.yaml` | 0 / 1 / 2 |
 | `hub token list` | 列出已签出凭据的 machine-id（**不打印 token 本身**） | 只读 `hub.yaml` | 0 / 1 |
-| `hub dispatch --node <id\|名字> --action <动作> --from <源> --to <目标>` | 单动作下发（排障；内部是"一台机器一个动作"的批次） | 只读 `move.yaml`（提交面）+ `hub.yaml`（hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
+| `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] --from <源> --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态） | 只读 `move.yaml`（提交面）+ `hub.yaml`（hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
 | `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `hub.yaml`（允许"还没填完"） | 0 / 1 |
 
 两条与"能不能在故障现场用"有关的规矩：
 
 - **不读旧配置的命令必须真的不读**：`version` / `config check` / `status` / `ca` 都不加载 v0.6.x 的 `config.yaml`（它们恰恰用在"环境可能有问题"的时候）。
 - **`status` 的"在线"不等于"健康"**：心跳（`Heartbeat`）只证明通道活着；节点健不健康要看 `facts` 与集群 API 的结论（[身份与协议契约](contract-identity-protocol.md) §3.2）。输出里必须让这句话字面成立，否则运维会在该去看节点的时候去看 hub。
-- **`hub dispatch` 不是第二条通路**：它就是 `Submit`，只是清单里只有一台机器、动作只有一个（[本机提交面契约](contract-submit.md)）；参数装配与 `move` 将来用的是同一份代码。它的用途是让[验收 runbook](agent-acceptance-runbook.md) 能逐动作验证，不能长成"绕过就绪核对"的后门——所以它同样受就绪核对与批次锁约束（未执行退 3）。
+- **`hub dispatch` 不是第二条通路**：它就是 `Submit`（[本机提交面契约](contract-submit.md)）；参数装配与 `move` 将来用的是同一份代码。它的用途是让[验收 runbook](agent-acceptance-runbook.md) 能逐动作验证，不能长成"绕过就绪核对"的后门——所以它同样受就绪核对与批次锁约束（未执行退 3）。
+  - **两个动作写法二选一**：`--action`（一个动作）与 `--actions`（有序序列，如 `prep,cutover,join,verify`）；**两个都不给 = hub 的默认流水线**，且受理时会把"默认流水线"这句话原样打出来（空白会让人以为自己漏写了动作）。
+  - `--concurrency` 只能**收窄** hub 配置里的窗口宽度（0 = 取配置值）；`--force-cooling` 只放宽冷却，不绕过并发与熔断（契约 §3.1）。被按台跳过的节点会在受理后逐条打在 **stderr**（受理了但没跑的那几台，正是事后最容易被误读的地方）。
+  - `--wait` 按 `Status` 轮询到批次结束：成功退 0、失败退 1、超过 `--wait-timeout` 退 1。**它复用的是 `status` 看到的那份数据**（排障入口的全部价值就是"打出来的与 `status` 一致"），连续进度显示是 `move` 的事（U4 走 `Watch`）。
 - **证书不由命令行签发 agent 的**：agent 的证书只由 hub 在入网时按预登记名单签发（[身份与协议契约](contract-identity-protocol.md) §2.2）。命令行多一条签发路径，等于让"谁被批准成为节点"有两个答案。
 
 ## 3. 三个角色各自的配置
@@ -98,6 +101,8 @@
 | `limits.cutoverConcurrency` | 50 | 1–100（不可逆窗口的真实宽度；判据见计划 §1） |
 | `limits.prepConcurrency` | 10 | 1–100（写入拍会重启 containerd，默认比窗口窄一档） |
 | `limits.cooldown` | 2h | ≥0，0 = 不设冷却（演练用） |
+| `limits.apiQPS` | 50 | 1–500（每集群一个客户端，各自计数；client-go 默认的 5 太低，会让批次看起来像卡住） |
+| `limits.apiBurst` | 100 | 1–1000，且必须 ≥ `limits.apiQPS`（写反了会让每个请求都排队） |
 | `minAgentVersion` | 留空 | 留空 = 跟随 hub 自身版本；填了必须是 `x.y.z` |
 | 重连退避 | 1s → ×2 → 30s 封顶，±20% 抖动 | 抖动是必需的：几百台 agent 同时回来会压垮刚起来的 hub |
 

@@ -60,14 +60,16 @@ func TestActionSlotPairingAndWidths(t *testing.T) {
 	ctx := context.Background()
 	b := &batch{spec: BatchSpec{ID: "b-1", Concurrency: 2}, window: newSemaphore(2)}
 
-	// facts / verify 不占许可（不改变窗口宽度）。
-	for _, a := range []contract.Action{contract.ActionFacts, contract.ActionVerify, contract.ActionJoin} {
+	// 单动作许可：只有 prep 需要（写入拍）。其余动作（含 cutover/join）在这里一律不取——
+	// 窗口许可是**跨动作**持有的，见下一个测试。
+	for _, a := range []contract.Action{contract.ActionFacts, contract.ActionVerify,
+		contract.ActionJoin, contract.ActionCutover, contract.ActionReset} {
 		rel, ok := s.acquireActionSlot(ctx, b, a)
 		if !ok {
-			t.Fatalf("%s 不该需要许可", a)
+			t.Fatalf("%s 不该需要单动作许可", a)
 		}
 		if len(b.window.slots) != 0 || len(s.prepSem.slots) != 0 {
-			t.Fatalf("%s 不该占任何许可", a)
+			t.Fatalf("%s 不该占任何许可：window=%d prep=%d", a, len(b.window.slots), len(s.prepSem.slots))
 		}
 		rel()
 	}
@@ -84,30 +86,30 @@ func TestActionSlotPairingAndWidths(t *testing.T) {
 	if len(s.prepSem.slots) != 0 {
 		t.Fatal("归还后写入拍必须回到全空")
 	}
+}
 
-	// cutover 占窗口；归还函数正是 join 结束时调用的那个。
-	relWindow, ok := s.acquireActionSlot(ctx, b, contract.ActionCutover)
-	if !ok {
-		t.Fatal("cutover 应当能取到窗口许可")
+func TestWindowSemaphoreWidthIsTheUnreversibleWindow(t *testing.T) {
+	// 窗口许可是**跨动作**的：切在 cutover 之后就还回去，等于不可逆窗口同时开着的台数
+	// 是并发数的两倍——这正是这道护栏要限住的东西。这里直接钉住信号量本身的行为
+	// （谁在什么时候取/还，见 runNodePipeline）。
+	ctx := context.Background()
+	b := &batch{spec: BatchSpec{ID: "b-w", Concurrency: 2}, window: newSemaphore(2)}
+
+	if !b.window.acquire(ctx) || !b.window.acquire(ctx) {
+		t.Fatal("宽度 2 应当能连取两次")
 	}
-	if len(b.window.slots) != 1 {
-		t.Fatalf("cutover 应当占一个窗口许可：%d", len(b.window.slots))
-	}
-	// 取满宽度后再取必须阻塞（这里用带缓冲的通道语义检查：宽度 2，已占 1，还能占 1）。
-	relWindow2, ok := s.acquireActionSlot(ctx, b, contract.ActionCutover)
-	if !ok || len(b.window.slots) != 2 {
-		t.Fatalf("窗口宽度 2 时应当还能取一个：%d", len(b.window.slots))
+	if len(b.window.slots) != 2 {
+		t.Fatalf("应当占满 2 个许可：%d", len(b.window.slots))
 	}
 	// 第三次取不到：用一个已经取消的 ctx 模拟"等许可等到被取消"。
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, ok := s.acquireActionSlot(cancelled, b, contract.ActionCutover); ok {
+	if b.window.acquire(cancelled) {
 		t.Fatal("窗口取满后再取应当失败（取决于取消）")
 	}
-	relWindow()
-	relWindow2()
-	if len(b.window.slots) != 0 {
-		t.Fatalf("窗口许可必须全部归还：%d", len(b.window.slots))
+	b.window.release()
+	if len(b.window.slots) != 1 {
+		t.Fatalf("归还一个后应当剩 1 个：%d", len(b.window.slots))
 	}
 }
 

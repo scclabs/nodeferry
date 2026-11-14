@@ -107,6 +107,15 @@
 - **清单解析**（契约 §2.1 的"唯一解析点"）：`machine-id` / 预登记名字 / IP / node 名四种写法收在 `lookupEntry`；后两种先落在某个**已拨入**的会话上，`machine-id` 仍是身份（IP 只是入口，撞车不会搬错机器）。node 名要读源集群的 `Node` 地址，因此新增按集群名取客户端（`internal/hub/clusterclient.go`，走 `kubeconfigDir` 的约定、只读不 SSH），并给 `cluster.Options` 加了 `Context`——**按注册表里的集群名选 context**，不依赖 kubeconfig 的 `current-context`（一份多集群 kubeconfig 会被复制成每集群一份，依赖它就等于让"动作打到哪个集群"由源文件决定）。
 - 判据读不到时的口径统一为"**按台跳过**"：`facts` 与只读路径不因缺 kubeconfig 而不可用（那是把护栏做成了路障）。
 
+**落进展（2026-11-17，U2 切片2 第二批：参数装配、窗口凭据、熔断、限速）**：
+
+- **六个动作的参数都能装了**（`internal/hub/args.go` 纯函数、`args_cluster.go` 注册表 + 凭据、`runtimeconfig.go` 现取运行时配置）：`facts` 无参；`prep` 现取目标集群控制面的运行时配置（只读 Pod，每批次每集群一次）；`cutover` 带注册表里的目标集群引用（含全部控制面）、源集群 `apiServer` 作 `OldCP`、现场签发的 `JoinSpec`；`join` 在同批次有 `cutover` 时**留空**（凭据已在节点本地 0600 文件里）；`verify` 只带期望值且 API 入口恒为 `localhost:6443`；`reset` 按节点本地事实全清并留 Warn。**装配不出来就返回错误、不派发**——绝不发一个空参数让节点去报"参数类型不对"。
+- **引导 token API 化**（`internal/cluster/bootstrap.go`）：不再 SSH 到控制面跑 `kubeadm token create`，改为写 `bootstrap.kubernetes.io/token` Secret；TTL 2 小时；`--discovery-token-ca-cert-hash` 由注册表里的 CA 指纹直接换算（同一个 sha256，少读一次集群）；**整批一张、批次结束前回收**。
+- **熔断**（`internal/hub/breaker.go`）：按台计**连续** B 段失败，连续 2 台即暂停放行新节点进窗口；已在窗口内的照常收尾；跳过**不加计数也不清零**，B 段成功清零。被拦下的机器记 `skipped`（不是失败）且**不产生动作记录**。新增批次结束态 `skipped`（全部没轮到）。
+- **限速**（`limits.apiQPS` / `apiBurst`）：client-go 默认的 QPS 5 会让 50 台的批次"看起来卡住"，而不限速又会把 apiserver 的队列顶满、连带拖慢**已经进入窗口**的节点；两端都可配、默认 50/100，`burst < qps` 直接判为配置写反。
+- **修了一处并发实现错误**：窗口许可原本在 `cutover` 结束后就归还了，等于"不可逆窗口同时开着的台数"是并发数的两倍；现在许可是**跨动作**持有的（进入 B 段取、join 结束或失败才还），并且熔断判在"拿到许可之后、装配参数之前"。
+- **CLI 的入口跟上**：`hub dispatch` 支持多台（`--node` 可重复 / `--nodes a,b`）、动作序列（`--actions prep,cutover,join,verify`，两个都不给 = 默认流水线）、`--concurrency`、`--force-cooling`、`--wait`（按 `Status` 轮询到批次结束）。
+
 **切片1 的本地入口（验收要用）**：`nodeferry hub serve`（常驻）· `nodeferry hub token issue|list`（入网凭据的原件）· `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`（**排障用的单动作下发**：内部就是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路）· `nodeferry status` 改为查提交面的 `Status` RPC，输出在线视图与批次运行态。
 
 ### U3 agent

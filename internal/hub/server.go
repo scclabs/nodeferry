@@ -96,6 +96,11 @@ type Server struct {
 	// sourceNodes 是"按集群名取读节点能力"的接缝：生产路径是缓存里的 cluster.Client，
 	// 测试可以替掉它（集群 API 没法在单测里真起来，而判据必须能测）。
 	sourceNodes func(cluster string) (nodeReader, error)
+	// tokenWriter 是"按集群名取签发/删除引导 token 能力"的接缝（同上：集群 API 在单测里
+	// 起不来，而"凭据怎么装进参数里"必须能测——它是窗口里唯一一份真凭据）。
+	tokenWriter func(cluster string) (clusterTokenWriter, error)
+	// runtimeFetch 是"按集群名现取运行时配置（只读 Pod）"的接缝（同上）。
+	runtimeFetch runtimeFetchFunc
 
 	// batchMu / batchRunning 是批次锁（契约 contract-submit.md §3.2 第 6 条）。
 	// 用"锁 + 标志"而不是信号量：允许并行批次就等于允许两次迁移同时动机器。
@@ -183,6 +188,8 @@ func New(opts Options) (*Server, error) {
 		now:         opts.Now,
 	}
 	srv.sourceNodes = srv.cachedSourceNodes
+	srv.tokenWriter = srv.cachedTokenWriter
+	srv.runtimeFetch = srv.fetchRuntimeConfig
 	return srv, nil
 }
 

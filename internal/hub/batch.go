@@ -147,6 +147,19 @@ type batch struct {
 	// 再加一个全局池就只是把同一个约束写两遍（两份一定会分叉）。
 	window *semaphore
 
+	// runtime 是本批次"现取目标集群运行时配置"的缓存（见 runtimeconfig.go；契约 §2.2 的粒度是
+	// "每批次每个目标集群一次，批次内复用"）。懒建：这个批次根本不含 prep 时不必凭空多一个对象。
+	// 它只是内存里的省事手段——丢了（进程重启/批次结束）只会导致下一次重新现取，不改变正确性。
+	runtime *runtimeConfigCache
+
+	// creds 是本批次的窗口凭据（引导 token）：懒签发、整批同一张、批次结束即删
+	//（见 windowcreds.go）。挂在 batch 上而不是 hub 上，是因为**凭据的寿命就是批次的寿命**。
+	creds *batchCreds
+
+	// breaker 是本批次的 B 段熔断器（见 breaker.go）：连续 2 台在 cutover/join 失败
+	// 即暂停放行新的节点进窗口，已在窗口内的照常收尾。
+	breaker *breaker
+
 	mu sync.Mutex
 }
 
@@ -186,7 +199,14 @@ func (bs *batches) create(spec BatchSpec) (*batch, error) {
 	if _, exists := bs.byID[spec.ID]; exists {
 		return nil, fmt.Errorf("批次 ID %s 已存在（hub 内存里还有它的运行态）：换一个 ID，或等它跑完——同一个批次 ID 重复提交会让 actionId 撞车", spec.ID)
 	}
-	b := &batch{spec: spec, startedAt: bs.now(), state: "running", window: newSemaphore(spec.Concurrency)}
+	b := &batch{
+		spec:      spec,
+		startedAt: bs.now(),
+		state:     "running",
+		window:    newSemaphore(spec.Concurrency),
+		creds:     newBatchCreds(),
+		breaker:   newBreaker(),
+	}
 	for _, n := range spec.Nodes {
 		b.progress = append(b.progress, nodeProgress{node: n, state: "pending"})
 	}

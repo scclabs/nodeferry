@@ -68,54 +68,111 @@ func (s *Server) runBatch(b *batch, actions []contract.Action) {
 	defer s.releaseBatch()
 
 	ctx := context.WithoutCancel(context.Background())
-	state := "failed"
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	nodeFailed := make([]bool, len(b.spec.Nodes))
+	outcomes := make([]nodeOutcome, len(b.spec.Nodes))
 	for i, n := range b.spec.Nodes {
 		wg.Add(1)
 		go func(i int, n batchNode) {
 			defer wg.Done()
-			failed := s.runNodePipeline(ctx, b, n, actions)
+			got := s.runNodePipeline(ctx, b, n, actions)
 			mu.Lock()
-			nodeFailed[i] = failed
+			outcomes[i] = got
 			mu.Unlock()
 		}(i, n)
 	}
 	wg.Wait()
 
-	allOK := true
-	for _, failed := range nodeFailed {
-		if failed {
-			allOK = false
+	// 批次结论：任一失败 → failed；全部没轮到（熔断拦下）→ skipped；
+	// 否则 succeeded（跳过的机器在进度里逐台可见，见 contract-submit.md §4 的口径）。
+	failed, done := 0, 0
+	for _, o := range outcomes {
+		switch o {
+		case outcomeFailed:
+			failed++
+		case outcomeDone:
+			done++
 		}
 	}
-	if allOK {
-		state = "succeeded"
+	state := "succeeded"
+	switch {
+	case failed > 0:
+		state = "failed"
+	case done == 0:
+		state = "skipped"
+	}
+	// 窗口凭据**先回收、后落批次结论**：token 的用途就是这批机器在窗口内加入目标集群，
+	// 批次一结束它就只剩"泄露面"。顺序反了的话，"批次已结束"这个可观察状态会出现在
+	// 凭据被删之前——那一段时间里 token 仍然有效，而运维会以为窗口已经关了。
+	// 回收失败只记 Warn（见 releaseJoinCred），因此这一步不会改变批次结论。
+	if cred, ok := b.creds.release(); ok {
+		s.releaseJoinCred(ctx, cred)
 	}
 	b.finish(s.batches, state)
-	s.log.Info("批次结束", "batchId", b.spec.ID, "state", state, "nodes", len(b.spec.Nodes),
-		"concurrency", b.spec.Concurrency, "prepConcurrency", s.cfg.Limits.PrepConcurrency)
+	consecutive, tripped, _ := b.breaker.state()
+	fields := []any{"batchId", b.spec.ID, "state", state, "nodes", len(b.spec.Nodes),
+		"concurrency", b.spec.Concurrency, "prepConcurrency", s.cfg.Limits.PrepConcurrency}
+	if tripped {
+		fields = append(fields, "breakerConsecutiveFailures", consecutive)
+	}
+	s.log.Info("批次结束", fields...)
 }
 
 // runNodePipeline 跑一台机器的动作序列，返回它是否失败。
 //
 // 参数装配不了就**不派发**（见 argsFor）：让节点收到一个类型不对的空参数，会把
 // "hub 还不会装配这种参数"伪装成"节点拒绝了这次动作"，两边都查不出真相。
-func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, actions []contract.Action) bool {
+func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, actions []contract.Action) nodeOutcome {
 	b.setNodeState(s.batches, n, "running", "")
+
+	// 窗口许可是**跨动作**持有的：从这台机器进入 B 段（cutover 或 join 的第一个）
+	// 一直持有到它的 B 段结束（join 完成，或中途失败）。切在 cutover 之后就还回去，
+	// 等于"不可逆窗口同时开着的台数"是并发数的两倍——而那正是这道护栏要限住的东西。
+	windowHeld := false
+	defer func() {
+		if windowHeld {
+			b.window.release()
+		}
+	}()
+	enteredWindow := false
+	windowFailed := false
 	for _, a := range actions {
-		args, err := b.argsFor(a)
+		// 窗口动作的顺序是**先抢许可、再判熔断、最后才装配参数**：
+		//
+		//   - 先抢许可：许可可能等很久（别的机器占着窗口），而"等到这一刻"正是判断
+		//     "还要不要放它进去"的最佳时点——等在那里的节点会在熔断打开时立刻醒过来；
+		//   - 熔断判在装配之前：装配 cutover 会**现场签发一张引导 token**（真凭据）。
+		//     对一台马上要被拦下的机器签发凭据，等于在目标集群里留下一张只会被删掉的 token，
+		//     更糟的是它有一瞬间是有效的。
+		if isWindowAction(a) && !windowHeld {
+			if !b.window.acquire(ctx) {
+				s.recordSyntheticFailure(b, n, a, "批次被取消：没有取到窗口许可")
+				return outcomeFailed
+			}
+			windowHeld = true
+			enteredWindow = true
+			if ok, reason := b.breaker.allowWindow(); !ok {
+				s.recordSyntheticSkip(b, n, reason)
+				return outcomeSkipped
+			}
+		}
+		args, err := s.argsFor(ctx, b, a)
 		if err != nil {
 			s.recordSyntheticFailure(b, n, a, err.Error())
-			return true
+			if isWindowAction(a) {
+				b.breaker.recordB(n.Entry, false, s.now())
+			}
+			return outcomeFailed
 		}
 		// 许可的取与还是**成对写在一个动作块里**的：放到外面（例如循环开始/结束）
 		// 会让"某台在中途失败"变成一次归还遗漏，而那正是最难查的一类卡死。
 		release, ok := s.acquireActionSlot(ctx, b, a)
 		if !ok {
 			s.recordSyntheticFailure(b, n, a, "批次被取消：没有取到并发许可")
-			return true
+			if isWindowAction(a) {
+				b.breaker.recordB(n.Entry, false, s.now())
+			}
+			return outcomeFailed
 		}
 		res := s.DispatchTask(ctx, Task{
 			BatchID:   b.spec.ID,
@@ -128,21 +185,49 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 		b.recordAction(s.batches, res)
 		if res.State != contract.StateSucceeded {
 			b.setNodeState(s.batches, n, nodeStateOf(res.State), res.Reason)
-			return true
+			if isWindowAction(a) {
+				windowFailed = true
+				b.breaker.recordB(n.Entry, false, s.now())
+			}
+			return outcomeFailed
 		}
 	}
+	// 这台机器走完了整段：如果它进过窗口，就记一次 B 段成功（熔断计数清零）。
+	// 没进过窗口的（纯 facts/verify 批次）不碰计数器——它不是 B 段的一部分。
+	if enteredWindow && !windowFailed {
+		b.breaker.recordB(n.Entry, true, s.now())
+	}
 	b.setNodeState(s.batches, n, "done", "")
-	return false
+	return outcomeDone
 }
 
-// acquireActionSlot 按动作取并发许可，返回归还函数。
+// nodeOutcome 是一台机器的结局。
 //
-// 哪些动作要许可：
+// 为什么需要第三个取值（skipped）：被熔断拦下的那些机器**没有失败**，只是没轮到。
+// 把它们并进 failed 会污染成功率，也违反契约的口径（"未执行"与"失败"必须分开，
+// 见 contract-cli-errors.md §2）。
+type nodeOutcome int
+
+const (
+	outcomeDone nodeOutcome = iota
+	outcomeFailed
+	outcomeSkipped
+)
+
+// isWindowAction 判这个动作是否属于 B 段（不可逆窗口）。
 //
-//	prep      → 写入拍（会重启 containerd）
-//	cutover   → 窗口（不可逆窗口从此开着，直到 join 结束）
-//	join      → 不单独取；它结束时归还 cutover 取的那个（这里返回的正是那把归还函数）
-//	其余      → 不取（facts/verify 是只读或只写本机状态，不改变窗口宽度）
+// 全仓只有这一份判据：冷却的适用面（submit.go 的 needsCooling）与窗口许可、
+// 熔断计数都必须落在同一组动作上，否则会出现"冷却按 cutover 判、熔断按 join 判"
+// 这种没人能推理的一致性。
+func isWindowAction(a contract.Action) bool {
+	return a == contract.ActionCutover || a == contract.ActionJoin
+}
+
+// acquireActionSlot 按动作取**单动作**的并发许可，返回归还函数。
+//
+// 只有 prep 需要：它是"写入拍"（会重启 containerd），与窗口宽度是两件事。
+// 窗口许可（cutover 进、join 出）不在这里取——它必须跨动作持有，见 runNodePipeline。
+// 其余动作（facts/verify/reset）不取许可：它们不改变窗口宽度，也不重启节点组件。
 func (s *Server) acquireActionSlot(ctx context.Context, b *batch, a contract.Action) (func(), bool) {
 	switch a {
 	case contract.ActionPrep:
@@ -150,11 +235,6 @@ func (s *Server) acquireActionSlot(ctx context.Context, b *batch, a contract.Act
 			return nil, false
 		}
 		return s.prepSem.release, true
-	case contract.ActionCutover:
-		if !b.window.acquire(ctx) {
-			return nil, false
-		}
-		return b.window.release, true
 	default:
 		return func() {}, true
 	}
@@ -175,16 +255,34 @@ func (s *Server) recordSyntheticFailure(b *batch, n batchNode, a contract.Action
 
 // argsFor 装配某个动作的参数。
 //
-// 目前只有 `facts` 能自动装配——它本来就不带参数。其余动作的参数（现取运行时配置、
-// 目标集群引用与 CA 指纹、bootstrap token、verify 的期望）要读源/目标集群的控制面配置，
-// 属于切片2；**返回错误而不是 nil**：nil 会让节点回一句"参数类型不对"，
-// 把 hub 的能力缺口伪装成"节点拒绝了这次动作"。要手工跑单个动作做排障，
-// 用 `nodeferry hub dispatch --node ... --action X`：它走同一条下发链路
-// （同一个 Submit、同一个调度器），但**不解决参数缺口**，只是让"能不能下发"可以单独验证。
-func (b *batch) argsFor(a contract.Action) (any, error) {
+// 六个动作各自怎么装：
+//
+//	facts    无参数（它本来就是"读现状"）
+//	prep     现取目标集群控制面的运行时配置（runtimeconfig.go）
+//	cutover  注册表里的目标集群引用 + 源集群 API 主机 + 现场签发的窗口凭据（args_cluster.go）
+//	join     同批次有 cutover 时不带凭据（节点本地那份 0600 的 join-spec.json 就是凭据）
+//	verify   只带期望值（CA 指纹 + 节点本地 API 入口）
+//	reset    按节点本地事实全清（不在默认流水线内，显式点名才会走到）
+//
+// **装配不出来就返回错误**，绝不回退成"发一个空参数让节点去报参数错"：
+// 那会把 hub 的能力缺口伪装成"节点拒绝了这次动作"，两边都查不出真相。
+func (s *Server) argsFor(ctx context.Context, b *batch, a contract.Action) (any, error) {
 	switch a {
 	case contract.ActionFacts:
 		return contract.FactsArgs{}, nil
+	case contract.ActionPrep:
+		// prep 的运行时配置是**现取**的（从目标集群控制面读一次，随本动作下发，不落盘）：
+		// 取值失败就让这一台失败停手，绝不拿半份配置去改节点的 containerd（见 prepArgs）。
+		return s.prepArgs(ctx, b)
+	case contract.ActionCutover:
+		return s.cutoverArgs(ctx, b)
+	case contract.ActionJoin:
+		return s.joinArgs(ctx, b)
+	case contract.ActionVerify:
+		return s.verifyArgs(b)
+	case contract.ActionReset:
+		// reset 不在默认流水线内：能走到这里说明调用方在动作序列里显式点名要它。
+		return s.resetArgs(b), nil
 	default:
 		return nil, fmt.Errorf("%s 的参数装配属于切片2（现取运行时配置 / 目标集群引用 / bootstrap token）："+
 			"批次循环现在只自动装配 facts。要单独验证「能不能下发」，用 `nodeferry hub dispatch --node <id|名字> --action %s`——"+

@@ -474,14 +474,22 @@
    - 这 5 分钟里节点上**一个字都没有**，带外 `recover` 与 hub 路径都一样——所以真正的缺陷是“安静”，
      不是“死锁”。
 
-   已修（`internal/agent/actions/join.go`）：① 给 kubeadm 显式加 `--discovery-timeout=90s`（发现阶段只是读
-   一次 cluster-info ConfigMap，正常亚秒级）；② 动手之前先用动作层新增的可选 `Deps.Logf` 打一行
-   `开始 kubeadm join（目标 …）：发现阶段最长 1m30s…`，带外 `recover` 与 agent 都把它写到 stderr；
-   ③ 失败时若日志里出现上面那句 JWS 措辞，错误里补一句“这通常意味着引导 token 已不可用”。
-   为什么不干脆在 Go 侧给 kubeadm 加一层总超时：kubeadm 各相本来就有界（`kubelet-start` 那段是 4 分钟），
-   在它正常推进时把它杀掉，只会把一次能成的 join 变成一次要人重试的失败。
-   这部分行为目前只有单测覆盖（`TestJoinBoundsDiscovery` / `TestJoinAnnouncesTheSilentStep` /
-   `TestJoinPassesKubeadmOutputToTheHint`），真机复验留给下一轮。
+   已修（`internal/agent/actions/join.go`）：① 动手之前先用动作层新增的可选 `Deps.Logf` 打一行
+   `开始 kubeadm join（目标 …）：这一步可能安静几分钟（kubeadm 在发现阶段自己重试…）`，带外
+   `recover` 与 agent 都把它写到 stderr；② 失败时若日志里出现上面那句 JWS 措辞，错误里补一句
+   “这通常意味着引导 token 已不可用”。
+
+   **“限时”那一半被真机否掉了**：本轮先给 kubeadm 加了 `--discovery-timeout=90s`，结果目标集群这台
+   kubeadm 直接 `unknown flag` 退出——于是**每一次 join 都失败**，连“把节点还原回原集群”那一趟也失败。
+   发现阶段的上限只能由 kubeadm 自己决定，nodeferry 不设自己的限时；也不在 Go 侧给 kubeadm 加总超时：
+   它各相本来就有界（`kubelet-start` 那段是 4 分钟），在它正常推进时把它杀掉，只会把一次能成的 join
+   变成一次要人重试的失败。
+
+   **同一天的真机复验**（`acceptance-14/r-fix2-full.txt`、`r-fix2-recover.log`、`r-fix-recover.log`）：
+   - 进度提示两条路径都落到了 stderr：带外 `recover` 与 hub 路径的 `join`（节点 `agent.log` 第 45 行）；
+   - “凭据还在 + token 已回收”的现场里，`recover` **自己在 300 秒整返回**（退出码 1）——这是 kubeadm
+     内部发现阶段上限的实测值（不是我们的限时）；
+   - 失败信息里确实补上了那句提示（`提示：这条报错通常意味着引导 token 已经不可用…`）。
 3. **`kubelet.conf.bak-*` 会随真实换集群累积**：本轮 `gpu-a1` 上留下 6 份，对应 6 次**真实**的
    换集群 join（每次 `kubelet.conf` 的 CA 与客户端证书都要换，留备份是应当的）；
    [runbook](agent-acceptance-runbook.md) §4.4 那条“不得堆出第二份”说的是**幂等重跑**不许再堆，

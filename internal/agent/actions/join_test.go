@@ -468,7 +468,6 @@ func TestJoinKubeadmCommandLineIsExact(t *testing.T) {
 		" --token abcdef.0123456789abcdef" +
 		" --discovery-token-ca-cert-hash sha256:1111111111111111111111111111111111111111111111111111111111111111" +
 		" --cri-socket unix:///run/containerd/containerd.sock" +
-		" --discovery-timeout=1m30s" +
 		" --ignore-preflight-errors=DirAvailable--etc-kubernetes-manifests," +
 		"FileAvailable--etc-kubernetes-kubelet.conf," +
 		"FileAvailable--etc-kubernetes-pki-ca.crt," +
@@ -518,20 +517,19 @@ func TestJoinAnnouncesTheSilentStep(t *testing.T) {
 	}
 }
 
-// TestJoinBoundsDiscovery 钉住"发现阶段限时"这个显式参数与它的取值。
+// TestJoinDoesNotPassUnverifiedKubeadmFlags 钉住"不往 kubeadm 上挂没在真机验过的旗标"。
 //
-// kubeadm 自己的默认是 5 分钟：对"token 已被回收"这种真因毫无意义（那个 JWS 签名永远不会
-// 出现），那 5 分钟里节点上又没有任何输出。取值本身就是一次权衡，所以这里连数值一起钉住。
-func TestJoinBoundsDiscovery(t *testing.T) {
-	if joinDiscoveryTimeout != 90*time.Second {
-		t.Fatalf("发现阶段限时 = %s，期望 90 秒（改它要先改 joinDiscoveryTimeout 的注释）", joinDiscoveryTimeout)
-	}
-	if joinDiscoveryTimeout >= 5*time.Minute {
-		t.Fatalf("发现阶段限时 %s 不该长到 kubeadm 自己的默认值", joinDiscoveryTimeout)
-	}
+// 2026-11-14 真机教训：为了把发现阶段的重试从 5 分钟收短，加过一个 `--discovery-timeout=90s`；
+// 这台 kubeadm（目标集群的版本）没有这个旗标，直接 `unknown flag` 退出——于是**每一次 join
+// 都失败**，连事后把节点还原回原集群那一趟也失败。发现阶段的上限只能由 kubeadm 自己决定，
+// nodeferry 能做的是把这一步说出来（TestJoinAnnouncesTheSilentStep）并把真因讲清
+// （TestJoinFailureHintNamesTheReclaimedToken）。
+func TestJoinDoesNotPassUnverifiedKubeadmFlags(t *testing.T) {
 	line := strings.Join(joinKubeadmArgs(joinTestSpec()), " ")
-	if !strings.Contains(line, "--discovery-timeout="+joinDiscoveryTimeout.String()) {
-		t.Fatalf("kubeadm 参数里应当显式限时，实际: %s", line)
+	for _, banned := range []string{"--discovery-timeout", "--timeout"} {
+		if strings.Contains(line, banned) {
+			t.Fatalf("kubeadm 参数里出现了没在真机验过的旗标 %s：%s", banned, line)
+		}
 	}
 }
 

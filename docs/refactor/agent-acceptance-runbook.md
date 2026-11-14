@@ -154,11 +154,13 @@
    - **窗口凭据只在"批次还没跑完"时有意义**：批次一结束 hub 就回收引导 token。造现场要把 hub
      **在 join 跑完之前**弄死（真机做法：`cutover,join` 下发后立刻 `kill -9`），否则回收过的
      token 会让 recover 以一条与真实原因无关的 JWS/TLS 报错结束。
-   - **那条 JWS 报错意味着“重试也没用”**：token 被回收后，kubeadm 会每 5 秒重试一次、直到它自己的
-     `--discovery-timeout` 才认输（默认 **5 分钟**），而那段时间节点上没有任何输出，看起来就像挂死了
-     （2026-11-14 曾被据此误判过一次）。nodeferry 现在显式传 `--discovery-timeout=90s`，并在动手前打一行
-     `开始 kubeadm join（目标 …）：发现阶段最长 1m30s…`：看到这行之后安静下来是正常的，超过 90 秒没
-     动静才需要查。真因现在能自证：错误里会补一句“这通常意味着引导 token 已不可用”。
+   - **那条 JWS 报错意味着“重试也没用”**：token 被回收后，kubeadm 会每 5 秒重试一次，直到它自己的
+     发现阶段上限才认输——2026-11-14 实测**整整 300 秒**，那段时间节点上没有任何输出，看起来就像挂死了
+     （当时曾被据此误判过一次）。nodeferry **不设**自己的限时：试过给 kubeadm 加 `--discovery-timeout`，
+     目标集群这台 kubeadm 不认这个旗标，直接 `unknown flag` 退出，反而让每一次 join 都失败。
+     它能做的是两件事：动手前先打一行 `开始 kubeadm join（目标 …）：这一步可能安静几分钟…`；
+     失败时在错误里补一句“这通常意味着引导 token 已不可用”。所以看到那行之后就安静是正常的，
+     安静到 5 分钟以上才需要去查。
    - **目标集群里同名 `Ready` Node 对象还在时，recover 会停在 `kubelet-start`**：这是 kubeadm
      自己的保护，先 `kubectl delete node` 再重试。
    - `kubeadm` 失败会留下 `/etc/kubernetes/bootstrap-kubelet.conf`（明文 token）与半程的

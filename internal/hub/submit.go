@@ -407,6 +407,7 @@ func (s *Server) checkCooling(ctx context.Context, entry string, view NodeView, 
 	if cooldown <= 0 {
 		return nil, ""
 	}
+	// sourceNode 保证 err == nil 时 node 一定非 nil（那条不变式写在那里）。
 	node, err := s.sourceNode(ctx, entry, view, srcCli)
 	if err != nil {
 		// 判据读不到 ≠ 通过：不知道它什么时候来到源集群，就不能说"够久了"。
@@ -434,8 +435,13 @@ func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, sr
 	if srcCli == nil {
 		return nil, fmt.Errorf("源集群的登记 kubeconfig 不可用")
 	}
+	// 下面每个出口都必须满足"err == nil ⇒ node != nil"：nodeReader 用 (nil, nil) 表示
+	// "集群里没有这个节点"，调用方（冷却判据）只会看 err——2026-11-14 真机就是这么把 hub
+	// 打崩的：搬已经离开源集群的节点时 Node/NodeByIP 双双 (nil, nil)，checkCooling 读年龄
+	// 直接 SIGSEGV（panic: invalid memory address，submit.go:418），整个 hub 连同在跑的批次
+	// 一起没了。这道不变式只在这里建立一次，别处就不用各自猜。
 	if !isIPLiteral(entry) {
-		if node, err := srcCli.Node(ctx, entry); err == nil {
+		if node, err := srcCli.Node(ctx, entry); err == nil && node != nil {
 			return node, nil
 		}
 	}
@@ -444,7 +450,14 @@ func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, sr
 	if ip == "" {
 		return nil, fmt.Errorf("这条会话没有可用的对端地址（%q）", view.Addr)
 	}
-	return srcCli.NodeByIP(ctx, ip)
+	node, err := srcCli.NodeByIP(ctx, ip)
+	if err != nil {
+		return nil, err
+	}
+	if node == nil {
+		return nil, fmt.Errorf("源集群里既没有名为 %s 的节点，也没有 InternalIP 为 %s 的节点（它已经离开源集群了？）", entry, ip)
+	}
+	return node, nil
 }
 
 // lookupEntry 把清单条目解析到在线视图里的会话（契约 §2.1 的"唯一解析点"）。
@@ -478,7 +491,7 @@ func (s *Server) lookupEntry(ctx context.Context, key string, srcCli nodeReader)
 		return "", NodeView{}, false
 	}
 	node, err := srcCli.Node(ctx, key)
-	if err != nil {
+	if err != nil || node == nil { // (nil, nil) = 源集群里没有这个节点名
 		return "", NodeView{}, false
 	}
 	for _, ip := range nodeInternalIPs(node) {

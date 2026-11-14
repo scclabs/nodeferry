@@ -118,6 +118,35 @@ func TestReadinessRejectsUnresolvableAndDuplicates(t *testing.T) {
 	}
 }
 
+// TestCoolingSurvivesSourceClusterWithoutTheNode 钉住"源集群里没有这个节点时 hub 不许崩"。
+//
+// 真机来由（2026-11-14）：对一批**已经搬走**的节点再跑 move，冷却判据要读它们在源集群里的
+// Node 年龄。集群读接口用 (nil, nil) 表示"没有这个节点"，而调用方只看 err——checkCooling
+// 于是对着 nil 取年龄，hub 当场 SIGSEGV（整个进程连同在跑的批次一起没了，提交面报
+// "error reading from server: EOF"）。跳过是正确行为：判据读不到 ≠ 通过。
+func TestCoolingSurvivesSourceClusterWithoutTheNode(t *testing.T) {
+	f := newFixture(t)
+	f.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678")
+	window := []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin, contract.ActionVerify}
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
+
+	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, false)
+	if len(res.skip) != 1 || len(res.reject) != 0 || len(res.ready) != 0 {
+		t.Fatalf("源集群里读不到这台节点时应当「按台跳过」：%+v", res)
+	}
+	got := res.skip[0].GetReason()
+	if !contains(got, "冷却") || !contains(got, "源集群") {
+		t.Fatalf("跳过原因要说清判据读不到：%q", got)
+	}
+}
+
+// fakeNodesAbsent 照抄真实集群读接口的"没有这个节点"：(nil, nil)，且 err 也是 nil。
+type fakeNodesAbsent struct{}
+
+func (fakeNodesAbsent) Node(context.Context, string) (*corev1.Node, error) { return nil, nil }
+
+func (fakeNodesAbsent) NodeByIP(context.Context, string) (*corev1.Node, error) { return nil, nil }
+
 func TestCoolingJudgement(t *testing.T) {
 	f := newFixture(t)
 	f.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678")

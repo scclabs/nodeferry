@@ -20,6 +20,44 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-14
+
+### Changed
+
+- **文档按 v0.7 重构后的实现逐条校正**（`README.md`、`docs/runbook.md`、`docs/requirements.md`、
+  `docs/design.md`）：删掉"两侧控制面 `/readyz` 是硬门禁"的说法——hub 从不探集群 `/readyz`
+  （`cluster.ReadyZ` 没有调用点），判据是"这次要用到的 API 调用成不成功"；把 GPU 供给方、Cilium IPAM
+  归属、非 DaemonSet 负载三条**未接线**的判据明确标成人工核对清单，并登记进 `docs/requirements.md` §I；
+  同步冷却/熔断/批次锁与退出码 0–4 的口径、`join`/`verify` 的实际判据（8 项节点本地检查）、
+  `containerd ≥ 2.0.0` 门禁与安装路径。**这一版改的是文档与文案，行为一个字没动。**
+
+- **`docs/verification.md` 归档为 `docs/archive/verification.md`**：实测数字与当时的结论**原样保留**
+  （改写等于篡改历史），只同步了因搬家而失效的相对链接；`README.md` 与 `docs/runbook.md` 里仍在用的
+  "约 40 秒/台"补上指向该记录的溯源链接。
+
+- **`config init --help` 的说明改对**：`~/.nodeferry/config.yaml` 是 `move` 启动时会加载校验的 v0.6.x
+  旧配置，`config check` **不读**它（`configcheck.go` 的 PreRun 直接返回），原文写成"config check 会读它"。
+
+- **退出码 3 的说明改准**（`exitcode.Text` 与根命令帮助）：批次锁争用、整批被就绪核对拒绝，或全部节点
+  被跳过（冷却/熔断）——与 `docs/refactor/contract-cli-errors.md` 和 `move` 的实际分支一致；原文的
+  "节点未连上"会把一种成因说成独立情形。
+
+- **`internal/gate` 的 CNI 插件注释改对**：`requiredCNIPlugins` 随基线形态（kubespray 的 Cilium 部署）
+  落到 `/opt/cni/bin`，不由 nodeferry 下发——staging 下发已随 U5 删除，注释还留着旧形态。
+
+- **`make probe` 从"跑不通的目标"改成能用的**：原命令 `move status` 早已不存在（`make help` 里一直挂着
+  一条必然失败的目标），改为 `hub dispatch --node … --action facts --from … --to … --wait`，语义仍是
+  "只读查看单台节点现状"，参数守卫与 `hub dispatch` 的必需参数对齐。
+
+- **Release 正文里的部署路径改对**：从 `scp` 到 `/usr/local/bin/nodeferry` 改为 runbook §0.1 的
+  `sh install.sh install`（装到 `/root/.nodeferry/bin/nodeferry`，该目录不在 `PATH` 上，调用写绝对路径）。
+
+### Added
+
+- **`docs/archive/` 归档目录与索引**（`docs/archive/README.md`）：写明收录范围、每个文档的归档原因、
+  当前替代文档，以及"归档文档只改路径链接、不动内容"的维护约定；首个归档文档是 `verification.md`，
+  `docs/research/` 与 `docs/refactor/dev-plan-by-boundary.md` 里的引用一并收敛到新路径。
+
 ## [0.7.0] - 2026-11-14
 
 ### Changed

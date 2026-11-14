@@ -1,7 +1,7 @@
 # 并发批量搬运：评估与设计草案（默认 4 台）
 
 > 评估草案，**未实施**。正式行为仍以 [README.md](../../README.md) / [design.md](../design.md) 为准（这两处现在都写"顺序执行"）。
-> 对应 `VERSION` 0.5.2；单台耗时基准见 [verification.md](../verification.md)（38.4–43.2 秒/台，非 GPU 环境）。
+> 对应 `VERSION` 0.5.2；单台耗时基准见 [verification.md](../archive/verification.md)（38.4–43.2 秒/台，非 GPU 环境）。
 > 【事实】= 本仓库代码/文档；【判断】= 评估意见。代码只给**符号名**，行号会漂移。
 
 ## 0. 结论
@@ -119,7 +119,7 @@ wg.Wait()                                       // ★ 必须在 release() 之�
    被取消 ctx、当前步骤**立刻中止**（不是"让它跑完"），凭据清理（`dropJoinEnv` / `dropBootstrapToken`）
    走 `WithoutCancel`、中断后照样执行完。未启动的标 `SkipInterrupted`，在跑的记 `failed`，
    `RunBatch` 返回 `ctx.Err()` → CLI 退 **1**（有失败时失败优先于跳过；真机数据见
-   [verification.md](../verification.md) §0.1）。**不能"返回了但还在动"**。
+   [verification.md](../archive/verification.md) §0.1）。**不能"返回了但还在动"**。
 
    > 真机修正（2026-11-11）：本节初稿写的是"已在跑的继续走完"，实测是**在跑的步骤会被取消**——SIGINT
    > 落在 `cutover` 里会把节点停在"kubelet 已停、身份还在"的中间态，重跑前得先 `systemctl start kubelet`
@@ -286,7 +286,7 @@ P1 已按下面的清单实现并过了 `make ci`（含 `-race`）：
 **有意没做**：fail-fast（D2）；P2 共享缓存（D4）；`status` 并发（D5）；环境变量（D6）；
 把执行机上的跨进程并发拼装成官方用法（旧办法已在 `runbook.md` 里降级为"不再需要"）。
 
-**文档口径**：`docs/verification.md` 与 `docs/ferry/dev-plan.md` 里"经 `--force` 顺序执行"的 **0.4.0 实测记录保持原样**——那是历史测量条件，不是当前行为的承诺。并发后的真机数据另起一节（verification.md §0.1），旧数字一个字没改。
+**文档口径**：`docs/archive/verification.md` 与 `docs/ferry/dev-plan.md` 里"经 `--force` 顺序执行"的 **0.4.0 实测记录保持原样**——那是历史测量条件，不是当前行为的承诺。并发后的真机数据另起一节（verification.md §0.1），旧数字一个字没改。
 
 ## 8. 原始改动清单（存档）
 
@@ -304,7 +304,7 @@ P1 已按下面的清单实现并过了 `make ci`（含 `-race`）：
 - [README.md](../../README.md)（快速开始 + 只有一条编排命令一节的批量说明）
 - [design.md](../design.md) §5 与 §7 第 3 条
 - [runbook.md](../runbook.md)（批量结果表后的五条要点；"起多个进程"那条要降级/删除）
-- [verification.md](../verification.md)（实测口径注明"顺序执行"）
+- [verification.md](../archive/verification.md)（实测口径注明"顺序执行"）
 - 旧的 `docs/ferry/`（`prd.md`、`p0-checklist.md`、`control-plane.md`、`dev-plan.md`、`contract.md`）：
   
   `docs/ferry/control-plane.md`、`docs/ferry/dev-plan.md`
@@ -318,5 +318,5 @@ P1 已按下面的清单实现并过了 `make ci`（含 `-race`）：
 控制面，清单 3 台、并发度钳到 3）：往返各一次真搬 —— A 向（无 `--force`）墙钟 **50.5 s**、
 B 向（带 `--force`）墙钟 **44.7 s**，同日串行基线 126.1 s / 130.8 s；`--plan` 并发 **3.5 s** vs
 `--concurrency=1` **6.8 s**。完整记录（含报告头字段与产物路径）见
-[verification.md](../verification.md) §0.1，上线记录见
+[verification.md](../archive/verification.md) §0.1，上线记录见
 `deploy/scheduled-ferry/README.md`（该目录随 U5 删除）。

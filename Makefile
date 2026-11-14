@@ -176,6 +176,6 @@ clean: ## 清理构建产物
 	$(RM) -r -- bin dist
 
 .PHONY: probe
-probe: ## 只读查看单台节点现状（NODE=<ip|name>，需执行机已与该节点 SSH 互信）
-	@test -n "$(NODE)" || { echo "用法: make probe NODE=<ip|name>"; exit 2; }
-	$(BIN) move status --config examples/nodeferry.yaml --node $(NODE)
+probe: ## 只读查看单台节点现状（NODE=<ip|name> FROM=<源集群> TO=<目标集群>，走 hub 提交面）
+	@test -n "$(NODE)" && test -n "$(FROM)" && test -n "$(TO)" || { echo "用法: make probe NODE=<ip|name> FROM=<源集群> TO=<目标集群>"; exit 2; }
+	$(BIN) hub dispatch --node $(NODE) --action facts --from $(FROM) --to $(TO) --wait

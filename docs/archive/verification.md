@@ -1,8 +1,12 @@
 # 真机验证记录
 
-本文件只记录**在真实集群上跑出来的数字与结论**，不写设计意图（设计见 [design.md](design.md)）。
+本文件只记录**在真实集群上跑出来的数字与结论**，不写设计意图（设计见 [design.md](../design.md)）。
 集群名与地址一律写成文档占位（集群 A / 集群 B、`192.0.2.0/24`）——具体地址属于环境，不属于项目；
 日期、耗时、`PASS/WARN/FAIL` 计数与全部结论都是实测原值。
+
+> **已归档**：本文件在 U5 文档收敛时移入 `docs/archive/`，作为历史测量记录**不再随实现更新**；
+> 文中的相对链接已按新位置改写。当前的要求、运行与验收文档见 [../requirements.md](../requirements.md)、
+> [../runbook.md](../runbook.md) 与 [../refactor/agent-acceptance-runbook.md](../refactor/agent-acceptance-runbook.md)。
 
 > **本文件是历史测量记录。**第 1 节起是 0.2.x 时期的快照；第 0 节是 0.4.0 的复测。两者的命令面
 >（`move` / `join` / `audit` / `registry` / `ssh`、本地 flock、内嵌节点脚本）**都已经不是当前实现**：
@@ -10,7 +14,7 @@
 > 并发/冷却/熔断/限速全部归 hub。因此文中的命令名、步骤数、`--plan`/`--force`/`--allow-*` 之类的旗标
 > 都不存在了，**只有"身份平移本身的耗时量级"（约 40 秒/台）仍然可用**——那是节点上真实发生的动作，
 > 与客户端形态无关。当前的真机验收流程见
-> [docs/refactor/agent-acceptance-runbook.md](refactor/agent-acceptance-runbook.md)。
+> [docs/refactor/agent-acceptance-runbook.md](../refactor/agent-acceptance-runbook.md)。
 
 ## 0. 0.4.0 复测（2026-11-06）
 
@@ -107,7 +111,7 @@ k8s v1.36.4｜containerd 2.3.5｜Ubuntu 24.04｜内核 6.8。**测量经 `--forc
   而两条自动重跑路径都不通：`--to <目标>` 被 preflight 拦（"kubelet 状态为 inactive"），
   `--to <原集群>` 走"只做验收"、会一直等 Ready 直到 `move.readyTimeout`（默认 300 s）才报超时
   （同一命令在回退位 0.5.0 上表现**完全一致**，不是本次改动引入的）。
-- 恢复（已写进 [runbook.md](runbook.md) §3.4）：先 `systemctl start kubelet`，约 30 秒后两台重回
+- 恢复（已写进 [runbook.md](../runbook.md) §3.4）：先 `systemctl start kubelet`，约 30 秒后两台重回
   集群 A、`move status` 报正常；随后整份清单重跑一次 **5/5 成功**，五台最终全部在集群 A。
 
 **结论修正**：原先文档写的是“中断不会打断已在跑的机器”，**实测是会被取消当前步骤**的；
@@ -137,7 +141,7 @@ k8s v1.36.4｜containerd 2.3.5｜runc 1.4.3｜Pod CIDR 与 Cilium 池 `10.244.0.
 | --- | --- |
 | 交叉编译 | `CGO_ENABLED=0 GOOS=linux GOARCH=amd64`（另含 arm64） |
 | 产物 | 静态链接 ELF（`file` 判定 statically linked），45 MB |
-| 部署位置 | `192.0.2.21:/usr/local/bin/nodeferry`、`192.0.2.31:/usr/local/bin/nodeferry`（sha256 `3ba91b04dfe74014…`）。本次验证时的部署位置就是这个；此后项目约定统一到 `/root/.nodeferry/bin/nodeferry`，见 [install.sh](../install.sh) 与 `docs/runbook.md` §0 |
+| 部署位置 | `192.0.2.21:/usr/local/bin/nodeferry`、`192.0.2.31:/usr/local/bin/nodeferry`（sha256 `3ba91b04dfe74014…`）。本次验证时的部署位置就是这个；此后项目约定统一到 `/root/.nodeferry/bin/nodeferry`，见 [install.sh](../../install.sh) 与 `docs/runbook.md` §0 |
 | 就地运行 | 两台控制面上 `nodeferry version` 正常，`move --plan` 就地执行成功 |
 
 ## 2. 发现的控制面信任问题
@@ -148,7 +152,7 @@ k8s v1.36.4｜containerd 2.3.5｜runc 1.4.3｜Pod CIDR 与 Cilium 池 `10.244.0.
 自身 1 条，`.31` 共 15 条）。
 
 结论与实现无关，今天仍然成立：**执行机的 `known_hosts` 必须真实可信**。当前版本把这件事完全交给
-系统 `ssh`——工具既不代管也不放宽校验，用错信任库会立刻连接失败（见 [runbook.md](runbook.md) §0）。
+系统 `ssh`——工具既不代管也不放宽校验，用错信任库会立刻连接失败（见 [runbook.md](../runbook.md) §0）。
 
 ## 3. 真实跨集群平移（往返各一次，同一台节点 192.0.2.54）
 
@@ -203,4 +207,4 @@ Cilium IPAM `10.244.11.0/24`（属集群 A 池）、代理 upstream = 集群 A �
 
 **注意时效**：这份记录之后，SSH 传输层换成了系统 `ssh`、节点侧不再留归档、命令面收敛为
 `move` + `version`。这些改动都跑过单元测试，但**没有重上真机**——下一次动作应按
-[runbook.md](runbook.md) 先做 `move status` 与 `move --plan`，再走一次完整往返。
+[runbook.md](../runbook.md) 先做 `move status` 与 `move --plan`，再走一次完整往返。

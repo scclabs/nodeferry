@@ -49,7 +49,8 @@ var expectedSysctl = []struct{ Key, Value string }{
 }
 
 // requiredCNIPlugins 是 Cilium 形态下节点必须具备的 CNI 插件。
-// 它们由 nodeferry 的 staging 下发，不是集群自带，所以缺失一定是环境问题。
+// 它们随基线形态（kubespray 的 Cilium 部署）落到 /opt/cni/bin，不由 nodeferry 下发
+// （U5 已随脚本面删除 staging 下发），所以缺失一定是环境问题。
 var requiredCNIPlugins = []string{"cilium-cni", "portmap", "host-local", "loopback", "bridge"}
 
 // gate 统计一节内的门禁失败数：全通过才打一行 ok，免得日志里堆几十行噪音。

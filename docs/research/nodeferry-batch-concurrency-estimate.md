@@ -1,7 +1,7 @@
 # nodeferry 批量搬运并发度与总耗时估算
 
 调研时间：2026-11（以仓库现状与检索到的内容为准）
-关联文档：[nodeferry-concurrent-batch-move.md](nodeferry-concurrent-batch-move.md)（并发设计评估）、[../design.md](../design.md) §5、[../verification.md](../verification.md) §0 / §0.1、[apiserver-concurrency-test/README.md](apiserver-concurrency-test/README.md)（SSH 扇出调研）
+关联文档：[nodeferry-concurrent-batch-move.md](nodeferry-concurrent-batch-move.md)（并发设计评估）、[../design.md](../design.md) §5、[../archive/verification.md](../archive/verification.md) §0 / §0.1、[apiserver-concurrency-test/README.md](apiserver-concurrency-test/README.md)（SSH 扇出调研）
 
 标注约定：**【事实】**＝可在仓库或来源中查证；**【推断】**＝基于事实的工程估算，未经真机验证。
 
@@ -21,7 +21,7 @@
    - `.21` 已设为 `MaxStartups 100:30:500`，并保持。
    - 【推断】在会话限流（每个 ControlPath 上限约 8，超出排队）实现并实测通过之前，**建议并发不超过约 10**。更高并发需以 apiserver 调研文档 §4 的分级爬坡结果为准。
 
-4. **单台耗时基准**。【事实】非 GPU 环境实测 38.4–43.2 秒/台（[verification.md §0](../verification.md)）；并发 3 时 44.7–50.5 秒，并发 5 时 33–49 秒，低并发下单台基本不被拖慢（[verification.md §0.1](../verification.md)）。GPU 路径尚未真机验证。
+4. **单台耗时基准**。【事实】非 GPU 环境实测 38.4–43.2 秒/台（[verification.md §0](../archive/verification.md)）；并发 3 时 44.7–50.5 秒，并发 5 时 33–49 秒，低并发下单台基本不被拖慢（[verification.md §0.1](../archive/verification.md)）。GPU 路径尚未真机验证。
 
 5. **总耗时估算**（单台按约 40 秒，并发拖慢按 +20%~+75%，**假设并发已可稳定执行**）：
 
@@ -61,9 +61,9 @@
 | `README.md`、`docs/design.md`、`docs/runbook.md`、`docs/ferry/*` | ✅ 已提交 `e2702ce` |
 | `deploy/scheduled-ferry/{tick-win.sh,README.md}`（`CONCURRENCY_MAX=100`；crontab 给 `CONCURRENCY=100`） | ✅ 已提交 `e2702ce` |
 | SSH 连接复用（`ControlDir` → `~/.nodeferry/ssh`） | ✅ 已提交 `66d9e58` |
-| `docs/verification.md` 补一次真机并发压测记录 | ❌ **仍缺**，见 §3 |
+| `docs/archive/verification.md` 补一次真机并发压测记录 | ❌ **仍缺**，见 §3 |
 
-> 历史记录类文档（`CHANGELOG.md`、`docs/verification.md` §0.1、`docs/research/nodeferry-concurrent-batch-move.md` 的决策条目）**按原样保留**——它们记的是当时的事实，改写等于篡改历史。新值以本文与代码为准。
+> 历史记录类文档（`CHANGELOG.md`、`docs/archive/verification.md` §0.1、`docs/research/nodeferry-concurrent-batch-move.md` 的决策条目）**按原样保留**——它们记的是当时的事实，改写等于篡改历史。新值以本文与代码为准。
 
 ---
 

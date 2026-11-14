@@ -26,8 +26,8 @@ const (
 	Failure = 1
 	// Usage：用法错误——参数/标志写错，什么都没做。
 	Usage = 2
-	// NotRun：本次**未执行**（跳过）——例如抢不到锁、整批被中断、节点没连上。
-	// 被跳过的节点没有被碰过，重跑即可，因此它不是失败。
+	// NotRun：本次**未执行**（跳过）——批次锁被别的作业占着、整批被就绪核对拒绝，
+	// 或全部节点都被跳过（冷却/熔断）。被跳过的节点没有被碰过，重跑即可，因此它不是失败。
 	NotRun = 3
 	// HubUnreachable：提交面不可用——`move` 连不上 hub 的 unix socket（hub 没启动 / 没监听）。
 	// 单列的理由：它与"节点失败"是两件事（前者没进入任何破坏性步骤，后者可能已经动了节点），
@@ -46,7 +46,7 @@ func Text(code int) string {
 	case Usage:
 		return "用法错误（参数或标志写错，什么都没做）"
 	case NotRun:
-		return "本次未执行（跳过：争用、中止或节点未连上）"
+		return "本次未执行（跳过）：批次锁争用、整批被就绪核对拒绝，或全部节点被跳过（冷却/熔断）"
 	case HubUnreachable:
 		return "连不上 hub（hub 未启动或未监听提交 socket）：什么都没做"
 	default:

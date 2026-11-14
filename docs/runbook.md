@@ -9,10 +9,12 @@
 ### 0.1 部署二进制（执行机与全部节点）
 
 执行机与节点都没有 Go 工具链，所以在开发机构建、把产物连同仓库根的 [install.sh](../install.sh)
-一起送过去，由脚本校验并落盘（把 Release 附带的 `.sha256` 一起送过去，脚本就会自动校验）：
+一起送过去，由脚本校验并落盘（带上同名 `.sha256` 脚本就自动校验，没有则只警告）：
 
 ```bash
 make build-linux
+# 校验和要自己生成：make build-linux 只产出二进制（Release 页那份由发布工作流生成）
+(cd bin && { sha256sum nodeferry-linux-amd64 2>/dev/null || shasum -a 256 nodeferry-linux-amd64; } > nodeferry-linux-amd64.sha256)
 scp install.sh bin/nodeferry-linux-amd64 bin/nodeferry-linux-amd64.sha256 root@<主机>:/root/
 ssh root@<主机> 'cd /root && sh install.sh install'
 ```
@@ -39,7 +41,7 @@ nodeferry config check                     # 三个角色的配置一次全查
 scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 ```
 
-生成后**自己再看一眼控制面列表**（少写一台 = 少一个 apiserver 入口；验收会拿它核对节点）。
+生成后**自己再看一眼控制面列表**（少写一台 = 少一个 apiserver 入口；`cutover` 会拿它渲染节点本地代理的 upstream，渲染前排序去重，所以同一批节点写出同一份内容）。
 已存在的文件不会被覆盖：要重来就删掉它，再跑一次 `config init`。
 
 ### 0.3 建 CA 与 hub 证书
@@ -50,8 +52,9 @@ nodeferry ca init
 
 生成四个文件（路径取自 `hub.yaml` 的 `pki` 段，默认 `~/.nodeferry/pki/`）：`ca.crt`/`ca.key`
 （**证书要分发到节点当信任锚，私钥必须留在执行机**）与 `hub.crt`/`hub.key`。
-服务端证书的 SAN 取 `hub.yaml` 的 `listen.address`——agent 校验"连的是不是真 hub"只看这个值，
-所以写 `0.0.0.0` 或域名会被直接拒绝。已存在即整体拒绝（换 CA 要重新给所有节点入网，必须是人的决定）。
+服务端证书的 SAN 取 `hub.yaml` 的 `listen.address`（外加 hub 本机主机名）——agent 拨号时 `ServerName`
+取的就是 `agent.yaml` 的 `hub` 主机，SAN 对不上握手就失败，所以写 `0.0.0.0` 或域名会被直接拒绝
+（"连的是不是真 hub"另有信任锚即 CA 钉着）。已存在即整体拒绝（换 CA 要重新给所有节点入网，必须是人的决定）。
 
 `hub.yaml` 里至少要有：
 
@@ -91,8 +94,9 @@ systemd 交给进程的 `HOME` 未必是运行用户的家目录（真机 2026-1
 `hub.yaml` / `agent.yaml` / 凭据一个都找不到）。上面的例子以 root 跑；换成别的用户时，
 `HOME` 与 `ExecStart` 的路径都要跟着换成那个用户的家目录。
 
-**hub 不要以 root 运行**：配置校验阶段就会拒绝特权端口，其余端口禁区（NodePort 段、Linux 临时
-端口段、K8s 组件固定端口）也会被拦下并说明理由（见 `internal/rolecfg`）。
+**hub 不需要以 root 运行**：配置校验阶段就会拒绝特权端口（< 1024），其余端口禁区（NodePort 段、Linux
+临时端口段、K8s 组件固定端口）也会被拦下并说明理由（见 `internal/rolecfg`）。上面那份单元示例与
+`install.sh` 的默认落点都按 root 写（`/root/.nodeferry/`）——那是目录约定，不是权限要求。
 
 ### 0.5 给节点入网
 
@@ -110,7 +114,7 @@ trustAnchor:
   caCert: /root/.nodeferry/pki/ca.crt     # hub CA（信任锚；可从 token 文件里取）
 tokenFile: /root/.nodeferry/enroll.yaml   # 一次性入网凭据
 stateDir: /root/.nodeferry/state          # 执行进度账（0600，append-only）
-toolsDir: ~/.nodeferry/tools              # 动作日志、staging、窗口内 join 凭据（`~` 按节点自己的 $HOME 展开）
+toolsDir: ~/.nodeferry/tools              # join 日志（logs/）与窗口内那份明文 join 凭据（`~` 按节点自己的 $HOME 展开）
 ```
 
 节点上（systemd 同样可用）：
@@ -167,9 +171,9 @@ nodeferry status --batch <批次 id>                          # 看进度
 | 情况 | 处理 |
 | --- | --- |
 | 节点身份定位不了（CA 既不属于源也不属于目标） | 整台跳过并留痕：先人工确认它到底在哪套集群；确实是要接入的机器就把它登记进注册表或走无源形态 |
-| 节点上有**完整的**外来身份（CA + `kubelet.conf`，正活在另一套集群里） | 属于源集群时按正常有源路径处理；不属于任何已注册集群时会被门禁拦下：确认要复用时用 `hub dispatch --action reset` 显式清理（不可逆） |
-| 源集群里有非 DaemonSet 负载 | 与业务确认可中断，或先驱逐。**已终结**（Succeeded/Failed）的 Pod 不算：GPU Operator 的 `nvidia-cuda-validator` 是一次性 Job，拿它拦人等于永远拦不下去 |
-| 目标集群有同名对象且是**这台机器的死记录** | 无需操作：工具自动清理后按全新节点加入（报告里会写明清理了什么） |
+| 节点上有**完整的**外来身份（CA + `kubelet.conf`，正活在另一套集群里） | 属于源集群时按正常有源路径处理；CA 不在注册表里则**定位判为归属不明、整台跳过并留痕**——人工确认后确实要复用，再用 `hub dispatch --action reset` 显式清理（不可逆） |
+| 源集群里有非 DaemonSet 负载 | 工具**不**检查这一点，纯人工：与业务确认可中断，或先驱逐。**已终结**（Succeeded/Failed）的 Pod 不算：GPU Operator 的 `nvidia-cuda-validator` 是一次性 Job，拿它拦人等于永远拦不下去 |
+| 目标集群有同名对象且是**这台机器的死记录** | 无需操作：工具自动清理后按全新节点加入（清理动作记在 hub 日志里，报告里没有这一项） |
 | 目标集群有同名节点，且是**活的成员或归属不明** | 拒绝执行并说明原因：先弄清楚这个名字属于哪个集群 |
 | 节点刚被搬来过（源集群里该 `Node` 年龄小于冷却阈值） | 本批**跳过**（不是失败）：确认要立刻搬回就加 `--force-cooling` |
 | 批次被就绪核对整批拒绝（退出码 3） | 什么都没提交，按报告里的原因处理后重跑 |
@@ -183,8 +187,8 @@ nodeferry move --from A --to B --nodes nodes.txt          # 一批（默认等�
 nodeferry move --from A --to B --nodes nodes.txt --detach # 提交即返回
 ```
 
-- 正常耗时**约 40 秒**/台（含 Ready 等待；0.4.0 真机实测 38.4–43.2 秒/台，非 GPU 环境。
-  该数字来自身份平移本身，与客户端形态无关）；
+- 正常耗时**约 40 秒**/台（0.4.0 真机实测 38.4–43.2 秒/台，含当时的 Ready 等待，非 GPU 环境，见[原始记录](archive/verification.md)。
+  该数字来自身份平移本身，与客户端形态无关；当前实现的 `verify` 只等本机 API 入口，不等集群侧 Ready）；
 - 进度按事件流实时打印；`--detach` 时只给"已提交"的报告，之后用 `status` 看；
 - 中断（Ctrl-C）是安全的：**重跑同一条命令就是续跑**（hub 每次都按节点现状重新定位与裁剪动作）；
 - 护栏全在 hub 一侧：窗口宽度（默认 50）、写入拍宽度（默认 10）、冷却（默认 2 小时）、熔断（默认连续
@@ -200,7 +204,7 @@ nodeferry move --from A --to B --nodes nodes.txt --report /root/.nodeferry/logs/
 报告（`nodeferry.report/v1`）给每台机器逐动作的状态与原因，受理阶段被跳过的机器在
 `batches[].skipped[]` 里单列。字段冻结在 [contract-report.md](refactor/contract-report.md)。
 
-退出码：**0 成功 · 1 有节点真的失败 · 2 用法错误 · 3 本次未执行（整批被拒或全部跳过）· 4 连不上 hub**。
+退出码：**0 成功 · 1 有节点真的失败 · 2 用法错误 · 3 本次未执行（批次锁争用、整批被拒或全部跳过）· 4 连不上 hub**。
 3 与 1 刻意分开："没执行"不该计入成功率分母。
 
 ## 3. 失败处理
@@ -216,11 +220,13 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 - `cutover` 失败：**重跑**继续。删源集群记录与代理渲染都是幂等的（删已删的对象、渲染收敛到同一份
   配置）；若中断在"停 kubelet 之后、销毁身份之前"，节点处于"半摘除"，重跑时会按节点现状接着做完，
   不要求额外参数。决定不搬了就**掉头**：`nodeferry move --from B --to A --node <ip>`；
-- `join` 失败：动作日志尾部会带 `kubeadm join` 的原文与节点 `kubelet` 最近若干行；常见原因是节点
-  时间不同步、代理未生效、目标集群侧准入被拒。修好后**重跑**（会重新准备 token 并再 join 一次）；
-- `verify` 失败：看具体判据。地址块那条判的是"`CiliumNode` 的地址块落在目标集群 IPAM 池内、
-  掩码与 `cluster-pool-ipv4-mask-size` 一致"；不满足说明节点带着源集群的旧块 join 了——先弄清残留
-  对象归谁（工具**只**自动清理"已死且确属本机"的记录，活的成员会拒绝），再重跑。
+- `join` 失败：错误里会带 `kubeadm join` 的原文、完整日志路径与日志尾部（日志落在 `toolsDir/logs`）；
+  常见原因是节点时间不同步、代理未生效、目标集群侧准入被拒。kubelet 侧不会自动附带，要看
+  `journalctl -u kubelet`。修好后**重跑**（会重新准备 token 并再 join 一次）；
+- `verify` 失败：报告里给的是八条判据里哪几条不通过（`kubelet-active` / `kubelet-conf` / `ca-fingerprint` /
+  `kubelet-server` / `client-cert-cn` / `kubelet-port` / `containerd-active` / `api-healthz`）。
+  **地址块不在其中**：工具不判 `CiliumNode` 的 IPAM，加载项与地址块归属要人工核对；集群侧残留对象的
+  清理判据是"已死且确属本机"（活的成员会拒绝）。
 
 撤销语义：**撤销一次搬迁就是反向再搬一次**，没有单独的 `rollback` 子命令。只要节点上还有一套能用的
 身份与组件，`move --from B --to A` 就能把它搬回去：还持有旧身份就正常摘除后接入，已被摘除成孤儿
@@ -229,8 +235,8 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 
 > **例外：kubelet 已经被停掉时，先把节点站起来再重跑**（真机实测，2026-11-11）。`cutover` 的第一步
 > 就是停 kubelet，所以中断落在这里会留下"kubelet inactive、身份文件还在、节点在源集群里 NotReady"
-> 的机器。此时两条自动路径都不通：正向会被门禁拦住（"节点 kubelet 状态为 inactive"），反向走
-> "只做验收"、会一直等 Ready 直到超时——看着像卡死，其实是在等一个永远不会 Ready 的节点。
+> 的机器。此时两条自动路径都到不了终点：正向的 `join` 判"这台已经注册"时要求 kubelet active，
+> 反向走"只做验收"时 `verify` 的 `kubelet-active` 那条会判不通过。
 > 正确顺序是先让它站起来：
 >
 > ```bash
@@ -246,8 +252,8 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 | 现场 | 语义与处理 |
 | --- | --- |
 | hub 重启 | **批次不恢复**（运行态不落盘）：agent 重连后补报状态，在线视图自动恢复；要接着搬就重新提交同一批（幂等） |
-| agent 掉线 | 这台机器在视图里变 `offline`；已下发的动作在节点上继续落进度账，重连后补报。恢复不了就上节点看 `stateDir` 与 `toolsDir/logs` |
-| 动作卡住 | `status` 看是哪个动作、卡多久；节点上 `toolsDir/logs` 有该动作的原文日志 |
+| agent 掉线 | 这台机器在视图里变 `offline`；已下发的动作在节点上继续落进度账，重连后补报。恢复不了就上节点看 `stateDir`（进度账）与 `toolsDir/logs`（join 的原文日志） |
+| 动作卡住 | `status` 看是哪个动作、卡多久；`join` 的原文日志在节点 `toolsDir/logs`，其余动作的过程输出走 agent 自己的日志（stderr，systemd 下即 `journalctl`） |
 | 需要单动作排查 | `nodeferry hub dispatch --node <ip> --action facts --from A --to B --wait`（走同一个提交面、同一批护栏，**不是旁路**） |
 
 ### 3.2 新节点上线前的准备（nodeferry 不做这一步）
@@ -260,14 +266,20 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 | 类别 | 必须已具备 |
 | --- | --- |
 | 操作系统 | cgroup v2、内核 ≥ 5.13、swap 已关、`nft` 可用、10 项内核参数、主机名可解析 |
-| 容器运行时 | containerd 已装且在跑、`SystemdCgroup = true`、`/etc/containerd/certs.d` 镜像加速、runc 可执行 |
-| kubelet | `/usr/local/bin/kubelet`、`kubelet.service`、`/etc/kubernetes/kubelet.env`、`/etc/kubernetes/kubelet-config.yaml` |
+| 容器运行时 | containerd 已装且在跑、版本 ≥ 2.0.0、`SystemdCgroup = true`、`/etc/containerd/certs.d` 镜像加速、runc 可执行 |
+| kubelet | `/etc/kubernetes/kubelet-config.yaml` 读得到且 `cgroupDriver = systemd`、kubelet 版本落在支持区间（1.34–1.36）、`systemctl` 起得来（`join` 与 `verify` 都要求 active） |
 | 本地 API 代理 | `/etc/kubernetes/manifests/nginx-proxy.yml` + `/etc/nginx/nginx.conf`（upstream 非空）；清单里要能读出 `image`，且该镜像最好已在本地（工具只沿用，不提供镜像） |
 | CNI | `/opt/cni/bin` 含 `cilium-cni/portmap/host-local/loopback/bridge`；`/etc/cni/net.d` 存在（不要手写配置） |
 
+上表每一行都是门禁的**硬失败**判据，例外只有两处、门禁只记一行 WARN 放行：containerd 版本读不到
+（运行时由 `prep` 负责，判不了不等于会坏）、代理镜像不在本地。另有几项属**形态偏离**（kubelet 二进制不在
+`/usr/local/bin`、缺 `/etc/kubernetes/kubelet.env`、没开 `protectKernelDefaults`、开了 `serverTLSBootstrap`），
+工具照样搬，只在门禁输出里提示一句——逐条见 `internal/gate`。
+
 准备途径：**用 kubespray 把这台机器部署成节点**（项目基线就是 kubespray v2.32.0 的产物）。
-搬运行时资产的老办法（`prepare` 子命令、staging 下发）已随 U5 的脚本面清理删除；现在
-`toolsDir/staging` 只由 `prep` 动作自用（运行时配置与镜像加速的下发），不承担"纳管裸机"。
+搬运行时资产的老办法（`prepare` 子命令、staging 下发）已随 U5 的脚本面清理删除：`prep` 现在直接写
+`/etc/containerd/config.toml` 与 `/etc/containerd/certs.d/<前缀>/hosts.toml`（改前先备份，权限 0644），
+不在节点上留副本；`toolsDir/staging` 已无人写入（只有 `facts` 还在量它的占用），工具不承担"纳管裸机"。
 
 ## 4. 平移后
 
@@ -275,16 +287,21 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 nodeferry status --batch <批次 id>       # 每台的动作状态与原因
 ```
 
-确认：节点在目标集群 Ready、CA 属于目标集群、代理 upstream 等于目标控制面清单、
-Cilium 分配的地址块落在目标集群 IPAM 池内、cilium-agent 就绪、客户端证书有效期正常
-（这些正是 `verify` 动作的判据）。
+工具替你判的（`verify` 的八条）：节点 CA 指纹属于目标集群、`kubelet.conf` 在且 server 指向目标入口、
+客户端证书 CN == 主机名、kubelet 与 containerd 在跑、10250 在听、本机 API 入口 `/healthz` 通。
+工具**不**判、要人工确认的：目标集群里该节点 `Ready`、`CiliumNode` 的地址块落在集群 IPAM 池内、
+`cilium-agent` 就绪、代理 upstream 与目标控制面清单一致。
 
-> `Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不相等是**正常现象**，判据只看 Cilium 的块是否
-> 落在集群池内（原因见 [design.md](design.md) 的"谁决定节点的地址块"）。
+> `Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不相等是**正常现象**，要看的是 Cilium 的块是否
+> 落在集群池内（原因见 [design.md](design.md) 的"谁决定节点的地址块"）。这条要人工核对：
+> `verify` 不查 IPAM。
 >
-> 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；验收会轮询等待。
+> 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；`verify` 只对节点本机的
+> API 入口 `/healthz` 轮询等待（上限 30 秒），集群侧的收敛要自己看。
 
-清理建议：节点 `toolsDir` 下的 `staging` 与 `logs` 会随作业累积（每次 `prep` 的运行时配置、
-每次 join 的 `kubeadm` 日志），可定期清理；`stateDir` 的进度账是**事实记录**，保留即可（很小）。
+清理建议：节点上会累积的是 `toolsDir/logs` 里的 join 日志（`kubeadm-join-<时间戳>.log`），可定期清理；
+`toolsDir/join-spec.json` 是窗口内落盘的明文 bootstrap token（工具不主动删——它是窗口内"只能向前"的依据，
+要清就跑 `reset`，`join-credential` 排在清理列表最前）；`staging` 目录当前已无人写入。
+`stateDir` 的进度账是**事实记录**，保留即可（很小）。
 `~` 指该主机自己的 `$HOME`（默认 root 即 `/root/.nodeferry`）。
 旧版本的 `/root/tools` 与 `/root/tools/jobs`（台账残留，当前版本不再写入）可以直接删除。

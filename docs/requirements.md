@@ -103,12 +103,17 @@ vm.panic_on_oom                        0
 
 | 前提 | 判据 | 说明 |
 | --- | --- | --- |
-| 源与目标集群的控制面都健康 | 两侧各查 CA 指纹 + apiserver `/readyz` | 目标侧有问题先修集群，不冒险搬；撤销的正道是反向再 move 一次 |
-| 执行机能读集群 | `kubectl --kubeconfig <cfg> get --raw /readyz` | `config init` 登记时用，落 `~/.nodeferry/kubeconfig/<集群名>.conf`（0600） |
+| 源与目标集群的控制面都可用 | 源集群读 `Node`（冷却年龄、node 名 → IP）；目标集群写引导 token Secret、读/删同名 `Node`/`CiliumNode`/CSR | hub **不**主动探 `/readyz`：判据就是这些 API 调用成不成功（见下面"判据的边界"） |
+| 执行机能读集群 | 用 kubeconfig 列出 `Node`、取控制面角色节点（`control-plane`／`master` 标签）的 `InternalIP` | `config init` 登记时的一次性动作，落 `~/.nodeferry/kubeconfig/<集群名>.conf`（0600） |
 | hub 能经 API 签发引导 token | 写 `bootstrap.kubernetes.io/token` Secret（`prep` 动作） | 不再需要"SSH 上控制面跑 `kubeadm token create`" |
-| 目标 apiserver 从节点可达 | `curl -sk https://<目标控制面>:6443/healthz` | join 必然失败 |
+| 目标 apiserver 从节点可达 | 没有独立探测：靠 `join` 自己失败并留日志（`verify` 只探节点本机的 `127.0.0.1:6443/healthz`） | join 必然失败 |
 | 节点能连到 hub | 节点到 `hub.yaml` 的 `listen.address:port`（默认 27443）通 | agent 只出站；连不上就没有任何动作 |
 | hub 与 move 同机 | `move.yaml` 与 `hub.yaml` 的 `socket` 是同一个值 | 提交面是本机 unix socket，不做 TCP 转发 |
+
+**判据的边界**：hub 不主动探集群健康——`/readyz` 没有调用点（`internal/cluster.ReadyZ` 已实现但未接线，
+见 §I）。每次搬运真正被判的是"这次要用到的那几个 API 调用成不成功"（源集群读 `Node`、目标集群写 token
+Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在线体现（不在线按跳过或整批拒绝处理）；提交面
+能不能连上由 `move` 自己退 4；目标 apiserver 从节点可达没有独立探测，靠 `join` 自己失败留日志。
 
 **不再需要 SSH**：v0.6.x 的形态要求"执行机能免密登录每个控制面与计算节点"，那条通路已在 U5 删除。
 现在节点侧唯一的通道是 agent 主动拨到 hub 的 mTLS 连接，执行机侧唯一的通道是本机 unix socket。
@@ -139,10 +144,12 @@ vm.panic_on_oom                        0
 
 基线集群**默认不含任何 GPU 栈**（kubespray v2.32.0 的 NVIDIA role 默认关闭），
 所以真正要问的是"目标集群装了什么、会不会动宿主机驱动"。兼容矩阵与驱动生命周期见
-[compatibility.md](compatibility.md)。节点侧判据在 `internal/nodefacts` 的事实里一次采完
-（`gpu_*` / `device_plugins` / `cdi_dirs`），目标侧的供给方由 `internal/cluster` 的两条证据给出：
-`GPUProviderDaemonSets()`（**全部命名空间**，GPU Operator 默认在 `gpu-operator`、裸 device plugin
-常在 `kube-system`）与 `GPUCapacityNodes()`（有没有节点在 `allocatable` 里真在卖 `nvidia.com/gpu`）。
+[compatibility.md](compatibility.md)。节点侧事实在 `internal/nodefacts` 里一次采完（`gpu_*` /
+`device_plugins` / `cdi_dirs`），但**目前没有任何判据消费它们**：决策拍不读 GPU 事实，也不报警。
+目标侧的两条查询——`GPUProviderDaemonSets()`（**全部命名空间**，GPU Operator 默认在 `gpu-operator`、
+裸 device plugin 常在 `kube-system`）与 `GPUCapacityNodes()`（有没有节点在 `allocatable` 里真在卖
+`nvidia.com/gpu`）——已实现但**未接线**（无调用点，见 §I）。下面这张表是**给人看的核对清单**，
+不是工具会判的判据。
 
 | 判据 | 结论 |
 | --- | --- |
@@ -170,3 +177,6 @@ vm.panic_on_oom                        0
 4. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
    批次清单（每行一个 IP/node 名，`#` 注释）是唯一入口格式，见
    [工作流与运行示例](refactor/no-ssh-agent-gpu-batch-workflow.md)。
+5. **集群侧判据未接线**：`/readyz`（`internal/cluster.ReadyZ`）、节点上的非 DaemonSet 负载
+   （`PodsOnNode`）、`CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）三处实现都在，
+   但没有调用点——所以"源集群还有没有在跑的负载""地址块归谁"目前全靠人工核对（§F/§H 已按实际行为改写）。

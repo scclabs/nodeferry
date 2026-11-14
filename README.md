@@ -11,7 +11,7 @@
 
 在**相互独立**（各自独立 CA 与 Pod CIDR）的 Kubernetes 集群之间摆渡物理 GPU 计算节点：节点上的
 "集群身份"只有几处（`kubelet.conf`、`ssl/ca.crt`、客户端证书、代理 upstream），换掉再 `kubeadm join`
-即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 40 秒**（0.4.0 真机实测 38.4–43.2 秒/台，非 GPU 环境）。
+即可——**不重装** kubelet / containerd / CNI，不重建镜像缓存，一台**约 40 秒**（0.4.0 真机实测 38.4–43.2 秒/台，非 GPU 环境，[原始记录](docs/archive/verification.md)）。
 
 **架构上永远只存在一个调度者**：执行机上的 `hub`。它同时是唯一的监听方（节点面 mTLS + 本机提交面
 unix socket），并发、熔断、冷却、限速、批次锁都由它一侧说了算；`move` 只提交并看进度，`agent` 只**出站**
@@ -48,7 +48,8 @@ make install        # 安装到 /root/.nodeferry/bin
 
 也可以在 [Releases](https://github.com/scclabs/nodeferry/releases) 取 `nodeferry-linux-amd64` 与同名 `.sha256`，校验后再用。
 工具链版本以 `go.mod` 为准；受限环境（不能写全局 GOPATH）先 `source ./.goenv`（它会把
-GOROOT 与 `go.mod` 要求对不上时直接 `unset`，见下）。
+GOROOT 与 `go.mod` 要求对不上时直接 `unset`）。`make build` 另有一道 `verify-toolchain` 自检：
+`go` 与它实际使用的 GOROOT 不同源会当场失败，并给出两种改法。
 
 ## 快速开始
 
@@ -103,7 +104,7 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 | `prep` | 目标侧准备：引导 token（走 API 写 Secret）、按需下发运行时配置与镜像加速 | 写入拍（会重启 containerd，宽度默认比窗口窄一档） |
 | `cutover` | **打开不可逆窗口**：停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标 | 窗口 |
 | `join` | `kubeadm join` 进目标集群；**成功那一刻窗口关闭** | 窗口 |
-| `verify` | 验收：Ready · CiliumNode 的 IPAM · cilium-agent 就绪 · 代理 upstream | 只读（不占窗口） |
+| `verify` | 验收（节点本地八条）：kubelet 在跑 · `kubelet.conf` · 节点 CA 指纹 == 注册表 · kubelet 的 server · 客户端证书 CN == 主机名 · 10250 监听 · containerd 在跑 · 本机 API 入口 `/healthz` | 只读（不占窗口） |
 | `reset` | 按节点本地事实清理全部身份（不可逆，需显式点名） | 窗口 |
 
 **决策拍**：开窗口之前，hub 先对每台机器拍一次决策——采 `facts` → 跑门禁 → 用 CA 指纹在注册表里
@@ -115,8 +116,8 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 | 护栏 | 语义 | 旋钮 |
 | --- | --- | --- |
 | 并发 | 同时处于**不可逆窗口**的机器数上限（不是"同时处理的台数"：只读与验收不占窗口） | `hub.yaml` 的窗口宽度；`move --concurrency` 只能收窄 |
-| 冷却 | 源集群里该 `Node` 年龄 < 2 小时的机器本批跳过（刚搬来的别马上搬回去） | 只读批次不适用；`--force-cooling` 放宽 |
-| 熔断 | 连续 2 台在 B 段失败即暂停放行新窗口（跳过不加计数、也不清零；成功清零） | `hub.yaml` |
+| 冷却 | 源集群里该 `Node` 年龄 < 冷却期的机器本批跳过（刚搬来的别马上搬回去）；源集群里查无此登记算正常（冷却不适用），读失败才按跳过 | `hub.yaml` 的 `limits.cooldown`（默认 2 小时，0 = 不设冷却）；只读批次不适用；`--force-cooling` 放宽 |
+| 熔断 | 连续 2 台在 B 段失败即暂停放行新窗口（跳过不加计数、也不清零；成功清零） | 无旋钮：阈值固定 2 台（`internal/hub/breaker.go`） |
 | 限速 | hub 访问每个集群 apiserver 的 QPS/Burst（client-go 默认值会把大批次限成龟速） | `hub.yaml` 的 `limits.apiQPS`/`apiBurst` |
 | 批次锁 | 同一台执行机上不允许两个搬运作业对撞 | 提交面：整批拒绝 → 退出码 3 |
 
@@ -124,20 +125,21 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 
 工具**只搬运身份，不安装组件、不提供镜像**——节点侧的代理清单（含镜像）、运行时资产、CNI 插件必须
 已经就位；因此节点上**不留任何副本**，摘除就是删除旧身份文件（没有快照、没有归档）。裸机（只有 OS +
-IP）的先决准备见 [运行手册](docs/refactor/agent-acceptance-runbook.md)。
+IP）的先决准备见[真机验收手册](docs/refactor/agent-acceptance-runbook.md)与 [前提条件](docs/requirements.md) 的 A–D 节。
 
-判据每次现算，一处定义（`internal/gate`）三处调用（hub 的决策拍、agent 动手前的本地复核、排障入口）：
+判据每次现算：**环境形态**只有一份实现（`internal/gate`），两处调用（hub 的决策拍、`cutover` 动手前的本地复核）；**身份归属**是另一个纯函数（`contract.Locate`），由 hub 的决策拍调用。
 
 | 前提 | 判据（每次现算） | 不满足时 |
 | --- | --- | --- |
 | 身份归属 | 节点 CA 指纹 + `kubelet.conf` / kubelet 状态 | 归属不明 → **整台跳过**（不碰它） |
-| 环境形态 | 系统与内核 · cgroup v2 · 运行时 · CNI 与本地代理 · kubelet 配置 · **版本区间**（kubelet 1.34–1.36、containerd ≥ 2.0.0） | 缺任何一项 → **硬失败，不给开关** |
-| 源集群 | CA == 注册表 · `/readyz` · node 对象 · 非 DaemonSet 负载 | 负载未确认 → **拒绝**（搬走会打断它们） |
-| 目标集群 | CA == 注册表 · `/readyz` · 同名残留 | 偏离或残留归属不明 → **拒绝** |
-| GPU 栈 | `nvidia-smi` · 驱动 · MIG · 目标有没有 device plugin | 有风险 → **只警告**（拦不住对岸的配置问题） |
+| 环境形态 | 系统与内核 · cgroup v2 · 运行时 · CNI 与本地代理 · kubelet 配置 · **版本区间**（kubelet 1.34–1.36、containerd ≥ 2.0.0） | 缺任何一项 → **硬失败，不给开关**（唯一例外：containerd 版本读不到只记 WARN） |
+| 源集群 | 该机器在源集群的 `Node` 对象（冷却判据读它的年龄，清单里的 node 名靠它解析成 IP）· 注册表里的 CA 指纹（定位它属于谁） | 读不到 → 该台按跳过；`cutover` 后的清理由 machine-id 认自己，失败只记 Warn，不改这一台的结论 |
+| 目标集群 | 节点 CA 指纹 == 注册表里的目标集群 CA（`verify` 比对）· `join` 前的同名 `Node` 残留（按 machine-id 认自己） | 同名对象是**在跑的别人** → 拒绝；是本机自己的旧登记 → 删掉后照常加入 |
+| GPU 栈 | 只在 `facts` 里**采集**（`nvidia-smi` · 驱动 · MIG 等），不做判据、不阻断也不告警 | 风险需人工按 [前提条件](docs/requirements.md) §H 核对；目标侧 device plugin 的探测尚未接进报告 |
 
-**取不到值 = 失败**：所有**判据**都要求两侧非空且格式合法，杜绝"空值比较通过"的假绿灯。反过来，
-判据之外的**冗余交叉校验**取不到值只能算"这次跳过"（WARN），不能把已经成立的判据翻成失败——
+**取不到值 = 失败**：判据要求两侧非空且格式合法，杜绝"空值比较通过"的假绿灯。例外只有一处：
+containerd 版本读不到只记 WARN（运行时由 `prep` 负责，判不了不等于会坏），kubelet 版本读不到仍是硬失败。
+反过来，判据之外的**冗余交叉校验**取不到值只能算"这次跳过"（WARN），不能把已经成立的判据翻成失败——
 假红灯会诱导操作者去撤销一次本来就成功的搬迁。
 
 ## 配置
@@ -148,11 +150,12 @@ IP）的先决准备见 [运行手册](docs/refactor/agent-acceptance-runbook.md
 | 文件 | 谁读 | 关键字段 |
 | --- | --- | --- |
 | `hub.yaml` | hub | `listen.address/port`（必须是节点能连到的**具体 IP**，默认端口 27443）· `pki`（`ca init` 生成）· `identity.enrolled`（预登记名单）· `clusters`（名字/控制面/CA 指纹）· `limits`（护栏）· `socket`（提交面） |
-| `agent.yaml` | agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：staging、动作日志、窗口内 join 凭据都落在那儿） |
+| `agent.yaml` | agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：join 日志落在 `logs/`，窗口内那份明文 bootstrap token 落在 `join-spec.json`） |
 | `move.yaml` | move | `socket`（提交面，两端必须同一个值）· `timeout`（等批次结束的上限，默认 0 = 不限） |
 
 还有一份 **v0.6.x 的旧配置 `~/.nodeferry/config.yaml`**：`config init` 在过渡期仍会生成它，
-`config check` 也仍读它（它记着集群注册表的最初形态）；新命令不再依赖它，U5 之后 SSH 一节已被删除。
+**`move` 也仍会加载它**（根命令启动时校验，里面没有集群就直接拒绝——过渡期的遗留依赖）；
+`status` / `version` / `ca` / `hub` / `agent` / `config check` 都不读它。U5 之后 SSH 一节已被删除。
 
 文件不存在**不算错**（那是"还没生成配置"的正常状态，用默认值继续，由校验决定这份默认配置能不能跑）。
 配置**严格解析**：写错的键、别的角色的键都会被拒绝并点名，不会被静默忽略。优先级是
@@ -164,14 +167,16 @@ IP）的先决准备见 [运行手册](docs/refactor/agent-acceptance-runbook.md
 
 ## 安全模型
 
-- **节点面 mTLS（TLS 1.3）**：hub 在线签发入网与续期证书；agent 校验"连的是不是真 hub"只看**信任锚**
-  （`trustAnchor.caCert`，可另填 `fingerprint` 做冗余核对），没有"连上了就信"这条路径；
+- **节点面 mTLS（TLS 1.3）**：hub 在线签发入网与续期证书；agent 靠**信任锚**钉住 CA
+  （`trustAnchor.caCert`，可另填 `fingerprint` 做冗余核对），并要求服务端证书 SAN 匹配拨号主机
+  （`ServerName` 取 `agent.yaml` 的 `hub`）——没有"连上了就信"这条路径；
 - **提交面不出机器**：unix socket（文件 0600、目录 0700），鉴权是内核对连接的断言——对端 uid 必须
   等于 hub 的 uid；**不做 TCP 转发**，运维与 hub 同机；
 - **token 不进命令行、不进日志**：以 0600 落在 hub 侧，投放给节点后由 agent 读取，入网成功即失效；
-- **CA 必须对得上**：hub 每次动作前用注册表里的 CA 指纹核对"我连的是不是目标集群"，`join` 的
-  `--discovery-token-ca-cert-hash` 也由目标集群 CA 离线算出；
-- **hub 不以 root 运行**：监听端口在配置校验阶段就拒绝特权端口、NodePort 段与 Linux 临时端口段。
+- **CA 必须对得上**：决策拍据节点上报的 CA 指纹在注册表里定位它属于谁（不在注册表里 → 整台跳过），
+  `verify` 再拿同一个指纹和目标集群的 CA 比一次；`join` 的 `--discovery-token-ca-cert-hash` 由登记
+  kubeconfig 里的目标集群 CA 离线算出；
+- **hub 不需要以 root 运行**：配置校验阶段就拒绝特权端口（< 1024）、NodePort 段、Linux 临时端口段与 K8s 组件固定端口，默认端口 27443 落在非特权区间。当前部署约定仍装到 `/root/.nodeferry/bin`、systemd 示例也以 root 跑——那是目录约定，不是权限要求。
 
 ## 退出码
 
@@ -180,7 +185,7 @@ IP）的先决准备见 [运行手册](docs/refactor/agent-acceptance-runbook.md
 | 0 | 成功（"已经在目标集群、本次只做验收"也记 0） |
 | 1 | 业务失败：配置/注册表非法或缺失、门禁未通过、批次的节点真的失败了、`status` 发现异常 |
 | 2 | 用法错误：参数、标志、子命令写错 |
-| 3 | 本次**未执行**：整批被就绪核对拒绝，或全部节点都被跳过（冷却/熔断）。被跳过的节点**没有被碰过**，重跑即可 |
+| 3 | 本次**未执行**：批次锁被别的作业占着、整批被就绪核对拒绝，或全部节点都被跳过（冷却/熔断）。被跳过的节点**没有被碰过**，重跑即可 |
 | 4 | **连不上 hub 的提交面**：hub 没启动或 socket 不一致——什么都没提交，重跑即可 |
 
 3 与 1 刻意分开："没执行"不该计入成功率分母，也不该触发上层的熔断计数。4 单列的理由是
@@ -232,7 +237,7 @@ nodeferry hub dispatch --node X --action facts \
 ## 开发与文档
 
 ```bash
-make ci      # 格式检查 + go vet + go test -race + 文档一致性 + 构建（与 CI 完全一致）
+make ci      # 格式检查 + go vet + go test -race + 文档一致性 + 构建（CI 的门禁就是这一条；CI 另跑 go mod verify、交叉编译与冒烟测试）
 make badges  # 改完 VERSION / go.mod 后重写 README 页头徽章（漏跑会被 docs-check 拦下）
 make help    # 查看全部目标
 ```
@@ -244,9 +249,10 @@ make help    # 查看全部目标
 [机器可读报告](docs/refactor/contract-report.md) · [真机验收手册](docs/refactor/agent-acceptance-runbook.md)。
 兼容范围（含唯一支持的部署形态）见 [docs/compatibility.md](docs/compatibility.md)。
 
-页头三个徽章是**静态**的（值写在 URL 里）：本仓库是私有仓库，shields.io 的 `github/*` 动态徽章
-回源查不到数据，只会渲染成红色的 `repo not found`。它们的取值由 `make badges` 从 `VERSION` /
-`go.mod` / `LICENSE` 重写，`make docs-check` 负责盯着不让它漂。
+页头三个徽章（版本 / Go / 许可证）是**静态**的（值写在 URL 里）：本仓库是私有仓库，shields.io 的
+`github/*` 动态徽章回源查不到数据，只会渲染成红色的 `repo not found`。这三个的取值由 `make badges`
+从 `VERSION` / `go.mod` / `LICENSE` 重写，`make docs-check` 负责盯着不让它漂。页头还有一个 CI 徽章，
+那是 GitHub Actions 的原生徽章（由 CI 工作流维护），私有仓库下对未登录的读者同样取不到。
 
 ## 许可证
 

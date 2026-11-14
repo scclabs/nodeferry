@@ -55,7 +55,7 @@ func (a *App) newConfigInitCmd() *cobra.Command {
   scp root@192.0.2.21:/etc/kubernetes/admin.conf ./cluster-b.conf
 
 生成到这三个位置（目录会自动创建）：
-  ~/.nodeferry/config.yaml                v0.6.x 的旧配置（过渡期仍生成：config check 会读它）
+  ~/.nodeferry/config.yaml                v0.6.x 的旧配置（过渡期仍生成：move 启动时加载校验，config check 不读）
   ~/.nodeferry/hub.yaml 的 clusters        hub 的集群注册表（C/S 版从这里取集群身份）
   ~/.nodeferry/kubeconfig/<集群名>.conf    hub 按约定读的登记凭据（契约 §5.2）
 

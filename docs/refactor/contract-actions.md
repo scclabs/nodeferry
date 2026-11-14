@@ -205,6 +205,8 @@ type JoinSpec struct {
 
 `PullImages` 是这条"只读"规则上唯一的例外，所以默认关闭：开了它，verify 会先拉镜像再报结论（镜像在窗口内可能拉不到）。字段真的在 `actions.proto` 的 `VerifyArgs` 里，不是文档里的口头约定。
 
+**`/healthz` 那一条探针带有限等待**（默认 30 秒、每 2 秒重探一次，只读）：`verify` 紧跟在 `join` 后面跑，而节点上的本机代理（kubespray 的 nginx-proxy）与 kubelet 都是刚被重启的，入口要过几秒才 listen。真机 2026-11-14 一次 `move` 就撞在这个竞态上：`join` 与 `verify` 同一秒跑，`curl` 退出 7 被判成"不可达"，一分钟后再探是 `ok`。等待是**有界**的——预算用完仍然不通就是真的不通，结论里会写明等了多久。
+
 ### 2.6 `reset` —— 清理节点身份（破坏性）
 
 | | |

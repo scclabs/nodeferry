@@ -24,9 +24,22 @@ import (
 	"encoding/pem"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
+)
+
+// verifyHealthzWait 与 verifyHealthzInterval 是"入口刚起来"的等待预算：
+// join 刚重启过本机代理与 kubelet，入口要过几秒才 listen，而 verify 紧跟在 join 后面。
+// 等待**有界**：预算用完仍然不通就是真的不通（真机 2026-11-14：join 12:11:41 成功、
+// verify 同一秒跑，curl 退出 7；一分钟后再探是 `ok`——典型的"刚起来被当成不可达"假 FAIL）。
+//
+// 是变量而不是常量，只为了让"树都缺"那类用例不必真的等 30 秒；本包的用例不并行，
+// 用例覆盖它不会有竞态。
+var (
+	verifyHealthzWait     = 30 * time.Second
+	verifyHealthzInterval = 2 * time.Second
 )
 
 // verify 用到的节点路径与工具参数。与 nodefacts / joinspec 同源（同一台节点上的同一批文件），
@@ -302,10 +315,16 @@ func verifyContainerdActiveCheck(d Deps, facts nodefacts.Facts) contract.CheckRe
 		Detail: "containerd 未在运行：systemctl is-active containerd 不是 active（期望 active）"}
 }
 
-// verifyAPIHealthzCheck 探一次 `curl -sk https://<Expect.APIServer>/healthz`。
+// verifyAPIHealthzCheck 探本机 API 入口 `https://<Expect.APIServer>/healthz`，**带有限的等待**。
 //
 // 用 RunOK 而不是 Output：这里要的正是退出码（Output 会把它丢掉）。探不通只是这一条
-// OK=false，不是动作失败——代理刚起来、控制面在滚动重启都会短暂不通。
+// OK=false，不是动作失败。
+//
+// 为什么要等：verify 紧跟在 join 后面跑，而节点上的本机代理（kubespray 的 nginx-proxy）
+// 与 kubelet 都是刚被重启的，入口要过几秒才 listen。2026-11-14 真机一次 move 就是被这
+// 个卡住的：join 12:11:41 成功、verify 同一秒跑，curl 退出 7（连接被拒）；一分钟后再探是 `ok`。
+// 这是**同一类假 FAIL**：把“刚起来”当成“不可达”。等待是有界的（服务真不起来仍然报 FAIL），
+// 且只读（不发任何写操作）。
 func verifyAPIHealthzCheck(ctx context.Context, d Deps, expect contract.VerifyExpect) contract.CheckResult {
 	const name = verifyCheckAPIHealthz
 	url, err := verifyHealthzURL(expect.APIServer)
@@ -316,10 +335,29 @@ func verifyAPIHealthzCheck(ctx context.Context, d Deps, expect contract.VerifyEx
 		return contract.CheckResult{Name: name,
 			Detail: "节点上没有 curl 工具，无法探测 " + url}
 	}
-	out, runErr := d.Node.RunOK(ctx, "curl", "-sk", "--max-time", verifyHealthzMaxTime, url)
-	if runErr != nil {
-		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("%s 不可达：curl 退出非 0（%v）", url, runErr)}
+	deadline := time.Now().Add(verifyHealthzWait)
+	var lastErr error
+	var out string
+	for {
+		out, lastErr = d.Node.RunOK(ctx, "curl", "-sk", "--max-time", verifyHealthzMaxTime, url)
+		if lastErr == nil {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			// 等待预算为 0 时（用例里会这么设）不写"等了 0s"这种废话。
+			waited := ""
+			if verifyHealthzWait > 0 {
+				waited = fmt.Sprintf("；等了 %s 仍未起来", verifyHealthzWait)
+			}
+			return contract.CheckResult{Name: name,
+				Detail: fmt.Sprintf("%s 不可达：curl 退出非 0（%v）%s", url, lastErr, waited)}
+		}
+		select {
+		case <-ctx.Done():
+			return contract.CheckResult{Name: name,
+				Detail: fmt.Sprintf("%s 不可达：等待被取消（%v）", url, ctx.Err())}
+		case <-time.After(verifyHealthzInterval):
+		}
 	}
 	return contract.CheckResult{Name: name, OK: true,
 		Detail: fmt.Sprintf("%s 可通（curl 退出码 0，响应 %q）", url, snippet(out, verifyDetailSnippetMax))}

@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io/fs"
 	"math/big"
 	"os"
@@ -35,7 +36,19 @@ type verifyCallNode struct {
 
 func newVerifyCallNode(t *testing.T) *verifyCallNode {
 	t.Helper()
+	// healthz 探针带 30 秒的有界等待（见 verify.go）。用例里的假节点本来就不会 listen，
+	// 让每个用例都空等 30 秒毫无价值——这里把预算压到"只探一次"。
+	restore := shortenHealthzWait(t)
+	t.Cleanup(restore)
 	return &verifyCallNode{fakeNode: newFakeNode(t)}
+}
+
+// shortenHealthzWait 把 healthz 的等待预算压到零（只探一次），返回恢复函数。
+func shortenHealthzWait(t *testing.T) func() {
+	t.Helper()
+	oldWait, oldInterval := verifyHealthzWait, verifyHealthzInterval
+	verifyHealthzWait, verifyHealthzInterval = 0, time.Millisecond
+	return func() { verifyHealthzWait, verifyHealthzInterval = oldWait, oldInterval }
 }
 
 func (n *verifyCallNode) node() *nodeio.Env {
@@ -191,6 +204,47 @@ func TestVerifyKubeletServerAcceptsEndpointAndURLForms(t *testing.T) {
 //
 // 这棵树代表最糟的现场：没 join 过（没有 ca.crt / kubelet.conf / 客户端证书）、
 // kubelet 与 containerd 都没起来、10250 没监听、healthz 探不到。
+// TestVerifyHealthzWaitsForAFreshlyStartedEntry 钉住"刚起来"与"不可达"的区别。
+//
+// 真机来由（2026-11-14 一次 move）：join 与 verify 同一秒跑，本机代理还没 listen，
+// curl 退出 7 就被判成 FAIL；一分钟后再探是 ok。探针必须带**有界**等待：
+// 前几次失败不急着下结论，预算用完仍然不通就是真不通。
+func TestVerifyHealthzWaitsForAFreshlyStartedEntry(t *testing.T) {
+	n := newVerifyCallNode(t)
+	// 预算给足：第一次探失败、第二次成功（newVerifyCallNode 会把预算压到 0，所以要在它之后设）。
+	verifyHealthzWait, verifyHealthzInterval = time.Second, time.Millisecond
+	n.hasPath("curl", "/usr/bin/curl")
+	deps := Deps{Node: n.node(), Host: verifyTestHostname, ToolsDir: verifyTestToolsDir}
+	fails := 0
+	alwaysFail := false
+	n.fakeNode.runFunc = func(line string) (string, error, bool) {
+		if !strings.HasPrefix(line, "curl ") {
+			return "", nil, false
+		}
+		fails++
+		if fails == 1 || alwaysFail {
+			return "", errors.New("exit status 7"), true
+		}
+		return "ok", nil, true
+	}
+
+	res := verifyAPIHealthzCheck(context.Background(), deps, contract.VerifyExpect{APIServer: "localhost:6443"})
+	if !res.OK {
+		t.Fatalf("第二次探通了就该算通过（第一次失败只是刚起来而已），实际 %+v", res)
+	}
+	if fails != 2 {
+		// 两次 = 第一次失败后重试了一次：这正是"刚起来"该有的行为。
+		t.Fatalf("应当探两次（第一次失败、第二次成功），实际探了 %d 次", fails)
+	}
+
+	// 预算为零时不再重试：一次不通就是不通。
+	verifyHealthzWait, alwaysFail = 0, true
+	res = verifyAPIHealthzCheck(context.Background(), deps, contract.VerifyExpect{APIServer: "localhost:6443"})
+	if res.OK || !strings.Contains(res.Detail, "不可达") {
+		t.Fatalf("预算用完仍不通必须报 FAIL，实际 %+v", res)
+	}
+}
+
 func TestVerifyMissingTreeReportsEveryCheckFailed(t *testing.T) {
 	n := newVerifyCallNode(t)
 	n.hasPath("systemctl", "/usr/bin/systemctl")

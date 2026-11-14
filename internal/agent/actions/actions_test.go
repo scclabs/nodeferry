@@ -19,6 +19,9 @@ type fakeNode struct {
 	root  string
 	cmds  map[string]string
 	paths map[string]string
+	// runFunc 是"同一命令按次数给出不同结果"的替身（第三个返回值报告是否接管这条命令）。
+	// 命令表 cmds 只能表达"每次都一样"，而"第一次连不上、第二次连上"这类行为要靠它。
+	runFunc func(line string) (string, error, bool)
 }
 
 func newFakeNode(t *testing.T) *fakeNode {
@@ -56,6 +59,11 @@ func (n *fakeNode) node() *nodeio.Env {
 		Root: n.root,
 		Run: func(_ context.Context, name string, args ...string) (string, error) {
 			line := strings.TrimSpace(name + " " + strings.Join(args, " "))
+			if n.runFunc != nil {
+				if out, err, handled := n.runFunc(line); handled {
+					return out, err
+				}
+			}
 			out, ok := n.cmds[line]
 			if !ok {
 				// 未登记的命令返回"命令不存在"，与真实节点上没装那个工具同形；

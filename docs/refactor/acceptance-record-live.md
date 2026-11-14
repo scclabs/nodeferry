@@ -323,6 +323,22 @@
    判据读不到不动手）在 `internal/agent/actions/joinca_test.go` 里逐个钉住；hub 侧的下放与自检在
    `internal/hub/args_test.go` 里钉住。门禁那条 note 保持原样：它描述的是形态，不是失败。
 
+   **真机复验（2026-11-14 14:17，两半都验）**：在 `.53` 上把 `/etc/kubernetes/pki` 从软链换成
+   真目录（与 `.54` 当初的形状一致，只多留了一份 CA 所以造完节点还是好的），然后照常搬：
+
+   - 有偏离那一半（`.53` maas→mlops，`cs/evidence-15-ca-selfheal-report.json`）：`cutover` 删掉
+     `ssl/ca.crt` 之后，agent 把它补了回来——文件 1107 字节，与 hub 日志里的 `caCertPem=1107`
+     逐字节一致，时间戳落在 cutover 与 join 之间；kubeadm 日志第一行就是留痕
+     `# nodeferry: 目标集群的 CA 已落到 /etc/kubernetes/ssl/ca.crt（本机 /etc/kubernetes/pki
+     解析到 /etc/kubernetes/pki，不是 /etc/kubernetes/ssl，kubeadm 只会写前者、kubelet 读后者）`，
+     紧跟着才是 `[preflight] Running pre-flight checks`。join 与 verify 都成功。
+   - 正常那一半（把软链恢复后 `.53` mlops→maas，`cs/evidence-15-ca-back-report.json`）：agent
+     **一个字节都没动**（那份 kubeadm 日志里 `nodeferry:` 出现 **0** 次），`ssl/ca.crt` 由 kubeadm
+     自己下载并做 token 哈希校验，join 与 verify 同样成功。
+
+   也就是说：这条自愈只在"kubelet 读的路径与 kubeadm 写的路径不是同一个文件"时生效，其余情况
+   完全是原来的路径——`.54` 那次"人手把 CA 补回去"的动作，以后由工具自己做。
+
 5. **`Locate` 的"完整成员"判据漏了客户端证书（本轮已修）**：`.54` 的 join 失败后节点是
    "有 `kubelet.conf`、没有客户端证书、kubelet 一直重启"，而 `Locate` 只看
    `KubeletConf && CA 指纹`，于是重跑同一条命令会把 `join` 裁掉、只做验收——**没有任何动作

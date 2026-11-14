@@ -125,6 +125,28 @@ func (s *Server) runBatch(b *batch, actions []contract.Action) {
 func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, actions []contract.Action) nodeOutcome {
 	b.setNodeState(s.batches, n, "running", "")
 
+	// 决策拍：含窗口动作的批次，先采事实、过门禁、做定位（见 decide.go），
+	// 再决定这台要不要往前走、哪些动作不派发。只读批次不做这一拍。
+	var d *decision
+	if needsDecision(actions) {
+		got, stop := s.decideNode(ctx, b, n, actions)
+		d = got
+		if stop != nil {
+			s.auditDecision(b, n, d, actions)
+			switch {
+			case stop.Recorded:
+				// 这次不通过已经是一条动作记录（facts 自己失败/回执解不出），只补节点状态。
+				b.setNodeState(s.batches, n, nodeStateWord(stop.Outcome), stop.Reason)
+			case stop.Outcome == outcomeSkipped:
+				s.recordSyntheticSkip(b, n, stop.Reason)
+			default:
+				s.recordSyntheticFailure(b, n, stop.Action, stop.Reason)
+			}
+			return stop.Outcome
+		}
+		s.auditDecision(b, n, d, actions)
+	}
+
 	// 窗口许可是**跨动作**持有的：从这台机器进入 B 段（cutover 或 join 的第一个）
 	// 一直持有到它的 B 段结束（join 完成，或中途失败）。切在 cutover 之后就还回去，
 	// 等于"不可逆窗口同时开着的台数"是并发数的两倍——而那正是这道护栏要限住的东西。
@@ -137,6 +159,17 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 	enteredWindow := false
 	windowFailed := false
 	for _, a := range actions {
+		// 决策拍的 facts 已经采过（同一个 actionId，节点侧会回放）：这里跳过它，
+		// 免得进度里出现两条 facts。
+		if d != nil && d.RanFacts && a == contract.ActionFacts {
+			continue
+		}
+		if reason, dropped := d.dropped(a); dropped {
+			// 裁掉的动作**不进进度**：它压根没被派发。留一条日志说明为什么没派发。
+			s.log.Info("决策裁掉动作", "batchId", b.spec.ID, "machineId", n.MachineID,
+				"action", a, "reason", reason)
+			continue
+		}
 		// 窗口动作的顺序是**先抢许可、再判熔断、最后才装配参数**：
 		//
 		//   - 先抢许可：许可可能等很久（别的机器占着窗口），而"等到这一刻"正是判断
@@ -287,6 +320,19 @@ func (s *Server) argsFor(ctx context.Context, b *batch, a contract.Action) (any,
 		return nil, fmt.Errorf("%s 的参数装配属于切片2（现取运行时配置 / 目标集群引用 / bootstrap token）："+
 			"批次循环现在只自动装配 facts。要单独验证「能不能下发」，用 `nodeferry hub dispatch --node <id|名字> --action %s`——"+
 			"它走的是同一条下发链路（同一个 Submit、同一个调度器），不是第二条通路", a, a)
+	}
+}
+
+// nodeStateWord 把节点结局翻成进度里的状态字（skipped 是一个**独立**结局，
+// 见 contract-submit.md §3.4：它既不是失败也不是成功）。
+func nodeStateWord(o nodeOutcome) string {
+	switch o {
+	case outcomeFailed:
+		return "failed"
+	case outcomeSkipped:
+		return "skipped"
+	default:
+		return "done"
 	}
 }
 

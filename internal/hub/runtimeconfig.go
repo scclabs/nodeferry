@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/scclabs/nodeferry/internal/cluster"
 	"github.com/scclabs/nodeferry/internal/contract"
@@ -35,6 +36,8 @@ const (
 	runtimeCertsDPath = "etc/containerd/certs.d"
 	// runtimeCertsDHostsTOML 是 certs.d 下真正要被下发的文件名。
 	runtimeCertsDHostsTOML = "hosts.toml"
+	// clipNoteBytes 是容器诊断文本进错误信息前的截断长度（按字节，但截断点会退到字符边界）。
+	clipNoteBytes = 300
 )
 
 // runtimeFetchFunc 是"按集群名现取一份运行时配置"。
@@ -90,8 +93,9 @@ func (c *runtimeConfigCache) get(ctx context.Context, clusterName string) (runti
 
 // runtimeConfigCacheFor 取（必要时先建）本批次的运行时配置缓存。
 //
-// 已存在就直接用：测试会把一个假的 fetch 提前塞进 b.runtime（集群 API 在单测里起不来，
-// 而这条判据必须能测）。第一次创建时才把生产取值函数装进去。
+// 已存在就直接用（b.runtime 留作预置口）。第一次创建时才把取值函数装进去：生产路径是
+// s.runtimeFetch = s.fetchRuntimeConfig（见 server.go），单测换掉这个字段即可（集群 API 在
+// 单测里起不来，而“取几次”这条判据必须能测）。
 func (b *batch) runtimeConfigCacheFor(fetch runtimeFetchFunc) *runtimeConfigCache {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -285,8 +289,13 @@ func clipNote(note string) string {
 	if note == "" {
 		return "（容器没有报任何错）"
 	}
-	if len(note) > 300 {
-		return note[:300] + "…"
+	if len(note) > clipNoteBytes {
+		// 按字节截断会把一个 UTF-8 字符劈成两半：错误信息里冒出 U+FFFD 会让人以为文件名坏了。
+		cut := clipNoteBytes
+		for cut > 0 && !utf8.RuneStart(note[cut]) {
+			cut--
+		}
+		return note[:cut] + "…"
 	}
 	return note
 }

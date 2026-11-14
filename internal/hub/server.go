@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
@@ -101,6 +102,8 @@ type Server struct {
 	tokenWriter func(cluster string) (clusterTokenWriter, error)
 	// runtimeFetch 是"按集群名现取运行时配置（只读 Pod）"的接缝（同上）。
 	runtimeFetch runtimeFetchFunc
+	// gateFails 是门禁判据的接缝（同上；生产路径 = gate.Fails）。
+	gateFails gateFailsFunc
 
 	// batchMu / batchRunning 是批次锁（契约 contract-submit.md §3.2 第 6 条）。
 	// 用"锁 + 标志"而不是信号量：允许并行批次就等于允许两次迁移同时动机器。
@@ -190,6 +193,7 @@ func New(opts Options) (*Server, error) {
 	srv.sourceNodes = srv.cachedSourceNodes
 	srv.tokenWriter = srv.cachedTokenWriter
 	srv.runtimeFetch = srv.fetchRuntimeConfig
+	srv.gateFails = gate.Fails
 	return srv, nil
 }
 

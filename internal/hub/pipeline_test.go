@@ -41,6 +41,8 @@ type recordingAgent struct {
 	failOn map[contract.Action]error
 	// calls 记录每个动作被调用的次数（幂等重跑/熔断的用例要看它）。
 	calls map[contract.Action]int
+	// facts 是 facts 动作要回的事实（默认零值 = 一台"什么都没有"的干净机器）。
+	facts nodefacts.Facts
 }
 
 func newRecordingAgent() *recordingAgent {
@@ -67,7 +69,7 @@ func (a *recordingAgent) RunAction(_ context.Context, req contract.Envelope) ([]
 	}
 	switch req.Action {
 	case contract.ActionFacts:
-		return contract.EncodeResult(req.Action, nodefacts.Facts{})
+		return contract.EncodeResult(req.Action, a.facts)
 	case contract.ActionPrep:
 		return contract.EncodeResult(req.Action, contract.PrepResult{})
 	case contract.ActionCutover:
@@ -180,13 +182,13 @@ func TestFullPipelineArgsReachTheAgent(t *testing.T) {
 	f.connectAgent(t, ctx, agent)
 
 	// 目标集群的 token 签发替身：cutover 会现场签一张（窗口凭据）。
-	tw := &fakeTokenWriter{}
-	f.srv.tokenWriter = func(string) (clusterTokenWriter, error) { return tw, nil }
+	tw := stubTokenWriter(f)
 	// 现取运行时配置的替身：单测里没有真集群控制面。返回"控制面上没有 certs.d"这一种，
 	// 也就是 prep 的 Runtime 为 nil（见 runtimeconfig.go 的 runtimeSnapshot 注释）。
 	stubRuntimeFetch(f)
 	// 含 cutover/join 的批次要过冷却，判据读的是源集群里的 Node 年龄。
 	stubSourceCluster(f)
+	stubGatePasses(f)
 
 	pipeline := []wire.Action{wire.Action_FACTS, wire.Action_PREP, wire.Action_CUTOVER, wire.Action_JOIN, wire.Action_VERIFY}
 	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
@@ -297,9 +299,9 @@ func TestJoinWithoutCutoverCarriesCredentials(t *testing.T) {
 	defer cancel()
 	agent := newRecordingAgent()
 	f.connectAgent(t, ctx, agent)
-	tw := &fakeTokenWriter{}
-	f.srv.tokenWriter = func(string) (clusterTokenWriter, error) { return tw, nil }
+	tw := stubTokenWriter(f)
 	stubSourceCluster(f)
+	stubGatePasses(f)
 
 	// 单独下发 join（批次里没有 cutover）：本地那份凭据可能已经不在，必须现场补发。
 	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
@@ -332,6 +334,7 @@ func TestCutoverFailsWithoutTokenCapability(t *testing.T) {
 		return nil, errors.New("集群 cluster-b 的登记 kubeconfig 不在 /tmp/kubeconfig/cluster-b.conf")
 	}
 	stubSourceCluster(f)
+	stubGatePasses(f)
 
 	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
 		FromCluster: "cluster-a", ToCluster: "cluster-b",
@@ -355,9 +358,13 @@ func TestRunNodePipelineSkipsWhenBreakerTripped(t *testing.T) {
 	// 熔断是**批次内**的：这里直接把计数器推到阈值，再看一台新机器会怎么被对待。
 	// 它必须是"跳过"而不是"失败"——没轮到的机器不该污染成功率，也不该继续推高计数。
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := newRecordingAgent()
+	f.connectAgent(t, ctx, agent)
+	stubGatePasses(f)
 	b := &batch{
-		spec:     BatchSpec{ID: "b-brk", ToCluster: "cluster-b", Nodes: []batchNode{{Entry: testName, MachineID: testMachineID}}},
+		spec:     BatchSpec{ID: "b-brk", FromCluster: "cluster-a", ToCluster: "cluster-b", Nodes: []batchNode{{Entry: testName, MachineID: testMachineID}}},
 		window:   newSemaphore(1),
 		creds:    newBatchCreds(),
 		breaker:  newBreaker(),
@@ -377,8 +384,12 @@ func TestRunNodePipelineSkipsWhenBreakerTripped(t *testing.T) {
 	if !contains(snap.GetNodes()[0].GetReason(), "熔断已触发") {
 		t.Fatalf("原因要说明是熔断拦下的: %q", snap.GetNodes()[0].GetReason())
 	}
-	if len(snap.GetNodes()[0].GetActions()) != 0 {
-		t.Fatal("跳过不该造动作记录（那个动作压根没被派发）")
+	// 决策拍采的 facts 是一条**真发生过的**动作（记在进度里是对的）；
+	// 被熔断拦下的 cutover 则不该有任何记录。
+	for _, a := range snap.GetNodes()[0].GetActions() {
+		if a.GetAction() == wire.Action_CUTOVER {
+			t.Fatal("被熔断拦下的 cutover 不该有动作记录（那个动作压根没被派发）")
+		}
 	}
 	// 窗口许可必须还回去：跳过的机器若占着许可，后面的机器会被它锁死。
 	if len(b.window.slots) != 0 {
@@ -387,6 +398,21 @@ func TestRunNodePipelineSkipsWhenBreakerTripped(t *testing.T) {
 	if n, _, _ := b.breaker.state(); n != breakerThreshold {
 		t.Fatalf("跳过不该改变熔断计数，实际 %d", n)
 	}
+}
+
+// stubTokenWriter 把"向目标集群签发/删除引导 token"换成替身。
+func stubTokenWriter(f *fixture) *fakeTokenWriter {
+	tw := &fakeTokenWriter{}
+	f.srv.tokenWriter = func(string) (clusterTokenWriter, error) { return tw, nil }
+	return tw
+}
+
+// stubGatePasses 让门禁这一关在单测里放行。
+//
+// 门禁本身（20 多条形态判据）在 internal/gate 里有自己的测试；这一层要测的是
+// "门禁说有问题的机器不许往前"，那条用一个假的问题清单来测（见 decide_test.go）。
+func stubGatePasses(f *fixture) {
+	f.srv.gateFails = func(nodefacts.Facts, string) []string { return nil }
 }
 
 // stubRuntimeFetch 把"现取运行时配置"换成"控制面上没有 certs.d"这一种结果。

@@ -116,6 +116,8 @@
 - **修了一处并发实现错误**：窗口许可原本在 `cutover` 结束后就归还了，等于"不可逆窗口同时开着的台数"是并发数的两倍；现在许可是**跨动作**持有的（进入 B 段取、join 结束或失败才还），并且熔断判在"拿到许可之后、装配参数之前"。
 - **CLI 的入口跟上**：`hub dispatch` 支持多台（`--node` 可重复 / `--nodes a,b`）、动作序列（`--actions prep,cutover,join,verify`，两个都不给 = 默认流水线）、`--concurrency`、`--force-cooling`、`--wait`（按 `Status` 轮询到批次结束）。
 
+**落进展（2026-11-17，U2 切片2 第三批：决策拍）**：含窗口动作的批次在开窗口之前先跑一拍决策（`internal/hub/decide.go`）——采事实（`facts` 只读，与序列里的 `facts` 共用同一个动作 ID，进度里只有一条）→ 门禁（`gate.Fails`，不合格即失败并列出全部问题，此时现场没有任何东西被改动）→ 定位（`contract.Locate`，hub 与 agent 调的是同一个纯函数）。定位结论会**裁剪动作序列**：已是目标集群成员的机器不再 `prep`/`cutover`/`join`（重开窗口等于把好机器拆了重建）、上次中断在窗口内的机器跳过 `cutover` 直接 `join`、判不了的机器整台跳过并留痕；裁掉的动作不进进度，日志里留一条决策审计（路径、下一步、裁剪、理由）。只读批次不做这一拍。
+
 **切片1 的本地入口（验收要用）**：`nodeferry hub serve`（常驻）· `nodeferry hub token issue|list`（入网凭据的原件）· `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`（**排障用的单动作下发**：内部就是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路）· `nodeferry status` 改为查提交面的 `Status` RPC，输出在线视图与批次运行态。
 
 ### U3 agent

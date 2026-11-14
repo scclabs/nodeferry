@@ -23,6 +23,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -500,10 +501,17 @@ func req0Image(pod *corev1.Pod) string {
 }
 
 // clipForError 截断过长文本，避免把一片噪声刷进错误信息。
+//
+// 截断点会退到字符边界：按字节切会把一个 UTF-8 字符劈成两半，错误信息里冒出 U+FFFD 时
+// 读的人会先去怀疑文件名坏了，而真正的原因（Pod 没起来）反而被藏起来了。
 func clipForError(s string) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= readPodLogExcerpt {
 		return s
 	}
-	return s[:readPodLogExcerpt] + "…"
+	cut := readPodLogExcerpt
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }

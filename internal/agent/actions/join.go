@@ -32,6 +32,12 @@ const (
 	joinKubeletConfPath = "/etc/kubernetes/kubelet.conf"
 	// joinCACertPath 是节点上的集群 CA；它的公钥 sha256 就是这个节点此刻信任的集群身份。
 	joinCACertPath = "/etc/kubernetes/ssl/ca.crt"
+	// joinBootstrapConfPath 是 **kubeadm 自己**写的临时引导 kubeconfig。它里面装着明文
+	// bootstrap token，而且 kubeadm 只在**成功**时把它删掉：一次失败的 join 会在节点上留下
+	// 它，于是（一）它是一份没人管的明文凭据，（二）下一次 join 会在 preflight 直接失败
+	//（`FileAvailable--etc-kubernetes-bootstrap-kubelet.conf already exists`）——真实机制
+	// 让"重试 join"这条承诺落空。2026-11-14 真机 §8 带外恢复 drill 撞上的就是这个。
+	joinBootstrapConfPath = "/etc/kubernetes/bootstrap-kubelet.conf"
 	// joinCRISocket 照抄旧脚本：containerd 的 CRI 端点。
 	joinCRISocket = "unix:///run/containerd/containerd.sock"
 )
@@ -119,12 +125,35 @@ func Join(ctx context.Context, d Deps, args contract.JoinArgs) (contract.JoinRes
 		NodeRegistered:       joinCheckRegistered(ctx, d),
 	}
 
+	if err := joinRemoveStaleBootstrap(d); err != nil {
+		// 同上：已经 join 成了，这里删不掉只是"明文 token 还留在节点上"。
+		return result, err
+	}
+
 	if err := removeJoinSpec(d); err != nil {
 		// join 已经成了，删不掉只是"明文 token 还留在节点上"这一个问题。把它报出去让 hub 留痕，
 		// 但**不**因此判 join 失败——那会让 hub 去重发一个已经完成的破坏性动作。
 		return result, fmt.Errorf("join 已完成，但本地凭据没能删除（明文 token 仍在节点上，需人工确认）: %w", err)
 	}
 	return result, nil
+}
+
+// joinRemoveStaleBootstrap 删掉 kubeadm 上一次 join 留下的 /etc/kubernetes/bootstrap-kubelet.conf。
+//
+// 幂等：不在就是成功（正常路径上 kubeadm 成功后自己会删）。
+// 为什么必须由我们来做：kubeadm 只在成功路径删它，而这份文件里是**明文 bootstrap token**。
+// 一次失败的 join 会把它留在节点上——既是一份没人管的凭据，又会让下一次 join 在 preflight
+// 直接失败（FileAvailable--etc-kubernetes-bootstrap-kubelet.conf），使"重跑同一条命令是安全的"
+// 这条承诺对 join 失效。
+func joinRemoveStaleBootstrap(d Deps) error {
+	if _, ok := d.Node.ReadFile(joinBootstrapConfPath); !ok {
+		return nil
+	}
+	if err := d.Node.Remove(joinBootstrapConfPath); err != nil {
+		return fmt.Errorf("清理上一次失败留下的 %s（内含明文 token，且会挡住重试）: %w",
+			joinBootstrapConfPath, err)
+	}
+	return nil
 }
 
 // joinResolveSpec 决定用哪份凭据：hub 随本动作下的新值优先，其次本地文件（cutover 落的）。
@@ -238,6 +267,12 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 		return fmt.Errorf("找不到 kubeadm：节点没有安装 kubeadm，无法完成 join。" +
 			"此时 cutover 已经把旧身份删掉了，节点会停在「已离开旧集群、还没进入目标集群」的窗口里，" +
 			"需要先装上与目标集群版本一致的 kubeadm 再重试本动作")
+	}
+
+	// 上一次失败的 join 会留下 kubeadm 的 bootstrap kubeconfig：既挡着重试，又是又一份明文凭据。
+	// 走到这里说明 kubelet.conf 不存在（真正的 join 还没成），那份文件按定义就是垃圾。
+	if err := joinRemoveStaleBootstrap(d); err != nil {
+		return err
 	}
 
 	logPath := joinLogPath(d)

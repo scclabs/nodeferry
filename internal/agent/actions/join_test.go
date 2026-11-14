@@ -355,6 +355,64 @@ func TestJoinWithoutAnyCredentials(t *testing.T) {
 
 // TestJoinRejectsHalfSpecFromHub 锁住"半份凭据拦在窗口之前"：只给一个字段既不是没给、
 // 也不是给了，本动作不许猜（猜错的方向只有拿半个 token 去连集群）。
+// TestJoinClearsKubeadmsLeftoverBootstrapConf 钉住"失败的 join 之后还能重试"。
+//
+// 真机来由（2026-11-14 §8 带外恢复 drill）：第一次 recover 的 join 在 kubelet-start 阶段失败
+// （目标集群里还有同名 Ready Node），kubeadm 把 /etc/kubernetes/bootstrap-kubelet.conf 留在了
+// 节点上——里面是**明文 token**。第二次 recover 于是连 preflight 都过不去：
+//
+//	[ERROR FileAvailable--etc-kubernetes-bootstrap-kubelet.conf]: ... already exists
+//
+// 也就是说"重跑 join 是安全的"这条承诺被 kubeadm 自己的残留打破了。
+func TestJoinClearsKubeadmsLeftoverBootstrapConf(t *testing.T) {
+	n := newFakeNode(t)
+	joinDefaults(n)
+	caPEM, caHash := joinNewCA(t)
+	n.write(joinCACertPath, string(caPEM))
+	// 上一次失败的 join 留下的东西：bootstrap kubeconfig（明文 token）。
+	n.write(joinBootstrapConfPath, "apiVersion: v1\nkind: Config\nusers:\n- user:\n    token: abcdef.0123456789abcdef\n")
+	spec := joinTestSpec()
+	spec.CACertHash = "sha256:" + caHash
+
+	node, rec := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
+	if _, err := Join(context.Background(), depsWithNode(specDeps(n), node), contract.JoinArgs{Spec: spec}); err != nil {
+		t.Fatalf("残留的 bootstrap kubeconfig 不该挡住这次 join: %v", err)
+	}
+	if _, ok := node.ReadFile(joinBootstrapConfPath); ok {
+		t.Fatal("join 收尾必须把 kubeadm 的 bootstrap kubeconfig 删掉（它里面是明文 token）")
+	}
+	if !joinKubeadmCalled(rec.all()) {
+		t.Fatal("这一次应当真的跑 kubeadm")
+	}
+}
+
+// TestJoinReportsWhenLeftoverBootstrapCannotBeRemoved 锁住"删不掉要说出来"：
+// join 已经成了，但节点上还留着一份明文 token——这不能静默。
+func TestJoinReportsWhenLeftoverBootstrapCannotBeRemoved(t *testing.T) {
+	n := newFakeNode(t)
+	joinDefaults(n)
+	caPEM, caHash := joinNewCA(t)
+	n.write(joinCACertPath, string(caPEM))
+	spec := joinTestSpec()
+	spec.CACertHash = "sha256:" + caHash
+
+	n.write(joinBootstrapConfPath, "token: abcdef.0123456789abcdef\n")
+	node, _ := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
+	// 让"删不掉"这件事真的发生：把父目录设成只读（删目录项需要写权限）。
+	dir := filepath.Dir(filepath.Join(n.root, joinBootstrapConfPath))
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatalf("改目录权限失败: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	_, err := Join(context.Background(), depsWithNode(specDeps(n), node), contract.JoinArgs{Spec: spec})
+	if err == nil {
+		t.Fatal("删不掉残留凭据时必须报错（明文 token 还在节点上）")
+	}
+	if !strings.Contains(err.Error(), joinBootstrapConfPath) {
+		t.Fatalf("错误信息要点明是哪个文件: %v", err)
+	}
+}
+
 func TestJoinRejectsHalfSpecFromHub(t *testing.T) {
 	n := newFakeNode(t)
 	joinDefaults(n)

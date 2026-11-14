@@ -75,6 +75,11 @@ func (s *Server) cutoverArgs(ctx context.Context, b *batch) (contract.CutoverArg
 // "批次里有 cutover"不等于"这一台会跑 cutover"：裁剪是逐台的。谁决定裁掉 cutover，
 // 谁就得把 join 需要的凭据补上——决策与供给必须是同一个人的事。
 func (s *Server) joinArgs(ctx context.Context, b *batch, d *decision) (contract.JoinArgs, error) {
+	// 先核对目标集群里的同名 Node 对象：kubeadm 只看"同名且在 Ready"，到了节点上再补救就晚了
+	//（`kubelet-start` 会直接拒绝这次 join）。判据见 nodeprune.go。
+	if err := s.pruneTargetNodeBeforeJoin(ctx, b, d); err != nil {
+		return contract.JoinArgs{}, err
+	}
 	if _, dropped := d.dropped(contract.ActionCutover); !dropped {
 		for _, a := range b.spec.Actions {
 			if a == contract.ActionCutover {

@@ -48,8 +48,28 @@ func TestLocate(t *testing.T) {
 		wantAction Action
 	}{
 		{
-			name:       "已是目标集群的完整成员",
-			facts:      nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "active", ProxyUpstreams: to.ControlPlanes},
+			name: "已是目标集群的完整成员",
+			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "active",
+				ClientCertCN: "system:node:exec-01", ProxyUpstreams: to.ControlPlanes},
+			wantPath:   PathVerifyOnly,
+			wantAction: ActionVerify,
+		},
+		{
+			// 真机 2026-11-14：kubeadm 起 kubelet 失败时只留下 kubelet.conf、没有客户端证书，
+			// kubelet 一直重启（KubeletState 不是 active）。这种节点**不是**完整成员：
+			// 判成完整就只剩只读验收，而验收只会失败，节点停在半途没人能修。
+			name: "半途身份：kubelet.conf 在、客户端证书不在、kubelet 没起来",
+			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "activating",
+				ProxyUpstreams: to.ControlPlanes},
+			wantPath:   PathNoSource,
+			wantAction: ActionJoin,
+		},
+		{
+			// 出口：kubelet 在跑说明它已经加载成功了一份客户端身份（证书文件读不到而已）。
+			// 判据读不到不该升级成"给一台健康机器开窗口"——cutover 是破坏性的。
+			name: "证书文件读不到但 kubelet 在跑：仍按完整成员处理",
+			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "active",
+				ProxyUpstreams: to.ControlPlanes},
 			wantPath:   PathVerifyOnly,
 			wantAction: ActionVerify,
 		},

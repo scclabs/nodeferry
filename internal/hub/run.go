@@ -224,6 +224,15 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 			}
 			return outcomeFailed
 		}
+		// cutover 成功 → 立刻清掉**源集群**里这台机器的登记。
+		//
+		// 放在这里而不是放在 cutover 动作里：源集群的写操作属于 hub（节点侧没有集群凭据，
+		// 也不该有）。顺序也不能反——cutover 之前它还是源集群的合法成员，先删登记再摘身份，
+		// 中间失败会留下"集群里没有它、它还带着源集群身份"的错位状态。
+		// 清理失败**不改变本台结论**（不可逆点已过，向前做完 join 优先），只留 hub 日志。
+		if a == contract.ActionCutover {
+			s.pruneSourceNodeAfterCutover(ctx, b, n)
+		}
 		// **窗口在 join 结束时关闭**：join 一成功，这台机器就已经是目标集群的成员，
 		// 不可逆的事做完了。后面的动作（验收）是只读的，不该再占着窗口许可——
 		// 否则"同时开着的窗口数"会被只读动作拖长，而那道护栏本来只该管不可逆的那一段

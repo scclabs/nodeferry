@@ -159,7 +159,7 @@
 | 身份 | `kubelet.conf`、`bootstrap-kubelet.conf`、`ssl/ca.crt`、`/var/lib/kubelet/config.yaml`、`kubeadm-flags.env`、`pki` 目录内容、CNI 配置全清 |
 | 凭据 | `join-spec.json` 删除（它自己也是"明文 token 的落点"） |
 | kubelet | 停（`inactive`） |
-| 集群侧 | **不动**目标集群的 Node 对象（见 §13 发现 1） |
+| 集群侧 | `reset` **不动**目标集群的 Node 对象（它不与集群绑定，见 §13 发现 1）；`move` 会按 machine-id 清掉本机自己的旧登记 |
 | 幂等 | 再跑一次 `reset`：退出码 0，`Remaining` 各目标均为空 |
 
 ## 8. 端到端 `move`（§7）
@@ -242,19 +242,73 @@
 
 ## 13. 值得单独立项的发现（不在本轮范围）
 
-1. **`reset` / `cutover` 不清集群侧的任何 Node 对象**：节点被重置后若目标集群里同名 Node 对象
-   还在，`kubeadm join` 会以 `a Node with name … already exists` 失败（§9 步骤 3）；反过来，
-   搬走之后源集群里会留下一条 `Unknown`/`NotReady` 的"墓碑"（发现 2）。当前都要人工
-   `kubectl delete node`。
-   hub 侧目前**没有**这条能力：`cluster.Client.DeleteNode` 有实现（幂等），但全仓库**没有任何
-   调用点**（死代码）。要不要把它接进 move（例如搬完删源集群对象、join 前清目标集群同名对象）
-   是产品决策：删对象会**级联**带走该节点上的 Pod（真机实测：每条墓碑下还挂着 4 个 DaemonSet Pod
-   与 1 个 `nginx-proxy-*` 镜像 Pod，它们都只在 Node 对象被删时才会被清理），所以本轮只记录不改。
+1. **`reset` / `cutover` 不清集群侧的任何 Node 对象**（**已修，见下**）：节点被重置后若目标集群里
+   同名 Node 对象还在，`kubeadm join` 会以 `a Node with name … already exists` 失败（§9 步骤 3）；
+   反过来，搬走之后源集群里会留下一条 `Unknown`/`NotReady` 的"墓碑"（发现 2）。
+   hub 侧当时**没有**这条能力：`cluster.Client` 的 `DeleteNode`/`DeleteCiliumNode`/`DeleteCSR`
+   都有实现（幂等），但全仓库**没有任何调用点**（死代码）。顺带纠正本条原先的一处口径：删掉的
+   是 Node 对象本身与 owner 为 Node 的镜像 Pod（`nginx-proxy-*`）；DaemonSet 的 Pod 归 DaemonSet
+   所有，删 Node 对象**不会**删它们——它们只是钉在一台死掉的机器上不再起作用（真机 2026-11-14
+   实测：删掉 mlops 里的 `.53` 墓碑后，同名新对象的 UID 变了、镜像 Pod 的 UID 变了，
+   cilium/kube-proxy/nodelocaldns 这几个 Pod 的 UID 一模一样地留着）。
+
+   **已修**（用户点出"要人跑 `kubectl delete node` 就是违背设计初衷、是增加负担"之后核对了契约）：
+   这一步**契约本来就要求**——[contract-actions.md](contract-actions.md) §2.3 写着"hub 在确认 kubelet
+   已停之后删源集群的 `Node` / `CiliumNode` / CSR"。所以这是一处**实现缺口**，不是新需求。现在落在
+   `internal/hub/nodeprune.go`：
+
+   - **源侧**（`cutover` 成功后立刻做）：读源集群里这个名字的 `Node` 对象，只有
+     `status.nodeInfo.machineID` == 本机 machine-id 才删它，然后跟着删 `CiliumNode` 与
+     `system:node:<名字>` 用户名下的 CSR；同名但不是本机的，一个都不碰（只记 Warn）。
+   - **目标侧**（`join` 参数装配阶段，派发之前）：同名对象是**本机自己的旧登记** → 删（否则
+     kubeadm 在 `kubelet-start` 相直接拒绝）；是**别人且还在跑** → **拒绝并说清**（这是唯一真正
+     要人的情形：两台机器不能共用一个节点名，人只能改名或换机）；是**别人且已不在跑** → 不碰。
+   - **尽力而为**：判据读不到、清理失败都只记 Warn，**不改变这一台的结论**——不可逆点已经过了，
+     为"顺带做的清理"去拦住一次必须做完的 join，代价比留一条旧对象大得多。唯一的硬拦是"自己的旧
+     登记仍是 `Ready` 却删不掉"（那种情况 kubeadm 一定拒绝，与其放它进去撞一次不如在派发前说清）。
+   - 出口：`--keep-source-node`（默认关 = 默认清）；`reset` 单独跑时仍然一个集群侧对象都不动
+     ——它不与任何集群绑定，没有 `--from/--to` 可依据。
+
+   清理它的理由不是"把 Pod 删掉"（DaemonSet 的 Pod 删不掉也不该删），而是：一条永远 `NotReady`
+   的节点会一直在源集群里（容量账、告警、`kubectl get nodes` 的噪声），它的 Pod 永远钉在一台
+   死掉的机器上，`CiliumNode` 还占着那台机器的 IPAM 声明，而且**它会在机器搬回来时挡住 join**
+   （`a Node with name … already exists`，真机 2026-11-14 撞过）。
+
+   **本轮真机验收**（2026-11-14 13:2x–13:4x，两套集群 maas/mlops，证据在 `cs/evidence-14-*`）：
+
+   | 场景 | 结果 |
+   |---|---|
+   | `.52` maas→mlops（人手跑） | 源侧删 Node+CiliumNode ✓；目标侧删自己的旧登记 ✓；join/verify 成功 ✓ |
+   | `.54` maas→mlops | 三处删除都落地 ✓（但 join 因**节点 CA 布局**被上一次人工 drill 弄坏而失败，见发现 4） |
+   | `.53` maas→mlops **带 `--keep-source-node`** | 源侧按开关**留着** ✓；目标侧仍删掉自己的旧登记 ✓；join/verify 成功 ✓ |
+   | `.53` mlops→maas（默认） | 源侧删 Node+CiliumNode ✓；**目标侧把上一步特意留下的那条旧登记删掉** ✓（自我修复）；join/verify 成功 ✓ |
+   | CSR 清理 | 两个集群里都**没有** `system:node:<名字>` 用户名的 CSR（实测 username 是 `system:bootstrap:<tokenID>`）——判据已改成读请求体 CN（PEM/DER 都收），单测钉住；真机上 maas 里还留着 `.52`/`.53`/`.54` 的 8 条自举 CSR，下一次搬离 maas 时会被清掉 |
 2. **搬走之后，源集群里会留一个 `NotReady` 的 Node 对象**：真机上 `mlops` 保留 `cn-a3`…`cn-a5`
    的对象十多个小时（`kube-controller-manager` 的 `pod-eviction-timeout` 量级）。它不影响
    目标集群，但会让"按源集群 Node 年龄判冷却"的护栏在**刚搬走的机器**上读到旧对象——
    与 §2 第 9 条的崩溃同源，修完之后的行为是"读不到就跳过"，值得在 U4 的文档里写清。
+
 3. **`move --from <源> --to <目标>` 的批量语义**：对已经不在源集群里的节点，冷却判据读不到
    → 整批里这些台按跳过处理。想复核它们应当用只读批次（`--action verify`，只读不判冷却）。
    真机验证：五台一起 `--action verify` 全部成功；五台一起 `move` 则是"在源集群里的照搬、
    已经搬走的跳过"，不再崩（`cd39cca`）。
+
+4. **节点的 CA 布局被弄坏时，`join` 会以一句看不懂的话等 4 分钟**：`kubespray` 的约定是
+   `/etc/kubernetes/pki` 是 `/etc/kubernetes/ssl` 的**软链**（`requirements.md` §形态），
+   于是 `kubeadm` 写 `/etc/kubernetes/pki/ca.crt` 就等于写 kubelet 实际读的
+   `/etc/kubernetes/ssl/ca.crt`。一旦这个软链被替换成真目录（本轮的 `.54` 就是这样：
+   上一轮人工 drill 留下的形状，`pki` 是真目录、`FileAvailable--etc-kubernetes-pki-ca.crt
+   already exists`），`cutover` 删掉 `ssl/ca.crt` 之后就再也没人把它补回来：kubelet 的
+   `authentication.x509.clientCAFile` 读不到文件，进程直接退出（真机日志：
+   `failed to run Kubelet: open /etc/kubernetes/ssl/ca.crt: no such file or directory`），
+   而 `kubeadm join` 只报 `error execution phase kubelet-wait-bootstrap` + 4 分钟超时。
+   本轮先用"把 `pki` 恢复成软链 + 用目标集群 kubeconfig 里的 CA 写 `ssl/ca.crt`"把它修回去。
+   **待定**：这种形态偏离现在只被门禁记为 note，是否该升级成门禁不通过（"别开窗口，先说清"），
+   或者让 `JoinSpec` 带上目标 CA（PEM）由 `join` 主动落到 `ssl/ca.crt`——两个方向都要单独定。
+
+5. **`Locate` 的"完整成员"判据漏了客户端证书（本轮已修）**：`.54` 的 join 失败后节点是
+   "有 `kubelet.conf`、没有客户端证书、kubelet 一直重启"，而 `Locate` 只看
+   `KubeletConf && CA 指纹`，于是重跑同一条命令会把 `join` 裁掉、只做验收——**没有任何动作
+   能修回这台机器**。判据已改为 `ClientCertCN != "" || KubeletState == "active"`
+   （理由与代价不对称见 `contract-actions.md` §5）。这个缺口与被修掉的那一版
+   `join` 幂等判据（`705d6e7`）是同一类：**同一件事的两个判据必须落在同一个量上**。

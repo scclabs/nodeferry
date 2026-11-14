@@ -186,16 +186,17 @@ func (a *App) newHubTokenListCmd() *cobra.Command {
 
 func (a *App) newHubDispatchCmd() *cobra.Command {
 	var (
-		nodes        []string
-		nodeList     string
-		actionsText  string
-		action       string
-		from         string
-		to           string
-		concurrency  int32
-		forceCooling bool
-		wait         bool
-		waitTimeout  time.Duration
+		nodes          []string
+		nodeList       string
+		actionsText    string
+		action         string
+		from           string
+		to             string
+		concurrency    int32
+		forceCooling   bool
+		keepSourceNode bool
+		wait           bool
+		waitTimeout    time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "dispatch",
@@ -219,9 +220,9 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 				from:         from,
 				to:           to,
 				concurrency:  concurrency,
-				forceCooling: forceCooling,
-				wait:         wait,
-				waitTimeout:  waitTimeout,
+				forceCooling: forceCooling, keepSourceNode: keepSourceNode,
+				wait:        wait,
+				waitTimeout: waitTimeout,
 			})
 		},
 	}
@@ -233,6 +234,8 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&to, "to", "", "目标集群名（注册表里的短名）")
 	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "并发宽度（只影响 cutover 段；0 = 取 hub 配置默认，且只能比它小）")
 	cmd.Flags().BoolVar(&forceCooling, "force-cooling", false, "一次性放行被冷却拦下的节点（审计里会记下实测年龄）")
+	cmd.Flags().BoolVar(&keepSourceNode, "keep-source-node", false,
+		"保留源集群里的旧 Node 登记（默认搬完就清掉）")
 	cmd.Flags().BoolVar(&wait, "wait", false, "留在前台等到批次结束（按 Status 轮询），并打印每台的动作进度")
 	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 30*time.Minute, "等待批次结束的上限（配合 --wait）")
 	return cmd
@@ -240,15 +243,16 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 
 // dispatchRequest 是 dispatch 的入参（参数太多，打包传）。
 type dispatchRequest struct {
-	nodes        []string
-	action       string
-	actionsText  string
-	from         string
-	to           string
-	concurrency  int32
-	forceCooling bool
-	wait         bool
-	waitTimeout  time.Duration
+	nodes          []string
+	action         string
+	actionsText    string
+	from           string
+	to             string
+	concurrency    int32
+	forceCooling   bool
+	keepSourceNode bool
+	wait           bool
+	waitTimeout    time.Duration
 }
 
 // splitList 拆逗号分隔的列表（容忍中英文逗号与空白，忽略空项）。
@@ -298,6 +302,7 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 		Actions:         wireActionsOf(actions),
 		Concurrency:     req.concurrency,
 		ForceCooling:    req.forceCooling,
+		KeepSourceNode:  req.keepSourceNode,
 		ClientVersion:   version.Version,
 		ProtocolVersion: version.CurrentProtocol().String(),
 	})

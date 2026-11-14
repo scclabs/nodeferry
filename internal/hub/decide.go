@@ -34,6 +34,9 @@ import (
 
 // decision 是一台机器决策拍的结论。
 type decision struct {
+	// Node 是这一拍归属的那台机器。判据里凡是要"与集群侧对象对照身份"的（例如同名 Node
+	// 对象是不是这台机器的旧登记），都要用到它的 MachineID——那是身份本身的键。
+	Node   batchNode
 	Facts  nodefacts.Facts
 	Locate contract.LocateResult
 	// GateProblems 是门禁给出的问题清单（空 = 通过）。
@@ -137,7 +140,7 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 
 	// 三、定位。
 	loc := contract.Locate(facts, s.reg, to)
-	d := &decision{Facts: facts, Locate: loc, GateProblems: problems, RanFacts: true}
+	d := &decision{Node: n, Facts: facts, Locate: loc, GateProblems: problems, RanFacts: true}
 	if loc.Path == contract.PathAmbiguous {
 		// 判不了就不猜：跳过并留痕（契约 §5 的 PathAmbiguous 就是为这一条存在的）。
 		return d, &nodeStop{Outcome: outcomeSkipped, Action: blame, Reason: loc.Reason}

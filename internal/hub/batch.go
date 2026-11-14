@@ -209,6 +209,12 @@ type BatchSpec struct {
 	Actions      []contract.Action
 	Concurrency  int
 	ForceCooling bool
+	// KeepSourceNode 为真时**不**清源集群里的旧登记（`--keep-source-node`）。
+	//
+	// 默认是清：搬完之后那条对象只剩僵尸身份，还挂着该节点的 DaemonSet 与镜像 Pod
+	//（只在对象被删时才清理）。要留着它的人（例如想留一份"这台机器曾经在源集群里"的
+	// 审计痕迹，或准备马上搬回去）显式打开这个开关，并接受"搬回去时要先手工删同名对象"。
+	KeepSourceNode bool
 }
 
 // batches 是批次注册表（内存）。

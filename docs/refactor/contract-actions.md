@@ -164,6 +164,34 @@ kube-apiserver 自己认它。三条理由：
 
 顺序约束（不可调换）：必须先停 kubelet 并确认真停了，hub 才删源记录。kubelet 还在跑时删掉的记录会被它自己注册回来。**hub 侧删记录不阻塞 agent 的后续步骤**：hub 崩在窗口内时，agent 照常走完 `cutover`，hub 重连后按 agent 上报的进度补删——孤儿记录的清理时机归 U2 的断连对账。
 
+**落进展（2026-11-14，真机验收后补）**：上面这条"hub 删源集群记录"此前**只在契约里、没有实现**
+（`cluster.Client` 的 `DeleteNode`/`DeleteCiliumNode`/`DeleteCSR` 全是死代码，零调用点）。真机上
+的后果是：搬走的三台在源集群里留着 `Unknown` 墓碑十多个小时，每条下面还挂着 4 个 DaemonSet Pod
+与 1 个 owner 为 Node 的镜像 Pod（只在对象被删时才清理），搬回去时还会撞上 `kubeadm join` 的
+`already exists`。现在落在 `internal/hub/nodeprune.go`，判据是**读出来的、不记账**：
+
+- **源侧**（cutover 动作成功后立刻做，删的顺序与理由见下）：先读源集群里这个名字的 `Node` 对象，
+  **只有 `status.nodeInfo.machineID` == 本机 machine-id 才**删它，然后跟着删 `CiliumNode` 与
+  这台机器的 CSR。同名但不是本机 → 一个都不碰，只记 Warn。
+  CSR 的判据是**请求体里的 Subject CN**（`system:node:<名字>` + `O=system:nodes`），
+  **不是** `spec.username`：真机实测（2026-11-14，kubeadm/kubespray 1.36）kubelet 自举那几条
+  CSR 的 username 是 `system:bootstrap:<tokenID>`，而且请求体是 **PEM** 不是 DER——按 username
+  过滤等于一条都不删（一个静默的 no-op）。
+- **目标侧**（`join` 的参数装配阶段，派发之前）：目标集群里同名对象若是**本机自己的旧登记**
+  （machineID 相等）→ 删（否则 kubeadm 在 `kubelet-start` 相直接拒绝）；若是**别人且还在跑**
+  （machineID 不同 + `Ready`）→ **拒绝并说清**，这是唯一真正需要人的情形（两台机器不能共用一个
+  节点名，人只能改名或换机）；若是**别人且已经不在跑** → 不碰（kubeadm 只拦 `Ready`，挡不住这次
+  join，而删别人的登记是别人的事）。
+- **全是尽力而为**：判据读不到、清理失败都只记 Warn，**不改变这一台的结论**——不可逆点已经过了，
+  为了"顺带做的清理"去拦住一次必须做完的 join，代价比留一条旧对象大得多。唯一的例外是"自己的旧
+  登记仍是 `Ready` 却删不掉"：这时 kubeadm 一定会拒绝，所以在派发前停下并说清（节点本地凭据还在，
+  修好重跑即可接上）。
+- 出口：`--keep-source-node` 关掉源侧清理（默认是清）。
+
+**幂等与安全**：删三个对象都是幂等的（不存在视为成功）；判据只信机器 identity（machine-id），
+不信时间戳——`cutover` 之后源集群那条对象在几十秒内看着仍是 `Ready`，按心跳判会把"本机自己刚
+摘掉的身份"看成别人的活机器。
+
 **方向性幂等**：agent 用本地事实判断"走到哪了"，而不是看"有没有做过"：
 
 | 本地事实 | 判定 | 动作 |
@@ -268,6 +296,16 @@ type LocateResult struct {
 
 - 已是目标集群完整成员、但本地还留着 `join-spec.json`：仍给 `NextAction = join`。这时的 `join` 只做收尾（`kubeadm` 不跑、集群身份不动），而收尾里有**删本地凭据**这一步——`join` 一旦被裁掉，那份明文 token 就再没有机会被清掉。
 - 没有集群身份、代理已指向目标、**但本地没有凭据**：给 `NextAction = cutover`（重开窗口拿凭据），不能只说"接着做完 join"——`join` 的凭据正是 `cutover` 写下去的那一份，它不在就无从下手（真机 2026-11-14：`reset` 过的节点代理仍指向目标，决策拍裁掉 `cutover`，整条流水线停在"没收到过 cutover 下发的凭据"）。
+
+**"完整成员"要含客户端证书（2026-11-14 补）**：`verify-only` 的判据原是
+`KubeletConf && CA 指纹一致`，而 `kubelet.conf` 只是**指针**——它指向的
+`/var/lib/kubelet/pki/kubelet-client-current.pem` 才是身份本身。真机上 `kubeadm` 起 `kubelet`
+失败时正好留下"有 `kubelet.conf`、没有客户端证书、kubelet 一直重启"这种半途身份，旧判据把它
+认成完整成员 → 决策拍裁掉 `join`、只剩只读验收 → 验收只会失败，节点停在半途**没有任何动作能
+修回来**（`join` 自己的幂等判据一直要求两样齐，两边判据必须落在同一个量上）。现在判据是
+`ClientCertCN != "" || KubeletState == "active"`：留一个"kubelet 在跑"的出口，是因为
+`kubelet` 能起来就说明它已经加载成功了一份客户端身份——一条**读不到**的判据不该升级成
+"给一台健康机器开窗口"（`cutover` 是破坏性的），两类误判的代价不对称。
 
 **落地**：`internal/contract/locate.go`（纯函数；表驱动用例穷举全部状态）。状态枚举共四个：`source` / `no-source` / `verify-only` / `ambiguous`——最后一个是「不能自动判定」（带着完整集群身份但 CA 不在注册表里，或注册表里两套集群共用 CA），此时 `NextAction` 为空，hub 必须按跳过处理并留痕，不许猜一条路走。新增状态时按 §6 第 4 条同时更新 hub 与 agent 的处理分支。
 

@@ -34,14 +34,15 @@ import (
 // 4 连不上 hub（提交面不可达，什么都没提交）；2 用法错。
 func (a *App) newMoveCmd() *cobra.Command {
 	var (
-		to           string
-		from         string
-		nodeFlag     []string
-		nodesFile    string
-		concurrency  int32
-		forceCooling bool
-		detach       bool
-		reportFile   string
+		to             string
+		from           string
+		nodeFlag       []string
+		nodesFile      string
+		concurrency    int32
+		forceCooling   bool
+		keepSourceNode bool
+		detach         bool
+		reportFile     string
 	)
 	cmd := &cobra.Command{
 		Use:   "move --to <目标集群> --from <源集群> (--node <机器> | --nodes <文件>)",
@@ -97,7 +98,8 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 			return a.runMove(cmd.Context(), moveRequest{
 				nodes: nodes, from: strings.TrimSpace(from), to: strings.TrimSpace(to),
 				concurrency: concurrency, forceCooling: forceCooling, detach: detach,
-				reportFile: reportFile,
+				keepSourceNode: keepSourceNode,
+				reportFile:     reportFile,
 			})
 		},
 	}
@@ -108,6 +110,8 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 	f.StringVar(&nodesFile, "nodes", "", "节点清单文件（每行一台，# 注释）")
 	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只能收窄 hub 配置里的值；0 = 用配置值）")
 	f.BoolVar(&forceCooling, "force-cooling", false, "放宽冷却（不绕过并发与熔断；只用于确认节点已稳定）")
+	f.BoolVar(&keepSourceNode, "keep-source-node", false,
+		"保留源集群里的旧 Node 登记（默认搬完就清掉：留着它会连带挂住该节点的 DaemonSet 与镜像 Pod，搬回去时还会撞名）")
 	f.BoolVar(&detach, "detach", false, "提交后就返回，不跟着看进度（用 nodeferry status --batch <id> 看）")
 	f.StringVar(&reportFile, "report", "", "把本次的机器可读结论写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读输出）")
 	return cmd
@@ -115,13 +119,14 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 
 // moveRequest 是一次搬运请求（已校验过的形态）。
 type moveRequest struct {
-	nodes        []string
-	from         string
-	to           string
-	concurrency  int32
-	forceCooling bool
-	detach       bool
-	reportFile   string
+	nodes          []string
+	from           string
+	to             string
+	concurrency    int32
+	forceCooling   bool
+	keepSourceNode bool
+	detach         bool
+	reportFile     string
 }
 
 // moveNodeInput 解析"要搬哪几台"。
@@ -215,6 +220,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		Nodes:           req.nodes,
 		Concurrency:     req.concurrency,
 		ForceCooling:    req.forceCooling,
+		KeepSourceNode:  req.keepSourceNode,
 		ClientVersion:   version.Version,
 		ProtocolVersion: version.CurrentProtocol().String(),
 	})

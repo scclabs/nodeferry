@@ -267,9 +267,14 @@ func TestUnregisteredTargetClusterIsRejectedAtSubmit(t *testing.T) {
 }
 
 // nodeFactsTargetMember 是"节点已经是目标集群完整成员"的事实：
-// CA 是目标集群的指纹，而且 kubelet.conf 已写好——Locate 的第一条判据。
+// CA 是目标集群的指纹、kubelet.conf 已写好、而且 kubelet 的客户端证书也在
+// （ClientCertCN 就是从那文件读的）——Locate 第一条判据要的三样。
+//
+// 少了客户端证书那一样就不再是"完整"：真机 2026-11-14 上 kubeadm 起 kubelet 失败、
+// 只留下 kubelet.conf 时，把它判成完整成员会让决策拍裁掉 join，节点停在半途没人能修。
 func nodeFactsTargetMember() nodefacts.Facts {
-	return nodefacts.Facts{CAFingerprint: testClusterBFingerprint, KubeletConf: true}
+	return nodefacts.Facts{CAFingerprint: testClusterBFingerprint, KubeletConf: true,
+		ClientCertCN: "system:node:" + testName, KubeletState: "active"}
 }
 
 // nodeFactsAmbiguous 是"带着完整身份，但那个 CA 谁都不认识"的事实：

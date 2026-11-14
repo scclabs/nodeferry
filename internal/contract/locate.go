@@ -52,7 +52,20 @@ type LocateResult struct {
 func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) LocateResult {
 	// 一、已是目标集群的完整成员：只做验收。
 	// 必须先判这一条——它同时满足"有 CA"与"有 kubelet.conf"，晚判就会被当成有源节点拆一遍。
-	if facts.KubeletConf && facts.CAFingerprint == to.CAFingerprint {
+	//
+	// "完整"要**含客户端证书**：kubelet.conf 只是指针，它指向的 /var/lib/kubelet/pki/
+	// kubelet-client-current.pem 才是身份本身。只看 kubelet.conf 会把"kubeadm 跑到一半"
+	// 的节点判成完整成员（真机 2026-11-14：kubelet.conf 在、客户端证书不在、kubelet
+	// 起不来刷 NRestarts），于是决策拍把 join 裁掉、只剩只读验收——而验收只会失败，
+	// 节点停在半途且**没有任何动作能把它修回来**（join 自己的幂等判据一直要求两样齐，
+	// 两边判据必须落在同一个量上，见 agent/actions/join.go 的 identityComplete）。
+	//
+	// 判据取 facts.ClientCertCN（它正是从那个文件读的，与 join / verify 用的是同一个量），
+	// 但留一个"kubelet 在跑"的出口：kubelet 能起来就说明它已经加载成功了一份客户端身份，
+	// 这时哪怕证书文件读不到，也不该因为一条读不到的判据去给一台健康机器开窗口（判成"不完整"
+	// 会走 cutover——那是破坏性的）。两类误判的代价不对称，所以这里偏向保守。
+	completeIdentity := facts.ClientCertCN != "" || facts.KubeletState == "active"
+	if facts.KubeletConf && facts.CAFingerprint == to.CAFingerprint && completeIdentity {
 		// 例外：本地还留着窗口凭据（上一次 join 没走到收尾）。
 		//
 		// 这时**必须**再跑一次 join，但它的用途只剩收尾：join 见 kubelet.conf 已存在就不碰
@@ -102,7 +115,10 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 		}
 	}
 
-	// 三、有目标集群的 CA 但没有 kubelet.conf：join 半途而废（kubeadm 先落 PKI 再写 kubelet.conf）。
+	// 三、有目标集群的 CA 但没有**完整**身份：join 半途而废（kubeadm 先落 PKI 再写 kubelet.conf，
+	// 客户端证书还要等 kubelet 自举完才出现）。两种半途形态都落在这里：
+	// ① 有 CA 无 kubelet.conf；② kubelet.conf 在但客户端证书不在（kubeadm 起 kubelet 失败，
+	// 真机 2026-11-14）。两者的处置一样：向前走完 join（join 见身份不齐会重跑一次 kubeadm）。
 	// 判据只看"是不是目标的 CA"，不看注册表里还有谁——否则目标集群的 CA 会在别处被认成"源集群"。
 	if facts.CAFingerprint == to.CAFingerprint {
 		// 代理改指发生在 join 之前（contract-actions.md §2.3），所以「有目标的 CA、没有 kubelet.conf」
@@ -111,14 +127,14 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 			return LocateResult{
 				Path:       PathNoSource,
 				NextAction: ActionJoin,
-				Reason: fmt.Sprintf("节点上有目标集群 %s 的 CA、没有 kubelet.conf，代理已指向目标：向前做完 join",
+				Reason: fmt.Sprintf("节点上有目标集群 %s 的 CA、身份不齐（无 kubelet.conf 或缺客户端证书），代理已指向目标：向前做完 join",
 					to.Name),
 			}
 		}
 		return LocateResult{
 			Path:       PathNoSource,
 			NextAction: ActionCutover,
-			Reason: fmt.Sprintf("节点上有目标集群 %s 的 CA、没有 kubelet.conf，代理还没改指：补做窗口里剩下的改指，然后 join",
+			Reason: fmt.Sprintf("节点上有目标集群 %s 的 CA、身份不齐（无 kubelet.conf 或缺客户端证书），代理还没改指：补做窗口里剩下的改指，然后 join",
 				to.Name),
 		}
 	}

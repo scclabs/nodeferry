@@ -100,6 +100,10 @@ type Server struct {
 	// tokenWriter 是"按集群名取签发/删除引导 token 能力"的接缝（同上：集群 API 在单测里
 	// 起不来，而"凭据怎么装进参数里"必须能测——它是窗口里唯一一份真凭据）。
 	tokenWriter func(cluster string) (clusterTokenWriter, error)
+	// nodePruner 是"按集群名取读/删 Node 对象能力"的接缝（同上：集群 API 在单测里起不来，
+	// 而"删哪个对象、什么时候删、什么情况下**不**删"必须能测——这是 hub 唯一一处主动
+	// 改动集群侧状态的地方）。
+	nodePruner func(cluster string) (nodePruneClient, error)
 	// runtimeFetch 是"按集群名现取运行时配置（只读 Pod）"的接缝（同上）。
 	runtimeFetch runtimeFetchFunc
 	// gateFails 是门禁判据的接缝（同上；生产路径 = gate.Fails）。
@@ -192,6 +196,7 @@ func New(opts Options) (*Server, error) {
 	}
 	srv.sourceNodes = srv.cachedSourceNodes
 	srv.tokenWriter = srv.cachedTokenWriter
+	srv.nodePruner = srv.cachedNodePruner
 	srv.runtimeFetch = srv.fetchRuntimeConfig
 	srv.gateFails = gate.Fails
 	return srv, nil

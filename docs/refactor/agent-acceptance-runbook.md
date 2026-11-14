@@ -124,10 +124,12 @@
    - 保留清单**仍在**：`kubelet.env`、`kubelet-config.yaml`、`manifests/` 下的静态 Pod 清单、
      `nginx.conf`、containerd 配置、`ToolsDir` 本身；
    - 明文凭据（`join-spec.json`）优先被删。
-3. **`reset` 只清节点本地**：目标集群里的 Node 对象不会被删（这是刻意的——删错对象的代价比
-   留一个 `NotReady` 对象大）。因此重置过的节点要重新入网时，先按需
-   `kubectl delete node <名字>`，否则 `kubeadm join` 会以
-   `a Node with name "<…>" and status "Ready" already exists in the cluster` 失败（真机 2026-11-14）。
+3. **`reset` 只清节点本地**：集群侧对象一个都不动（`reset` 不与任何集群绑定，它没有 `--from/--to`
+   可依据）。因此重置过的节点要重新入网时，先按需 `kubectl delete node <名字>`，否则 `kubeadm join`
+   会以 `a Node with name "<…>" and status "Ready" already exists in the cluster` 失败
+   （真机 2026-11-14）。
+   **走 `move`/`cutover` 时不用人工删**：目标侧的同名旧登记由 hub 在派发 `join` 之前按
+   machine-id 判掉，源侧的墓碑由 hub 在 `cutover` 成功后清掉（见[动作契约](contract-actions.md) §2.3）。
 4. 幂等：紧接着**再下发一次** `reset` → `Removed` 必须为空、`Remaining` 与上一轮相同。
 5. 反例（必须拒绝而不是误删）：`ResetArgs.Targets` 里给一个未知名字 → 必须报错并列出可用名字，
    且**零改动**。

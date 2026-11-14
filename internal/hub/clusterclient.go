@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/nodeferry/internal/cluster"
@@ -23,6 +24,23 @@ import (
 type nodeReader interface {
 	Node(ctx context.Context, name string) (*corev1.Node, error)
 	NodeByIP(ctx context.Context, ip string) (*corev1.Node, error)
+}
+
+// nodePruneClient 是"读一个 Node 对象 + 删一个 Node 对象"这两个能力。
+//
+// 为什么要单独一个接口：这是 hub 唯一会**主动改动集群侧状态**的地方（删掉一条陈旧登记），
+// 判据（同名对象是不是这台机器的、它还在不在跑）必须能在单测里逐条摆出来；
+// 而"读"与"删"必须成对出现——只给读的能力就不该有人去删。
+type nodePruneClient interface {
+	Node(ctx context.Context, name string) (*corev1.Node, error)
+	DeleteNode(ctx context.Context, name string) error
+	// 源集群侧还有两样东西随"这台机器曾经在这里"一起留下（契约 §2.3 把三样都点名了）：
+	// CiliumNode（cilium-operator 在 Node 对象被删后一般会自己收，但真机上不一定及时）与
+	// 这台机器的 CSR（`system:node:<名字>` 用户名下的那些，含 kubelet-serving）。
+	CiliumNode(ctx context.Context, name string) (cluster.CiliumNodeInfo, error)
+	DeleteCiliumNode(ctx context.Context, name string) error
+	CSRs(ctx context.Context) ([]certv1.CertificateSigningRequest, error)
+	DeleteCSR(ctx context.Context, name string) error
 }
 
 // 本文件是 hub 读**集群侧事实**的唯一入口：就绪核对要读源集群的 `Node` 对象
@@ -118,6 +136,16 @@ func (s *Server) clusterClientFor(name string) (*cluster.Client, error) {
 //
 // 同样要显式判错再返回（nil 指针塞进接口会得到"非 nil 的接口"，见 cachedSourceNodes）。
 func (s *Server) cachedTokenWriter(name string) (clusterTokenWriter, error) {
+	cli, err := s.clusters.client(s.cfg, name)
+	if err != nil {
+		return nil, err
+	}
+	return cli, nil
+}
+
+// cachedNodePruner 是生产路径：同一份集群客户端缓存，只是把接口收窄到"读+删 Node"。
+// 同 cachedTokenWriter：必须先判错再返回，别把 nil 指针塞进接口。
+func (s *Server) cachedNodePruner(name string) (nodePruneClient, error) {
 	cli, err := s.clusters.client(s.cfg, name)
 	if err != nil {
 		return nil, err

@@ -211,6 +211,8 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		Actions:      actions,
 		Concurrency:  s.resolveConcurrency(req.GetConcurrency()),
 		ForceCooling: req.GetForceCooling(),
+		// 源集群旧登记默认清（见 nodeprune.go）：不清就只剩僵尸，还挂着该节点的 Pod。
+		KeepSourceNode: req.GetKeepSourceNode(),
 	}
 	b, err := s.batches.create(spec)
 	if err != nil {

@@ -122,6 +122,20 @@ nodeferry agent run
 agent **不开任何入站监听**：它只拨到 hub。入网成功后凭据即失效，之后一律 mTLS；信任锚缺失时
 **拒绝连接**（没有"连上了就信"这条路径）。
 
+### 0.5.1 搬完之后源集群那边会怎样
+
+搬一台机器时，**源集群里那条 Node 登记会在 `cutover` 成功后由 hub 删掉**（连它的 `CiliumNode`
+与这台机器的 CSR 一起，见[动作契约](refactor/contract-actions.md) §2.3）。不删的话它是一条永远
+`NotReady` 的僵尸：节点一直挂在源集群里，绑在它名下的 Pod 停在那里不再起作用（DaemonSet 的
+Pod 归 DaemonSet 所有，删 Node 对象不会删它们；只有 owner 为 Node 的镜像 Pod 会跟着消失），
+`CiliumNode` 还占着那台机器的 IPAM 声明，而且这台机器以后要搬回源集群时会撞上 `kubeadm join`
+的 `a Node with name … already exists`。
+
+要留着那条记录（审计痕迹、或马上搬回去）就带 `--keep-source-node`，并接受"搬回去之前手工
+`kubectl delete node <名字>`"。清理是**尽力而为**：源集群 API 读不到或删除失败时只在 hub 日志里
+留一条 Warn，不会把已经跨过不可逆点的那台机器判失败——需要人工确认时按日志里的 `batchId` /
+`machineId` / `node` 查。
+
 ### 0.6 自检
 
 ```bash

@@ -4,7 +4,7 @@
   <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.6.1-ea7233" alt="最新版本"></a>
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.0-ea7233" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Go-1.27.3-007ec6" alt="Go 版本">
   <img src="https://img.shields.io/badge/许可证-Apache--2.0-67ac09" alt="许可证">
 </p>

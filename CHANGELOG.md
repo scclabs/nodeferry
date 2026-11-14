@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-14
+
 ### Changed
 
 - **`tick-win.sh` 的并发度仍默认钉 1，但 crontab 显式给 `CONCURRENCY=100`**（可用

@@ -130,7 +130,8 @@ func (s *Server) Heartbeat(ctx context.Context, req *wire.HeartbeatRequest) (*wi
 
 // ReportState 收下 agent 重连后补报的本地进度（契约 §3.5）。
 //
-// 切片1 只存进在线视图；按它对账（清理孤儿记录、判断"越窗未知"）在切片2。
+// 除了存进在线视图，它还**对账批次进度**（切片2 的断连对账，见 reconcile.go）：
+// hub 记 unknown 的动作、以及两侧记录不一致的动作，都以节点补报为准并留痕。
 // 存之前先做**取值校验**（contract.DecodeStates）：非法状态字一律拒绝，
 // 不猜成 pending——状态字是 hub 后续判断的输入，"猜"会把不确定性变成错误决策。
 func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) (*wire.ReportStateResponse, error) {
@@ -146,7 +147,17 @@ func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) 
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"这台 agent（machine-id %s）还没在 hub 的在线视图里：先调 Hello 再报进度（hub 重启后视图是空的）", certID)
 	}
-	s.log.Info("收到本地进度补报", "machineId", certID, "actions", len(states))
+	// 对账：把补报当成"这台机器自己动没动手"的权威，覆盖 hub 记的 unknown
+	//（断连时唯一能拿到的真相，见 reconcile.go）。
+	updated, mismatched, orphan := s.batches.reconcile(certID, states)
+	if mismatched > 0 {
+		// 两侧都是终态而不一致：以节点为准，但这是一条必须被看到的线索
+		//（重放、或是两侧对动作归属的理解不同）。
+		s.log.Warn("补报与 hub 的记录不一致：已按节点为准覆盖",
+			"machineId", certID, "mismatched", mismatched, "updated", updated, "orphan", orphan)
+	}
+	s.log.Info("收到本地进度补报", "machineId", certID, "actions", len(states),
+		"reconciled", updated, "mismatched", mismatched, "orphan", orphan)
 	return &wire.ReportStateResponse{Accepted: true}, nil
 }
 

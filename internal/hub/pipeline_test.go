@@ -43,6 +43,8 @@ type recordingAgent struct {
 	calls map[contract.Action]int
 	// facts 是 facts 动作要回的事实（默认零值 = 一台"什么都没有"的干净机器）。
 	facts nodefacts.Facts
+	// hook 在每次动作**执行前**被调用（测试用它卡住某个动作、观察此刻的批次状态）。
+	hook func(contract.Action)
 }
 
 func newRecordingAgent() *recordingAgent {
@@ -63,7 +65,11 @@ func (a *recordingAgent) RunAction(_ context.Context, req contract.Envelope) ([]
 	a.order = append(a.order, req.Action)
 	a.calls[req.Action]++
 	failErr := a.failOn[req.Action]
+	hook := a.hook
 	a.mu.Unlock()
+	if hook != nil {
+		hook(req.Action)
+	}
 	if failErr != nil {
 		return nil, failErr
 	}
@@ -131,7 +137,7 @@ func (f *fakeTokenWriter) tokens() (created, deleted []string) {
 }
 
 // connectAgent 让假 agent 拨入并开出动作流。
-func (f *fixture) connectAgent(t *testing.T, ctx context.Context, h contract.ActionHandler) {
+func (f *fixture) connectAgent(t *testing.T, ctx context.Context, h contract.ActionHandler) wire.NodeAgentClient {
 	t.Helper()
 	kp, certPEM := f.enrolled(t, ctx)
 	conn, err := f.dialWithCert(ctx, certPEM, kp)
@@ -152,6 +158,7 @@ func (f *fixture) connectAgent(t *testing.T, ctx context.Context, h contract.Act
 		v, ok := f.srv.NodeView(testMachineID)
 		return ok && v.HasChannel
 	}, "等待动作流建立")
+	return client
 }
 
 // submit 提交一个批次并等它跑完，返回批次快照。

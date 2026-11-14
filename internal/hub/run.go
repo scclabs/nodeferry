@@ -148,7 +148,7 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 	}
 
 	// 窗口许可是**跨动作**持有的：从这台机器进入 B 段（cutover 或 join 的第一个）
-	// 一直持有到它的 B 段结束（join 完成，或中途失败）。切在 cutover 之后就还回去，
+	// 一直持有到它的 B 段结束（join 成功，或中途失败）。切在 cutover 之后就还回去，
 	// 等于"不可逆窗口同时开着的台数"是并发数的两倍——而那正是这道护栏要限住的东西。
 	windowHeld := false
 	defer func() {
@@ -223,6 +223,14 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 				b.breaker.recordB(n.Entry, false, s.now())
 			}
 			return outcomeFailed
+		}
+		// **窗口在 join 结束时关闭**：join 一成功，这台机器就已经是目标集群的成员，
+		// 不可逆的事做完了。后面的动作（验收）是只读的，不该再占着窗口许可——
+		// 否则"同时开着的窗口数"会被只读动作拖长，而那道护栏本来只该管不可逆的那一段
+		// （这也是计划里"验收不阻塞窗口"的落点）。
+		if a == contract.ActionJoin && windowHeld {
+			b.window.release()
+			windowHeld = false
 		}
 	}
 	// 这台机器走完了整段：如果它进过窗口，就记一次 B 段成功（熔断计数清零）。

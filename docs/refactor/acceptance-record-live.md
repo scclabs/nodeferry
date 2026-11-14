@@ -494,6 +494,14 @@
    换集群 join（每次 `kubelet.conf` 的 CA 与客户端证书都要换，留备份是应当的）；
    [runbook](agent-acceptance-runbook.md) §4.4 那条“不得堆出第二份”说的是**幂等重跑**不许再堆，
    两者不是一回事。
+4. **门禁有过一次瞬时误判（待观察）**：第一次造现场时，cutover 批次 `b-20261114T082812-0006` 被拒：
+   `失败 facts=成功 cutover=失败 门禁不合格（形态偏离，需人工处理后重跑）：节点上 containerd 不是 active：起不了任何 Pod`；
+   约 3 分钟后原样重试即通过，`systemctl is-active containerd` 前后都是 `active`，那一刻的 journal
+   显示 GPU operator 正在创建 `nvidia-operator-validator` 容器。没复现出稳定原因（是门禁读到了瞬时值、
+   还是 containerd 真重启过一次，两种都未证实），只记一条待观察：这种“形态偏离”拒绝在一次重试后
+   消失时，先看 `systemctl is-active` 与 journal，再决定动不动节点。痕迹见 `acceptance-14/hub.log`：
+   那个批次以 `state=failed` 结束（facts 成功、未下发 cutover）；拒绝理由只出现在 `hub dispatch` 的
+   stdout 上，那份 `tee` 文件已被随后的重试覆盖。
 
 ### 14.6 本轮覆盖面与收尾
 

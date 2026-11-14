@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -45,15 +44,6 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 // Std 返回标准库时长。
 func (d Duration) Std() time.Duration { return time.Duration(d) }
 
-// SSH 是节点侧连接的公共参数。认证与主机密钥信任来自执行机自己的 ssh 配置与互信
-// （~/.ssh/config、ssh-agent、known_hosts），因此这里没有密钥与校验开关。
-type SSH struct {
-	User           string   `yaml:"user"`
-	Port           int      `yaml:"port"`
-	ConnectTimeout Duration `yaml:"connectTimeout"`
-	CommandTimeout Duration `yaml:"commandTimeout"`
-}
-
 // Move 是跨集群平移的默认参数。
 type Move struct {
 	ReadyTimeout Duration `yaml:"readyTimeout"`
@@ -81,7 +71,6 @@ type Config struct {
 	LogLevel  string             `yaml:"logLevel"`
 	LogFormat string             `yaml:"logFormat"`
 	ToolsDir  string             `yaml:"toolsDir"`
-	SSH       SSH                `yaml:"ssh"`
 	Move      Move               `yaml:"move"`
 	Clusters  []registry.Cluster `yaml:"clusters"`
 
@@ -94,16 +83,9 @@ func Default() Config {
 	return Config{
 		LogLevel:  "info",
 		LogFormat: "text",
-		// 项目约定：工具相关的一切都收在 ~/.nodeferry/ 下（执行机上装的是 ~/.nodeferry/bin/nodeferry，
-		// 这里是**远端**节点/控制面上的工作目录）。`~` 由每台主机自己的 $HOME 展开——展开跟的是
-		// 远端登录用户，写死 /root 就等于把它钉死；展开在 internal/move（问远端要 $HOME）。
+		// 项目约定：工具相关的一切都收在 ~/.nodeferry/ 下（执行机上装的是 ~/.nodeferry/bin/nodeferry）。
+		// 这是 agent 在节点上的工作目录；`~` 由 agent 自己那台机器的 $HOME 展开。
 		ToolsDir: "~/.nodeferry/tools",
-		SSH: SSH{
-			User:           "root",
-			Port:           22,
-			ConnectTimeout: Duration(8 * time.Second),
-			CommandTimeout: Duration(60 * time.Second),
-		},
 		Move: Move{
 			ReadyTimeout: Duration(300 * time.Second),
 			// 0 = 不限制：verify 要等节点 Ready + cilium-agent 收敛，可能超过 readyTimeout，
@@ -221,22 +203,6 @@ func applyEnv(c *Config, env func(string) string) {
 	set("NODEFERRY_LOG_LEVEL", func(v string) { c.LogLevel = v })
 	set("NODEFERRY_LOG_FORMAT", func(v string) { c.LogFormat = v })
 	set("NODEFERRY_TOOLS_DIR", func(v string) { c.ToolsDir = v })
-	set("NODEFERRY_SSH_USER", func(v string) { c.SSH.User = v })
-	set("NODEFERRY_SSH_PORT", func(v string) {
-		if p, err := strconv.Atoi(v); err == nil {
-			c.SSH.Port = p
-		}
-	})
-	set("NODEFERRY_SSH_CONNECT_TIMEOUT", func(v string) {
-		if d, err := time.ParseDuration(v); err == nil {
-			c.SSH.ConnectTimeout = Duration(d)
-		}
-	})
-	set("NODEFERRY_SSH_COMMAND_TIMEOUT", func(v string) {
-		if d, err := time.ParseDuration(v); err == nil {
-			c.SSH.CommandTimeout = Duration(d)
-		}
-	})
 	set("NODEFERRY_STEP_TIMEOUT", func(v string) {
 		if d, err := time.ParseDuration(v); err == nil {
 			c.Move.StepTimeout = Duration(d)
@@ -262,7 +228,7 @@ func (c Config) validateClusters() error {
 	return nil
 }
 
-// ValidateShape 校验与集群无关的那部分形态（config init 生成配置时集群还不存在）（logLevel、toolsDir、ssh、move 超时）。
+// ValidateShape 校验与集群无关的那部分形态（config init 生成配置时集群还不存在）（logLevel、toolsDir、move 超时）。
 func (c Config) ValidateShape() error {
 	var errs []error
 	switch c.LogLevel {
@@ -277,7 +243,7 @@ func (c Config) ValidateShape() error {
 	}
 	// toolsDir 必须是"绝对路径"或"~/ 开头"：相对路径会被各主机按各自的工作目录解释，
 	// 同一份配置在不同主机上落到不同地方，而且报错时看不出是路径写错了。
-	// 这里不展开 `~`（那是每台远端主机自己的事，见 internal/move.Session.toolsDirOn）。
+	// 这里不展开 `~`：展开是 agent 在自己那台机器上的事（它读自己的 $HOME）。
 	switch {
 	case strings.TrimSpace(c.ToolsDir) == "":
 		errs = append(errs, errors.New("toolsDir 不能为空"))
@@ -287,13 +253,6 @@ func (c Config) ValidateShape() error {
 		// OK：绝对路径，各主机一致
 	default:
 		errs = append(errs, fmt.Errorf("toolsDir %q 必须是绝对路径或以 ~/ 开头（相对路径会在各主机上落到不同位置）", c.ToolsDir))
-	}
-	// user 留空、port 为 0 都表示"不传 -l/-p"，交给执行机的 ~/.ssh/config。
-	if c.SSH.Port < 0 || c.SSH.Port > 65535 {
-		errs = append(errs, fmt.Errorf("ssh.port %d 非法（1-65535；0 表示交给执行机的 ssh 配置）", c.SSH.Port))
-	}
-	if c.SSH.ConnectTimeout.Std() <= 0 || c.SSH.CommandTimeout.Std() <= 0 {
-		errs = append(errs, errors.New("ssh 超时必须为正时长"))
 	}
 	if c.Move.ReadyTimeout.Std() <= 0 {
 		errs = append(errs, errors.New("move.readyTimeout 必须为正时长"))

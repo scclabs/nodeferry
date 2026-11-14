@@ -11,10 +11,6 @@ import (
 const testYAML = `
 logLevel: warn
 toolsDir: /srv/nodeferry
-ssh:
-  user: ops
-  port: 2222
-  connectTimeout: 3s
 clusters:
   - name: cluster-b
     apiServer: 192.0.2.21
@@ -118,9 +114,6 @@ clusters:
 	if err != nil {
 		t.Fatalf("最小配置应当能直接加载: %v", err)
 	}
-	if cfg.SSH.User != "root" || cfg.SSH.Port != 22 {
-		t.Errorf("ssh 默认值应可用（root/22），得到 %q/%d", cfg.SSH.User, cfg.SSH.Port)
-	}
 	if cfg.ToolsDir == "" || cfg.Move.ReadyTimeout.Std() <= 0 {
 		t.Errorf("默认值缺失: toolsDir=%q readyTimeout=%v", cfg.ToolsDir, cfg.Move.ReadyTimeout.Std())
 	}
@@ -134,26 +127,8 @@ clusters:
 	}
 }
 
-// TestSSHUserAndPortCanDeferToSSHConfig：user 留空 / port=0 = 不传 -l/-p，交给执行机的 ~/.ssh/config。
-func TestSSHUserAndPortCanDeferToSSHConfig(t *testing.T) {
-	yaml := `
-ssh: {user: "", port: 0}
-clusters:
-  - name: cluster-a
-    controlPlanes: [192.0.2.31]
-    caFingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-`
-	cfg, err := Load(Options{Path: write(t, yaml), Env: func(string) string { return "" }})
-	if err != nil {
-		t.Fatalf("留空 user / port=0 应当合法: %v", err)
-	}
-	if cfg.SSH.User != "" || cfg.SSH.Port != 0 {
-		t.Errorf("应保持「交给 ssh 配置」的取值，得到 %q/%d", cfg.SSH.User, cfg.SSH.Port)
-	}
-}
-
 func TestLoadFileThenEnvThenFlag(t *testing.T) {
-	env := map[string]string{"NODEFERRY_SSH_USER": "envuser", "NODEFERRY_LOG_LEVEL": "debug"}
+	env := map[string]string{"NODEFERRY_LOG_LEVEL": "debug"}
 	cfg, err := Load(Options{Path: write(t, testYAML), Env: func(k string) string { return env[k] }})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -161,20 +136,11 @@ func TestLoadFileThenEnvThenFlag(t *testing.T) {
 	if cfg.LogLevel != "debug" {
 		t.Errorf("环境变量应覆盖配置文件，得到 %q", cfg.LogLevel)
 	}
-	if cfg.SSH.User != "envuser" {
-		t.Errorf("环境变量应覆盖配置文件，得到 %q", cfg.SSH.User)
-	}
 	// 文件里没有的项走默认值
-	if cfg.SSH.CommandTimeout.Std() != 60*time.Second {
-		t.Errorf("未配置项应取默认值，得到 %v", cfg.SSH.CommandTimeout.Std())
+	if cfg.Move.ReadyTimeout.Std() <= 0 {
+		t.Errorf("未配置项应取默认值，得到 %v", cfg.Move.ReadyTimeout.Std())
 	}
-	if cfg.SSH.Port != 2222 {
-		t.Errorf("文件里的数值未生效: port=%d", cfg.SSH.Port)
-	}
-	if cfg.SSH.ConnectTimeout.Std() != 3*time.Second {
-		t.Errorf("Duration 解析失败: %v", cfg.SSH.ConnectTimeout.Std())
-	}
-	if cfg.Source("NODEFERRY_SSH_USER") == "" {
+	if cfg.Source("NODEFERRY_LOG_LEVEL") == "" {
 		t.Errorf("应记录配置来源")
 	}
 }
@@ -194,9 +160,8 @@ func TestLoadMissingExplicitConfigFails(t *testing.T) {
 func TestLoadRejectsBadValues(t *testing.T) {
 	cases := map[string]string{
 		"非法日志级别": "logLevel: verbose\n",
-		"非法端口":   "ssh: {port: 70000}\n",
 
-		"时长非法":          "ssh: {connectTimeout: 3x}\n",
+		"move 时长非法":     "move: {readyTimeout: 3x}\n",
 		"toolsDir 相对路径": "toolsDir: tools\n", // 相对路径会在各主机上落到不同位置
 		"集群指纹非法":        "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: zz}]\n",
 		"两套集群共用 CA":     "clusters: [{name: a, apiServer: 1.2.3.4, controlPlanes: [1.2.3.4], caFingerprint: " + fp64 + "}, {name: b, apiServer: 1.2.3.5, controlPlanes: [1.2.3.5], caFingerprint: " + fp64 + "}]\n",
@@ -226,15 +191,12 @@ func TestSearchPathsAreDocumented(t *testing.T) {
 	}
 }
 
-// TestSSHTrustFieldsAreGone：SSH 互信由执行机自己的 ssh 配置承担，因此配置面里只剩
-// user/port/超时/并发，没有私钥、known_hosts 与校验开关（写进配置会因未知键直接报错）。
-func TestSSHTrustFieldsAreGone(t *testing.T) {
-	cfg, err := Load(Options{Path: write(t, "logLevel: info\n"+anyCluster)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.SSH.User != "root" || cfg.SSH.Port != 22 {
-		t.Fatalf("默认 user/port 不对: %s/%d", cfg.SSH.User, cfg.SSH.Port)
+// TestSSHSectionIsGone：U5 删掉 SSH 全链之后，配置面里不再有 ssh 一节；
+// 老配置里残留的 ssh: 键会因为未知键被拒绝（KnownFields），这是有意的：
+// 留着一个没人读的 ssh 段，只会让人以为它还在生效。
+func TestSSHSectionIsGone(t *testing.T) {
+	if _, err := Load(Options{Path: write(t, "logLevel: info\nssh: {user: ops}\n"+anyCluster)}); err == nil {
+		t.Fatal("残留的 ssh: 一节应当被拒绝（未知键），而不是默默忽略")
 	}
 }
 
@@ -272,7 +234,7 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 	}{
 		{"键名拼错", "loglevel: debug\n", "loglevel"},
 		{"已删除的配置段", "audit:\n  certWarnDays: 20\n", "audit"},
-		{"已删除的键", "ssh: {knownHostsFile: /keys/known_hosts}\n", "knownHostsFile"},
+		{"已删除的整段（U5 删掉 SSH 全链）", "ssh: {user: ops}\n", "ssh"},
 		{"段名拼错", "moves: {allowSkew: true}\n", "moves"},
 	}
 	for _, c := range cases {

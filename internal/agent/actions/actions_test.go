@@ -29,7 +29,13 @@ func newFakeNode(t *testing.T) *fakeNode {
 	if err != nil {
 		t.Fatalf("解析临时根目录失败: %v", err)
 	}
-	return &fakeNode{t: t, root: root, cmds: map[string]string{}, paths: map[string]string{}}
+	n := &fakeNode{t: t, root: root, cmds: map[string]string{}, paths: map[string]string{}}
+	// 版本类命令预登记成"支持区间内的健康节点"：kubelet 版本读不到是**硬失败**
+	//（见 internal/gate/versions.go），而"任何值得搬的节点上都装着 kubelet"是现实前提。
+	// 需要造"读不到版本"现场的测试显式覆盖这两条即可。
+	n.cmd("kubelet --version", "Kubernetes v1.36.4")
+	n.cmd("containerd --version", "containerd github.com/containerd/containerd/v2 2.1.4 8e2b0f0")
+	return n
 }
 
 // cmd 登记一条命令的输出（key 是完整命令行，如 "df -Pm /"）。

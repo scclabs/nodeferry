@@ -12,17 +12,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/config"
 	"github.com/scclabs/nodeferry/internal/exitcode"
+	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/logging"
-	"github.com/scclabs/nodeferry/internal/move"
 	"github.com/scclabs/nodeferry/internal/registry"
-	"github.com/scclabs/nodeferry/internal/sshx"
 	"github.com/scclabs/nodeferry/internal/version"
 )
 
@@ -35,10 +33,9 @@ type flags struct {
 	logLevel   string
 	logFormat  string
 	quiet      bool
-	sshUser    string
 }
 
-// App 承载一次命令执行所需的依赖；依赖按需构造（version 等命令不需要 SSH）。
+// App 承载一次命令执行所需的依赖；依赖按需构造（version 等命令不需要任何配置）。
 type App struct {
 	Flags  flags
 	Cfg    config.Config
@@ -46,8 +43,7 @@ type App struct {
 	Out    io.Writer
 	ErrOut io.Writer
 
-	sshClient *sshx.Client
-	reg       *registry.Registry
+	reg *registry.Registry
 }
 
 // NewApp 构造应用（输出默认走 stdout/stderr，便于测试替换）。
@@ -73,7 +69,7 @@ func (a *App) newVersionCmd() *cobra.Command {
 			fmt.Fprintf(a.Out, "协议版本: %s（Hello 版本协商用它，见 docs/refactor/contract-identity-protocol.md §3.1）\n",
 				version.Protocol)
 			fmt.Fprintf(a.Out, "支持形态: %s，K8s %s（其他组合未验证，见 docs/compatibility.md）\n",
-				move.SupportedFormText, move.SupportedK8sRangeText())
+				gate.SupportedFormText, gate.SupportedK8sRangeText())
 			return nil
 		},
 	}
@@ -121,7 +117,6 @@ known_hosts 或校验策略。
 	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖配置文件）")
 	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖配置文件）")
 	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上日志")
-	pf.StringVar(&a.Flags.sshUser, "ssh-user", "", "SSH 用户（覆盖配置；密钥与主机密钥信任走执行机自己的 ssh 配置）")
 
 	root.AddCommand(
 		a.newVersionCmd(),
@@ -226,13 +221,13 @@ func (e *skipError) Unwrap() error { return e.err }
 func skipf(err error) error { return &skipError{err: err} }
 
 // isSkipErr 判定这次运行是否"根本没执行"。
+//
+// 判据只有一条：错误必须被 skipf 包过。旧实现还兼容两个业务包哨兵
+// （move.ErrNodeBusy / move.ErrBatchBusy）——那是"本地 flock 抢锁失败"的产物，
+// 而批次锁已经归 hub（U2 切片2），哨兵随执行链在 U5 一起删除。
 func isSkipErr(err error) bool {
 	var se *skipError
-	if errors.As(err, &se) {
-		return true
-	}
-	// 兼容来自业务包的原始哨兵：即便某条路径忘了包成 skipError，也不该退成 1。
-	return errors.Is(err, move.ErrNodeBusy) || errors.Is(err, move.ErrBatchBusy)
+	return errors.As(err, &se)
 }
 
 // usageError 表示命令行用法错误（退出码 2，区别于业务失败）。
@@ -280,9 +275,6 @@ func (a *App) setup(cmd *cobra.Command) error {
 	if a.Flags.logFormat != "" {
 		cfg.LogFormat = a.Flags.logFormat
 	}
-	if a.Flags.sshUser != "" {
-		cfg.SSH.User = a.Flags.sshUser
-	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -325,37 +317,4 @@ func (a *App) Registry() (*registry.Registry, error) {
 	}
 	a.reg = reg
 	return reg, nil
-}
-
-// SSH 返回 SSH 客户端（按需构造并缓存）。
-func (a *App) SSH() (*sshx.Client, error) {
-	if a.sshClient != nil {
-		return a.sshClient, nil
-	}
-	ctrlDir, err := controlDir()
-	if err != nil {
-		return nil, err
-	}
-	c, err := sshx.New(sshx.Config{
-		User:           a.Cfg.SSH.User,
-		Port:           a.Cfg.SSH.Port,
-		ConnectTimeout: a.Cfg.SSH.ConnectTimeout.Std(),
-		CommandTimeout: a.Cfg.SSH.CommandTimeout.Std(),
-		ControlDir:     ctrlDir,
-	})
-	if err != nil {
-		return nil, err
-	}
-	a.sshClient = c
-	return c, nil
-}
-
-// controlDir 返回 nodeferry 私有的 SSH 连接复用目录 ~/.nodeferry/ssh（项目约定：所有相关内容都收在 ~/.nodeferry/ 下）。
-// 取不到主目录就报错，不退化为无复用。
-func controlDir() (string, error) {
-	p, err := config.ConfigPath()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(p), "ssh"), nil
 }

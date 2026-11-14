@@ -10,7 +10,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -33,14 +32,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
-
-	"github.com/scclabs/nodeferry/internal/sshx"
 )
-
-// Executor 是 cluster 包需要的 SSH 能力（便于测试替身）。
-type Executor interface {
-	Run(ctx context.Context, host string, argv ...string) (sshx.Result, error)
-}
 
 // ciliumNodeGVR 是 Cilium 的节点对象；用 dynamic client 访问，避免引入 Cilium 依赖。
 var ciliumNodeGVR = schema.GroupVersionResource{Group: "cilium.io", Version: "v2", Resource: "ciliumnodes"}
@@ -179,24 +171,6 @@ func applyRateLimits(rc *rest.Config, qps, burst int) {
 	}
 	rc.QPS = float32(qps)
 	rc.Burst = burst
-}
-
-// FromControlPlane 通过 SSH 读取控制面的 admin.conf 并直连该控制面 IP。
-func FromControlPlane(ctx context.Context, ex Executor, name, host string, timeout time.Duration) (*Client, error) {
-	res, err := ex.Run(ctx, host, "base64", "-w0", ControlPlaneKubeconfigPath)
-	if err != nil {
-		return nil, fmt.Errorf("读取 %s:%s 失败（需要 root 且该文件存在）: %w", host, ControlPlaneKubeconfigPath, err)
-	}
-	data, err := base64.StdEncoding.DecodeString(trimSpace(res.Stdout))
-	if err != nil {
-		return nil, fmt.Errorf("解码 %s 上的 kubeconfig: %w", host, err)
-	}
-	return New(Options{
-		Name:           name,
-		Kubeconfig:     data,
-		ServerOverride: "https://" + host + ":6443",
-		Timeout:        timeout,
-	})
 }
 
 // Name 返回集群名。

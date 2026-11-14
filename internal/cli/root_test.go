@@ -13,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/scclabs/nodeferry/internal/move"
+	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
@@ -151,14 +151,13 @@ func TestEmitReportIsNoopWithoutSpecOrResult(t *testing.T) {
 }
 
 func TestIsSkipErr(t *testing.T) {
-	if !isSkipErr(skipf(errors.New("批次锁被占"))) {
+	// 判据只有一条：错误必须被 skipf 包过（哨兵随旧执行链在 U5 删除——
+	// 批次锁已经归 hub，客户端不再有"抢锁失败"这条路径）。
+	if !isSkipErr(skipf(errors.New("整批被就绪核对拒绝"))) {
 		t.Error("skipf 包出来的错误必须算跳过")
 	}
-	if !isSkipErr(fmt.Errorf("包装: %w", move.ErrBatchBusy)) {
-		t.Error("原始哨兵 ErrBatchBusy 也必须算跳过（兼容漏包的路径）")
-	}
-	if !isSkipErr(fmt.Errorf("cn-1: %w", move.ErrNodeBusy)) {
-		t.Error("原始哨兵 ErrNodeBusy 也必须算跳过")
+	if !isSkipErr(skipf(fmt.Errorf("裹着别的错误: %w", errors.New("x")))) {
+		t.Error("skipError 里裹着别的错误也必须算跳过")
 	}
 	if isSkipErr(errors.New("连接超时")) {
 		t.Error("普通失败不能被当成跳过")
@@ -166,8 +165,9 @@ func TestIsSkipErr(t *testing.T) {
 	if isSkipErr(usagef("缺 --to")) {
 		t.Error("用法错误不能被当成跳过")
 	}
-	if !isSkipErr(skipf(fmt.Errorf("裹着哨兵: %w", move.ErrNodeBusy))) {
-		t.Error("skipError 里裹着哨兵也必须算跳过")
+	// 反向：把普通错误包一层不改变判定（判定看的是 skipError 类型，不是错误文本）。
+	if isSkipErr(fmt.Errorf("包装: %w", skipf(errors.New("x")))) != true {
+		t.Error("包装过的 skipError 仍要算跳过（errors.As 会穿透）")
 	}
 }
 
@@ -249,11 +249,11 @@ func TestVersionCmdDeclaresSupportedScope(t *testing.T) {
 		t.Fatalf("version 命令失败: %v", err)
 	}
 	got := out.String()
-	if !strings.Contains(got, move.SupportedK8sRangeText()) {
-		t.Fatalf("版本声明里应含支持区间 %q，实际输出:\n%s", move.SupportedK8sRangeText(), got)
+	if !strings.Contains(got, gate.SupportedK8sRangeText()) {
+		t.Fatalf("版本声明里应含支持区间 %q，实际输出:\n%s", gate.SupportedK8sRangeText(), got)
 	}
-	if !strings.Contains(got, move.SupportedFormText) {
-		t.Fatalf("版本声明里应含支持形态 %q，实际输出:\n%s", move.SupportedFormText, got)
+	if !strings.Contains(got, gate.SupportedFormText) {
+		t.Fatalf("版本声明里应含支持形态 %q，实际输出:\n%s", gate.SupportedFormText, got)
 	}
 }
 

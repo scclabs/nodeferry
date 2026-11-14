@@ -87,6 +87,9 @@ func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) 
 	} else if maj < minKernelMajor || (maj == minKernelMajor && min < minKernelMinor) {
 		a.failf("内核 %s 低于 %d.%d：kube-proxy 的 nftables 模式不可用", env.KernelRelease, minKernelMajor, minKernelMinor)
 	}
+	// 版本类判据（节点 kubelet 的支持区间、containerd 基线）与内核同属"前提"，放在这一节：
+	// 它们的输入全在节点本地，不需要目标集群，因此**决策拍之前**就能判死。
+	notes = append(notes, a.checkVersions(f)...)
 	switch {
 	case env.SwapOn < 0:
 		a.failf("读不到 swap 状态（节点上没有 swapon）：无法确认 swap 已关闭")

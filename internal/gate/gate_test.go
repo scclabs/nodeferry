@@ -15,8 +15,11 @@ func healthyEnv() nodefacts.Facts {
 		sysctl[kv.Key] = kv.Value
 	}
 	return nodefacts.Facts{
-		Hostname:       "gpu-node-01",
-		ProxyUpstreams: []string{"192.0.2.21", "192.0.2.22", "192.0.2.23"},
+		Hostname: "gpu-node-01",
+		// 版本类事实属于"前提"，健康节点必须有：读不到 kubelet 版本本身就是硬失败。
+		KubeletVersion:    "v1.36.4",
+		ContainerdVersion: "2.1.4",
+		ProxyUpstreams:    []string{"192.0.2.21", "192.0.2.22", "192.0.2.23"},
 		Env: nodefacts.EnvFacts{
 			CgroupVersion:           "cgroup2fs",
 			KernelRelease:           "5.15.0-119-generic",

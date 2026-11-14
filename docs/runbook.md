@@ -77,6 +77,7 @@ Description=nodeferry hub
 After=network-online.target
 
 [Service]
+Environment=HOME=/root
 ExecStart=/root/.nodeferry/bin/nodeferry hub serve
 Restart=always
 RestartSec=2
@@ -84,6 +85,11 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 ```
+
+**`Environment=HOME=` 不是可有可无的一行**：三个角色的配置默认从 `~/.nodeferry/` 下找，而
+systemd 交给进程的 `HOME` 未必是运行用户的家目录（真机 2026-11-14 踩过：单元里不写它，
+`hub.yaml` / `agent.yaml` / 凭据一个都找不到）。上面的例子以 root 跑；换成别的用户时，
+`HOME` 与 `ExecStart` 的路径都要跟着换成那个用户的家目录。
 
 **hub 不要以 root 运行**：配置校验阶段就会拒绝特权端口，其余端口禁区（NodePort 段、Linux 临时
 端口段、K8s 组件固定端口）也会被拦下并说明理由（见 `internal/rolecfg`）。

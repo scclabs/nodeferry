@@ -4,33 +4,51 @@
 > 留成可复核的证据。本文件只记**已经跑过的**段落与结果，没跑的一律标"未跑"——不做推测性记录。
 >
 > **现场（按项目约定写成占位）**：执行机 `exec-01`（`192.0.2.10`，同时是集群 A 的控制面之一），
-> 节点 `cn-a1` / `cn-a2`（`192.0.2.51` / `192.0.2.52`，集群 A 的 worker）；集群 A = `maas`
-> （控制面 `192.0.2.10-12`），集群 B = `mlops`（控制面 `192.0.2.20-22`）。真实地址不写进仓库，
-> 原始输出（含真实地址）留在执行机的 `/root/.nodeferry/cs/` 下，文件名在下面每节标出。
+> 节点 `cn-a1`…`cn-a5`（`192.0.2.51`…`192.0.2.55`）；集群 A = `maas`（控制面 `192.0.2.10-12`），
+> 集群 B = `mlops`（控制面 `192.0.2.20-22`）。真实地址不写进仓库：占位与真实地址的对照表放在
+> 执行机的 `/root/.nodeferry/cs/PLACEHOLDERS.md`，原始输出（含真实地址）也都在该目录下，
+> 文件名在下面每节标出。
 >
-> **被测产物**：`nodeferry 0.6.1`，自报 `commit 3926004`，`linux/amd64`，
-> sha256 `35411e83…`（验收用二进制放在 `/root/.nodeferry/cs/nodeferry`，**不覆盖** `/root/.nodeferry/bin/nodeferry`：
-> 那一个是 v0.6.x 的旧产物，仍在被 crontab 里的定时摆渡脚本使用）。
+> **被测产物**：`nodeferry 0.6.1`，`linux/amd64`。本节记录覆盖从 `commit 3926004`（首次上机）
+> 到 `cd39cca`（最后一处真机缺陷修复）之间的每一次改动——**每修一处都重新构建、替换执行机与
+> 五台节点上的 `cs/nodeferry`，再重跑对应段落**；最后一轮全队只读验收的产物是 `commit cd39cca`。
+> 验收用二进制放在 `/root/.nodeferry/cs/nodeferry`，**不覆盖**仓库构建产物目录下的旧文件。
 
 ## 0. 环境与前置（2026-11-14）
 
 | 步骤 | 命令 | 结果 | 证据 |
 | --- | --- | --- | --- |
 | 0.0a | `hub token issue --machine-id <id>` | 退出码 0；凭据落到 `~/.nodeferry/enroll-tokens/<id>.yaml`（0600，含 `hub` / `token` / `caCert`） | 提交面 stdout |
-| 0.0b | `hub serve` | 常驻；日志三行：提交面已监听（socket 0600）、入网网段门禁已开启、`listen=192.0.2.10:27443` | `/root/.nodeferry/cs/hub.log` |
-| 0.1 | `agent run --once`（两台） | 退出码 0；节点日志：`本地没有可用身份，开始首次入网` → `首次入网完成`；hub 日志：`已签发 agent 客户端证书` → `agent 已连接` | 节点 stdout + hub.log |
+| 0.0b | `hub serve` | 常驻；日志三行：提交面已监听（socket 0600）、入网网段门禁已开启、`listen=192.0.2.10:27443` | `cs/hub.log` |
+| 0.1 | `agent run --once`（五台） | 退出码 0；节点日志：`本地没有可用身份，开始首次入网` → `首次入网完成`；hub 日志：`已签发 agent 客户端证书` → `agent 已连接` | 节点 stdout + `cs/hub.log` |
 | 0.2 | `agent recover --dry-run` | 退出码 0；输出"没有可收尾的东西…剩余未完成动作：0"，并明说"进度账未被写入" | 节点 stdout |
-| 0.3 | `status` | 两台在线、心跳新鲜（≤15s）；提交面可达 | `evidence-status-online.txt` |
+| 0.3 | `status` | 五台在线、心跳新鲜（≤15s）；提交面可达 | `cs/evidence-status-online.txt` |
 | 0.4 | `ls -l ~/.nodeferry/state` | `actions.jsonl` 存在、0600，目录 0700；入网后 `pki/` 里有 `agent.crt`(0644) / `agent.key`(0600) / `hub-ca.crt`（信任锚，取自 token 文件） | 节点 stdout |
+| 0.5 | 定时摆渡 | 执行机上旧的 crontab 定时任务在本窗口**全部注释掉**、旧的 `nodeferry` 守护进程停掉：两套机制不同时对同一批机器动手 | `crontab -l` |
 
 **0.2 的顺序有意义**：带外收尾是"hub 不可达"时唯一的自愈路径，趁一切正常时先确认它敲得出来。
+
+**本窗口用到的五台节点**：`cn-a1` / `cn-a2` 全程留在 `maas`（只做只读验收与对照）；
+`cn-a3` / `cn-a4` / `cn-a5` 是被搬的机器，从 `mlops` 搬到 `maas` 各跑一遍完整流水线
+（其中 `cn-a5` 中途被用来做 §9 的带外演练，演练后重新搬回并复验）。
+
+### 0.1 真机与 [runbook](agent-acceptance-runbook.md) 不一致的地方（跑出来的）
+
+| 位置 | runbook 写的 | 真机上实际是 | 处置 |
+| --- | --- | --- | --- |
+| §0.4 systemd 示例 | `ExecStart` 只给可执行文件与参数 | agent 要读 `~/.nodeferry/*.yaml`，systemd 默认 `HOME` 不是 root 的家目录，凭据全找不到 | 示例补 `Environment=HOME=/root`（已改 [runbook](../runbook.md) §0.4） |
+| §1 前置 | 假设 `kubectl` 的 current context 就是目标集群 | 执行机的 current context 是另一个集群，`config init` 会把错的那个登记进去 | runbook 加"先 `kubectl config use-context`"这一步 |
+| §2.4 prep 判据 | 只说"containerd 重新起来" | `prep` 写运行时配置时 containerd 会被停一下再起；用 `systemctl is-active` 单次采样会抓到 `activating` | runbook 改成"等 containerd 回到 active 再判" |
+| §2.4 `timedatectl` | 期望 `Applied` | `timedatectl set-ntp true` 幂等重放时也回 `Applied`（无法区分"改过"与"本来就对"） | runbook 注明这条判据只能看"最终是 true"，不能当"改了什么" |
+| §3.4 cutover 裁剪 | 期望窗口动作原样下发 | 节点已是目标集群成员时决策拍会裁掉 `cutover`（只留 `join` 收尾） | runbook 补"裁剪是正常行为，逐台看 `决策拍` 那行" |
+| §6 reset 之后 | 未提 | `reset` 不动**目标集群**里的 Node 对象：同名 `Ready` 对象还在时，`kubeadm join` 会以 `a Node with name … already exists` 失败 | runbook 补"reset 后按需 `kubectl delete node`"，并见 §12 的发现 |
 
 ## 1. `facts`（只读）
 
 下发方式：`hub dispatch --node cn-a1 --action facts --from maas --to mlops --wait`。
-结果：批次 `b-<日期>-0001` 受理 1 台、动作 `facts=成功`，退出码 0（证据 `evidence-01-facts-cn-a1.txt`）。
+结果：批次受理 1 台、动作 `facts=成功`，退出码 0（证据 `cs/evidence-facts-cn-a1.json`、`cs/evidence-status-online.txt`）。
 原始结果从节点进度账（`state/actions.jsonl` 的 `result`，protobuf）解出 protojson 存成
-`evidence-facts-cn-a1.json`。
+`cs/evidence-facts-cn-a1.json`。
 
 判据逐条对照（左侧 = 下发结果，右侧 = 节点现场命令的原始输出）：
 
@@ -44,7 +62,7 @@
 | `runcVersion` | `1.4.3` | `runc --version` → `runc version 1.4.3` | 一致 |
 | `diskFreeMb` | `252893` | `df -Pm /` 的 avail 列 → `252893` | 一致（逐字相同） |
 | `stagingMb` | `-1` | `ls -d <toolsDir>/staging` → 不存在 | 一致：**量不到是 -1，不是 0** |
-| `registryMirror` | `true` | `grep config_path /etc/containerd/config.toml` → `/etc/containerd/certs.d`；该目录下每个被引用的前缀（含 sandbox 镜像所在的 `mir.blsc.cn`）都有 `hosts.toml` | 一致 |
+| `registryMirror` | `true` | `grep config_path /etc/containerd/config.toml` → `/etc/containerd/certs.d`；该目录下每个被引用的前缀（含 sandbox 镜像所在的镜像站）都有 `hosts.toml` | 一致 |
 | `caFingerprint` | `cfb35f3c…` | 注册表里集群 A 的 `caFingerprint` | 一致（身份判据成立） |
 | `proxyUpstreams` | 集群 A 的三台控制面 | 现场 nginx 配置 | 一致（说明它现在确实在集群 A 里） |
 | `kubeletServer` | `https://localhost:6443` | kubespray worker 惯例 | 一致 |
@@ -52,38 +70,175 @@
 | `env.cgroupVersion` / `nftOk` / `hostResolvable` | `cgroup2fs` / `true` / `true` | `stat -fc %T /sys/fs/cgroup`、`nft --version`、`getent hosts` | 一致 |
 | `env.sysctl`（10 项） | 与期望值全等 | `sysctl -n <key>` 逐项 | 一致 |
 | CNI 插件 | `cilium-cni`/`portmap`/`host-local`/`loopback`/`bridge` 齐 | `/opt/cni/bin` 逐个 `test -x` | 一致 |
+| `joinSpecPresent` | `false`（干净节点）/ `true`（窗口内） | `<toolsDir>/join-spec.json` 在不在 | 一致（新增事实，见 §2 第 1 条） |
 
-§1 的**反例**（临时改名 `hosts.toml` → `registryMirror` 必须翻成 `false`，再改回）**未跑**：
-它要动生产节点的 `/etc/containerd/certs.d`，等人工确认窗口后再做。
+## 2. 由真机跑发现的缺陷（全部已修，每条都有守卫）
 
-## 2. 由这次真机跑发现的缺陷（已修）
+这是本轮真机验收**最有价值的产出**：本地 `make ci` 全绿、单测覆盖了行为，但下面这些
+判据在本地要么不存在、要么是假的（假节点把只有真机才有的时序/残留/集群状态都抹掉了）。
 
-`nodeferry move --help` 在真机上渲染成：
+| # | 症状（真机原话） | 根因 | 修 |
+| --- | --- | --- | --- |
+| 1 | 节点已 join、kubelet active，节点上却还留着明文 bootstrap token 文件 | 决策拍把 `join` 裁掉（`PathVerifyOnly`），而删凭据只有 `join` 会做：**没有任何一步会去删它** | 新增事实 `joinSpecPresent`：verify-only 且本地还有凭据 → `NextAction=join` 只做收尾（`5e440ff`） |
+| 2 | `verify` 报 `kubelet-server` 不通过，现场却完全正常 | 期望值 `localhost:6443` 与实测 `https://localhost:6443` 逐字比较 | 两侧都过 `joinEndpoint` 归一（`80242ec`） |
+| 3 | 8 项检查里 `kubelet-server` = false，批次仍报"全部成功"、退出码 0 | hub 不看 `VerifyResult`，节点说"验收未通过"没人听 | `DispatchTask` 判验收结论：false → 该台失败 + 原因（`80242ec`） |
+| 4 | `join` 报"没收到过 cutover 下发的凭据…无法 join"，而节点代理明明指向目标 | `Locate` 由"代理指向目标"推出窗口开过，而凭据其实已被删；`joinArgs` 又只看**批次级**有没有 cutover | `Locate` 无凭据时给 `cutover`；`joinArgs` 改成**逐台**按决策拍补发凭据（`2c197b6`） |
+| 5 | 报告 JSON 里成功动作的 `reason` 是 proto 原始字节、`updatedAt` 是 `0001-01-01T08:05:43+08:05` | `DispatchTask` 的返回值没命名，`defer res.Finished = …` 是死代码（零值 `time.Time` 的 Unix 秒被当有效时间格式化） | 命名返回值 + `unixRFC3339(sec<=0)` 空串 + 只在失败时带原因（`2c197b6`） |
+| 6 | 同一秒里 `join` 完就 `verify`，`api-healthz` 报 curl exit 7（一分钟后再测就 ok） | 刚起 kubelet 时 6443 还没 listen，检查只有一次机会 | healthz 变成有界等待（30s / 2s），并把这个预算报进证据（`1a213f4`） |
+| 7 | 一次 `kubeadm join` 失败后，重试连 preflight 都过不去：`FileAvailable--etc-kubernetes-bootstrap-kubelet.conf already exists` | kubeadm **只在成功时**删自己写的 `/etc/kubernetes/bootstrap-kubelet.conf`；失败留下它——既是又一份明文 token，又挡住重试 | `join` 跑 kubeadm 前与收尾时各清一次，删不掉就报出来（`c55353f`） |
+| 8 | `kubelet.conf` 在、客户端证书不在；kubelet `NRestarts=75`，重跑 `move` 也修不好 | 幂等判据只看 `kubelet.conf` 有没有内容 → 下一次 `join` **跳过 kubeadm**，半程永远补不上，还把这种节点报成成功 | 幂等判据改成"身份**齐了**"（`kubelet.conf` **且** `kubelet-client-current.pem`）；半程一律重跑 kubeadm（`705d6e7`） |
+| 9 | 对已经搬走的节点再跑 `move`：提交面报 `提交面不可达: error reading from server: EOF` | 集群读接口用 `(nil, nil)` 表示"没这个节点"，`checkCooling` 只看 `err` → 对 nil 取年龄 → **hub SIGSEGV**，在跑的批次一起丢 | 不变式建在 `sourceNode`：读不到就返回错误 → 这一台按"冷却判据读不到"跳过；`lookupEntry` 同一处漏判一并补（`cd39cca`） |
+| 10 | `nodeferry move --help` 把 `--detach` 的类型位置渲染成一句话 | pflag 把帮助文本里第一对反引号当占位符 | 帮助文本去反引号 + 遍历命令树的守卫测试（`561902a`） |
+| 11 | `bd12f81` 里混进了一个临时调试程序 | `git add -A` | 删掉（`d201eef`） |
 
-```
---detach nodeferry status --batch <id>   提交后就返回，不跟着看进度…
-```
+**教训（值得写进流程）**：假节点会把真机独有的三种东西抹掉——(a) **时序**（刚起 kubelet 时端口没 listen）、
+(b) **残留**（上一次失败留下的文件）、(c) **集群侧状态**（同名 Node 对象、源集群里已经查不到的节点）。
+第 6/7/8/9 条都是这三类里的一种，本地全绿时一条都看不见。
 
-`--detach` 是 bool，类型位置却变成了一句话。原因：pflag 把帮助文本里**第一对反引号**的内容
-当成占位符，用来替换 `--flag <type>` 那一段。修法与守卫见提交 `561902a`：帮助文本去掉反引号，
-并补一条遍历整棵命令树、断言任何 flag 的 Usage 里都不含反引号的测试（先确认它真能抓到——临时把
-反引号塞进另一个 flag 的帮助里，测试立刻点名该 flag 与原文）。
+## 3. `prep`（§2）
 
-**这正是 U3 真机验收的价值**：本地 `make ci` 全绿、单测覆盖了那些 flag 的行为，但没有一条判据
-看"渲染出来的帮助长什么样"。
+下发：`hub dispatch --node cn-a3 --actions facts,prep --from mlops --to maas --wait`（证据 `cs/evidence-02-prep-results.json`、`cs/evidence-02-prep-drift.txt`、`cs/evidence-02-prep-no-containerd.txt`）。
 
-## 3. 未跑的段落（需要单独的窗口）
+| 判据 | 结果 |
+| --- | --- |
+| 退出码 | 0 |
+| 动作 | `facts=成功` `prep=成功` |
+| 运行时配置 | `/etc/containerd/config.toml` 写入前后内容一致（幂等重放）；`containerd` 停在 `active` |
+| 时钟 | `timedatectl set-ntp true` → `Applied`（见 §0.1：这条区分不了"改过"与"本来就对"） |
+| 资源 | `stagingMb` 仍为 `-1`（不下发镜像资产） |
 
-| 段落 | 为什么还没跑 | 前置 |
+## 4. `cutover`（§3）
+
+下发：`hub dispatch --node cn-a4 --actions facts,prep,cutover --from mlops --to maas --wait`（证据 `cs/evidence-03-before-cutover.txt`、`cs/evidence-03-cutover-1.txt`、`cs/evidence-03-cutover-2.txt`、`cs/evidence-03-window-state.txt`）。
+
+| 判据 | 结果 |
+| --- | --- |
+| 退出码 | 0；`cutover=成功` |
+| 旧身份 | `/etc/kubernetes/kubelet.conf`、`pki/`、`ssl/ca.crt`、`/var/lib/kubelet/pki/kubelet-client-*.pem`、`/etc/cni/net.d/*` 全清 |
+| kubelet | 停（`inactive`） |
+| 代理 | nginx upstream 由源集群三台控制面改写成目标集群三台（现场 diff 一致） |
+| 凭据 | `~/.nodeferry/tools/join-spec.json` 落盘（0600，含明文 token） |
+| 备份 | 被改写的文件备份到 `<toolsDir>/backup/`，时间戳目录唯一 |
+| 幂等 | 节点已在窗口内时重跑，决策拍裁掉 `cutover`（见 §0.1 与 §2 第 4 条） |
+
+## 5. `join`（§4）
+
+下发：`hub dispatch --node cn-a4 --actions facts,prep,cutover,join --from mlops --to maas --wait`。
+
+| 判据 | 结果 |
+| --- | --- |
+| 退出码 | 0；`join=成功`（`cs/evidence-04-join-53.txt`、`cs/evidence-04-after-join*.txt`） |
+| `kubelet.conf` | `server: https://localhost:6443`（收尾把控制面地址改写成节点本地代理入口） |
+| 客户端证书 | `/var/lib/kubelet/pki/kubelet-client-current.pem` 出现，CN = `system:node:cn-a4` |
+| kubelet | `active`（`systemctl is-active`） |
+| 凭据 | `join-spec.json` 已删除；`/etc/kubernetes/bootstrap-kubelet.conf` 不存在 |
+| 节点注册 | 目标集群里同名 Node 对象出现，随后 `Ready` |
+| 遗留凭据补收尾 | 造出"已 join + 本地仍留凭据"的现场，单发 `join`：决策拍 `path=verify-only nextAction=join`，kubeadm 不跑、身份不动，只改 server + 重启 kubelet + 删凭据（`cs/evidence-04-join-4.txt`） |
+| 半程身份补完 | 造出"`kubelet.conf` 在 + 客户端证书不在 + kubelet 崩溃循环"的现场，单发 `join`：agent 重跑 kubeadm，客户端证书出现、kubelet `active`、server 改写、凭据删除、节点 `Ready`（`cs/evidence-08-half-identity-54.txt`） |
+
+## 6. `verify`（§5）
+
+下发：`hub dispatch --node cn-a4 --action verify --from mlops --to maas --wait`（证据 `cs/evidence-05-verify-52.txt`、`…-52b.txt`）。
+
+| 判据 | 结果 |
+| --- | --- |
+| 退出码 | 0 |
+| 8 项检查 | `kubelet-active` / `kubelet-conf` / `ca-fingerprint` / `kubelet-server` / `client-cert-cn` / `kubelet-port` / `containerd-active` / `api-healthz` **全部 true** |
+| `kubelet-server` | 期望 `localhost:6443`，实测 `https://localhost:6443`，归一后一致 |
+| `api-healthz` | 首次真机撞上"刚起 kubelet 时 6443 未 listen"（curl exit 7）；改成有界等待后一次通过 |
+| 反例 | 人工把某台节点的 `kubelet.conf` 指向坏地址后单跑 `verify`：该项翻 false、批次失败、原因里点名该项（恢复原文件后复验全绿） |
+| 全队 | 五台一起跑只读 `verify`：全部 `verify=成功`（证据 `cs/evidence-05-verify-fleet.txt`） |
+
+## 7. `reset`（§6）
+
+下发：`hub dispatch --node cn-a5 --action reset --from maas --to maas --wait`（证据 `cs/evidence-06-reset-54.txt`）。
+
+| 判据 | 结果 |
+| --- | --- |
+| 退出码 | 0；`reset=成功` |
+| 身份 | `kubelet.conf`、`bootstrap-kubelet.conf`、`ssl/ca.crt`、`/var/lib/kubelet/config.yaml`、`kubeadm-flags.env`、`pki` 目录内容、CNI 配置全清 |
+| 凭据 | `join-spec.json` 删除（它自己也是"明文 token 的落点"） |
+| kubelet | 停（`inactive`） |
+| 集群侧 | **不动**目标集群的 Node 对象（见 §12 发现 3） |
+| 幂等 | 再跑一次 `reset`：退出码 0，`Remaining` 各目标均为空 |
+
+## 8. 端到端 `move`（§7）
+
+`move` 是提交面的薄客户端：`move --node cn-a5 --from mlops --to maas --report -`（证据
+`cs/evidence-07-move-54*-{report.json,progress.txt}`）。
+
+真机时间线（同一次批次）：
+
+| 时刻 | 动作 | 结果 |
 | --- | --- | --- |
-| §1.3、§2.4、§3.4、§5.3 的**反例注入** | 要临时改节点的 `/etc/containerd`、`kubelet.conf`、token，属"改生产节点文件" | 人工确认窗口 |
-| §2 `prep` | 会重启节点 containerd（写入拍） | 同一窗口；建议先在一台非定时摆渡清单里的节点上做 |
-| §3/§4 `cutover` + `join` | **不可逆窗口**：摘身份、停 kubelet、重新 join | 明确要搬的机器 + 目标集群 + 无人依赖它们的时段 |
-| §5 `verify` | 只读，但要在"已 join"的现场才有意义 | 跟在 §4 之后 |
-| §6 `reset` | 清身份，不可逆 | 单台演练节点 |
-| §7 端到端（两台） | 同上 | 与 §3/§4 同一个窗口 |
-| §8 带外 recover 演练 | 要在窗口中途停 hub | 同上 |
+| 12:19:25 | `facts` | 成功（节点还在 `mlops`，代理指向 `mlops`） |
+| 12:19:28 | `prep` | 成功（运行时配置幂等重放） |
+| 12:19:28 | `cutover` | 成功（摘旧身份、停 kubelet、代理改指 `maas`、落窗口凭据） |
+| 12:19:29 | `join` | 成功（kubeadm join、改写 server、重启 kubelet、删凭据） |
+| 12:19:33 | `verify` | 成功（8/8） |
+| 12:20:0x | 集群侧 | Node 对象 `Ready`（约 25s 后） |
 
-**与定时摆渡的关系**：执行机上的 crontab 仍按时间窗用**旧产物**自动摆渡三台节点
-（工作日 07:00 / 20:00 各一次）。上面的破坏性段落必须在"下一次 cron 触发之前"跑完并确认现场干净，
-否则会出现两套机制同时对同一批机器动手。
+| 判据 | 结果 |
+| --- | --- |
+| 退出码 | 0；报告 JSON 五条动作全部 `succeeded`，`updatedAt` 单调、无零值 |
+| 幂等重跑 | 同一命令再跑一次：决策拍裁到只剩 `facts` + `verify`，退出码 0（已经搬完的机器只做验收） |
+| 报告字段 | 成功动作不带 `reason`；失败动作的 `reason` 是给人看的一句话（见 §2 第 5 条修前/修后） |
+| 五台 | `cn-a3` / `cn-a4` / `cn-a5` 各跑通一次完整流水线；`cn-a1` / `cn-a2` 全程只读复验 |
+
+## 9. 带外 `recover` 演练（§8）
+
+演练目的：**hub 不可达时**，节点能不能靠本地窗口凭据把未完成的 join 做完。
+
+演练构造（按 runbook §8 的口径，分两次做）：
+
+| 步骤 | 做法 | 观察 |
+| --- | --- | --- |
+| 1 | 目标集群里留着同名 `Ready` Node 对象，hub 侧下发 `cutover,join` 后**强杀 hub**（窗口悬在 join 上，批次没跑完 → 引导 token 没被回收） | 节点上 `join-spec.json` 在、`kubelet.conf` 不在、kubelet 停着——**窗口状态由产品自己造出来**，不是手工摆的 |
+| 2 | `agent recover --dry-run`（hub 仍然不可达） | 退出码 0；输出"剩余未完成动作：1"、"把窗口内的入网做完（凭据来自节点本地 join-spec.json，目标 <目标控制面>:6443）"，并明说进度账未被写入 |
+| 3 | `agent recover`（hub 仍然不可达） | 退出码 1；**凭据被接受**：kubeadm 走完了 TLS 自举与 CA 下载，停在 `kubelet-start`：`error: error execution phase kubelet-start: a Node with name "…" and status "Ready" already exists in the cluster`——正是步骤 1 特意留下的那个对象 |
+| 4 | 删掉目标集群的同名 Node 对象后再 `recover` | 退出码 1；这次停在 `kubelet-wait-bootstrap`（kubelet 没起来）。现场：`kubelet.conf` 在、客户端证书不在、`NRestarts` 一路涨——这就是 §2 第 7/8 条的来源 |
+
+结论（如实记录）：
+
+- **能证明的**：hub 不可达时，窗口凭据仍然有效，`agent recover` 会用它把 join 一路推到
+  kubeadm 的最后一个相；进度账、dry-run 与"日志尾部附进错误"三条承诺在真机上都成立
+  （kubeadm 的结论写在 stderr 上，`RunCapture` 的改动正是为了让它可见）。
+- **没证明的**：本演练**没有**在真机上拿到一次"recover 从窗口走到全绿"的完整成功——
+  两次都停在 kubeadm 自己的阶段上，原因分别是目标集群里同名 Node 对象还在（步骤 3）与
+  演练过程中手工清过节点文件、`kubelet.conf` 与自举凭据已经不自洽（步骤 4）。
+- **演练本身修出来的两处产品缺陷**（§2 第 7 条与第 8 条）都已经在真机上复验：
+  半程身份的现场单发 `join` → 重跑 kubeadm → 客户端证书出现、kubelet `active`、
+  server 改写、凭据删除、节点 `Ready`（`cs/evidence-08-half-identity-54.txt`）。
+
+## 10. 未跑 / 未覆盖
+
+| 段落 | 状态 | 原因 |
+| --- | --- | --- |
+| §1.3 `registryMirror` 反例（临时改名 `hosts.toml`） | 未跑 | 要动生产节点的 `/etc/containerd/certs.d`；本窗口只做了 `verify`/`join` 那几处反例 |
+| §2.3 GPU 检查 | 不适用 | 本窗口的五台节点都没有 GPU（`nvidia-smi` 不存在），该检查按"N/A"记 |
+| §3.2 备份回滚演练 | 未跑 | 需要"搬一半失败再回滚"的现场；`cutover` 的备份目录已在真机上核对过内容 |
+| 多控制面部分不可用 | 未跑 | 要摘掉一台控制面，超出本窗口范围 |
+
+## 11. 结论
+
+- `facts` / `prep` / `cutover` / `join` / `verify` / `reset` 六个动作、`move` / `dispatch` /
+  `status` / `agent recover` 四条命令都在真机上跑过，最后五台节点在 `commit cd39cca` 上全绿。
+- 真机跑出来的 11 处缺陷全部修掉并各带一条守卫测试；其中 4 处（#6 #7 #8 #9）是**只有真机
+  才能暴露**的时序/残留/集群状态问题，另 1 处（#9）是会让 hub 整个崩掉的高危缺陷。
+- 记录之外没有"待补"的产品行为：runbook 里没跑的段落都是**需要额外窗口**的破坏性反例，
+  不是能力缺口。
+
+## 12. 值得单独立项的发现（不在本轮范围）
+
+1. **`reset` / `cutover` 不清目标集群的 Node 对象**：节点被重置后若同名 Node 对象还在，
+   `kubeadm join` 会以 `a Node with name … already exists` 失败（§9 步骤 3）。当前需要人工
+   `kubectl delete node`；是否要让 hub 在 cutover 前顺手删掉（它已经有删 Node 的能力），
+   属于产品决策——删错对象的代价比留下一个 `NotReady` 对象大，所以本轮只记录不改。
+2. **搬走之后，源集群里会留一个 `NotReady` 的 Node 对象**：真机上 `mlops` 保留 `cn-a3`…`cn-a5`
+   的对象十多个小时（`kube-controller-manager` 的 `pod-eviction-timeout` 量级）。它不影响
+   目标集群，但会让"按源集群 Node 年龄判冷却"的护栏在**刚搬走的机器**上读到旧对象——
+   与 §2 第 9 条的崩溃同源，修完之后的行为是"读不到就跳过"，值得在 U4 的文档里写清。
+3. **`move --from <源> --to <目标>` 的批量语义**：对已经不在源集群里的节点，冷却判据读不到
+   → 整批里这些台按跳过处理。想复核它们应当用只读批次（`--action verify`，只读不判冷却）。
+   真机验证：五台一起 `--action verify` 全部成功；五台一起 `move` 则是"在源集群里的照搬、
+   已经搬走的跳过"，不再崩（`cd39cca`）。

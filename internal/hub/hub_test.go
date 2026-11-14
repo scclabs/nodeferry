@@ -59,7 +59,14 @@ type fixture struct {
 	now       time.Time
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T) *fixture { return newFixtureWith(t, nil) }
+
+// newFixtureWith 在默认 fixture 上改几处配置再起服务。
+//
+// 为什么不在测试里直接改 f.srv.cfg：服务端 goroutine 会读配置（TLSConfig、就绪核对），
+// 事后改它就是一个数据竞争——测试要么在 -race 下红，要么在真机上偶发。
+// 配置在**构造前**定好，这条约束也就自然满足了。
+func newFixtureWith(t *testing.T, mutate func(*rolecfg.Hub)) *fixture {
 	t.Helper()
 	dir := t.TempDir()
 	ca, err := identity.NewCA("nodeferry-test-ca")
@@ -85,21 +92,29 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("落盘服务端证书失败: %v", err)
 	}
 
-	cfg := rolecfg.Hub{
-		Listen: rolecfg.Listen{Address: testHubIP, Port: rolecfg.DefaultPort},
-		PKI: rolecfg.HubPKI{
-			CACert:     caCertPath,
-			CAKey:      caKeyPath,
-			ServerCert: serverCertPath,
-			ServerKey:  serverKeyPath,
-		},
-		Identity: rolecfg.Identity{
-			Enrolled: []rolecfg.Node{{MachineID: testMachineID, Name: testName}},
-		},
-		Clusters: []registry.Cluster{
-			{Name: "cluster-a", ControlPlanes: []string{"192.0.2.1"}, CAFingerprint: strings.Repeat("a", 64)},
-			{Name: "cluster-b", ControlPlanes: []string{"192.0.2.2"}, CAFingerprint: strings.Repeat("b", 64)},
-		},
+	// 以 DefaultHub 为底再改：护栏（并发/冷却）与落点（kubeconfig/socket）都有默认值，
+	// 手写一份字面量等于在测试里重造一遍默认值——两处一旦分叉，测试测的就不是生产路径。
+	cfg, err := rolecfg.DefaultHub()
+	if err != nil {
+		t.Fatalf("取 hub 默认配置失败: %v", err)
+	}
+	cfg.Listen = rolecfg.Listen{Address: testHubIP, Port: rolecfg.DefaultPort}
+	cfg.PKI = rolecfg.HubPKI{
+		CACert:     caCertPath,
+		CAKey:      caKeyPath,
+		ServerCert: serverCertPath,
+		ServerKey:  serverKeyPath,
+	}
+	cfg.Identity = rolecfg.Identity{
+		Enrolled: []rolecfg.Node{{MachineID: testMachineID, Name: testName}},
+	}
+	cfg.Clusters = []registry.Cluster{
+		{Name: "cluster-a", ControlPlanes: []string{"192.0.2.1"}, CAFingerprint: strings.Repeat("a", 64)},
+		{Name: "cluster-b", ControlPlanes: []string{"192.0.2.2"}, CAFingerprint: strings.Repeat("b", 64)},
+	}
+	cfg.Socket = filepath.Join(dir, "hub.sock")
+	if mutate != nil {
+		mutate(&cfg)
 	}
 	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	srv, err := New(Options{

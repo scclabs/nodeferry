@@ -67,6 +67,13 @@ type Options struct {
 	Kubeconfig []byte
 	// ServerOverride 非空时覆盖 kubeconfig 里的 server（如 https://192.0.2.21:6443）。
 	ServerOverride string
+	// Context 非空时**按名字选 context**，而不是用文件里的 current-context。
+	//
+	// 为什么需要它：`config init` 会把一份多集群的 kubeconfig 复制成每个集群一份文件
+	// （每份都含全部集群），此时 current-context 指向谁完全看源文件——hub 若依赖它，
+	// 一次"动作打到另一个集群上"的现场就会没有任何线索。按集群名选 context 后，
+	// 用哪个集群由**注册表里的名字**决定。
+	Context string
 	// Timeout 是单次请求超时。
 	Timeout time.Duration
 }
@@ -76,9 +83,9 @@ func New(opts Options) (*Client, error) {
 	if len(opts.Kubeconfig) == 0 {
 		return nil, errors.New("cluster: kubeconfig 为空")
 	}
-	rc, err := clientcmd.RESTConfigFromKubeConfig(opts.Kubeconfig)
+	rc, err := restConfig(opts)
 	if err != nil {
-		return nil, fmt.Errorf("解析 kubeconfig: %w", err)
+		return nil, err
 	}
 	if opts.ServerOverride != "" {
 		rc.Host = opts.ServerOverride
@@ -110,6 +117,35 @@ func New(opts Options) (*Client, error) {
 		dynamic:       dyn,
 		caFingerprint: fp,
 	}, nil
+}
+
+// restConfig 从 kubeconfig 造 REST 配置；opts.Context 非空时按名字选 context。
+func restConfig(opts Options) (*rest.Config, error) {
+	if strings.TrimSpace(opts.Context) == "" {
+		rc, err := clientcmd.RESTConfigFromKubeConfig(opts.Kubeconfig)
+		if err != nil {
+			return nil, fmt.Errorf("解析 kubeconfig: %w", err)
+		}
+		return rc, nil
+	}
+	raw, err := clientcmd.Load(opts.Kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("解析 kubeconfig: %w", err)
+	}
+	if _, ok := raw.Contexts[opts.Context]; !ok {
+		names := make([]string, 0, len(raw.Contexts))
+		for name := range raw.Contexts {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		return nil, fmt.Errorf("kubeconfig 里没有 context %q（它得与注册表里的集群名一致）：文件里有 %s",
+			opts.Context, strings.Join(names, " / "))
+	}
+	rc, err := clientcmd.NewNonInteractiveClientConfig(*raw, opts.Context, &clientcmd.ConfigOverrides{}, nil).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("按 context %q 造客户端配置: %w", opts.Context, err)
+	}
+	return rc, nil
 }
 
 // FromControlPlane 通过 SSH 读取控制面的 admin.conf 并直连该控制面 IP。

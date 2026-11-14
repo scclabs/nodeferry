@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
@@ -174,18 +175,17 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	//
 	// 为什么是"整批拒绝"而不是"能跑的先跑"：一次提交的退出码必须能回答"这次动了几台"。
 	// 部分执行会让 0 与 1 之间多出一种状态，而运维拿到的只有那个数字。
-	skipped := s.readiness(req.GetNodes())
-	if len(skipped) > 0 {
-		resp.Skipped = skipped
-		s.auditSubmit(req, uid, addr, 0, skipped, "就绪核对未通过，整批拒绝（未执行任何动作）")
+	ready := s.readiness(ctx, req.GetNodes(), req.GetFromCluster(), actions, req.GetForceCooling())
+	if len(ready.reject) > 0 {
+		resp.Skipped = ready.reject
+		s.auditSubmit(req, uid, addr, 0, ready.reject, "就绪核对未通过，整批拒绝（未执行任何动作）")
 		return resp, nil
 	}
-	nodes, err := s.resolveNodes(req.GetNodes())
-	if err != nil {
-		// 解析失败只在"清单写错"时发生（空清单、重复条目）——这是调用方的用法问题，
-		// 按未执行返回（契约 §3.2 第 1 条），并给出可照做的原因。
-		resp.Skipped = []*wire.NodeSkip{{Reason: err.Error()}}
-		s.auditSubmit(req, uid, addr, 0, resp.Skipped, "清单不可用，整批拒绝")
+	nodes := ready.ready
+	if len(nodes) == 0 {
+		// 全被冷却拦下：与整批拒绝一样"什么都没做"，但原因逐条在 skipped 里。
+		resp.Skipped = ready.skip
+		s.auditSubmit(req, uid, addr, 0, ready.skip, "全部节点被冷却拦下（未执行任何动作）")
 		return resp, nil
 	}
 	if _, err := s.reg.Get(req.GetFromCluster()); err != nil {
@@ -209,7 +209,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		ToCluster:    req.GetToCluster(),
 		Nodes:        nodes,
 		Actions:      actions,
-		Concurrency:  int(req.GetConcurrency()),
+		Concurrency:  s.resolveConcurrency(req.GetConcurrency()),
 		ForceCooling: req.GetForceCooling(),
 	}
 	b, err := s.batches.create(spec)
@@ -230,113 +230,322 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 
 	resp.BatchId = batchID
 	resp.Accepted = int32(len(nodes))
-	s.auditSubmit(req, uid, addr, len(nodes), nil, "已受理")
-	if spec.Concurrency > 1 {
-		// 切片1 串行执行：并发只在 B 段（cutover/join）有意义，而 B 段的信号量
-		// 属于切片2（批次与护栏）。这里明说"没生效"，不让调用方以为它生效了。
-		s.log.Warn("concurrency 在切片1 暂不生效（批次串行执行）", "batchId", batchID, "concurrency", spec.Concurrency)
+	resp.Skipped = ready.skip
+	verdict := "已受理"
+	if len(ready.skip) > 0 {
+		verdict = fmt.Sprintf("已受理（%d 台按冷却跳过，%d 台下发）", len(ready.skip), len(nodes))
 	}
+	if len(ready.notes) > 0 {
+		verdict += "；" + strings.Join(ready.notes, "；")
+	}
+	s.auditSubmit(req, uid, addr, len(nodes), ready.skip, verdict)
 	go s.runBatch(b, actions)
 	return resp, nil
 }
 
-// readiness 做受理前的逐台核对，返回没通过的节点（空 = 全部通过）。
+// resolveConcurrency 定下这个批次的**不可逆窗口宽度**（许可数）。
 //
-// 切片1 的判据（契约 §3.2 的 1/2/4/6）：
+// 规则（契约 contract-submit.md §3.1）：
 //
-//	1 清单条目可解析且唯一 → 见 resolveNodes（这里只判"解析得出且在线"）
+//	0（或没写）→ 取 hub 配置的 limits.cutoverConcurrency
+//	写了       → 取较小者：**调用方只能收窄，不能放宽**
+//
+// 为什么只许收窄：配置里那个数是运维按节点规模与网络算出来的上限（也是启动时校验过的），
+// 让一次请求把它顶掉，等于让"最多同时开多少台窗口"这件事由最后一刻的命令行决定。
+// 第一次上真机想保守一点（例如只放 5 台），收窄就够了。
+func (s *Server) resolveConcurrency(requested int32) int {
+	limit := s.cfg.Limits.CutoverConcurrency
+	if limit < 1 {
+		limit = 1
+	}
+	want := int(requested)
+	if want <= 0 {
+		return limit
+	}
+	if want > limit {
+		s.log.Warn("请求的并发超过配置上限，按上限执行（调用方只能收窄，不能放宽）",
+			"requested", want, "limit", limit)
+		return limit
+	}
+	return want
+}
+
+// readinessResult 是就绪核对的结果。
+//
+// 为什么分成三份而不是一个列表：契约把"整批拒绝"与"按台跳过"分得很清楚
+// （contract-submit.md §3.2 的表尾）——整批拒绝的全部价值在于"这次什么都没做"，
+// 而冷却是一台一台的事（一台被拦不代表别的台也拦）。把两者混在一个返回值里，
+// 迟早有人写出"有一台冷却就把整批拒了"。
+type readinessResult struct {
+	// ready 是通过全部判据、可以下发的节点（machine-id 已钉死）。
+	ready []batchNode
+	// reject 非空 = 整批拒绝（accepted=0，什么都别跑）。
+	reject []*wire.NodeSkip
+	// skip 是按台跳过（冷却）：其余照跑。
+	skip []*wire.NodeSkip
+	// notes 是"放行时也值得留痕"的实测值（目前只有 force_cooling 放行的冷却年龄）。
+	notes []string
+}
+
+// readiness 做受理前的逐台核对（契约 §3.2 的 1–5 条）。
+//
+// 逐条落在哪：
+//
+//	1 清单条目可解析且唯一 → resolveEntries（语法与重复）+ lookupEntry（解析到会话）
 //	2 agent 在线（心跳新鲜）
+//	3 agent 版本达标 → 已由 Hello 协商在连接时拦住（视图里的会话都过了协商）
 //	4 machine-id 在预登记名单内、不在拒绝名单内
-//	+ 有动作流（在线但没流 = 发不了动作，必须在这里拦住而不是派发时才失败）
+//	5 冷却：该台在源集群的 Node 年龄 ≥ limits.cooldown，或调用方带 force_cooling
+//	+ 有动作流（在线但没流 = 发不了动作，必须在这里拦，而不是派发时才失败）
 //
-// **不在切片1 的两条**：第 3 条"版本达标"由 Hello 协商在连接时就拦住了（视图里的会话
-// 都已经过协商），第 5 条"冷却"要读源集群 Node 年龄（切片2，需要集群 API 与并发护栏）。
-// 这两条不是忘了——它们各自有明确归属，写在计划 §4 的 U2 切片表里。
-func (s *Server) readiness(entries []string) []*wire.NodeSkip {
-	var out []*wire.NodeSkip
+// 第 5 条是唯一的"按台跳过"。它的判据读**源集群**的 Node：那台机器是什么时候成为
+// 源集群成员的——刚搬来的节点不该马上再被搬走（运行示例场景 3）。
+// 读不到（源集群里没有这个 Node / kubeconfig 不可用）同样按台跳过：**判据读不到时
+// 不能当通过**，但也不该因此把别的台一起拦下。
+func (s *Server) readiness(ctx context.Context, entries []string, fromCluster string, actions []contract.Action, forceCooling bool) readinessResult {
+	var res readinessResult
+	if err := resolveEntries(entries); err != nil {
+		res.reject = append(res.reject, &wire.NodeSkip{Reason: err.Error()})
+		return res
+	}
+
+	// 源集群客户端按需构造：只有清单里出现"node 名"或需要读冷却判据时才用到它。
+	// 取不到客户端时**不整批拒绝**：machine-id 写法的清单完全不需要集群 API，
+	// 把"没有 kubeconfig"变成"连 facts 都跑不了"是没道理的（那一台会被按台跳过）。
+	srcCli, srcErr := s.sourceClient(fromCluster)
+
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		key := strings.TrimSpace(entry)
-		if key == "" {
-			out = append(out, &wire.NodeSkip{Node: entry, Reason: "清单里有空行：地址或 node 名不能为空"})
-			continue
-		}
 		if seen[key] {
-			out = append(out, &wire.NodeSkip{Node: entry, Reason: "清单里重复出现：同一条目出现两次说明清单写错了（去重是调用方的责任，hub 不替它猜该跑一次还是两次）"})
-			continue
+			continue // 重复已由 resolveEntries 判为整批拒绝
 		}
 		seen[key] = true
 
-		machineID, view, ok := s.lookupNode(key)
+		machineID, view, ok := s.lookupEntry(ctx, key, srcCli)
 		if !ok {
-			out = append(out, &wire.NodeSkip{Node: entry, Reason: lookupFailReason(key)})
+			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, Reason: lookupFailReason(key, srcCli != nil)})
 			continue
 		}
 		if _, ok := s.cfg.Identity.CanAccept(machineID); !ok {
-			out = append(out, &wire.NodeSkip{Node: entry, MachineId: machineID,
+			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
 				Reason: "machine-id 未通过准入（不在 identity.enrolled 内或已被 identity.revoked 拦下）"})
 			continue
 		}
 		if !view.Online {
-			out = append(out, &wire.NodeSkip{Node: entry, MachineId: machineID,
+			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
 				Reason: fmt.Sprintf("agent 不在线（最后心跳 %s，超过判定窗口 %s）：离线节点的动作不会排队等待——窗口内只能向前，排队等于让迁移在没人看着的时候继续",
 					view.LastHeartbeat.UTC().Format(time.RFC3339), s.opts.OfflineAfter)})
 			continue
 		}
 		if !view.HasChannel {
-			out = append(out, &wire.NodeSkip{Node: entry, MachineId: machineID,
+			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
 				Reason: "agent 在线但还没建立动作流：动作发不下去（连接刚建立时会出现这种瞬间状态，稍等再提交）"})
 			continue
 		}
+		if !needsCooling(actions) {
+			// 只读批次不判冷却：冷却的含义是"刚搬来的节点不马上再搬走"，而
+			// `facts`/`verify` 什么也没搬。把只读批次也拦下，只会让人为了看一眼
+			// 现场去写 force_cooling——那道护栏就变成"随手就绕"的东西了。
+			res.ready = append(res.ready, batchNode{Entry: key, MachineID: machineID, Name: view.Name})
+			continue
+		}
+		if skip, note := s.checkCooling(ctx, key, view, srcCli, srcErr, forceCooling); skip != nil {
+			res.skip = append(res.skip, skip)
+			continue
+		} else if note != "" {
+			res.notes = append(res.notes, note)
+		}
+		res.ready = append(res.ready, batchNode{Entry: key, MachineID: machineID, Name: view.Name})
 	}
-	return out
+	return res
 }
 
-// lookupNode 把清单条目解析到在线视图里的会话。
+// needsCooling 判这个批次的动作序列**会不会真正搬动什么**。
 //
-// 切片1 支持两种写法：**machine-id**（权威键）与**预登记名单里的名字**。
-// 为什么先做这两种：它们不需要集群 API——而"清单里写 IP 或 node 名，由 hub 从源集群
-// Node 对象解析"要读集群（切片2）。契约 §2.1 的"唯一解析点"在就绪核对里，
-// 切片2 会把 IP/Node 名解析接到同一个函数上，届时这里多一个分支，判据不变。
-func (s *Server) lookupNode(key string) (string, NodeView, bool) {
-	for _, v := range s.sessions.views() {
+// 判据只看两个动作：`cutover`（打开不可逆窗口）与 `join`（关窗、真正加入新集群）。
+// `prep` 会重启 containerd 但不改集群归属，`facts`/`verify` 是只读，`reset` 不与目标
+// 集群绑定——它们都不构成"又搬了一次"，因此不受冷却约束。
+func needsCooling(actions []contract.Action) bool {
+	for _, a := range actions {
+		if a == contract.ActionCutover || a == contract.ActionJoin {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveEntries 做清单的语法核对：非空、无空行、无重复。
+//
+// 去重不替调用方做：同一条目出现两次，要么是清单写错了，要么是"想跑两次"（连发两次
+// prep 验幂等是 runbook 的用例，但那要写成两批，而不是一条清单里的两行）——hub 不猜。
+func resolveEntries(entries []string) error {
+	if len(entries) == 0 {
+		return errors.New("节点清单为空：没有要迁移的机器（清单文件写空了，或格式不对）")
+	}
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		key := strings.TrimSpace(entry)
+		if key == "" {
+			return errors.New("清单里有空行：地址或 node 名不能为空")
+		}
+		if seen[key] {
+			return fmt.Errorf("清单条目 %q 重复出现：一条清单里同一台机器只能写一次（要去重；连发两次同名动作请分两批提交）", key)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// checkCooling 判第 5 条（冷却）。返回非 nil 表示这台被拦下（按台跳过）。
+//
+// 判据的读法：源集群里这个 Node 对象**存在了多久**。刚搬来的节点在那个集群里是新的，
+// 因此"年龄 < 冷却期"正好等于"刚搬来，别马上再搬走"。
+// 不需要任何记账：年龄由集群自己维护（计划 §4 的"护栏先找无状态解"）。
+func (s *Server) checkCooling(ctx context.Context, entry string, view NodeView, srcCli nodeReader, srcErr error, force bool) (*wire.NodeSkip, string) {
+	cooldown := s.cfg.Limits.Cooldown.Std()
+	if cooldown <= 0 {
+		return nil, ""
+	}
+	node, err := s.sourceNode(ctx, entry, view, srcCli)
+	if err != nil {
+		// 判据读不到 ≠ 通过：不知道它什么时候来到源集群，就不能说"够久了"。
+		// 但这是**这一台**的事，别的台照跑（契约 §3.2 表尾的口径）。
+		return &wire.NodeSkip{Node: entry, MachineId: view.MachineID,
+			Reason: fmt.Sprintf("冷却判据读不到（需要源集群的 Node 年龄）：%v。这一台按跳过处理——判据读不到时不能当通过；"+
+				"确认它确实已稳定在源集群后，可以带 force_cooling 一次性放行", err)}, ""
+	}
+	age := s.now().Sub(node.CreationTimestamp.Time)
+	if age >= cooldown {
+		return nil, ""
+	}
+	measured := fmt.Sprintf("%s 在源集群的 Node 年龄 %s < 冷却期 %s", entry, roundDuration(age), roundDuration(cooldown))
+	if force {
+		// force_cooling 只放宽冷却，且**实测值必须留痕**（契约 §3.3）：
+		// 否则事后没人说得清"当时到底有多新"。
+		return nil, "force_cooling 放行：" + measured
+	}
+	return &wire.NodeSkip{Node: entry, MachineId: view.MachineID,
+		Reason: fmt.Sprintf("%s：刚搬来的节点不马上再搬走（可用 force_cooling 一次性放行，但请先确认它确实已稳定）", measured)}, ""
+}
+
+// sourceNode 取该台在源集群里的 Node 对象（按 node 名，或按它的地址反查）。
+func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, srcCli nodeReader) (*corev1.Node, error) {
+	if srcCli == nil {
+		return nil, fmt.Errorf("源集群的登记 kubeconfig 不可用")
+	}
+	if !isIPLiteral(entry) {
+		if node, err := srcCli.Node(ctx, entry); err == nil {
+			return node, nil
+		}
+	}
+	// 地址反查：视图里的对端地址就是清单里写的那个 IP（或 node 名解析出的 IP）。
+	ip := hostOnly(view.Addr)
+	if ip == "" {
+		return nil, fmt.Errorf("这条会话没有可用的对端地址（%q）", view.Addr)
+	}
+	return srcCli.NodeByIP(ctx, ip)
+}
+
+// lookupEntry 把清单条目解析到在线视图里的会话（契约 §2.1 的"唯一解析点"）。
+//
+// 四种写法，判据按**可靠程度**从高到低：
+//
+//	machine-id  身份本身的键，直接命中
+//	预登记名字   名单里的名字（名字→machine-id 由名单给出）
+//	IP          与某个在线会话的对端地址相同
+//	node 名     先读源集群的 Node 拿地址，再按地址命中（需要集群 API）
+//
+// 解析出来的 machine-id 一律再与预登记名单核对（下一步就做），因此"IP 撞车"不会
+// 变成"搬错机器"——IP 只是入口，身份还是 machine-id（契约 §2.1）。
+func (s *Server) lookupEntry(ctx context.Context, key string, srcCli nodeReader) (string, NodeView, bool) {
+	views := s.sessions.views()
+	for _, v := range views {
 		if v.MachineID == key || (v.Name != "" && v.Name == key) {
 			return v.MachineID, v, true
+		}
+	}
+	if isIPLiteral(key) {
+		for _, v := range views {
+			if hostOnly(v.Addr) == key {
+				return v.MachineID, v, true
+			}
+		}
+		return "", NodeView{}, false
+	}
+	// 走到这里：既不是 machine-id、也不是已知名字、也不是 IP——按 node 名去源集群查地址。
+	if srcCli == nil {
+		return "", NodeView{}, false
+	}
+	node, err := srcCli.Node(ctx, key)
+	if err != nil {
+		return "", NodeView{}, false
+	}
+	for _, ip := range nodeInternalIPs(node) {
+		for _, v := range views {
+			if hostOnly(v.Addr) == ip {
+				return v.MachineID, v, true
+			}
 		}
 	}
 	return "", NodeView{}, false
 }
 
-// resolveNodes 把清单解析成"钉死"的批次节点（契约 §3.3）。
-func (s *Server) resolveNodes(entries []string) ([]batchNode, error) {
-	if len(entries) == 0 {
-		return nil, errors.New("节点清单为空：没有要迁移的机器（清单文件写空了，或格式不对）")
+// isIPLiteral 判"这条清单条目本身就是 IP"。
+//
+// 只认字面量、不做 DNS：清单里写主机名是运维常见写法，但那要按"node 名"解析
+// （走源集群的 Node 对象），不能靠执行机上的解析器——执行机的 DNS 与集群的看法
+// 未必一致，而这里要的是"集群认为这台机器是哪个 IP"。
+func isIPLiteral(s string) bool { return net.ParseIP(strings.TrimSpace(s)) != nil }
+
+// hostOnly 去掉 host:port 里的端口（视图里的对端地址是 1.2.3.4:56789 形态）。
+func hostOnly(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return strings.TrimSpace(addr)
 	}
-	out := make([]batchNode, 0, len(entries))
-	for _, entry := range entries {
-		key := strings.TrimSpace(entry)
-		if key == "" {
-			return nil, errors.New("清单里有空行")
-		}
-		machineID, view, ok := s.lookupNode(key)
-		if !ok {
-			return nil, fmt.Errorf("清单条目 %q 解析不出对应的 agent：%s", key, lookupFailReason(key))
-		}
-		out = append(out, batchNode{Entry: key, MachineID: machineID, Name: view.Name})
-	}
-	return out, nil
+	return host
 }
+
+// nodeInternalIPs 取 Node 对象的地址列表（InternalIP 优先，其余按原顺序）。
+//
+// InternalIP 优先：集群内通信用的是它；清单里写的通常也是它。
+func nodeInternalIPs(node *corev1.Node) []string {
+	var internal, others []string
+	for _, a := range node.Status.Addresses {
+		if a.Address == "" {
+			continue
+		}
+		if a.Type == corev1.NodeInternalIP {
+			internal = append(internal, a.Address)
+			continue
+		}
+		others = append(others, a.Address)
+	}
+	return append(internal, others...)
+}
+
+// roundDuration 把时长抹到秒：冷却判据的实测值进审计日志，毫秒只是噪声。
+func roundDuration(d time.Duration) time.Duration { return d.Round(time.Second) }
 
 // lookupFailReason 解释"为什么这台解析不出来"。
 //
-// 单独写一句是因为这是运维最常撞到的失败：清单写的是 node 名，而 hub 只认
-// 已入网机器的 machine-id 与预登记名字。提示里必须说清"该去哪里核对"。
-func lookupFailReason(key string) string {
+// 单独写一句是因为这是运维最常撞到的失败：清单写的是 node 名/IP，而解析最终要落在
+// 某个**已经拨入**的 agent 上。提示必须说清"该去哪里核对"，而不是只报"没找到"。
+func lookupFailReason(key string, hasCluster bool) string {
 	if id, err := identity.CanonicalMachineID(key); err == nil {
 		return fmt.Sprintf("machine-id %s 没有连着：这台 agent 还没拨入，或 machine-id 写错了（节点上 `cat /etc/machine-id` 核对）", id)
 	}
-	return fmt.Sprintf("清单条目 %q 既不是 machine-id、也不匹配任何在线 agent 的预登记名字：切片1 的清单只支持这两种写法"+
-		"（IP / node 名解析要读源集群，属切片2）。先用 `nodeferry status` 看清哪些机器在线、它们的 machine-id 与名字是什么", key)
+	if isIPLiteral(key) {
+		return fmt.Sprintf("IP %s 上没有在线的 agent：清单里的 IP 必须是这台机器**出站拨入时用的那个地址**"+
+			"（hub 看到的是对端地址）。先用 `nodeferry status` 看清在线视图里有哪些地址与 machine-id", key)
+	}
+	if hasCluster {
+		return fmt.Sprintf("清单条目 %q 不是 machine-id / 预登记名字 / IP，也读不出源集群里同名 Node 的地址："+
+			"先确认源集群里有这个 node（`kubectl get node %s`），再用 `nodeferry status` 核对它的 machine-id", key, key)
+	}
+	return fmt.Sprintf("清单条目 %q 不是 machine-id、不是在线 agent 的预登记名字、也不是 IP；而按 node 名解析需要源集群的登记 kubeconfig（当前不可用）。"+
+		"先用 `nodeferry status` 对照在线视图（它列出 machine-id、名字与地址）", key)
 }
 
 // Status 返回在线视图与批次进度（契约 §4）。

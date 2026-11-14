@@ -1,0 +1,118 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/scclabs/nodeferry/internal/cluster"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
+)
+
+// nodeReader 是"读集群里的 Node 对象"这一个能力。
+//
+// 为什么要抽成接口而不是直接用 *cluster.Client：hub 需要的是**读节点**，不是"一整套
+// 集群客户端"。接口让"清单里写 node 名"与"冷却判据"这两条路径可以单独测——而它们
+// 恰恰是判据最容易写错的地方（读不到时的处置、地址反查的顺序）。
+// 真机路径仍然只有一份实现（*cluster.Client）。
+type nodeReader interface {
+	Node(ctx context.Context, name string) (*corev1.Node, error)
+	NodeByIP(ctx context.Context, ip string) (*corev1.Node, error)
+}
+
+// 本文件是 hub 读**集群侧事实**的唯一入口：就绪核对要读源集群的 `Node` 对象
+// （地址解析、年龄=冷却判据），切片2 的参数装配还要读控制面配置。
+//
+// 为什么不在启动时就把所有集群客户端建好：那会把"某个集群的 kubeconfig 坏了"
+// 变成"整个 hub 起不来"——而 hub 起来之后仍能服务别的集群、仍能接受提交（那一台会被
+// 就绪核对按台跳过）。**能力缺失要落在具体动作上，不要落在进程启动上。**
+
+// clusterTimeout 是单次集群 API 调用的上限。
+//
+// 就绪核对处在"人按下回车"的路径上：它慢 30 秒与失败一样糟（运维会以为卡住）。
+// 3 秒足够一个健康的控制面应答一次 GET；不够就是那个集群有问题，该报出来。
+const clusterTimeout = 3 * time.Second
+
+type clusterCache struct {
+	mu      sync.Mutex
+	clients map[string]*cluster.Client
+	errs    map[string]error
+}
+
+func newClusterCache() *clusterCache {
+	return &clusterCache{clients: map[string]*cluster.Client{}, errs: map[string]error{}}
+}
+
+// client 返回某个集群的客户端（按集群名缓存）。
+//
+// 缓存的是"客户端"而不是"结果"：客户端没有状态，重造只是浪费一次 kubeconfig 解析；
+// 但**失败也要缓存**，否则一个坏掉的 kubeconfig 会在 100 台节点上各失败一次。
+// 缓存 key 是集群名，集群名来自注册表（已校验过不含路径分隔符）。
+func (c *clusterCache) client(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cli, ok := c.clients[name]; ok {
+		return cli, nil
+	}
+	if err, ok := c.errs[name]; ok {
+		return nil, err
+	}
+	cli, err := buildClusterClient(cfg, name)
+	if err != nil {
+		c.errs[name] = err
+		return nil, err
+	}
+	c.clients[name] = cli
+	return cli, nil
+}
+
+func buildClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
+	path, err := cfg.KubeconfigPath(name)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("集群 %q 的登记 kubeconfig 不在 %s：先在执行机上跑 `nodeferry config init <kubeconfig>` "+
+				"把它登记进来（hub 读集群只走登记凭据，不 SSH 到控制面）", name, path)
+		}
+		return nil, fmt.Errorf("读集群 %q 的登记 kubeconfig %s 失败: %w", name, path, err)
+	}
+	cli, err := cluster.New(cluster.Options{
+		Name:       name,
+		Kubeconfig: data,
+		// 按集群名选 context：一份多集群的 kubeconfig 会被复制成每个集群一份，
+		// current-context 指向谁完全看源文件（见 cluster.Options.Context）。
+		Context: name,
+		Timeout: clusterTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("构造集群 %q 的客户端失败: %w", name, err)
+	}
+	return cli, nil
+}
+
+// sourceClient 取源集群的"读节点"能力；取不到时返回错误（调用方决定按台跳过还是整批拒绝）。
+func (s *Server) sourceClient(name string) (nodeReader, error) {
+	return s.sourceNodes(name)
+}
+
+// cachedSourceNodes 是生产路径：按集群名从缓存里取客户端。
+//
+// 注意这里**必须显式判错再返回**，不能写成 `return s.clusters.client(...)`：
+// 失败时那个 *cluster.Client 是 nil，而把 nil 指针塞进接口会得到一个"非 nil 的接口"——
+// 调用方 `if srcCli != nil` 会通过，然后在第一次方法调用时 panic。
+// 这是 Go 里最典型的"判空判掉了却还是崩"的现场。
+func (s *Server) cachedSourceNodes(name string) (nodeReader, error) {
+	cli, err := s.clusters.client(s.cfg, name)
+	if err != nil {
+		return nil, err
+	}
+	return cli, nil
+}

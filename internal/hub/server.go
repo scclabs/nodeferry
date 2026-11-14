@@ -86,7 +86,16 @@ type Server struct {
 
 	// submitPath 是提交面 socket 的落点（空 = rolecfg.SocketPath()）。
 	submitPath string
-	batches    *batches
+	// prepSem 是 prep 的"写入拍"许可池（全局）：prep 会重启 containerd，
+	// 因此它的宽度比窗口窄一档（limits.prepConcurrency），且与批次无关——重启是节点行为，
+	// 不因为"这次是一个批次"而变得可以同时发生。
+	prepSem *semaphore
+	batches *batches
+	// clusters 是集群客户端缓存（就绪核对读源集群 Node、切片2 装配参数要用）。
+	clusters *clusterCache
+	// sourceNodes 是"按集群名取读节点能力"的接缝：生产路径是缓存里的 cluster.Client，
+	// 测试可以替掉它（集群 API 没法在单测里真起来，而判据必须能测）。
+	sourceNodes func(cluster string) (nodeReader, error)
 
 	// batchMu / batchRunning 是批次锁（契约 contract-submit.md §3.2 第 6 条）。
 	// 用"锁 + 标志"而不是信号量：允许并行批次就等于允许两次迁移同时动机器。
@@ -131,6 +140,12 @@ func New(opts Options) (*Server, error) {
 	}
 
 	cfg := opts.Config
+	// 整体校验一遍：CLI 走 rolecfg.LoadHub 时已经校验过，但 New 是**公开入口**
+	// （测试、将来的内嵌用法都会直接调它）。配置错了在这里失败，好过 hub 起来之后
+	// 用 0 宽的信号量把自己锁死——那种错误现场没有任何一句话指向配置。
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if len(cfg.Clusters) == 0 {
 		return nil, errors.New("hub 配置里没有任何集群：迁移必须知道\"从哪来、到哪去\"，" +
 			"先跑 `nodeferry config init <kubeconfig>` 把集群登记进来（契约 contract-identity-protocol.md §5）")
@@ -149,7 +164,7 @@ func New(opts Options) (*Server, error) {
 	}
 
 	allowed, allowedText := cfg.Identity.AllowedNetworks()
-	return &Server{
+	srv := &Server{
 		opts:        opts,
 		cfg:         cfg,
 		reg:         reg,
@@ -159,12 +174,16 @@ func New(opts Options) (*Server, error) {
 		tokens:      newTokenStore(opts.TokensDir),
 		issued:      newIssuances(),
 		batches:     newBatches(opts.Now),
+		prepSem:     newSemaphore(cfg.Limits.PrepConcurrency),
+		clusters:    newClusterCache(),
 		submitPath:  strings.TrimSpace(opts.SubmitSocketPath),
 		allowed:     allowed,
 		allowedText: strings.Join(allowedText, ", "),
 		log:         opts.Log,
 		now:         opts.Now,
-	}, nil
+	}
+	srv.sourceNodes = srv.cachedSourceNodes
+	return srv, nil
 }
 
 // Config 返回构造时用的配置（只读用途：CLI 要把"读的是哪一份"打进提示）。

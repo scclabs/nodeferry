@@ -100,6 +100,13 @@
 
 **落进展（2026-11-17，U2 切片1）**：`internal/hub` 落地为一个包（`doc.go` 边界声明 · `server.go` 生命周期与监听 · `admission.go` 连接准入 · `session.go` 在线视图 · `enroll.go` 入网/续期在线签发 · `actionchannel.go` 六个 RPC · `batch.go` 批次与流水线 · `submit.go` 提交面服务端 · `run.go` 批次驱动与进程启动 · `submitcreds.go` 与 `peercred_{linux,darwin,other}.go` 提交面 uid 鉴权 · `submitclient.go` 提交面客户端）。四处口径按契约收口：① 版本协商比的是**二进制版本**（`version.Version`）与协议 major，不是 `version.String()`（后者带 commit/平台后缀，拿它比会永远不等）；② 提交面鉴权取**内核**给的对端 uid（`SO_PEERCRED` / `LOCAL_PEERCRED`），没有实现的平台**拒绝启动**而不是降级成"只看文件权限"；③ 批次锁争用时已登记的批次会被撤掉（`batches.discard`），否则 `status` 会永远显示一个从没跑过、也永远不会跑的 running；④ 仅存的入网凭据是 hub 侧那份原件（`enroll-tokens/<machine-id>.yaml`），没有第二份 token 台账。切片1 的批次循环**串行**执行（`concurrency > 1` 时告警，信号量属切片2），一台失败即停这台、其余继续，批次结论按台累计。
 
+**落进展（2026-11-17，U2 切片2 第一批：并发、冷却、清单解析）**：
+
+- **并发**：`internal/hub/semaphore.go`（许可池）+ `batch.window`（**每批次**的窗口宽度）+ `prepSem`（全局写入拍）。宽度在**受理时**定下：`resolveConcurrency` 让请求只能**收窄**（`0` = 取 `limits.cutoverConcurrency`，超过上限按上限执行并告警）——配置里那个数是运维按规模算出来的上限，不该被最后一刻的命令行顶掉。`cutover` 取窗口许可、`join` 结束（成功或失败都）归还：切在 `cutover` 之后等于宽一倍，永不归还则一台卡住锁死整批。批次改为**每台一个 goroutine、节点内严格按动作顺序**。
+- **冷却**：判据是**源集群里那个 `Node` 对象的年龄**（`creationTimestamp`），不需要任何记账——刚搬来的节点在源集群里就是新的。落在 `skipped`（按台）而不是整批拒绝；带 `force_cooling` 时放行但把**实测年龄**写进审计与批次说明（契约 §3.3）。两处细化见[提交面契约](contract-submit.md) §3.2 的日期注。
+- **清单解析**（契约 §2.1 的"唯一解析点"）：`machine-id` / 预登记名字 / IP / node 名四种写法收在 `lookupEntry`；后两种先落在某个**已拨入**的会话上，`machine-id` 仍是身份（IP 只是入口，撞车不会搬错机器）。node 名要读源集群的 `Node` 地址，因此新增按集群名取客户端（`internal/hub/clusterclient.go`，走 `kubeconfigDir` 的约定、只读不 SSH），并给 `cluster.Options` 加了 `Context`——**按注册表里的集群名选 context**，不依赖 kubeconfig 的 `current-context`（一份多集群 kubeconfig 会被复制成每集群一份，依赖它就等于让"动作打到哪个集群"由源文件决定）。
+- 判据读不到时的口径统一为"**按台跳过**"：`facts` 与只读路径不因缺 kubeconfig 而不可用（那是把护栏做成了路障）。
+
 **切片1 的本地入口（验收要用）**：`nodeferry hub serve`（常驻）· `nodeferry hub token issue|list`（入网凭据的原件）· `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`（**排障用的单动作下发**：内部就是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路）· `nodeferry status` 改为查提交面的 `Status` RPC，输出在线视图与批次运行态。
 
 ### U3 agent

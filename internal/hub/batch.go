@@ -142,6 +142,11 @@ type batch struct {
 	state      string // running / succeeded / failed
 	progress   []nodeProgress
 
+	// window 是**这个批次**的不可逆窗口宽度（许可池），宽度 = 受理时定下的并发数。
+	// 为什么不做成 hub 级共享：批次锁已经保证同一时刻只有一个批次在跑，
+	// 再加一个全局池就只是把同一个约束写两遍（两份一定会分叉）。
+	window *semaphore
+
 	mu sync.Mutex
 }
 
@@ -181,7 +186,7 @@ func (bs *batches) create(spec BatchSpec) (*batch, error) {
 	if _, exists := bs.byID[spec.ID]; exists {
 		return nil, fmt.Errorf("批次 ID %s 已存在（hub 内存里还有它的运行态）：换一个 ID，或等它跑完——同一个批次 ID 重复提交会让 actionId 撞车", spec.ID)
 	}
-	b := &batch{spec: spec, startedAt: bs.now(), state: "running"}
+	b := &batch{spec: spec, startedAt: bs.now(), state: "running", window: newSemaphore(spec.Concurrency)}
 	for _, n := range spec.Nodes {
 		b.progress = append(b.progress, nodeProgress{node: n, state: "pending"})
 	}

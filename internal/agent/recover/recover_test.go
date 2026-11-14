@@ -39,7 +39,7 @@ func newFakeNode(t *testing.T) *fakeNode {
 }
 
 func (n *fakeNode) node() *nodeio.Env {
-	return &nodeio.Env{Env: &nodefacts.Env{
+	env := &nodeio.Env{Env: &nodefacts.Env{
 		Root: n.root,
 		Run: func(_ context.Context, name string, args ...string) (string, error) {
 			line := strings.TrimSpace(name + " " + strings.Join(args, " "))
@@ -86,6 +86,9 @@ func (n *fakeNode) node() *nodeio.Env {
 			return "", errors.New("not found")
 		},
 	}}
+	// 两个跑命令的接缝指向同一份假命令表（见 actions 包的同款说明）。
+	env.CaptureRun = env.Run
+	return env
 }
 
 func (n *fakeNode) write(path, content string) {

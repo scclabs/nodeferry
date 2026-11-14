@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -232,6 +233,38 @@ func TestEnvOutputIgnoresExitCodeRunOKKeepsIt(t *testing.T) {
 	}
 	if got := env.Output(ctx, "hostname"); got != "spaced" {
 		t.Fatalf("Output 未去空白: %q", got)
+	}
+}
+
+func TestRunLocalCombinedKeepsStderrRunLocalDropsIt(t *testing.T) {
+	// 两个生产实现的分工就是这条用例：采集只要 stdout，动作命令的诊断在 stderr。
+	// 这条判据不是洁癖——真机上 kubeadm join 的失败结论全在 stderr，用 RunLocal 收
+	// 的结果是"exit status 1 + 一份空日志"，一次排障就此被耽误（2026-11-14 验收记录）。
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("没有 sh，跳过")
+	}
+	ctx := context.Background()
+	script := `printf 'out-line\n'; printf 'err-line\n' >&2; exit 3`
+
+	combined, err := RunLocalCombined(ctx, "sh", "-c", script)
+	if err == nil {
+		t.Fatal("非零退出必须保留 error")
+	}
+	for _, want := range []string{"out-line", "err-line"} {
+		if !strings.Contains(combined, want) {
+			t.Fatalf("RunLocalCombined 少了 %q，实际:\n%s", want, combined)
+		}
+	}
+
+	stdoutOnly, err := RunLocal(ctx, "sh", "-c", script)
+	if err == nil {
+		t.Fatal("非零退出必须保留 error")
+	}
+	if !strings.Contains(stdoutOnly, "out-line") {
+		t.Fatalf("RunLocal 应保留 stdout，实际:\n%s", stdoutOnly)
+	}
+	if strings.Contains(stdoutOnly, "err-line") {
+		t.Fatalf("RunLocal 不该收 stderr（采集解析的是 stdout），实际:\n%s", stdoutOnly)
 	}
 }
 

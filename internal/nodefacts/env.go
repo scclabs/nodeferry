@@ -49,6 +49,21 @@ func RunLocal(ctx context.Context, name string, args ...string) (string, error) 
 	return string(out), err
 }
 
+// RunLocalCombined 是 Run 的第二个生产实现：**stdout 与 stderr 一起收**。
+//
+// 为什么要有它（而不是把 RunLocal 改成 CombinedOutput）：两者的用途不同。
+//   - 采集事实：只关心 stdout。stderr 是各命令自己的噪声（旧脚本每一处都写了 2>/dev/null），
+//     混进来会把 `sysctl -n`、`systemctl is-active` 这类“stdout 就是要解析的值”的命令弄脏。
+//   - 跑动作命令：失败时的诊断几乎全在 stderr。kubeadm 尤其如此——它把 “token 无效 /
+//     参数非法” 这类结论写在 stderr，只收 stdout 的结果是“exit status 1 + 一份空日志”。
+//     2026-11-14 真机验收就是这么被坑掉一轮的（见 docs/refactor/acceptance-record-live.md）。
+//
+// 交回来的文本是“已读到的合并输出”，即使命令非零退出也保留——错误信息要的正是它。
+func RunLocalCombined(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return string(out), err
+}
+
 // LookPathLocal 等价于 exec.LookPath（导出理由同 RunLocal）。
 func LookPathLocal(name string) (string, error) { return exec.LookPath(name) }
 

@@ -87,7 +87,7 @@ func cutoverTestDeps(n *fakeNode) Deps {
 //	而不是命令日志，无状态地一直回 active 的假节点会让"kubelet 未运行"这条判据永远不成立。
 func (n *fakeNode) cutoverNodeEnv() (*nodeio.Env, *[]string) {
 	calls := &[]string{}
-	return &nodeio.Env{Env: &nodefacts.Env{
+	env := &nodeio.Env{Env: &nodefacts.Env{
 		Root: n.root,
 		Run: func(_ context.Context, name string, args ...string) (string, error) {
 			line := strings.TrimSpace(name + " " + strings.Join(args, " "))
@@ -107,7 +107,10 @@ func (n *fakeNode) cutoverNodeEnv() (*nodeio.Env, *[]string) {
 			}
 			return "", &execNotFound{name: name}
 		},
-	}}, calls
+	}}
+	// 两个跑命令的接缝指向同一份假命令表（见 actions_test.go 的同款说明）。
+	env.CaptureRun = env.Run
+	return env, calls
 }
 
 // cutoverTestCertPEM 造一张自签 CA：ca.crt 与 kubelet 客户端证书都必须是合法 PEM，

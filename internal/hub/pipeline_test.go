@@ -251,7 +251,8 @@ func TestFullPipelineArgsReachTheAgent(t *testing.T) {
 	if cargs.Join == nil {
 		t.Fatal("cutover 必须带 Join 凭据（窗口内唯一一次把凭据交给节点的方式）")
 	}
-	if cargs.Join.URL != "https://192.0.2.2:6443" || cargs.Join.ServerOverride != "localhost:6443" {
+	// URL 是 kubeadm 的端点形态（host:port）；带 scheme 会被 kubeadm 判非法。
+	if cargs.Join.URL != "192.0.2.2:6443" || cargs.Join.ServerOverride != "localhost:6443" {
 		t.Fatalf("Join = %+v", *cargs.Join)
 	}
 	if cargs.Join.CACertHash != "sha256:"+testClusterBFingerprint {

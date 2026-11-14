@@ -46,6 +46,8 @@ func newPrepFixture(t *testing.T) *prepFixture {
 			return "", &execNotFound{name: name}
 		},
 	}}
+	// 两个跑命令的接缝指向同一份假命令表（见 actions_test.go 的同款说明）。
+	f.env.CaptureRun = f.env.Run
 	f.healthyNode()
 	return f
 }

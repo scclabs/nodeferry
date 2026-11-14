@@ -104,20 +104,26 @@ func depsWithNode(deps Deps, node *nodeio.Env) Deps {
 func joinRecordedNode(n *fakeNode, handle func(line string) (string, error, bool)) (*nodeio.Env, *joinCmdRecorder) {
 	rec := &joinCmdRecorder{}
 	base := n.node()
-	return &nodeio.Env{Env: &nodefacts.Env{
-		Root: n.root,
-		Run: func(ctx context.Context, name string, args ...string) (string, error) {
-			line := strings.TrimSpace(name + " " + strings.Join(args, " "))
-			rec.record(line)
-			if handle != nil {
-				if out, err, ok := handle(line); ok {
-					return out, err
-				}
+	// 采集与捕获走同一张命令表：动作侧会按命令挑 Run(只要 stdout) 或 RunCapture
+	// (连 stderr)，两个接缝必须看到同一份假命令，否则用例会去 exec 真程序。
+	run := func(ctx context.Context, name string, args ...string) (string, error) {
+		line := strings.TrimSpace(name + " " + strings.Join(args, " "))
+		rec.record(line)
+		if handle != nil {
+			if out, err, ok := handle(line); ok {
+				return out, err
 			}
-			return base.Run(ctx, name, args...)
+		}
+		return base.Run(ctx, name, args...)
+	}
+	return &nodeio.Env{
+		Env: &nodefacts.Env{
+			Root:     n.root,
+			Run:      run,
+			LookPath: base.LookPath,
 		},
-		LookPath: base.LookPath,
-	}}, rec
+		CaptureRun: run,
+	}, rec
 }
 
 // joinKubeadmWritesConf 是"kubeadm join 成功"的假实现：顺手把 kubelet.conf 写出来
@@ -226,6 +232,37 @@ func joinLogFiles(t *testing.T, n *fakeNode, toolsDir string) []string {
 //
 // 本地文件是**上一轮窗口**留下的（旧 token），hub 这次带了新值：用旧值去 join 会以一条
 // 与真实原因无关的鉴权报错结束，还会让"重开窗口"这个动作白做。
+// TestJoinEndpointIsKubeadmDialect 钉住"喂给 kubeadm 的地址不能带 scheme"。
+//
+// 真机来由（2026-11-14）：hub 曾下发 `https://192.0.2.10:6443`，kubeadm 直接拒绝：
+//
+//	discovery.bootstrapToken.apiServerEndpoint: Invalid value: "https://192.0.2.10:6443":
+//	address https://192.0.2.10:6443: too many colons in address
+//
+// 结果每一次 join 都失败，而失败日志又是空的（那时只收 stdout）。这条用例把两件事都钉住：
+// 参数里的端点形态，以及"旧凭据里的 scheme 仍被归一"（窗口内已经落盘的文件不能作废）。
+func TestJoinEndpointIsKubeadmDialect(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"192.0.2.10:6443", "192.0.2.10:6443"},
+		{"https://192.0.2.10:6443", "192.0.2.10:6443"},
+		{"http://192.0.2.10:6443", "192.0.2.10:6443"},
+		{"  https://192.0.2.10:6443/  ", "192.0.2.10:6443"},
+	} {
+		if got := joinEndpoint(tc.in); got != tc.want {
+			t.Errorf("joinEndpoint(%q) = %q，期望 %q", tc.in, got, tc.want)
+		}
+	}
+
+	spec := contract.JoinSpec{URL: "https://192.0.2.10:6443", Token: "aaa.bbb", CACertHash: "sha256:cc"}
+	args := joinKubeadmArgs(spec)
+	if len(args) < 2 || args[0] != "join" || args[1] != "192.0.2.10:6443" {
+		t.Fatalf("kubeadm 参数里的端点 = %v，期望 join 192.0.2.10:6443", args)
+	}
+	if line := strings.Join(args, " "); strings.Contains(line, "https://") {
+		t.Fatalf("kubeadm 的参数里不该出现带 scheme 的地址: %s", line)
+	}
+}
+
 func TestJoinPrefersHubSpecOverLocalFile(t *testing.T) {
 	joinNormalizeTimeouts(t)
 	n := newFakeNode(t)

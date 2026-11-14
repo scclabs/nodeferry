@@ -116,7 +116,7 @@ hub 那一拍的作用不是"替 agent 决定"，而是**在开窗口之前就�
 |---|---|---|
 | `facts` | `FactsArgs{}` | 无参数 |
 | `prep` | `PrepArgs{Runtime}` | 现取目标集群控制面（只读 Pod，见 §2.2）；每批次每集群一次，批次内复用。取不到**且控制面本来就什么都没有**才算 `Runtime = nil`；否则这一台失败 |
-| `cutover` | `CutoverArgs{To, OldCP, Join}` | `To` 来自注册表（含 `ControlPlanes` 全量：只给一个入口会让节点只认一台控制面）；`OldCP` = 源集群 `apiServer`（源集群不在注册表里时给空串——门禁把"拿不到"当作不阻断的形态偏离）；`Join.URL` = `https://<目标 apiServer>:6443` |
+| `cutover` | `CutoverArgs{To, OldCP, Join}` | `To` 来自注册表（含 `ControlPlanes` 全量：只给一个入口会让节点只认一台控制面）；`OldCP` = 源集群 `apiServer`（源集群不在注册表里时给空串——门禁把"拿不到"当作不阻断的形态偏离）；`Join.URL` = `<目标 apiServer>:6443`（kubeadm 的端点写法：它自己会补 `https://`，带 scheme 会被判 `too many colons in address`） |
 | `join` | `JoinArgs{Spec}` | **同批次有 `cutover` 时留空**（凭据已在节点本地 `join-spec.json`，少传一次少一次泄露机会）；单独下发时才现场补发一张 |
 | `verify` | `VerifyArgs{Expect, PullImages:false}` | `Expect.CAFingerprint` = 目标集群注册表指纹；`Expect.APIServer` 恒为 `localhost:6443`（节点本地入口，下发控制面 IP 会假失败） |
 | `reset` | `ResetArgs{}`（空 = 按节点本地事实全清） | hub 不替调用方填目标集合，并留一条 Warn：`reset` 不在默认流水线内 |
@@ -181,7 +181,7 @@ kube-apiserver 自己认它。三条理由：
 
 ```go
 type JoinSpec struct {
-    URL          string // https://<控制面IP>:6443
+    URL          string // <控制面IP>:6443（kubeadm 端点写法，不带宽 scheme）
     Token        string // 明文，仅本动作生命周期内存在
     CACertHash   string // sha256:…（离线由注册表 CA 指纹算得）
     ServerOverride string // kubespray worker 约定：localhost:6443；空则不改写

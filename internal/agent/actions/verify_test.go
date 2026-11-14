@@ -45,6 +45,8 @@ func (n *verifyCallNode) node() *nodeio.Env {
 		n.calls = append(n.calls, strings.TrimSpace(name+" "+strings.Join(args, " ")))
 		return inner(ctx, name, args...)
 	}
+	// 换掉 Run 之后捕获接缝也要跟着换，否则 kubeadm 这类走 RunCapture 的命令不会进 n.calls。
+	env.CaptureRun = env.Run
 	return env
 }
 

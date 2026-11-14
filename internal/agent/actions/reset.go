@@ -257,7 +257,8 @@ func resetRemoveKubeletIdentity(ctx context.Context, d Deps) ([]string, error) {
 	// 而那些清单（nginx-proxy.yml 等非 .conf 文件）在"必须保留"清单里：先快照，跑完写回。
 	snapshot := resetSnapshotManifests(d)
 	if d.Node.HasCommand("kubeadm") {
-		out, err := d.Node.RunOK(ctx, "kubeadm", "reset", "-f", "--cri-socket", resetCRISocket)
+		// RunCapture：kubeadm 的诊断在 stderr，而下面那句错误信息要靠它才有内容。
+		out, err := d.Node.RunCapture(ctx, "kubeadm", "reset", "-f", "--cri-socket", resetCRISocket)
 		if err != nil {
 			return nil, fmt.Errorf(
 				"停在“kubeadm reset”这一步（%s；身份文件尚未删除，kubeadm 可能删了一半）: %w（kubeadm 输出: %s）",

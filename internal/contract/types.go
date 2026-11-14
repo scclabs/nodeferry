@@ -77,6 +77,9 @@ type PrepResult struct {
 // JoinSpec 是窗口内"只能向前"所需的一切：随 cutover 下发，agent 在 cutover 收尾时写入本地
 // 0600 文件，join 成功后立即删除（contract-actions.md §3）。
 type JoinSpec struct {
+	// URL 是 kubeadm 的端点写法 `host:port`——**不带 scheme**：kubeadm 自己会补
+	// `https://`，带 scheme 的地址会被它判 `too many colons in address`（真机实测）。
+	// 这份值还要供窗口内的人工带外恢复照着敲，所以它必须能直接粘进 kubeadm。
 	URL            string
 	Token          string
 	CACertHash     string

@@ -209,6 +209,8 @@ func TestEnvSharesRootAndInjectedCommands(t *testing.T) {
 		},
 		LookPath: func(name string) (string, error) { return "/usr/bin/" + name, nil },
 	}}
+	// 用例注入的是"这个节点能跑的命令"，两个接缝都得看到它。
+	env.CaptureRun = env.Run
 
 	if got := env.Path("/etc/kubernetes"); got != filepath.Join(root, "/etc/kubernetes") {
 		t.Fatalf("Path 应带根前缀，实际 %q", got)

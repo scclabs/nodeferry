@@ -52,7 +52,7 @@ func (n *fakeNode) write(path, content string) {
 }
 
 func (n *fakeNode) node() *nodeio.Env {
-	return &nodeio.Env{Env: &nodefacts.Env{
+	env := &nodeio.Env{Env: &nodefacts.Env{
 		Root: n.root,
 		Run: func(_ context.Context, name string, args ...string) (string, error) {
 			line := strings.TrimSpace(name + " " + strings.Join(args, " "))
@@ -71,6 +71,10 @@ func (n *fakeNode) node() *nodeio.Env {
 			return "", &execNotFound{name: name}
 		},
 	}}
+	// 两个跑命令的接缝指向同一份假命令表：动作侧有的命令只要 stdout、有的（kubeadm）
+	// 要连 stderr 一起收，测试里必须都走这张表，否则会去 exec 真程序。
+	env.CaptureRun = env.Run
+	return env
 }
 
 type execNotFound struct{ name string }

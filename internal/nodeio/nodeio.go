@@ -24,6 +24,12 @@ type Env struct {
 	// 读、跑命令、查命令的能力全部复用采集那套：
 	// 同一个 Root、同一个 Run，两条路径看到的是**同一个节点**，不会一个读到柜子里、另一个改到柜子外。
 	*nodefacts.Env
+
+	// CaptureRun 是 RunCapture 的替换接缝（用例注入假命令用），nil 时用真实实现。
+	//
+	// 为什么不复用 Run：Run 的语义是“只要 stdout”（采集事实时 stderr 是噪声），
+	// 而 RunCapture 要的正是 stderr——两者混成一个，就等于是拿采集的语义去跑动作命令。
+	CaptureRun func(ctx context.Context, name string, args ...string) (string, error)
 }
 
 // Local 返回打真实节点的环境。
@@ -165,6 +171,18 @@ func (e *Env) CopyFile(src, dst string, mode os.FileMode) error {
 // runLocal 是 Run 的生产实现：只要 stdout，stderr 是各命令自己的噪声。
 func runLocal(ctx context.Context, name string, args ...string) (string, error) {
 	return nodefacts.RunLocal(ctx, name, args...)
+}
+
+// RunCapture 跑一条命令并**连 stderr 一起**收回来。
+//
+// 只给“失败诊断在 stderr”的命令用（kubeadm join / kubeadm reset）：它们的错误文本
+// 就是排障的全部材料，丢了它就只剩一句 exit status 1。其余命令继续走 Run(Output)，
+// 那里 stderr 是噪声。
+func (e *Env) RunCapture(ctx context.Context, name string, args ...string) (string, error) {
+	if e.CaptureRun != nil {
+		return e.CaptureRun(ctx, name, args...)
+	}
+	return nodefacts.RunLocalCombined(ctx, name, args...)
 }
 
 // lookPath 复刻 exec.LookPath，避免本包再引一次 os/exec。

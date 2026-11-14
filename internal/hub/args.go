@@ -49,23 +49,33 @@ func targetRefFor(to registry.Cluster) contract.TargetRef {
 	}
 }
 
-// joinURLFor 是节点要加入的 API 地址。
+// joinURLFor 是节点要加入的 API 地址，写成 **kubeadm 的端点形态 `host:port`**。
+//
+// 为什么不是 `https://host:port`：这份值唯一的消费者是 `kubeadm join <端点>`，
+// 而 kubeadm 自己会补 `https://`——喂给它带 scheme 的地址会直接死在参数校验上：
+//
+//	discovery.bootstrapToken.apiServerEndpoint: Invalid value: "https://192.0.2.10:6443":
+//	address https://192.0.2.10:6443: too many colons in address
+//
+// 这不是假想：2026-11-14 的真机验收里 `join` 就是这样失败的，而现场 `kubeadm join` 的
+// 报错因为只收 stdout 而是一片空白（见 docs/refactor/acceptance-record-live.md）。
+// 端点形态还有一个好处：`join-spec.json` 是窗口内**带外人工**也要照着敲的凭据，
+// 里面的地址应当能直接粘进 kubeadm。
 //
 // 固定 `:6443`：kubeadm 的 join 走的就是 kube-apiserver 的默认端口，
 // 注册表里的 apiServer 是**控制面 IP**（不含端口，见 registry 的校验）。
 func joinURLFor(apiServer string) string {
 	host := strings.TrimSpace(apiServer)
-	// 容忍调用方传了 "https://1.2.3.4:6443" 这种形态：契约里 URL 是完整地址，
-	// 而注册表里是裸 IP，两种输入都要能出正确结果。
+	// 归一化：旧版本下发过带 scheme 的地址，注册表里又只有裸 IP，两种输入都要出同一个结果。
 	host = strings.TrimPrefix(host, "https://")
 	host = strings.TrimPrefix(host, "http://")
 	if i := strings.IndexByte(host, '/'); i >= 0 {
 		host = host[:i]
 	}
 	if strings.Contains(host, ":") {
-		return "https://" + host
+		return host
 	}
-	return "https://" + host + ":6443"
+	return host + ":6443"
 }
 
 // joinTokenHashFromFingerprint 由注册表里的 CA 指纹算出 kubeadm 的

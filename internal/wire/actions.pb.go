@@ -304,7 +304,7 @@ func (x *TargetRef) GetControlPlanes() []string {
 // 本地 0600 文件，join 成功后立即删除（见 docs/refactor/contract-actions.md §3）。
 type JoinSpec struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// https://<控制面IP>:6443
+	// <控制面IP>:6443（kubeadm 端点写法；它自己补 https://，带 scheme 会被判非法）
 	Url string `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
 	// 明文，仅窗口内存在；不得出现在结果、日志、错误信息中。
 	Token string `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`

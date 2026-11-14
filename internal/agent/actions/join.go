@@ -241,7 +241,9 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	}
 
 	logPath := joinLogPath(d)
-	out, runErr := d.Node.RunOK(ctx, "kubeadm", joinKubeadmArgs(spec)...)
+	// 用 RunCapture 而不是 RunOK：kubeadm 把结论写在 **stderr**，只要 stdout 的话，
+	// 失败时日志是空的、错误里只剩一句 exit status 1（2026-11-14 真机就是这样）。
+	out, runErr := d.Node.RunCapture(ctx, "kubeadm", joinKubeadmArgs(spec)...)
 	if err := joinWriteLog(d, logPath, out); err != nil {
 		// 日志写不下去不该把一次**成功**的 join 说成失败（凭据清理与收尾还在后面）。
 		// 但它会让"失败时把日志尾部附进错误"这条承诺失效，所以成功路径也要说一声。
@@ -265,12 +267,32 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 // 会把 bootstrap token 的 ID 打出来（不构成凭据，但也没有理由为一个排障开关付这份噪音）。
 func joinKubeadmArgs(spec contract.JoinSpec) []string {
 	return []string{
-		"join", spec.URL,
+		"join", joinEndpoint(spec.URL),
 		"--token", spec.Token,
 		"--discovery-token-ca-cert-hash", spec.CACertHash,
 		"--cri-socket", joinCRISocket,
 		"--ignore-preflight-errors=" + strings.Join(joinIgnorePreflightErrors, ","),
 	}
+}
+
+// joinEndpoint 把凭据里的地址归一成 kubeadm 要的 `host:port`。
+//
+// kubeadm 自己会补 `https://`，喂给它带 scheme 的地址会死在参数校验上（真机实测）：
+//
+//	discovery.bootstrapToken.apiServerEndpoint: Invalid value: "https://192.0.2.10:6443":
+//	address https://192.0.2.10:6443: too many colons in address
+//
+// hub 侧已经改成直接下发端点形态；这一层归一留下是为了**窗口内已经落盘的凭据**：
+// cutover 写下的 `join-spec.json` 是“只能向前”的那份东西，不能因为上游改了写法就作废——
+// 升级二进制之后，节点必须拿旧凭据也能把 join 做完。
+func joinEndpoint(raw string) string {
+	e := strings.TrimSpace(raw)
+	e = strings.TrimPrefix(e, "https://")
+	e = strings.TrimPrefix(e, "http://")
+	if i := strings.IndexByte(e, '/'); i >= 0 {
+		e = e[:i]
+	}
+	return e
 }
 
 // joinLogPath 是本次 join 的日志路径（节点内逻辑路径；nodeio 自己套根前缀）。

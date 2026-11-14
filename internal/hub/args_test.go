@@ -45,12 +45,15 @@ func TestJoinTokenHashFromFingerprint(t *testing.T) {
 }
 
 func TestJoinURLFor(t *testing.T) {
+	// 期望值是 **kubeadm 的端点形态**（host:port），不是带 scheme 的 URL：
+	// kubeadm 自己会补 https://，带 scheme 的地址会让它死在
+	// "too many colons in address"——2026-11-14 真机验收里 join 就是这样全挂的。
 	for _, tc := range []struct{ in, want string }{
-		{"10.0.0.11", "https://10.0.0.11:6443"},
-		{"10.0.0.11:6443", "https://10.0.0.11:6443"},
-		{"https://10.0.0.11:6443", "https://10.0.0.11:6443"},
-		{"https://10.0.0.11", "https://10.0.0.11:6443"},
-		{"10.0.0.11/", "https://10.0.0.11:6443"},
+		{"10.0.0.11", "10.0.0.11:6443"},
+		{"10.0.0.11:6443", "10.0.0.11:6443"},
+		{"https://10.0.0.11:6443", "10.0.0.11:6443"},
+		{"https://10.0.0.11", "10.0.0.11:6443"},
+		{"10.0.0.11/", "10.0.0.11:6443"},
 	} {
 		if got := joinURLFor(tc.in); got != tc.want {
 			t.Errorf("joinURLFor(%q) = %q，期望 %q", tc.in, got, tc.want)
@@ -84,8 +87,9 @@ func TestJoinSpecForRejectsHalfCredentials(t *testing.T) {
 	if spec.ServerOverride != nodeLocalAPIServer {
 		t.Fatalf("ServerOverride = %q，契约要求 hub 显式下发节点本地入口", spec.ServerOverride)
 	}
-	if spec.URL != "https://10.0.0.11:6443" {
-		t.Fatalf("URL = %q", spec.URL)
+	// 端点形态（kubeadm 直接可用），不是 https:// 开头的 URL：见 TestJoinURLFor 的理由。
+	if spec.URL != "10.0.0.11:6443" {
+		t.Fatalf("URL = %q，期望 kubeadm 的端点形态", spec.URL)
 	}
 }
 

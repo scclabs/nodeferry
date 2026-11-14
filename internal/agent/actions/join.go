@@ -88,6 +88,18 @@ var (
 	joinKubeletConfInterval = 2 * time.Second
 	// joinHTTPTimeout 是 healthz 探针的超时（旧脚本 curl --max-time 8）。
 	joinHTTPTimeout = 8 * time.Second
+	// joinDiscoveryTimeout 是 kubeadm 发现阶段的显式上限（kubeadm 自己的默认是 5 分钟）。
+	//
+	// 为什么要收短：一个**已被回收**的引导 token 会让 kubeadm 每 5 秒重试一次、直到它自己的
+	// 上限才认输，而那个 JWS 签名永远不会出现（窗口只在批次还没跑完时有意义，契约 §3）。
+	// 2026-11-14 真机复现：`agent recover` 在这段重试里一个字都不打，带外通道上看起来就是
+	// "挂死了"——这条注释就是那次误判的产物。
+	//
+	// 取值 90 秒的理由：发现阶段只是读一次 cluster-info ConfigMap（正常亚秒级），90 秒足够
+	// 覆盖目标 apiserver 滚动重启这类抖动，又比 5 分钟早三倍把真因交到人手里。
+	// **不**在这里再加一层 Go 侧总超时：kubeadm 各相本来就有界（kubelet-start 那段是 4 分钟），
+	// 在它正常推进时把它杀掉，只会把一次能成的 join 变成一次要人重试的失败。
+	joinDiscoveryTimeout = 90 * time.Second
 )
 
 // Join 把本节点加入目标集群（白名单第 4 个动作）。
@@ -377,6 +389,12 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	logPath := joinLogPath(d)
 	// 用 RunCapture 而不是 RunOK：kubeadm 把结论写在 **stderr**，只要 stdout 的话，
 	// 失败时日志是空的、错误里只剩一句 exit status 1（2026-11-14 真机就是这样）。
+	// 先说一声再动手：kubeadm 只在 stderr 上按相输出，重试时更是长时间一句话都没有。
+	// 带外通道上没人能区分"在跑"与"挂死"（2026-11-14 真机就是这么被误判的）。
+	if d.Logf != nil {
+		d.Logf("开始 kubeadm join（目标 %s）：发现阶段最长 %s，之后各相由 kubeadm 自己的超时兜底",
+			joinEndpoint(spec.URL), joinDiscoveryTimeout)
+	}
 	out, runErr := d.Node.RunCapture(ctx, "kubeadm", joinKubeadmArgs(spec)...)
 	if caNote != "" {
 		// 留痕：这条落在与 kubeadm 输出同一个日志里，失败时它就在错误里的"日志尾部"。
@@ -393,13 +411,14 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	}
 	if runErr != nil {
 		// token 不在参数里回显：joinKubeadmArgs 的输出会带上明文 token，绝不许进错误信息。
-		return fmt.Errorf("kubeadm join 失败: %w\n  完整日志: %s\n日志尾部:\n%s",
-			runErr, logPath, joinIndent(joinTail(d, logPath), "    | "))
+		return fmt.Errorf("kubeadm join 失败: %w\n  完整日志: %s\n日志尾部:\n%s%s",
+			runErr, logPath, joinIndent(joinTail(d, logPath), "    | "), joinFailureHint(out))
 	}
 	return nil
 }
 
-// joinKubeadmArgs 拼 kubeadm join 的参数（顺序照抄旧脚本，便于与真机日志逐字对照）。
+// joinKubeadmArgs 拼 kubeadm join 的参数（顺序基本照抄旧脚本，便于与真机日志逐字对照；
+// 唯一的新增是 `--discovery-timeout`，理由见那个常量的注释）。
 //
 // 注意这里**没有** --v=5：旧脚本带它是为了在日志里留排查线索，而 kubeadm 的 verbose 日志
 // 会把 bootstrap token 的 ID 打出来（不构成凭据，但也没有理由为一个排障开关付这份噪音）。
@@ -409,8 +428,28 @@ func joinKubeadmArgs(spec contract.JoinSpec) []string {
 		"--token", spec.Token,
 		"--discovery-token-ca-cert-hash", spec.CACertHash,
 		"--cri-socket", joinCRISocket,
+		// 发现阶段显式限时：已被回收的 token 会让 kubeadm 每 5 秒重试、直到它自己的默认值
+		// （5 分钟）才认输，而那段时间节点上没有任何输出。理由见 joinDiscoveryTimeout。
+		"--discovery-timeout=" + joinDiscoveryTimeout.String(),
 		"--ignore-preflight-errors=" + strings.Join(joinIgnorePreflightErrors, ","),
 	}
+}
+
+// joinFailureHint 从 kubeadm 的输出里认出一类"报错措辞与真因不符"的失败，补一句人话。
+//
+// 目前只认一条：`could not find a JWS signature in the cluster-info ConfigMap for token ID ...`。
+// 它的真因几乎总是**引导 token 已经不可用**（被 hub 回收、过期或抄错），而 kubeadm 的说法
+// （"签名还没到"）会把人往"目标集群有问题"上带。2026-11-14 真机复现：token 被回收后 kubeadm
+// 每 5 秒重试一次、直到它自己的 `--discovery-timeout` 才认输，看起来就像"卡死了"。
+//
+// 认不出来就返回空串：宁可少说，不要瞎猜。
+func joinFailureHint(out string) string {
+	if !strings.Contains(out, "could not find a JWS signature") {
+		return ""
+	}
+	return "\n提示：这条报错通常意味着引导 token 已经不可用（被 hub 回收、过期或抄错）。" +
+		"窗口凭据只在批次还没跑完时有效；批次已经结束时要在 hub 侧重开一次窗口，" +
+		"在节点上重试同一条命令不会变好。"
 }
 
 // joinEndpoint 把凭据里的地址归一成 kubeadm 要的 `host:port`。

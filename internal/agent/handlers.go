@@ -42,6 +42,9 @@ type ActionDeps struct {
 	Host string
 	// ToolsDir 是节点工作目录。为空时取 DefaultToolsDir（`~` 按本机 $HOME 展开）。
 	ToolsDir string
+	// Logf 是可选的过程日志，原样透传给 actions.Deps（动作侧用它解释"正在做什么、为什么慢"）。
+	// 为空表示不打：不需要它的调用方（例如测试）不用为这一格做任何事。
+	Logf func(format string, args ...any)
 }
 
 // Resolve 把可选的注入值补成 actions.Deps：生产用零值即可，测试注入假节点。
@@ -70,7 +73,7 @@ func (d ActionDeps) Resolve() (actions.Deps, error) {
 	if err != nil {
 		return actions.Deps{}, err
 	}
-	return actions.Deps{Node: node, Host: host, ToolsDir: resolved}, nil
+	return actions.Deps{Node: node, Host: host, ToolsDir: resolved, Logf: d.Logf}, nil
 }
 
 // ExpandToolsDir 展开节点工作目录里的 `~` 前缀。

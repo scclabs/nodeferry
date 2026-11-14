@@ -468,12 +468,107 @@ func TestJoinKubeadmCommandLineIsExact(t *testing.T) {
 		" --token abcdef.0123456789abcdef" +
 		" --discovery-token-ca-cert-hash sha256:1111111111111111111111111111111111111111111111111111111111111111" +
 		" --cri-socket unix:///run/containerd/containerd.sock" +
+		" --discovery-timeout=1m30s" +
 		" --ignore-preflight-errors=DirAvailable--etc-kubernetes-manifests," +
 		"FileAvailable--etc-kubernetes-kubelet.conf," +
 		"FileAvailable--etc-kubernetes-pki-ca.crt," +
 		"Port-10250"
 	if got != want {
 		t.Fatalf("kubeadm 命令行不对:\n got=%s\nwant=%s", got, want)
+	}
+}
+
+// TestJoinAnnouncesTheSilentStep 钉住"开始一件会安静很久的事"必须自己说一声。
+//
+// 真机来由（2026-11-14）：hub 在批次结束时回收了引导 token，节点上的凭据还在，于是 kubeadm
+// 在发现阶段以 5 秒一档重试、默认最长 5 分钟；这段时间里 `agent recover` 一个字都不打，
+// 带外通道上只能看到"命令卡住不动"——那一次被我们误判成了死锁。
+func TestJoinAnnouncesTheSilentStep(t *testing.T) {
+	joinNormalizeTimeouts(t)
+	n := newFakeNode(t)
+	joinDefaults(n)
+	deps := specDeps(n)
+	if err := writeJoinSpec(deps, joinTestSpec()); err != nil {
+		t.Fatal(err)
+	}
+
+	var lines []string
+	announcedBeforeKubeadm := false
+	node, _ := joinRecordedNode(n, func(line string) (string, error, bool) {
+		if strings.HasPrefix(line, "kubeadm join") {
+			announcedBeforeKubeadm = len(lines) > 0
+		}
+		return joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n")(line)
+	})
+	deps = depsWithNode(deps, node)
+	deps.Logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+
+	if _, err := Join(context.Background(), deps, contract.JoinArgs{}); err != nil {
+		t.Fatalf("join 不该失败: %v", err)
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "kubeadm join") {
+		t.Fatalf("慢步骤应当只有一条提示，且说清是哪一步，实际: %v", lines)
+	}
+	if !announcedBeforeKubeadm {
+		t.Fatal("提示必须在 kubeadm 真正开跑之前打出来，否则它解释不了那段安静")
+	}
+	// 提示里不能出现 token：这类日志会被人原样贴进工单。
+	if strings.Contains(lines[0], joinTestSpec().Token) {
+		t.Fatalf("过程日志里不该出现 token: %s", lines[0])
+	}
+}
+
+// TestJoinBoundsDiscovery 钉住"发现阶段限时"这个显式参数与它的取值。
+//
+// kubeadm 自己的默认是 5 分钟：对"token 已被回收"这种真因毫无意义（那个 JWS 签名永远不会
+// 出现），那 5 分钟里节点上又没有任何输出。取值本身就是一次权衡，所以这里连数值一起钉住。
+func TestJoinBoundsDiscovery(t *testing.T) {
+	if joinDiscoveryTimeout != 90*time.Second {
+		t.Fatalf("发现阶段限时 = %s，期望 90 秒（改它要先改 joinDiscoveryTimeout 的注释）", joinDiscoveryTimeout)
+	}
+	if joinDiscoveryTimeout >= 5*time.Minute {
+		t.Fatalf("发现阶段限时 %s 不该长到 kubeadm 自己的默认值", joinDiscoveryTimeout)
+	}
+	line := strings.Join(joinKubeadmArgs(joinTestSpec()), " ")
+	if !strings.Contains(line, "--discovery-timeout="+joinDiscoveryTimeout.String()) {
+		t.Fatalf("kubeadm 参数里应当显式限时，实际: %s", line)
+	}
+}
+
+// TestJoinFailureHintNamesTheReclaimedToken 钉住"报错措辞与真因不符"时补的那句人话。
+func TestJoinFailureHintNamesTheReclaimedToken(t *testing.T) {
+	kubeadmOut := "error execution phase preflight: couldn't validate the identity of the API Server: " +
+		"could not find a JWS signature in the cluster-info ConfigMap for token ID \"29bexn\""
+	if got := joinFailureHint(kubeadmOut); !strings.Contains(got, "引导 token") {
+		t.Fatalf("这条报错的含义应当被说清（token 已不可用），实际补的是 %q", got)
+	}
+	for _, other := range []string{"", "connection refused", "permission denied"} {
+		if got := joinFailureHint(other); got != "" {
+			t.Fatalf("认不出来的失败不该瞎猜，输入 %q 得到 %q", other, got)
+		}
+	}
+}
+
+// TestJoinPassesKubeadmOutputToTheHint 钉住提示的"管道"：kubeadm 的输出真的递到了 joinFailureHint。
+//
+// 纯函数有用例还不够：如果哪次重构把 out 清空（或只留 stdout），提示会静默消失，
+// 而失败信息看上去一切正常。
+func TestJoinPassesKubeadmOutputToTheHint(t *testing.T) {
+	joinNormalizeTimeouts(t)
+	n := newFakeNode(t)
+	joinDefaults(n)
+	deps := specDeps(n)
+	const kubeadmOut = "[preflight] Running pre-flight checks\n" +
+		"error execution phase preflight: couldn't validate the identity of the API Server: " +
+		"could not find a JWS signature in the cluster-info ConfigMap for token ID \"29bexn\""
+	node, _ := joinRecordedNode(n, joinKubeadmFails(kubeadmOut))
+
+	_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: joinTestSpec()})
+	if err == nil {
+		t.Fatal("kubeadm join 失败时 Join 必须报错")
+	}
+	if !strings.Contains(err.Error(), "引导 token") {
+		t.Fatalf("这条报错的真因应当被补在错误里（token 已不可用），实际: %v", err)
 	}
 }
 
@@ -743,6 +838,10 @@ func TestJoinFailureKeepsCredentialsAndReportsLog(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "kubeadm join 失败") {
 		t.Fatalf("错误应点明是 kubeadm join 失败，实际: %v", err)
+	}
+	// 认不出来的失败不该被补上"token 已不可用"那句人话：宁可少说，不要瞎猜。
+	if strings.Contains(err.Error(), "引导 token") {
+		t.Fatalf("这条失败与 token 无关，错误里不该出现 token 提示: %v", err)
 	}
 	// 明文 token 不许出现在错误信息里。
 	if strings.Contains(err.Error(), joinTestSpec().Token) {

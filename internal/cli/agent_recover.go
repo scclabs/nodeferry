@@ -55,7 +55,12 @@ func (a *App) runAgentRecover(ctx context.Context, dryRun bool) error {
 	}
 	cfg := loaded.Config
 
-	deps, err := agent.ActionDeps{ToolsDir: cfg.ToolsDir}.Resolve()
+	deps, err := agent.ActionDeps{
+		ToolsDir: cfg.ToolsDir,
+		// 带外通道上这是唯一的进度来源：慢步骤（kubeadm join）必须自己说一声，
+		// 否则运维会把"在重试"读成"挂死了"（2026-11-14 真机误判）。
+		Logf: func(format string, args ...any) { fmt.Fprintf(a.ErrOut, format+"\n", args...) },
+	}.Resolve()
 	if err != nil {
 		return err
 	}

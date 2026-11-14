@@ -461,11 +461,27 @@
    `could not find a JWS signature in the cluster-info ConfigMap for token ID "29bexn"` 结束。
    这条与 [runbook](agent-acceptance-runbook.md) §8.4 第一条**一字不差**，属于文档已经写明的坑、
    不是新缺陷；写在这里是因为它很容易第一次就踩中（本轮第一钻就踩了，而且踩得很像产品缺陷）。
-2. **`recover` 在“凭据还在、join 持续失败”时会挂住**（**待查，未判定为缺陷**）：第一钻失败后
-   紧接着再跑一次 `recover`，90 秒没有返回，`timeout` 只杀掉了本地 `ssh`，节点上那个
-   `nodeferry agent recover` 进程还在（`pgrep` 可见），手动清掉后一切正常。成功路径（§14.3）与
-   无凭据路径（§14.3 末行 / §8.3）都是干净空转，所以这一格只在“窗口凭据有效、kubeadm 反复失败”
-   时出现——下次进真机值得专门复现一次。
+2. **`recover` 在“凭据还在、join 持续失败”时不是挂死，而是 kubeadm 在静默重试**（已复现、已修）：
+   第一钻失败后紧接着再跑一次 `recover`，90 秒没有返回——当时记成“挂住、未判定为缺陷”。本轮带着进程树
+   采样重做了一遍（`acceptance-14/r-hang-full.txt`、`r-hang-v5b.txt`）：
+
+   - 卡住的不是 `recover` 的逻辑：它只是在**等自己的子进程**（`futex_wait_queue_me`，子进程为
+     `kubeadm join …`），本仓库没有任何跨进程锁或重试循环；
+   - `kubeadm join --v=5` 显示它停在发现阶段，每 5 秒打一行
+     `[discovery] Retrying due to error: could not find a JWS signature in the cluster-info ConfigMap for token ID "…"`：
+     token 已被 hub 回收，那个 JWS 签名永远不会出现，而 kubeadm 会一直重试到它自己的
+     `--discovery-timeout`（默认 **5 分钟**）才认输；
+   - 这 5 分钟里节点上**一个字都没有**，带外 `recover` 与 hub 路径都一样——所以真正的缺陷是“安静”，
+     不是“死锁”。
+
+   已修（`internal/agent/actions/join.go`）：① 给 kubeadm 显式加 `--discovery-timeout=90s`（发现阶段只是读
+   一次 cluster-info ConfigMap，正常亚秒级）；② 动手之前先用动作层新增的可选 `Deps.Logf` 打一行
+   `开始 kubeadm join（目标 …）：发现阶段最长 1m30s…`，带外 `recover` 与 agent 都把它写到 stderr；
+   ③ 失败时若日志里出现上面那句 JWS 措辞，错误里补一句“这通常意味着引导 token 已不可用”。
+   为什么不干脆在 Go 侧给 kubeadm 加一层总超时：kubeadm 各相本来就有界（`kubelet-start` 那段是 4 分钟），
+   在它正常推进时把它杀掉，只会把一次能成的 join 变成一次要人重试的失败。
+   这部分行为目前只有单测覆盖（`TestJoinBoundsDiscovery` / `TestJoinAnnouncesTheSilentStep` /
+   `TestJoinPassesKubeadmOutputToTheHint`），真机复验留给下一轮。
 3. **`kubelet.conf.bak-*` 会随真实换集群累积**：本轮 `gpu-a1` 上留下 6 份，对应 6 次**真实**的
    换集群 join（每次 `kubelet.conf` 的 CA 与客户端证书都要换，留备份是应当的）；
    [runbook](agent-acceptance-runbook.md) §4.4 那条“不得堆出第二份”说的是**幂等重跑**不许再堆，

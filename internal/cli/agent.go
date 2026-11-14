@@ -88,7 +88,12 @@ func (a *App) runAgent(ctx context.Context, once bool) error {
 	// 而那时这条迁移多半已经走到不可逆窗口里了。RequireAllActions 让它在启动时失败。
 	// toolsDir 从 agent.yaml 取：它与 config.yaml 的默认值同源，但**以节点上这份配置为准**——
 	// hub 侧的 staging 与 agent 侧的动作必须落在同一个目录（契约 §3 的窗口内凭据也在那里）。
-	actionDeps, err := agent.ActionDeps{ToolsDir: cfg.ToolsDir}.Resolve()
+	actionDeps, err := agent.ActionDeps{
+		ToolsDir: cfg.ToolsDir,
+		// 动作层的慢步骤（kubeadm join）借这一格说一声"在做什么、为什么慢"；
+		// 与 agent 自己的日志同走 stderr（stdout 留给机器可读输出）。
+		Logf: func(format string, args ...any) { fmt.Fprintf(a.ErrOut, format+"\n", args...) },
+	}.Resolve()
 	if err != nil {
 		return err
 	}

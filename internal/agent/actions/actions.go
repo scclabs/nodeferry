@@ -26,6 +26,11 @@ type Deps struct {
 	Host string
 	// ToolsDir 是**已展开**的节点工作目录（配置里的 `~` 由角色配置层展开）。
 	ToolsDir string
+	// Logf 是可选的过程日志（nil 表示不打）。动作只报结果，这一格专给"会安静很久的一步"用：
+	// kubeadm join 可能几十秒到几分钟没有输出（2026-11-14 真机：token 被回收后 kubeadm 每 5 秒
+	// 重试一次），而带外通道上的运维看不到任何东西，无法区分"在跑"与"挂死"。
+	// 它只用来解释"正在做什么、为什么慢"，不用来表达成败——成败在返回值里。
+	Logf func(format string, args ...any)
 }
 
 // Facts 采集本节点事实（白名单第 1 个动作）。

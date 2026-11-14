@@ -32,6 +32,9 @@ const (
 	joinKubeletConfPath = "/etc/kubernetes/kubelet.conf"
 	// joinCACertPath 是节点上的集群 CA；它的公钥 sha256 就是这个节点此刻信任的集群身份。
 	joinCACertPath = "/etc/kubernetes/ssl/ca.crt"
+	// joinClientCertPath 是 kubelet 自举完成后拿到的客户端证书（kubeadm 与 kubelet 的约定路径）。
+	// 它是"join 真的走完了"的另一半证据：只写 kubelet.conf 不等于身份齐了。
+	joinClientCertPath = "/var/lib/kubelet/pki/kubelet-client-current.pem"
 	// joinBootstrapConfPath 是 **kubeadm 自己**写的临时引导 kubeconfig。它里面装着明文
 	// bootstrap token，而且 kubeadm 只在**成功**时把它删掉：一次失败的 join 会在节点上留下
 	// 它，于是（一）它是一份没人管的明文凭据，（二）下一次 join 会在 preflight 直接失败
@@ -98,7 +101,18 @@ func Join(ctx context.Context, d Deps, args contract.JoinArgs) (contract.JoinRes
 	}
 
 	// 幂等判据要在动手之前采一次：本动作结束时还要用"进来时是什么样"来回答 KubeletConfGenerated。
+	//
+	// 判据是"身份**齐了**"，不是"文件在了"：kubeadm join 会先写 kubelet.conf、再启动 kubelet
+	// 自举拿客户端证书。这两步之间失败时，节点上留着 kubelet.conf 而 `/var/lib/kubelet/pki/
+	// kubelet-client-current.pem` 不存在——kubelet 每次启动都直接失败，而只看 kubelet.conf
+	// 的幂等判据会让下一次 join **跳过 kubeadm**，于是重试永远补不上那半程，还会把这种节点
+	// 报成 join 成功。真机 2026-11-14 就是这个状态：kubelet NRestarts=75，重跑 move 也修不好。
 	confBefore := joinKubeletConfNonEmpty(d)
+	identityComplete := confBefore && joinClientCertPresent(d)
+	if confBefore && !identityComplete {
+		// 半程状态：必须让 kubeadm 重跑一遍（预检参数里已经忽略 FileAvailable--kubelet.conf）。
+		confBefore = false
+	}
 
 	if confBefore {
 		// 已经是目标集群成员 → 不跑 kubeadm（这正是旧实现直接 die 的地方）。
@@ -121,6 +135,7 @@ func Join(ctx context.Context, d Deps, args contract.JoinArgs) (contract.JoinRes
 	}
 
 	result := contract.JoinResult{
+		// 这个字段回答的是"kubelet.conf 是不是这次生成的"：进来时就在（哪怕只有半程）就算没生成。
 		KubeletConfGenerated: true,
 		NodeRegistered:       joinCheckRegistered(ctx, d),
 	}
@@ -202,6 +217,12 @@ func joinSpecMentionsCredentials(spec contract.JoinSpec) bool {
 func joinKubeletConfNonEmpty(d Deps) bool {
 	data, ok := d.Node.ReadFile(joinKubeletConfPath)
 	return ok && len(strings.TrimSpace(string(data))) > 0
+}
+
+// joinClientCertPresent 报告 kubelet 的客户端证书在不在（join 走完的另一半证据）。
+func joinClientCertPresent(d Deps) bool {
+	_, ok := d.Node.ReadFile(joinClientCertPath)
+	return ok
 }
 
 // joinConfirmTargetCluster 在跳过 kubeadm 之前确认"这份 kubelet.conf 确实是目标集群的"。

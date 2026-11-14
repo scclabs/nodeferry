@@ -162,6 +162,15 @@ func joinDefaults(n *fakeNode) {
 	n.hasPath("kubeadm", "/usr/bin/kubeadm")
 }
 
+// joinWriteClientCert 造出 kubelet 的客户端证书文件，表示"join 真的走完了"。
+// 它只是一个存在性证据：本动作只判"在不在"，不解析内容（解析在 verify 的 client-cert-cn 那条）。
+func joinWriteClientCert(t *testing.T, deps Deps) {
+	t.Helper()
+	if err := deps.Node.WriteFile(joinClientCertPath, []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // joinNewCA 现造一张自签 CA，返回 PEM 与它的公钥 sha256（裸 hex，不带 sha256: 前缀）。
 func joinNewCA(t *testing.T) ([]byte, string) {
 	t.Helper()
@@ -784,6 +793,40 @@ func TestJoinLogTailIsTruncatedToTail(t *testing.T) {
 
 // TestJoinIdempotentWhenAlreadyTargetClusterMember 是本次要改掉旧行为的那一条：
 // 已有**目标集群**的 kubelet.conf 时不再跑 kubeadm，直接收尾并报 KubeletConfGenerated=true。
+// TestJoinRerunsKubeadmWhenIdentityIsHalfDone 钉住"半程状态必须重跑 kubeadm"。
+//
+// 真机来由（2026-11-14，cn-54）：kubeadm join 先写 kubelet.conf、再启动 kubelet 自举拿客户端
+// 证书；在两步之间失败时，节点上留着 kubelet.conf 而没有 /var/lib/kubelet/pki/
+// kubelet-client-current.pem。此时 kubelet 每次启动都失败（NRestarts 涨到 75），而幂等判据
+// 只看 kubelet.conf 就会**跳过 kubeadm**——重试永远补不上那半程，还会把节点报成 join 成功。
+func TestJoinRerunsKubeadmWhenIdentityIsHalfDone(t *testing.T) {
+	joinNormalizeTimeouts(t)
+	n := newFakeNode(t)
+	joinDefaults(n)
+	deps := specDeps(n)
+	caPEM, fp := joinNewCA(t)
+	if err := deps.Node.WriteFile(joinCACertPath, caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 半程现场：kubelet.conf 在（上一次失败的 join 留下的），客户端证书不在。
+	if err := deps.Node.WriteFile(joinKubeletConfPath, []byte("server: https://192.0.2.11:6443\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJoinSpec(deps, joinTestSpec()); err != nil {
+		t.Fatal(err)
+	}
+	spec := joinTestSpec()
+	spec.CACertHash = "sha256:" + fp
+	node, rec := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
+
+	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: spec}); err != nil {
+		t.Fatalf("半程状态重试必须能把 join 做完: %v", err)
+	}
+	if !joinKubeadmCalled(rec.all()) {
+		t.Fatal("只有 kubelet.conf、没有客户端证书时**必须**重跑 kubeadm，不能跳过")
+	}
+}
+
 func TestJoinIdempotentWhenAlreadyTargetClusterMember(t *testing.T) {
 	joinNormalizeTimeouts(t)
 	n := newFakeNode(t)
@@ -794,11 +837,14 @@ func TestJoinIdempotentWhenAlreadyTargetClusterMember(t *testing.T) {
 	if err := deps.Node.WriteFile(joinCACertPath, caPEM, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 现场：kubelet.conf 已经就位（上一次 join 成功、只是没来得及回报），server 还是控制面 IP。
+	// 现场：kubelet.conf 与客户端证书都已就位（上一次 join 真的走完了，只是没来得及回报），
+	// server 还是控制面 IP。**两份都要写**：只有 kubelet.conf 是"join 半程"的状态，
+	// 那种状态必须重跑 kubeadm（见 join.go 的 confBefore 注释）。
 	existing := "apiVersion: v1\nclusters:\n- cluster:\n    server: https://192.0.2.11:6443\n"
 	if err := deps.Node.WriteFile(joinKubeletConfPath, []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	joinWriteClientCert(t, deps)
 	if err := writeJoinSpec(deps, joinTestSpec()); err != nil {
 		t.Fatal(err)
 	}
@@ -858,6 +904,9 @@ func TestJoinRejectsForeignClusterIdentity(t *testing.T) {
 			if err := deps.Node.WriteFile(joinKubeletConfPath, []byte("server: https://10.0.0.9:6443\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// 现场是"一个**完整**的外来身份"：kubelet.conf 与客户端证书都在。
+			// 只有 kubelet.conf 属于"join 半程"，那种现场走的是重跑 kubeadm 的路。
+			joinWriteClientCert(t, deps)
 			spec := joinTestSpec() // 它的 CA hash 与上面这张 CA 不同
 			if tc.writeCA {
 				if spec.CACertHash == "sha256:"+fp {

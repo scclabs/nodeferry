@@ -119,6 +119,8 @@ hub 那一拍的作用不是"替 agent 决定"，而是**在开窗口之前就�
 | `cutover` | `CutoverArgs{To, OldCP, Join}` | `To` 来自注册表（含 `ControlPlanes` 全量：只给一个入口会让节点只认一台控制面）；`OldCP` = 源集群 `apiServer`（源集群不在注册表里时给空串——门禁把"拿不到"当作不阻断的形态偏离）；`Join.URL` = `<目标 apiServer>:6443`（kubeadm 的端点写法：它自己会补 `https://`，带 scheme 会被判 `too many colons in address`） |
 | `join` | `JoinArgs{Spec}` | **这一台真的会跑 `cutover` 时留空**（凭据已在节点本地 `join-spec.json`，少传一次少一次泄露机会）；否则（批次里没有 `cutover`，**或决策拍把它裁掉了**）hub 现场补发一张。裁剪是逐台的："批次里有 cutover"不等于"这一台会跑 cutover"，裁掉它的那一方必须把凭据补上（真机 2026-11-14：reset 过的节点代理仍指向目标 → 决策拍裁掉 cutover → join 报"没收到过 cutover 下发的凭据"）|
 
+**`join` 的幂等判据是"身份齐了"，不是"kubelet.conf 在了"**：kubeadm 先写 `kubelet.conf`、再启动 kubelet 自举拿 `/var/lib/kubelet/pki/kubelet-client-current.pem`。两步之间失败时节点上留着 `kubelet.conf` 而没有客户端证书——kubelet 每次启动都失败，而只看 `kubelet.conf` 的判据会让下一次 `join` 跳过 kubeadm，重试永远补不上那半程（真机 2026-11-14：cn-54 的 kubelet `NRestarts=75`，重跑 `move` 也修不好）。因此半程状态一律**重跑 kubeadm**（预检参数里本来就忽略 `FileAvailable--etc-kubernetes-kubelet.conf`）。
+
 **明文凭据在节点上有两个落点，都要清**：`<ToolsDir>/join-spec.json`（cutover/hub 写下去的窗口凭据，join 成功后删）与 `/etc/kubernetes/bootstrap-kubelet.conf`（**kubeadm 自己**写的临时引导 kubeconfig，只在 join **成功**时才被它删掉）。后者是 2026-11-14 §8 带外恢复 drill 撞出来的：一次在 `kubelet-start` 阶段失败的 join 会在节点上留下那份文件——它是明文 token，且会让下一次 join 在 preflight 直接失败（`FileAvailable--etc-kubernetes-bootstrap-kubelet.conf already exists`），"重跑同一条命令是安全的"这条承诺对 join 就失效了。因此 `join` 在跑 `kubeadm` 之前与收尾时都清一次它，删不掉就报出来（不静默留一份明文凭据）。
 | `verify` | `VerifyArgs{Expect, PullImages:false}` | `Expect.CAFingerprint` = 目标集群注册表指纹；`Expect.APIServer` 恒为 `localhost:6443`（节点本地入口，下发控制面 IP 会假失败） |
 | `reset` | `ResetArgs{}`（空 = 按节点本地事实全清） | hub 不替调用方填目标集合，并留一条 Warn：`reset` 不在默认流水线内 |

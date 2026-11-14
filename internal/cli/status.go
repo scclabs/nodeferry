@@ -11,6 +11,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/exitcode"
 	"github.com/scclabs/nodeferry/internal/hub"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
+	"github.com/scclabs/nodeferry/internal/version"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
@@ -27,7 +28,10 @@ import (
 //
 // 退出码（CLI 契约 §1）：0 hub 在监听；4 连不上 hub（什么都没提交）；1 配置不可用。
 func (a *App) newStatusCmd() *cobra.Command {
-	var batchID string
+	var (
+		batchID    string
+		reportFile string
+	)
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "查看 hub 在线视图与批次进度",
@@ -46,14 +50,15 @@ func (a *App) newStatusCmd() *cobra.Command {
 		// 不该先被 v0.6.x 的 config.yaml 拦住（新角色配置由 rolecfg 自己读）。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.runStatus(cmd.Context(), batchID)
+			return a.runStatus(cmd.Context(), batchID, reportFile)
 		},
 	}
 	cmd.Flags().StringVar(&batchID, "batch", "", "只看某个批次（默认全部）")
+	cmd.Flags().StringVar(&reportFile, "report", "", "把机器可读快照写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读表格）")
 	return cmd
 }
 
-func (a *App) runStatus(ctx context.Context, batchID string) error {
+func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 	loaded, err := rolecfg.LoadMove(rolecfg.Options{})
 	if err != nil {
 		return err
@@ -72,6 +77,13 @@ func (a *App) runStatus(ctx context.Context, batchID string) error {
 	resp, err := wire.NewHubSubmitClient(conn).Status(ctx, &wire.StatusRequest{BatchId: batchID})
 	if err != nil {
 		return submitError(err)
+	}
+	// 报告先落盘、再打人读视图：`--report -` 时人读输出被抑制（JSON 与表格混在一起
+	// 连 jq 都读不了），此时"先写报告"就是唯一的输出顺序。写报告失败**不改退出码**：
+	// 一次成功的查询不该因为盘写不进去而被报成失败（假红灯会引导人去做错事）。
+	a.emitReport(reportFile, newReport(ReportKindStatus, version.Version, resp))
+	if quietForReport(reportFile) {
+		return nil
 	}
 	fmt.Fprintf(a.Out, "hub 提交面可达: %s（hub 版本 %s）\n", sock, resp.GetHubVersion())
 	a.printNodes(resp.GetNodes())

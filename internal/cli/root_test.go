@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/move"
+	"github.com/scclabs/nodeferry/internal/wire"
 )
 
 // TestIsUsageErr 锁定"用法错误 → 退出码 2"的判定：这直接决定 CI/定时任务怎么读退出码。
@@ -45,25 +45,31 @@ func TestIsUsageErr(t *testing.T) {
 	}
 }
 
-// TestWriteReportStdoutSuppressesHumanOutput 锁定 `--report -` 的两件事：
+// TestEmitReportStdoutSuppressesHumanOutput 锁定 `--report -` 的两件事：
 // 报告进 stdout 且是合法 JSON；同时人读输出被抑制（否则输出里 JSON 与表格混在一起，
 // 连 jq 都读不了）。
-func TestWriteReportStdoutSuppressesHumanOutput(t *testing.T) {
+func TestEmitReportStdoutSuppressesHumanOutput(t *testing.T) {
 	app := NewApp()
 	var out, errOut bytes.Buffer
 	app.Out, app.ErrOut = &out, &errOut
 
-	rep := move.NewReport(move.ReportKindApply, "9.9.9", "cluster-b", false, time.Now())
-	rep.AddItems([]move.BatchItem{{Node: "192.0.2.54", Result: &move.Result{Path: move.PathSource}}})
-	rep.SetExitCode(rep.EffectiveExitCode())
-	app.writeReport(reportStdout, rep)
+	rep := newReport(ReportKindStatus, "9.9.9", &wire.StatusResponse{
+		HubVersion: "0.6.1",
+		Nodes:      []*wire.NodeStatus{{MachineId: "m-1", Name: "cn-1", Online: true, LastHeartbeatUnix: 1700000000}},
+		Batches: []*wire.BatchStatus{{BatchId: "b-1", FromCluster: "a", ToCluster: "b", State: "running",
+			Nodes: []*wire.NodeProgress{{Node: "cn-1", State: "running"}}}},
+	})
+	app.emitReport(reportStdout, rep)
 
 	var raw map[string]any
 	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
 		t.Fatalf("stdout 应当是合法 JSON: %v\n%s", err, out.String())
 	}
-	if raw["schema"] != move.ReportSchema {
-		t.Errorf("schema = %v，期望 %v", raw["schema"], move.ReportSchema)
+	if raw["schema"] != ReportSchema {
+		t.Errorf("schema = %v，期望 %v", raw["schema"], ReportSchema)
+	}
+	if raw["kind"] != ReportKindStatus {
+		t.Errorf("kind = %v，期望 %v", raw["kind"], ReportKindStatus)
 	}
 	if errOut.Len() != 0 {
 		t.Errorf("写 stdout 不该往 stderr 写东西: %q", errOut.String())
@@ -71,19 +77,26 @@ func TestWriteReportStdoutSuppressesHumanOutput(t *testing.T) {
 	if !quietForReport(reportStdout) {
 		t.Error("--report - 必须抑制人读输出")
 	}
+	// 报告占了 stdout 时，人读输出改走 stderr，而不是干脆沉默。
+	if got := app.humanOut(reportStdout); got != app.ErrOut {
+		t.Error("--report - 时人读输出必须改走 stderr（进度不能消失）")
+	}
+	if got := app.humanOut("/tmp/r.json"); got != app.Out {
+		t.Error("写文件时人读输出仍在 stdout")
+	}
 }
 
-// TestWriteReportToFile 锁定写文件的路径：父目录按需创建，内容是合法 JSON。
-func TestWriteReportToFile(t *testing.T) {
+// TestEmitReportToFile 锁定写文件的路径：父目录按需创建，内容是合法 JSON。
+func TestEmitReportToFile(t *testing.T) {
 	app := NewApp()
 	var out, errOut bytes.Buffer
 	app.Out, app.ErrOut = &out, &errOut
 
 	path := filepath.Join(t.TempDir(), "nested", "report.json")
-	rep := move.NewReport(move.ReportKindApply, "9.9.9", "cluster-b", false, time.Now())
-	rep.AddItems([]move.BatchItem{{Node: "a", Skipped: true, SkipReason: move.SkipBusy}})
-	rep.SetExitCode(rep.EffectiveExitCode())
-	app.writeReport(path, rep)
+	rep := newMoveReport("9.9.9", &wire.BatchStatus{BatchId: "b-1", State: "failed",
+		Nodes: []*wire.NodeProgress{{Node: "a", State: "skipped", Reason: "熔断"}}},
+		[]*wire.NodeSkip{{Node: "b", Reason: "冷却：源集群里该 Node 还太新"}})
+	app.emitReport(path, rep)
 
 	if errOut.Len() != 0 {
 		t.Fatalf("写报告不该报错: %q", errOut.String())
@@ -92,12 +105,28 @@ func TestWriteReportToFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("报告文件应当存在: %v", err)
 	}
-	var raw map[string]any
+	var raw struct {
+		Kind    string `json:"kind"`
+		Batches []struct {
+			Accepted int `json:"accepted"`
+			Skipped  []struct {
+				Node   string `json:"node"`
+				Reason string `json:"reason"`
+			} `json:"skipped"`
+		} `json:"batches"`
+	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatalf("报告文件应当是合法 JSON: %v", err)
 	}
-	if raw["exitCode"].(float64) != 3 {
-		t.Errorf("exitCode = %v，期望 3", raw["exitCode"])
+	if raw.Kind != ReportKindMove {
+		t.Errorf("kind = %v，期望 %v", raw.Kind, ReportKindMove)
+	}
+	if len(raw.Batches) != 1 || raw.Batches[0].Accepted != 0 {
+		t.Errorf("被跳过的机器不该算进 accepted: %+v", raw.Batches)
+	}
+	// 受理阶段被跳过的（冷却/熔断）在批次里没有记录，必须靠 skipped 才有留痕。
+	if len(raw.Batches) != 1 || len(raw.Batches[0].Skipped) != 1 || raw.Batches[0].Skipped[0].Node != "b" {
+		t.Errorf("受理阶段跳过的机器必须留在报告里: %+v", raw.Batches)
 	}
 	if out.Len() != 0 {
 		t.Errorf("写文件不该动 stdout: %q", out.String())
@@ -107,33 +136,17 @@ func TestWriteReportToFile(t *testing.T) {
 	}
 }
 
-// TestWriteReportIsNoopWithoutSpecOrResult 锁定两个静默分支：
+// TestEmitReportIsNoopWithoutSpecOrResult 锁定两个静默分支：
 // 没给 --report、或压根没有结果可写，都不该产生任何输出——报告永远不改变行为。
-func TestWriteReportIsNoopWithoutSpecOrResult(t *testing.T) {
+func TestEmitReportIsNoopWithoutSpecOrResult(t *testing.T) {
 	app := NewApp()
 	var out, errOut bytes.Buffer
 	app.Out, app.ErrOut = &out, &errOut
 
-	app.writeReport("", move.NewReport(move.ReportKindApply, "9.9.9", "x", false, time.Now()))
-	app.writeReport(filepath.Join(t.TempDir(), "r.json"), nil)
+	app.emitReport("", newReport(ReportKindStatus, "9.9.9", &wire.StatusResponse{}))
+	app.emitReport(filepath.Join(t.TempDir(), "r.json"), nil)
 	if out.Len() != 0 || errOut.Len() != 0 {
 		t.Fatalf("no-op 分支不该有输出: out=%q err=%q", out.String(), errOut.String())
-	}
-}
-
-// TestReportFlagIsRegistered 锁定 --report 存在且默认空（不写报告是默认行为）。
-// TestMoveHasNoReportFlagYet 锁住一件**有意的阶段性缺失**：U4 把 move 换成"提交 + 看进度"
-// 之后，旧的 `--report`（JSON 报告）暂时摘掉了。
-//
-// 为什么不顺手换一个 schema 继续叫 --report：那份 JSON 的字段是**冻结过的契约**
-// （docs/ferry/contract.md + docscheck 的 C 检查），换内容不换名字等于让契约静默失效——
-// 读它的人（告警、工单机器人）会拿到一个字段对不上的文件而毫无提示。
-// 迁移（新报告契约 + docscheck 锚点）是 U5 的事，在那之前**宁可不提供**。
-func TestMoveHasNoReportFlagYet(t *testing.T) {
-	mv := findMoveCmd(t, NewApp().NewRootCmd())
-	if f := mv.Flags().Lookup("report"); f != nil {
-		t.Error("U4 之后 move 不再有 --report：旧 JSON 契约随 internal/move 一起在 U5 迁移，" +
-			"阶段性地摘掉比换内容不换名字安全")
 	}
 }
 
@@ -259,13 +272,13 @@ func TestJoinCommandIsGone(t *testing.T) {
 // **提交给 hub、只有一条通路**、单台也是一批（护栏照常生效）。
 func TestMoveHelpStatesTheSinglePath(t *testing.T) {
 	mv := findMoveCmd(t, NewApp().NewRootCmd())
-	for _, want := range []string{"提交给 hub", "一台也是一批", "默认流水线", "退出码", "--detach"} {
+	for _, want := range []string{"提交给 hub", "一台也是一批", "默认流水线", "退出码", "--detach", "--report"} {
 		if !strings.Contains(mv.Long, want) {
 			t.Errorf("move --help 里应含 %q，实际:\n%s", want, mv.Long)
 		}
 	}
-	// 旧入口不该再出现：预检、单台旁路、报告文件。
-	for _, gone := range []string{"--plan", "--report"} {
+	// 旧入口不再出现：预检与"看起来像第二次判定"的开关。
+	for _, gone := range []string{"--plan"} {
 		if f := mv.Flags().Lookup(strings.TrimPrefix(gone, "--")); f != nil {
 			t.Errorf("move 不该再有 %s（新形态是提交一个批次，预检用 status / hub dispatch --action facts）", gone)
 		}

@@ -229,7 +229,7 @@ func TestFollowBatchIgnoresOtherBatches(t *testing.T) {
 		{BatchId: "b-6", State: "succeeded", Unix: 102},
 	}}
 	client := wire.HubSubmitClient(hub)
-	if err := app.followBatch(context.Background(), client, "b-6", 0); err != nil {
+	if err := app.followBatch(context.Background(), client, "b-6", out, 0); err != nil {
 		t.Fatalf("followBatch 失败: %v", err)
 	}
 	if strings.Contains(out.String(), "别的批次") || strings.Contains(out.String(), "cn-9") {
@@ -310,8 +310,8 @@ func TestMoveFollowPrintsOnlyContractStates(t *testing.T) {
 	// 人读的是运维口径，而脚本可能 grep 它。
 	app, out, _ := moveApp()
 	started := map[string]time.Time{}
-	app.printEvent(&wire.Event{Node: "cn-1", Action: "join", State: string(contract.StateRunning), Unix: 100}, started)
-	app.printEvent(&wire.Event{Node: "cn-1", Action: "join", State: string(contract.StateFailed), Unix: 130, Message: "kubeadm 报错"}, started)
+	app.printEvent(&wire.Event{Node: "cn-1", Action: "join", State: string(contract.StateRunning), Unix: 100}, out, started)
+	app.printEvent(&wire.Event{Node: "cn-1", Action: "join", State: string(contract.StateFailed), Unix: 130, Message: "kubeadm 报错"}, out, started)
 	got := out.String()
 	if !strings.Contains(got, "join …") {
 		t.Errorf("进行中应当打成一行省略号:\n%s", got)

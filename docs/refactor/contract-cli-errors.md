@@ -30,7 +30,7 @@
 1. **只增新码，不改既有码的语义。** 0–3 的含义随 v0.6.x 的输出契约发布过（前身：`docs/ferry/contract.md` §1），改了就是破坏既有的告警规则；新情形**新增**一个码（4 就是这么来的）。
 2. **"未执行"与"失败"必须分开。** 跳过不该计入成功率分母，也不该触发上层熔断。
 3. **"hub 不可达"与"节点失败"必须分开。** 前者没进入任何破坏性步骤（重跑即可）；后者可能已经动过节点（要去看节点）。两者的告警处置完全不同——这是 4 单列的全部理由。
-4. **报告字段不动。** 退出码与 `--report` 字段是同一份输出契约的两面；加码不改字段，改字段必须另立契约。
+4. **报告字段不动。** 退出码与 `--report` 字段是同一份输出契约的两面；加码不改字段，改字段必须另立契约。报告字段的唯一事实源已迁到 [机器可读报告契约](contract-report.md)（2026-11-17，U5）：旧字段随 SSH 执行链删除，新报告只描述 hub 的视图。
 
 分类不出来时一律 **1**：绝不能让一个没人认识的错误"退 0"。
 
@@ -41,11 +41,11 @@
 | `version` | 二进制版本 + 协议版本 + 已支持形态 | **不读任何配置**（没有 `$HOME` 也要能跑） | 0 / 1 |
 | `config init <kubeconfig>...` | 从 kubeconfig 推导集群身份，落盘配置与登记凭据 | 不需要（生成配置这件事发生在配置还不存在时） | 0 / 1 / 2 |
 | `config check [--role hub\|agent\|move]` | 按角色读取并整体校验，一次报出所有问题 | 只读角色配置 | 0 / 1 / 2 |
-| `status [--batch <id>]` | 查 hub 的**在线视图**与**批次运行态**（经提交面的 `Status` RPC） | 只读 `move.yaml` | 0 / 4 / 1 |
+| `status [--batch <id>] [--report <文件\|->]` | 查 hub 的**在线视图**与**批次运行态**（经提交面的 `Status` RPC） | 只读 `move.yaml` | 0 / 4 / 1 |
 | `hub serve` | hub 常驻：节点面 mTLS + 本机提交面 unix socket（唯一监听方） | 只读 `hub.yaml` | 0 / 1 |
 | `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `hub.yaml` | 0 / 1 / 2 |
 | `hub token list` | 列出已签出凭据的 machine-id（**不打印 token 本身**） | 只读 `hub.yaml` | 0 / 1 |
-| `move --to <目标集群> --from <源集群> (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度） | 只读 `move.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
+| `move --to <目标集群> --from <源集群> (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度） | 只读 `move.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
 | `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] --from <源> --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态） | 只读 `move.yaml`（提交面）+ `hub.yaml`（hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
 | `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `hub.yaml`（允许"还没填完"） | 0 / 1 |
 
@@ -64,7 +64,8 @@
 - `--from` 必填：批次要记录方向，而冷却判据读的正是源集群里 `Node` 的年龄——没有源集群这个名字，这道护栏就没有输入。
 - 进度走 `Watch`（进行中一行、终态一行带耗时、原因缩进一行），**最终结论与退出码仍以 `Status` 为准**：事件流可能因为断连缺尾巴，而退出码不能靠推测。`--detach` 只提交不跟随。
 - 退出码：0 全部成功；1 有节点失败（逐台原因打在 stderr）；3 未执行（整批被就绪核对拒绝，或全部节点被跳过——**没有任何动作被下发**）；4 连不上提交面（什么都没提交，重跑即可）。拿不到最终状态时退 1，但消息写明"结果未知"——"不知道"与"搬坏了"的下一步动作完全不同。
-- **旧的 `--plan` / `--report` / `--lock` / `--force` / `--reset` / `--allow-skew` / `--allow-runtime-drift` 与 `move status` 子命令随 U4 一起摘掉**：预检是只读动作（`status` + `hub dispatch --action facts`），锁与放行开关在 hub 侧（客户端一个开关就能改变窗口宽度，等于没有护栏）。机器可读报告的**契约迁移**与 `docscheck` 的 C 检查锚点一起放在 U5——在那之前宁可不提供，也不换内容不换名字。
+- **旧的 `--plan` / `--lock` / `--force` / `--reset` / `--allow-skew` / `--allow-runtime-drift` 与 `move status` 子命令随 U4 一起摘掉**：预检是只读动作（`status` + `hub dispatch --action facts`），锁与放行开关在 hub 侧（客户端一个开关就能改变窗口宽度，等于没有护栏）。
+- **`--report` 回来了，但换了内容**（2026-11-17，U5）：U4 曾把它暂时摘掉（换内容不换名字会让冻结契约静默失效），U5 与 [机器可读报告契约](contract-report.md) 一起重新提供——`status` 与 `move` 都有，`-` 进 stdout（此时人读输出改走 stderr），写失败不改退出码。
 
 - **证书不由命令行签发 agent 的**：agent 的证书只由 hub 在入网时按预登记名单签发（[身份与协议契约](contract-identity-protocol.md) §2.2）。命令行多一条签发路径，等于让"谁被批准成为节点"有两个答案。
 

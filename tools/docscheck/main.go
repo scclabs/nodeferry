@@ -5,7 +5,7 @@
 //
 //	A. 相对链接可达（文件真的在，路径没有因为挪目录而失效）
 //	B. 表格列数自洽（同一张表里每行的竖线数一致）
-//	C. 报告契约齐全（`internal/move/report.go` 里每个 JSON 字段都写进了 contract.md）
+//	C. 报告契约齐全（`internal/cli/report.go` 里每个 JSON 字段都写进了 contract-report.md）
 //	D. README 页头徽章与事实源一致（版本号 ← VERSION、Go 版本 ← go.mod、许可证名 ← LICENSE）
 //	E. cron 入口脚本的台账列契约逐字一致（tick-a / tick-b / tick-win 各带一份拷贝）
 //
@@ -43,10 +43,14 @@ import (
 )
 
 // contractDoc 是输出契约（报告字段的唯一事实源）。
-const contractDoc = "docs/ferry/contract.md"
+//
+// U5（删 SSH 全链）把报告契约从 docs/ferry/contract.md 迁到 docs/refactor/contract-report.md：
+// 旧报告的字段描述的是"执行机 SSH 到节点上做了几步"，而新架构里节点自己报告状态、
+// 执行机不再有"步骤"可言，那份契约随执行链一起删除。
+const contractDoc = "docs/refactor/contract-report.md"
 
 // reportSource 是报告结构体的定义处。
-const reportSource = "internal/move/report.go"
+const reportSource = "internal/cli/report.go"
 
 // 页头徽章的事实源：README 里的静态徽章值必须等于这三个文件里的东西。
 const (

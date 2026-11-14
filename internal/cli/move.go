@@ -41,6 +41,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		concurrency  int32
 		forceCooling bool
 		detach       bool
+		reportFile   string
 	)
 	cmd := &cobra.Command{
 		Use:   "move --to <目标集群> --from <源集群> (--node <机器> | --nodes <文件>)",
@@ -61,6 +62,9 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 
 默认跟着看进度（事件流，逐动作一行）。--detach 则只提交不跟随，用
   ` + "`nodeferry status --batch <id>`" + ` 自己看。
+
+--report <文件|-> 把本次的机器可读结论（逐个动作的状态与原因，含受理时被跳过的机器）
+写成 JSON：给 - 则进 stdout，此时进度改走 stderr，管道里只剩结果。
 
 退出码：
   0  全部成功
@@ -93,6 +97,7 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 			return a.runMove(cmd.Context(), moveRequest{
 				nodes: nodes, from: strings.TrimSpace(from), to: strings.TrimSpace(to),
 				concurrency: concurrency, forceCooling: forceCooling, detach: detach,
+				reportFile: reportFile,
 			})
 		},
 	}
@@ -104,6 +109,7 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只能收窄 hub 配置里的值；0 = 用配置值）")
 	f.BoolVar(&forceCooling, "force-cooling", false, "放宽冷却（不绕过并发与熔断；只用于确认节点已稳定）")
 	f.BoolVar(&detach, "detach", false, "提交后就返回，不跟着看进度（用 `nodeferry status --batch <id>` 看）")
+	f.StringVar(&reportFile, "report", "", "把本次的机器可读结论写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读输出）")
 	return cmd
 }
 
@@ -115,6 +121,7 @@ type moveRequest struct {
 	concurrency  int32
 	forceCooling bool
 	detach       bool
+	reportFile   string
 }
 
 // moveNodeInput 解析"要搬哪几台"。
@@ -197,6 +204,8 @@ func (a *App) runMove(ctx context.Context, req moveRequest) error {
 // 跳过怎么打、退出码怎么定），而"能不能连上 socket"是环境问题，不该成为
 // 测不到前者的理由。
 func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req moveRequest, timeout time.Duration) error {
+	// 人读输出与报告分流：`--report -` 时进度走 stderr、报告走 stdout。
+	out := a.humanOut(req.reportFile)
 
 	// 动作序列不填 = hub 的默认流水线（契约 §3.1）。move 少一个"动作"旋钮，
 	// 就少一种"有人用搬运命令跑了半条流水线"的现场；逐动作排障是 `hub dispatch` 的事。
@@ -220,30 +229,40 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**（照上面的逐条原因处理后重跑）"))
 	}
 	batchID := resp.GetBatchId()
-	fmt.Fprintf(a.Out, "已受理：批次 %s，节点 %d 台，动作 %s\n",
+	fmt.Fprintf(out, "已受理：批次 %s，节点 %d 台，动作 %s\n",
 		batchID, resp.GetAccepted(), actionsTextOf(nil))
 	// 被按台跳过的（冷却）打在 stderr：受理了但没跑的那几台，正是事后最容易被误读的地方。
 	for _, sk := range resp.GetSkipped() {
 		fmt.Fprintf(a.ErrOut, "本批跳过：%s %s\n", entryLabel(sk), sk.GetReason())
 	}
 	if req.detach {
-		fmt.Fprintf(a.Out, "已提交（未跟随）：nodeferry status --batch %s\n", batchID)
+		fmt.Fprintf(out, "已提交（未跟随）：nodeferry status --batch %s\n", batchID)
+		// detach 时报告只能写"已受理"这一刻的快照：批次还在跑，结论未定。
+		a.emitReport(req.reportFile, newMoveReport(version.Version,
+			&wire.BatchStatus{BatchId: batchID, FromCluster: req.from, ToCluster: req.to, State: "running"},
+			resp.GetSkipped()))
 		return nil
 	}
 
 	// 跟着看进度：事件流负责"正在发生什么"，最终结论仍以 Status 为准——
 	// 事件可能因为流断而缺尾巴，而退出码不能靠推测。
-	followErr := a.followBatch(ctx, client, batchID, timeout)
+	followErr := a.followBatch(ctx, client, batchID, out, timeout)
 	final, err := a.finalStatus(ctx, client, batchID)
 	if err != nil {
+
 		// 拿不到最终状态 = 结果未知。既不能当成功，也不能当失败：退 1 会把"不知道"
 		// 写成"搬坏了"，而运维的下一步动作完全不同（契约 §3.5 的口径：
 		// 不得当成失败，也不得盲目重发）。
+		// "结果未知"正是最需要留痕的现场：报告照样落一份，state 写 unknown。
+		a.emitReport(req.reportFile, newMoveReport(version.Version,
+			&wire.BatchStatus{BatchId: batchID, FromCluster: req.from, ToCluster: req.to, State: "unknown"},
+			resp.GetSkipped()))
 		return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
 			"批次 %s 的最终状态取不到（%v；跟随过程: %v）：结果未知，先 `nodeferry status --batch %s` 看，再决定下一步",
 			batchID, err, followErr, batchID))
 	}
-	return a.reportMoveResult(batchID, final)
+	a.emitReport(req.reportFile, newMoveReport(version.Version, final, resp.GetSkipped()))
+	return a.reportMoveResult(batchID, final, out)
 }
 
 // followBatch 订阅 `Watch` 并把进度打成连续的行。
@@ -251,7 +270,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 // 为什么用 Watch 而不是轮询：一次搬运是十几分钟里发生几十件事的过程，轮询只能给出
 // "现在长什么样"，而人要看的是"刚刚发生了什么、卡在哪一步"（CLI 契约 §2 把连续进度
 // 显示划给 move；`hub dispatch --wait` 那种轮询是排障入口的另一回事）。
-func (a *App) followBatch(ctx context.Context, client wire.HubSubmitClient, batchID string, timeout time.Duration) error {
+func (a *App) followBatch(ctx context.Context, client wire.HubSubmitClient, batchID string, out io.Writer, timeout time.Duration) error {
 	watchCtx := ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -276,7 +295,7 @@ func (a *App) followBatch(ctx context.Context, client wire.HubSubmitClient, batc
 			// 就不混进这次搬运的输出里。
 			continue
 		}
-		a.printEvent(ev, started)
+		a.printEvent(ev, out, started)
 		if isBatchDoneEvent(ev) {
 			return nil
 		}
@@ -284,7 +303,7 @@ func (a *App) followBatch(ctx context.Context, client wire.HubSubmitClient, batc
 }
 
 // printEvent 打印一条进度事件。
-func (a *App) printEvent(ev *wire.Event, started map[string]time.Time) {
+func (a *App) printEvent(ev *wire.Event, out io.Writer, started map[string]time.Time) {
 	node := dashIfEmpty(ev.GetNode())
 	action := ev.GetAction()
 	key := node + "/" + action
@@ -292,21 +311,21 @@ func (a *App) printEvent(ev *wire.Event, started map[string]time.Time) {
 	when := time.Unix(ev.GetUnix(), 0).Format("15:04:05")
 	if action == "" {
 		// 批次级事件（结束）：单独一行，不跟动作名。
-		fmt.Fprintf(a.Out, "%s  批次 %s\n", when, batchStateText(state))
+		fmt.Fprintf(out, "%s  批次 %s\n", when, batchStateText(state))
 		return
 	}
 	if state == string(contract.StateRunning) || state == string(contract.StatePending) {
 		started[key] = time.Unix(ev.GetUnix(), 0)
-		fmt.Fprintf(a.Out, "%s  %s  %s …\n", when, node, action)
+		fmt.Fprintf(out, "%s  %s  %s …\n", when, node, action)
 		return
 	}
 	elapsed := ""
 	if t0, ok := started[key]; ok {
 		elapsed = "（" + shortDuration(time.Unix(ev.GetUnix(), 0).Sub(t0)) + "）"
 	}
-	fmt.Fprintf(a.Out, "%s  %s  %s %s%s\n", when, node, action, stateText(state), elapsed)
+	fmt.Fprintf(out, "%s  %s  %s %s%s\n", when, node, action, stateText(state), elapsed)
 	if msg := ev.GetMessage(); msg != "" {
-		fmt.Fprintf(a.Out, "             ↳ %s\n", msg)
+		fmt.Fprintf(out, "             ↳ %s\n", msg)
 	}
 }
 
@@ -347,7 +366,7 @@ func (a *App) finalStatus(ctx context.Context, client wire.HubSubmitClient, batc
 //	0  全部成功
 //	1  有节点失败——逐台原因必须打出来，运维照它去现场
 //	3  全部未执行（都被跳过）——没有任何东西被改动
-func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus) error {
+func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus, out io.Writer) error {
 	var done, failed, skipped int
 	for _, n := range b.GetNodes() {
 		switch n.GetState() {
@@ -362,7 +381,7 @@ func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus) error {
 			failed++
 		}
 	}
-	fmt.Fprintf(a.Out, "\n批次 %s：%s（成功 %d，失败 %d，跳过 %d）\n",
+	fmt.Fprintf(out, "\n批次 %s：%s（成功 %d，失败 %d，跳过 %d）\n",
 		batchID, batchStateText(b.GetState()), done, failed, skipped)
 	for _, n := range b.GetNodes() {
 		if n.GetState() == "done" {
@@ -370,7 +389,7 @@ func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus) error {
 		}
 		fmt.Fprintf(a.ErrOut, "%s %s：%s\n", dashIfEmpty(n.GetNode()), nodeStateText(n.GetState()), n.GetReason())
 	}
-	fmt.Fprintf(a.Out, "逐台明细：nodeferry status --batch %s\n", batchID)
+	fmt.Fprintf(out, "逐台明细：nodeferry status --batch %s\n", batchID)
 
 	switch {
 	case failed > 0:

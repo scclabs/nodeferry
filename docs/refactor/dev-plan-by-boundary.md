@@ -120,6 +120,8 @@
 
 **落进展（2026-11-17，U2 切片2 第四批：断连对账 · 验收不占窗口）**：`ReportState` 的补报不再只进在线视图，而是**对账批次进度**（`internal/hub/reconcile.go`）——补报覆盖 hub 的 `unknown`（节点是"它自己动没动手"的权威）、两侧终态不一致时以节点为准并 Warn（那是一条要查的线索）、对不上任何记录的补报计入日志的"孤儿"而不是报错。窗口许可改为 **`join` 成功即归还**（不再等整条流水线跑完）：后面的 `verify` 是只读的，让它占着许可只会把"同时开着的窗口数"拖长。
 
+**落进展（2026-11-17，U5 第一批：报告契约迁移）**：机器可读报告从旧执行链里**拆出来**重建——`internal/cli/report.go`（新事实源）+ [契约：机器可读报告](contract-report.md)，`status --report` 与 `move --report` 共用同一份 `wire.StatusResponse`（人读表格与 JSON 同源，避免"表格说成功、JSON 说未知"）。`docscheck` 的报告契约检查（C 检查）锚点从 `internal/move/report.go` + `docs/ferry/contract.md` 迁到 `internal/cli/report.go` + `docs/refactor/contract-report.md`；旧报告出口（`internal/cli/report_legacy.go`）删除。字段冻结口径：只增不改，改名 = 改 `schema`。
+
 **落进展（2026-11-17，U4：move 接提交面）**：`nodeferry move` 重写为**薄客户端**（`internal/cli/move.go`，785 行旧实现删除）——读 `move.yaml` 找提交面 → `Submit`（不填动作序列 = hub 的默认流水线）→ 跟着 `Watch` 打连续进度 → 以 `Status` 定退出码（0 全部成功 / 1 有失败 / 3 未执行 / 4 连不上提交面 / 2 用法错）。旧入口随之摘掉：`--plan`、`--report`、`--lock`、`--force`、`--reset`、`--allow-skew`、`--allow-runtime-drift` 与 `move status` 子命令（**没有第二个调度者**：单台排障就是"只有一台的批次"，护栏照常生效）。`--from` 必填（冷却判据读源集群里 `Node` 的年龄）；旧 JSON 报告契约随 `internal/move` 在 U5 一起迁移，在那之前 `move` 不提供 `--report`（换内容不换名字会让冻结契约静默失效）。旧报告输出管道暂存在 `internal/cli/report_legacy.go`（只被 `root_test.go` 用），U5 与 `internal/move` 一起删。
 
 **切片1 的本地入口（验收要用）**：`nodeferry hub serve`（常驻）· `nodeferry hub token issue|list`（入网凭据的原件）· `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`（**排障用的单动作下发**：内部就是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路）· `nodeferry status` 改为查提交面的 `Status` RPC，输出在线视图与批次运行态。

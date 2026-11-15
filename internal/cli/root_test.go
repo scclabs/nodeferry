@@ -271,7 +271,7 @@ func TestMoveRequiresUsageErrors(t *testing.T) {
 	}
 }
 
-// TestMoveFromIsOptional 钉住 `--from` 可省（2026-11-17 拍板）：缺省时源集群由 hub 按
+// TestMoveFromIsOptional 钉住 `--from` 可省（2026-11-15 拍板）：缺省时源集群由 hub 按
 // 每台机器的**当前归属**推断（CA 指纹命中注册表）。客户端因此不得再把它当用法错误拦下——
 // 它也说不出"推不出来"：在线视图只有 hub 有。
 //

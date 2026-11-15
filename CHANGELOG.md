@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-11-15
+
 ### Changed
 
 - **`move` / `hub dispatch` 的 `--from` 改为可选**：缺省时 hub 按每台机器的**当前归属**推断源集群

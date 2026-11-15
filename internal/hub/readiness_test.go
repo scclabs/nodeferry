@@ -240,7 +240,7 @@ func TestNeedsCoolingOnlyForWindowActions(t *testing.T) {
 // contains 是 strings.Contains 的短名：本文件里到处都是"原因里必须提到判据"的断言。
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
 
-// TestSubmitInfersFromClusterWhenOmitted 钉住 `--from` 缺省时的推断（2026-11-17 拍板）：
+// TestSubmitInfersFromClusterWhenOmitted 钉住 `--from` 缺省时的推断（2026-11-15 拍板）：
 // 方向由**每台机器的当前归属**给出（CA 指纹命中注册表，与 `nodes` 的"身份="同一份判据），
 // 并且必须落进批次、回给调用方——报告与审计都以它为准。
 func TestSubmitInfersFromClusterWhenOmitted(t *testing.T) {

@@ -20,6 +20,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- **[设计稿：SSH 化的安装与生命周期管理](docs/refactor/design-lifecycle-ssh.md)**：把执行机与节点两侧的
+  安装、升级、卸载、体检、服务与日志收进 `nodeferry` 一个二进制——`hub init` 装好执行机，
+  `agent install|doctor|upgrade|uninstall` 与 `service status|restart|logs` 全部由执行机经 SSH 远程完成，
+  节点侧不需要手工步骤、也不手写配置；用户只提供 kubeconfig 与节点清单（k8s Node 列表生成候选 +
+  人工清单文件）。业务面（迁移、facts、就绪核对、批次）仍只走 agent 的动作通道。设计已对齐，
+  实现顺序见该文 §10，代码尚未开始。
+
 ## [0.7.3] - 2026-11-15
 
 ### Added

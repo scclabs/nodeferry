@@ -649,6 +649,28 @@ enroll_vs_node_name() {
 	return 0
 }
 
+# wait_node_object <集群> <集群里的 Node 名> [轮数]：等这套集群里出现这台机器的登记。
+#
+# 冷却判据读的是"源集群里那条登记的年龄"：刚 join 完的机器，kubelet 自举出 Node 对象要几秒，
+# 对象还没出现时冷却无从谈起（产品把"没有登记"与"读失败"分开判）。不等就去验冷却，会得到
+# "已受理"——那不是冷却失效，是判据还没有证据（真机 2026-11-16 P9 就这么误判过一条）。
+wait_node_object() {
+	_wn_cl=$1
+	_wn_name=$2
+	_wn_max=${3:-12}
+	_wn_i=1
+	while [ "$_wn_i" -le "$_wn_max" ]; do
+		if kc "$_wn_cl" get node "$_wn_name" -o name >/dev/null 2>&1; then
+			echo "源集群 $_wn_cl 里已经有 $_wn_name 的登记（第 $_wn_i 轮）"
+			return 0
+		fi
+		sleep 5
+		_wn_i=$((_wn_i + 1))
+	done
+	echo "源集群 $_wn_cl 里一直没有 $_wn_name 的登记：冷却判据没有证据，先确认这台机器真在这套集群里"
+	return 1
+}
+
 # wait_target_settled <集群> <集群里的 Node 名> [轮数]：等目标集群里那条同名旧登记不再 Ready。
 #
 # 为什么要有这一步：搬走之后源集群会留下同名墓碑，它在大约 40 秒（node-monitor grace period）
@@ -1247,6 +1269,8 @@ phase_p9_identity() {
 
 	# 2) 冷却随后必须成立，且资产视图与提交面说法一致。
 	if [ -n "$_p9_n3" ]; then
+		# 先等"刚搬进去那套集群里"的登记出现：冷却读的就是它的年龄，没有它这条判据没有证据。
+		run_step p9 source-registration-present 0 -- wait_node_object "$_p9_to" "$_p9_kname" 12
 		run_step p9 cooldown-blocks-move 3 --want "冷却" -- run_nf move --from "$_p9_to" --to "$_p9_from" --node "$_p9_n3"
 		run_step p9 movable-says-no 0 -- run_nf nodes --in "$_p9_to" --movable --why
 	fi
@@ -1301,6 +1325,16 @@ phase_p10_restore() {
 		# 复位必然撞冷却（刚搬过），所以显式 --force-cooling：这是"人决定搬回去"，
 		# 与 P6 里那条"冷却就该拦下"的判据不冲突。
 		run_nf move --from "$_p10_got" --to "$_p10_want" --node "$(hub_node_name "$_p10_n")" --force-cooling >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1 || _p10_rc=$?
+		# 兜底：上一轮把某台留在"搬家中/身份不齐"时，move 会按归属存疑拒绝，机器就回不到基线。
+		# 运行手册的处置是 `agent recover`（带外收尾，只向前）——收尾完再搬一次，两次都记账。
+		if [ "$_p10_rc" != 0 ]; then
+			{
+				echo "--- 第 1 次搬回失败（退 $_p10_rc），按运行手册做带外收尾后重试 ---"
+				# recover 是**节点本地**命令（不联网、不碰 hub）：在节点上执行，不带 --node。
+				ssh_node "$_p10_n" "'$NF' agent recover"
+			} >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1
+			run_nf move --from "$_p10_got" --to "$_p10_want" --node "$(hub_node_name "$_p10_n")" --force-cooling >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1 || _p10_rc=$?
+		fi
 		if [ "$_p10_rc" = 0 ]; then
 			printf 'p10\tmove-back-%s\t0\t0\tPASS\n' "$_p10_n" >>"$SUMMARY"
 		else

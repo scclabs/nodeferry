@@ -172,7 +172,7 @@ func TestInferredFromRefusesWhenSourceHasNoRegistration(t *testing.T) {
 		t.Fatalf("推断出来的源集群里没有登记时应当整批拒绝：%+v", res)
 	}
 	reason := res.reject[0].GetReason()
-	for _, want := range []string{"没有这台机器的 Node 登记", "身份摘要", "--from", "nodes --why"} {
+	for _, want := range []string{"没有这台机器的 Node 登记", "身份摘要采集于", "连接/重连", "--from", "nodes --why"} {
 		if !contains(reason, want) {
 			t.Errorf("拒绝理由里应含 %q，实际：%s", want, reason)
 		}

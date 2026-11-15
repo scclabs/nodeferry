@@ -394,10 +394,10 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 			// 正是重跑的正常现场（cutover 之后登记就被清掉，而那台机器此时也已没有集群身份，
 			// 推断根本不会走到这里）。拒的是"拿一个可能过期的归属去空读冷却判据"。
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
-				Reason: fmt.Sprintf("推断出的源集群 %s 里没有这台机器的 Node 登记：hub 手里的身份摘要是 %s 采集的"+
-					"（agent 只在连接/重连时上报），这是一次刚完成的搬运留下的旧快照的概率很大——"+
-					"先 `nodeferry nodes --why %s` 核实它现在到底属于哪套集群，确认后显式写 --from <真实源集群>；"+
-					"不拿可能过期的归属去空读冷却判据（那等于把「刚搬来的不马上再搬走」这条护栏静默摘掉）",
+				Reason: fmt.Sprintf("推断出的源集群 %s 里没有这台机器的 Node 登记：hub 手里的身份摘要采集于 %s（agent 只在连接/重连时上报），"+
+					"这是一次刚完成的搬运留下的旧快照的概率很大——先 `nodeferry nodes --why %s` 核实它现在到底属于哪套集群，"+
+					"确认后显式写 --from <真实源集群>；不拿可能过期的归属去空读冷却判据"+
+					"（那等于把「刚搬来的不马上再搬走」这条护栏静默摘掉）",
 					fromCluster, identityAgeText(view, s.now()), key)})
 			continue
 		}

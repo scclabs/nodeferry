@@ -520,11 +520,21 @@ all_nodes_online() {
 	_ao_ok=1
 	while [ "$_ao_try" -le 18 ]; do
 		refresh_status
+		# 判据是"**--nodes 里每一台**都在线"，不是"在线台数 ≥ 目标台数"：
+		# 后者在"有台机器掉线、另有别的 agent 在线"时静默通过，下游"按集群升级"于是漏掉那台
+		#（真机 2026-11-16：51 号机被外面的人重置成未接入，台数看着够，升级把它跳过了）。
 		if [ -f "$STATUS_JSON" ] && python3 -c "
 import json,sys
+targets='$NODES'.split()
 doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
-online=[n for n in doc.get('nodes',[]) or [] if n.get('online')]
-sys.exit(0 if len(online)>=$NODE_COUNT else 1)"; then
+keys=[]
+for n in doc.get('nodes',[]) or []:
+    if n.get('online'):
+        keys += [n.get('name') or '', n.get('machineId') or '', (n.get('address') or '').split(':')[0]]
+missing=[t for t in targets if t not in keys]
+if missing:
+    print('未在线: ' + ' '.join(missing))
+sys.exit(0 if not missing else 1)"; then
 			_ao_ok=0
 			break
 		fi
@@ -598,6 +608,47 @@ doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
 want='$1'
 hit=[n for n in doc.get('nodes',[]) or [] if n.get('online') and (n.get('cluster') or '')==want]
 sys.exit(0 if hit else 1)"
+}
+
+# ca_fingerprint_want <集群>：hub 配置里这套集群登记的 CA 指纹。
+ca_fingerprint_want() {
+	awk -v c="$1" '/^  - name:/{n=$3} /caFingerprint:/{if(n==c){print $2; exit}}' "$NF_CONFIG" 2>/dev/null
+}
+
+# check_attribution：逐台核对"归属读得出来吗"。
+#
+# 判据：节点 kubelet 用的那份集群 CA，指纹必须等于它所在集群登记的那一枚。对不上（或读不到 CA
+# 文件、kubelet 没在跑）时，hub 只能把这台记成"未接入"——于是 `agent upgrade --in <集群>` 会跳过它、
+# 搬运也会说"这台不在源集群里"。真机 2026-11-16 的 51 号机就是这样：外面的人把它重置了
+#（kubelet 停、/etc/kubernetes/ssl 清空），而它在视图里看着仍然在线。
+check_attribution() {
+	_ca_bad=0
+	for _ca_t in $NODES; do
+		_ca_row=$(target_baseline "$_ca_t")
+		if [ -z "$_ca_row" ]; then
+			echo "$_ca_t: 两台集群的 API 里都没有这台 Node（先确认它属于哪套集群）"
+			_ca_bad=1
+			continue
+		fi
+		_ca_cl=$(printf '%s' "$_ca_row" | cut -f2)
+		_ca_want=$(ca_fingerprint_want "$_ca_cl")
+		_ca_out=$(ssh_node "$_ca_t" 'p=$(grep -m1 clientCAFile /etc/kubernetes/kubelet-config.yaml 2>/dev/null | sed "s/.*clientCAFile:[[:space:]]*//" | tr -d "\""); [ -n "$p" ] || p=/etc/kubernetes/ssl/ca.crt; printf "%s\n" "$p"; openssl x509 -in "$p" -noout -pubkey 2>/dev/null | openssl pkey -pubin -outform der 2>/dev/null | sha256sum | cut -d" " -f1')
+		_ca_path=$(printf '%s' "$_ca_out" | sed -n 1p)
+		_ca_got=$(printf '%s' "$_ca_out" | sed -n 2p)
+		if [ -z "$_ca_got" ]; then
+			echo "$_ca_t: 读不到 kubelet 的 CA 文件（$_ca_path）——归属读不出来，hub 会记成未接入"
+			_ca_bad=1
+		elif [ "$_ca_got" != "$_ca_want" ]; then
+			echo "$_ca_t: kubelet CA 指纹 $_ca_got ≠ 集群 $_ca_cl 登记的 $_ca_want——归属读不出来，hub 会记成未接入"
+			_ca_bad=1
+		fi
+	done
+	if [ "$_ca_bad" = 0 ]; then
+		echo "$NODE_COUNT 台目标机器的 kubelet CA 与各自集群登记一致（归属读得出来）"
+		return 0
+	fi
+	echo "有机器归属读不出来：它会被 hub 记成未接入，搬运与按集群升级都会漏掉它——先修机器，或把它从 --nodes 里拿掉"
+	return 1
 }
 
 # target_node_in <集群> <序号>：按基线挑一台该集群的机器，换成 hub 视图里的名字。
@@ -864,6 +915,7 @@ phase_p3_views() {
 	run_step p3 nodes-movable 0 -- run_nf nodes --movable
 	run_step p3 nodes-plain 0 -- run_nf nodes --plain
 	run_step p3 nodes-one 0 -- run_nf nodes "$(first_node)"
+	run_step p3 attribution-readable 0 -- check_attribution
 	run_step p3 nodes-unknown-name 1 -- run_nf nodes cn-not-exist
 	run_step p3 nodes-discover-a 0 -- run_nf nodes --discover --in "$_p3_a"
 	run_step p3 config-check-hub 0 -- run_nf config check --role hub

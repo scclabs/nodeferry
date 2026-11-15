@@ -22,14 +22,21 @@
 | 角色 | 占位 | 本轮（测试环境） | 说明 |
 | --- | --- | --- | --- |
 | 执行机 | `exec-01` | `mn-192-168-3-21`（`maas-mc01`，root） | hub + 提交面；`~/.kube/{maas,mlops}.yaml` |
-| 节点 | `cn-a1`…`cn-a5` | `cn-192-168-3-50`…`-54`（5 台） | 执行机经 root SSH 逐台推二进制 |
+| 节点 | `cn-a1`…`cn-a5` | `cn-192-168-3-50`…`-54`（**本轮用 50/52/53/54 四台**） | 执行机经 root SSH 逐台推二进制；`--nodes` 写 SSH 能连到的地址（IP） |
 | 集群 A | `maas` | `~/.kube/maas.yaml` | 归属与 Node 登记以 `kubectl get no` 为准 |
 | 集群 B | `mlops` | `~/.kube/mlops.yaml` | 搬运的目标/源，两个方向都要跑 |
 | 被测产物 | — | `make build-linux-amd64` | 记录 `VERSION` + commit；带 `.sha256` |
 | 上一发布版 | — | 上一 tag 的同一构建方式 | 升级路径需要它做起点 |
 
-前置：执行机能免密 root SSH 到 5 台节点；两份 kubeconfig 可用；执行机与节点上**没有**第二个
+前置：执行机能免密 root SSH 到目标节点；两份 kubeconfig 可用；执行机与节点上**没有**第二个
 动同一批机器的机制（旧的 crontab / 守护进程必须先停——两套机制同时动手，出的问题无法归因）。
+
+**目标机器还得"归属读得出来"**：kubelet 用的那份集群 CA，指纹必须等于它所在集群登记的那一枚
+（P3 的 `attribution-readable` 会逐台核）。对不上或读不到（kubelet 没跑、CA 文件被删掉）时，
+hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过**它、`move` 会说"这台不在源集群里"，
+而它在线视图里看着还是绿点。真机 2026-11-16：51 号机在验收途中被外面的人重置（kubelet 停、
+`/etc/kubernetes/ssl` 清空），于是升级漏掉它、门禁收回后它被拒在门外——那台机器这一轮就不该进
+`--nodes`。
 
 ## 2. 两条入口路径
 
@@ -65,6 +72,8 @@
   不是读一次就判——读一次会把"刚重启完还没回来"记成失败，后面整串跟着红。
 - **喂 hub 认的那个名字**：搬运/下发用视图里的名字（脚本现场解析），`--nodes` 给的 SSH 地址只用来连；
   kubectl 侧另按集群里的 node 名核。两边叫法不同是常态（用 IP 装就叫 IP，用 node 名装就叫 node 名）。
+- **"全在线"= 目标机器一台不缺**，不是"在线台数够"：比台数会让"掉了一台、另有别的 agent 在线"的
+  现场静默通过，下游按集群升级就漏掉那台（真机 2026-11-16 的 51 号机）。
 - **等批次跑完再发下一条**：`move --detach` 把批次留在后台跑，hub 一次只允许一个批次；
   不等就发下一条会被"已有批次在运行"整批拒绝（真机踩到：P5 之后整串 move 全红，看着像搬运坏了）。
 - **装机收敛重跑**：装机命令反复执行到退 0。上一发布版若带"新签一枚入网凭据就崩"的缺陷
@@ -79,7 +88,7 @@
 | **P1a 从零部署** | `sh install.sh install` → `hub init --kubeconfig ~/.kube/maas.yaml --kubeconfig ~/.kube/mlops.yaml` → `nodes --discover --in <集群> --plain`（两台集群各发现一次、合并去重）→ `agent install --from-file f` | 退 0；`listen.address` 是节点可达的真实 IP；5 台四个键值行齐全（`machineId/installed/enrolled/unit`）；名单一次性登记、hub 只重启一次 |
 | **P1b 装上一发布版** | 上一版二进制 + `install.sh install` → `hub init` → 装机候选同上（两台集群各发现一次）→ `agent install --from-file f` | 同上；另记 `version`（确认起点确实是上一版） |
 | **P2 升级（默认路径）** | 待测版 + `install.sh update` → `hub init`（换二进制 + 重启 hub）→ 观察"最低支持版本"门禁 → `agent upgrade --in maas` / `--in mlops`（该集群里没机器就按"无机器"记，不算失败）→ `status` 全绿 → 收回 `minAgentVersion: ""` 再重启 hub | 升级期间不丢在线视图、不重发凭据、不重写 `agent.yaml`；节点二进制换新且内容一致时不动；旧版留 `.bak`；升级完 `status` 里 5 台都报新版本；`agent doctor` 每台 FAIL 0；门禁行为与[运行手册 §0.1](runbook.md) 写的一致 |
-| **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report` | 5 台在线、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
+| **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report`；逐台核**归属可读**（kubelet CA 指纹 == 集群登记的那一枚） | 目标机器一台不缺、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
 | **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错（`verify` 是"住进目标集群了吗"的验收动作，放在 P5 搬完之后跑） | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
 | **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清 |
 | **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](refactor/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |

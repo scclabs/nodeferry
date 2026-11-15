@@ -430,6 +430,12 @@ func TestSubmitRefusesMixedClustersWithoutFrom(t *testing.T) {
 // 占位流一被派发就崩（那是刻意的：占位流只用于"只看受理"的测试）。
 func (f *fixture) onlineRealAgent(t *testing.T, mut func(*nodefacts.Identity)) {
 	t.Helper()
+	f.onlineRealAgentWith(t, mut, fakeHandlers{})
+}
+
+// onlineRealAgentWith 同 onlineRealAgent，但动作实现由调用方给出（例如让 facts 带回一份新身份）。
+func (f *fixture) onlineRealAgentWith(t *testing.T, mut func(*nodefacts.Identity), handlers contract.ActionHandler) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	kp, certPEM := f.enrolled(t, ctx)
@@ -455,7 +461,7 @@ func (f *fixture) onlineRealAgent(t *testing.T, mut func(*nodefacts.Identity)) {
 	if err != nil {
 		t.Fatalf("开动作流失败: %v", err)
 	}
-	go func() { _ = contract.ServeActionChannel(ctx, stream, fakeHandlers{}) }()
+	go func() { _ = contract.ServeActionChannel(ctx, stream, handlers) }()
 	waitFor(t, func() bool {
 		v, ok := f.srv.NodeView(testMachineID)
 		return ok && v.HasChannel && contract.DeriveMembership(v.Identity, f.srv.reg).Known()

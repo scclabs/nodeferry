@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
@@ -98,6 +99,11 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
 	}
 	res.State = contract.StateSucceeded
 	res.Value = value
+	// facts 回执里带回来的正是归属判据要的那几个量（见 nodefacts.Facts.Identity）：把它并进在线视图。
+	// 这样 `status` / `nodes` 的归属跟着**节点的事实**走，而不是跟着连接走——顺带给出一个手动刷新开关：
+	// `nodeferry hub dispatch --node <这台> --action facts`。合并按采集时刻单调，重放的历史回执
+	// 不会把视图拉回去。
+	s.absorbFactsIdentity(t.MachineID, value)
 	// 验收的结论写在**结果里**（一组 CheckResult），不在“动作跑没跑成”上：agent 只报比对结论，
 	// 判“这台到底算不算通过”是 hub 的事（契约 §2.5）。不判的话，一条 FAIL 的验收会让批次报成
 	// “全部成功”、退出码 0，而现场那台机器其实没过关——真机第一次跑 verify 时，一条假 FAIL
@@ -113,6 +119,23 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
 	s.log.Info("动作完成", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action,
 		"state", res.State)
 	return res
+}
+
+// absorbFactsIdentity 把 facts 回执里的身份并进在线视图（节点最近一次自报的事实就是真相）。
+//
+// 为什么放在 DispatchTask 里：所有动作的回执都经过这一个出口，而 facts 的结果里已经带着归属判据的
+// 全部输入（nodefacts.Facts.Identity）。判据本身（contract.DeriveMembership）一个字都不改，
+// 换的只是喂给它的输入有多新——这正是"刚搬完的机器显示旧集群"那个坑的另一半出口。
+func (s *Server) absorbFactsIdentity(machineID string, value any) {
+	facts, ok := value.(nodefacts.Facts)
+	if !ok {
+		return // 不是 facts 的回执（别的动作不带这份事实），什么都不做
+	}
+	if !s.sessions.updateIdentity(machineID, facts.Identity()) {
+		return
+	}
+	s.log.Info("用 facts 回执刷新在线视图的身份", "machineId", machineID,
+		"collectedAtUnix", facts.CollectedAt.Unix(), "ca", shortFingerprint(facts.CAFingerprint))
 }
 
 // failedVerifyChecks 把“不通过的检查项”翻成给人看的一句话（名字 + 原因）。

@@ -38,8 +38,8 @@ func (a *App) newStatusCmd() *cobra.Command {
 		Short: "查看 hub 在线视图与批次进度",
 		Long: `查看 hub 的在线视图（连接与心跳 + 每台现在属于哪套集群）与批次运行态。
 
-“在线”不等于“健康”：心跳只证明通道活着；归属来自节点连接时自报的身份摘要，是一份快照。
-要可迁移清单（含逐台理由）用 nodeferry nodes：本命令不逐台判，免得某套集群的 API 半死不活时把这张表也拖住。
+“在线”不等于“健康”：心跳只证明通道活着；归属来自节点自报的身份摘要（连接时上报一次，身份被动作改写后会重新声明），
+是一份快照，因此表里连着“归属采集”时刻一起显示。要可迁移清单（含逐台理由）用 nodeferry nodes：本命令不逐台判，免得某套集群的 API 半死不活时把这张表也拖住。
 批次运行态不落盘：hub 重启后视图靠 agent 重连恢复，批次要重新提交。
 
 退出码：0 正常；1 执行机配置不可用；2 用法错；4 连不上 hub（本命令不提交批次，不会退 3）`,
@@ -104,9 +104,9 @@ func (a *App) printNodes(nodes []*wire.NodeStatus) {
 	fmt.Fprintln(a.Out, "（在线 = 心跳新鲜，不代表节点健康；归属与候选清单见 `nodeferry nodes`）")
 	table := make([][]string, 0, len(rows))
 	for _, r := range rows {
-		table = append(table, []string{r.Name, r.Cluster, r.Online, r.Heartbeat})
+		table = append(table, []string{r.Name, r.Cluster, r.IdentityAt, r.Online, r.Heartbeat})
 	}
-	writeTable(a.Out, []string{"名字", "集群", "在线", "最后心跳"}, table)
+	writeTable(a.Out, []string{"名字", "集群", "归属采集", "在线", "最后心跳"}, table)
 }
 
 // hubUptimeText 说清 hub 跑了多久（空 = 老 hub 没这一项）。

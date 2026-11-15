@@ -35,6 +35,10 @@ type Dispatcher struct {
 	handlers registry
 	// now 可注入，便于把"落盘时间"钉在测试里（P3 的文件版会按它排序）。
 	now func() time.Time
+	// onIdentityChange 在**会改写集群身份的动作**（contract.Action.IdentityChanging）执行完之后
+	// 被调用一次，**成功与失败都调**。它是 agent 侧"改了就重新声明"的落点
+	//（见 Agent.declareIdentity）；为空表示不做这件事（测试与只读用法）。
+	onIdentityChange func(ctx context.Context)
 }
 
 // NewDispatcher 构造分发器。handlers 里出现白名单之外的动作会当场报错：
@@ -70,6 +74,18 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 		return nil, fmt.Errorf("本机没有实现动作 %s：拒绝执行（已注册的动作有 %s）。"+
 			"这不是失败流，后续动作仍会正常执行", req.Action, d.registered())
 	}
+	// 身份可能刚被改写：交给会话外的那一层重新声明一次（见 Agent.declareIdentity）。
+	//
+	// 为什么用 defer 放在这一个位置：RunAction 的返回路径有很多条（幂等回放、参数解不开、
+	// 落盘失败、成功、失败、unknown），而"会改身份的动作"每一条都值得重新声明一次——它们的共同点是
+	// "这次下发可能已经动过手"。defer 在返回**之前**执行，因此动作结果先落盘（先落盘、后回执不变），
+	// 声明也随它一起落在回执之前：人看到批次报成功时，视图里的归属已经是对的。
+	// 判据只此一处（contract.IdentityChanging）：漏一个动作的后果正是"搬完的机器还属于旧集群"。
+	defer func() {
+		if req.Action.IdentityChanging() && d.onIdentityChange != nil {
+			d.onIdentityChange(ctx)
+		}
+	}()
 
 	// 幂等：重复下发的 actionId 只回上次结果（契约 §3.3 Z7x 行）。
 	if stated, found, err := d.journal.Lookup(ctx, req.ActionID); err != nil {

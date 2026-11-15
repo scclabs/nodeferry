@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 )
 
 // 本文件测的是「hub 推来的动作帧，agent 怎么办」——契约 §3.3/§3.4/§3.5 的落地。
@@ -315,6 +316,58 @@ func TestStreamDropReconnectsAndReHandshakes(t *testing.T) {
 	// 身份没有被重造：重连不重新入网（证书还在、还没到 70%）。
 	if _, _, enrolls, renews, _ := env.hub.counters(); enrolls != 0 || renews != 0 {
 		t.Fatalf("已有有效证书时重连不该入网或续期，实际 enroll=%d renew=%d", enrolls, renews)
+	}
+}
+
+// TestIdentityRedeclaredOnlyAfterIdentityChangingActions 钉住"改了就重新声明"（R2）。
+//
+// 为什么这件事必须有用例：身份被动作改写之后，hub 手里那份归属就过期了，而 Hello 只在连接建立时
+// 报一次——真机 2026-11-15 的表现是"刚搬走的机器在 status/nodes 里仍属于旧集群、冷却判据因此没有
+// 输入"。这里盯住两件事：改身份的动作会声明（成败都声明），只读动作不会。
+func TestIdentityRedeclaredOnlyAfterIdentityChangingActions(t *testing.T) {
+	env := newTestEnv(t, map[contract.Action]ActionFunc{
+		contract.ActionFacts: func(context.Context, any) (any, error) {
+			return nodefacts.Facts{}, nil
+		},
+		contract.ActionReset: func(context.Context, any) (any, error) {
+			// 刻意失败：cutover/reset 停在半路时身份同样已经变了，
+			// 那正是最需要让 hub 知道现状的时候，所以失败也必须声明。
+			return nil, errString("故意失败：清到一半")
+		},
+	})
+	env.trustHubCA(t)
+	env.writeEnrolledCert(t, 0)
+
+	opts := env.defaults()
+	// 身份采集要先展开节点工作目录（窗口凭据判据就在里面）：给一个真实存在的目录，
+	// 采集才会走完并真的声明一次。目录内容与本用例无关——测的是"有没有声明、带上采集时刻没有"。
+	opts.ToolsDir = t.TempDir()
+
+	_, cancel, done := startAgent(t, opts)
+	defer func() { cancel(); _ = waitRun(t, done) }()
+	env.hub.waitStream(t)
+
+	// 只读动作：不改任何东西，也就不该白白多采一遍身份、多发一次 RPC。
+	env.hub.sendActionFrame(t, "facts-1", contract.ActionFacts, contract.FactsArgs{})
+	if receipt := env.hub.waitReceipt(t, "facts-1"); receipt.GetError() != "" {
+		t.Fatalf("facts 不该失败：%s", receipt.GetError())
+	}
+	if n := env.hub.identityReportCount(); n != 0 {
+		t.Fatalf("只读动作不该触发身份重新声明，实际收到 %d 次", n)
+	}
+
+	// 改身份的动作（这里让它失败）：回执之后必须有一次重新声明。
+	env.hub.sendActionFrame(t, "reset-1", contract.ActionReset, contract.ResetArgs{Targets: []string{"/etc/nodeferry"}})
+	if receipt := env.hub.waitReceipt(t, "reset-1"); receipt.GetError() == "" {
+		t.Fatal("这个动作本来就是要失败的，回执里应当带错误")
+	}
+	report := env.hub.waitIdentityReport(t)
+	if report.GetMachineId() != testMachine {
+		t.Fatalf("声明里的 machine-id = %q，期望 %q", report.GetMachineId(), testMachine)
+	}
+	if report.GetIdentity().GetCollectedAtUnix() == 0 {
+		// 采集时刻是 hub 侧"旧摘要不许盖新摘要"的唯一依据（见 sessions.updateIdentity）。
+		t.Fatal("声明里必须带采集时刻：hub 靠它做单调合并，缺了就只能是垃圾进垃圾出")
 	}
 }
 

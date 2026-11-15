@@ -111,7 +111,7 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 
 | 契约面 | 谁跟谁 | 传输与鉴权 | 契约 |
 | --- | --- | --- | --- |
-| **节点面** | hub ↔ agent | mTLS（TLS 1.3），六个 RPC：`Hello`/`Heartbeat`/`Enroll`/`Renew`/`ActionChannel`/`ReportState` | [身份与协议契约](docs/refactor/contract-identity-protocol.md) |
+| **节点面** | hub ↔ agent | mTLS（TLS 1.3），七个 RPC：`Hello`/`Heartbeat`/`Enroll`/`Renew`/`ActionChannel`/`ReportState`/`ReportIdentity` | [身份与协议契约](docs/refactor/contract-identity-protocol.md) |
 | **提交面** | move ↔ hub | 本机 unix socket `~/.nodeferry/hub.sock`（0600，目录 0700），鉴权 = 对端 uid 必须等于 hub 的 uid（内核 `SO_PEERCRED`/`LOCAL_PEERCRED`），**不提供 TCP 提交入口** | [提交面契约](docs/refactor/contract-submit.md) |
 
 - hub 不碰节点本地事实、不落动作台账：**节点是唯一事实源**（动作结果先落节点本地进度、再回报），

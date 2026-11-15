@@ -79,6 +79,29 @@ func TestMovableYesWhenEverythingChecksOut(t *testing.T) {
 	}
 }
 
+// TestMovableUnknownWhenInferredSourceHasNoRegistration 钉住"资产视图与提交面同判"。
+//
+// 现场（2026-11-15）：hub 手里的归属还是旧集群，而旧集群那条 Node 登记早在上一次搬离时就被清掉了。
+// 提交面（readiness，缺省 --from 走推断）会整批拒绝，理由是"拿可能过期的归属去空读冷却判据"；
+// 资产视图如果还说"能搬"，人就会拿一份 `nodes --movable` 出来的清单去提交，然后被拒——
+// 表说能搬、命令说不行，两边都不可信了。所以这里必须是 unknown（判据读不到不能当通过）。
+func TestMovableUnknownWhenInferredSourceHasNoRegistration(t *testing.T) {
+	f := newFixture(t)
+	f.onlineWithIdentity(t, nil) // cluster-a 的完整成员
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
+
+	_, movable, reason := f.movable(t, true)
+	if movable != MovableUnknown {
+		t.Fatalf("可迁移 = %q（%s），期望 unknown", movable, reason)
+	}
+	// 理由要能照做：点明矛盾（源集群里没有登记）、给出采集时刻与下一步。
+	for _, want := range []string{"没有这台机器的 Node 登记", "身份摘要采集于", testName} {
+		if !strings.Contains(reason, want) {
+			t.Errorf("原因里应当含 %q，实际 %q", want, reason)
+		}
+	}
+}
+
 func TestMovableNoForEveryBlocker(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -155,17 +178,38 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 }
 
 func TestMovableUnknownWhenCriterionUnreadable(t *testing.T) {
-	f := newFixture(t)
-	f.onlineWithIdentity(t, nil)
-	// 归属读得出来（身份摘要里有 CA），但**冷却判据读不到**（集群 API 不可达）。
-	f.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("集群 API 连不上") }
-
-	_, movable, reason := f.movable(t, true)
-	if movable != MovableUnknown {
-		t.Fatalf("判据读不到时可迁移 = %q（%s），必须是 unknown——判据读不到不能当通过", movable, reason)
+	// "读不到"有两种形态，两种都必须是 unknown：拿不到源集群的登记凭据，以及凭据可用但**这一台**
+	// 读不出来（API 报错）。后者曾经被判成"否"（理由却写着"读不到"）——那只在拿不到凭据时才成立，
+	// 而对外承诺是"冷却读不到时可迁移未知"。
+	cases := []struct {
+		name        string
+		sourceNodes func(string) (nodeReader, error)
+	}{
+		{
+			name:        "拿不到源集群的登记凭据",
+			sourceNodes: func(string) (nodeReader, error) { return nil, errors.New("集群 API 连不上") },
+		},
+		{
+			name: "凭据可用，但这一台读不出来（API 报错）",
+			sourceNodes: func(string) (nodeReader, error) {
+				return fakeNodes{err: errors.New("API 不可达")}, nil
+			},
+		},
 	}
-	if !strings.Contains(reason, "读不到") {
-		t.Errorf("unknown 的原因要说清\"读不到\"，实际 %q", reason)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.onlineWithIdentity(t, nil)
+			f.srv.sourceNodes = tc.sourceNodes
+
+			_, movable, reason := f.movable(t, true)
+			if movable != MovableUnknown {
+				t.Fatalf("判据读不到时可迁移 = %q（%s），必须是 unknown——判据读不到不能当通过", movable, reason)
+			}
+			if !strings.Contains(reason, "读不到") {
+				t.Errorf("unknown 的原因要说清\"读不到\"，实际 %q", reason)
+			}
+		})
 	}
 }
 

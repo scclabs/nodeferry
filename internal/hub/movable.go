@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -66,19 +67,40 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 	// 一套慢 API 拖到超时（readiness 那边由提交方自己控制 ctx）。
 	coolCtx, cancel := context.WithTimeout(ctx, movableCoolingTimeout)
 	defer cancel()
-	skip, note := s.checkCooling(coolCtx, entry, v, srcCli, false)
+	// 源集群的 Node 只读一次：下面两件事（"归属与集群侧对不对得上"与冷却判据）读的是同一个对象。
+	// 分工与 readiness 完全对齐（那边也是先 sourceNode 再 checkCoolingNode）——两处各读一遍，
+	// 不只浪费一次集群 API，还会让两件事看到不同的时刻。
+	srcNode, srcNodeErr := s.sourceNode(coolCtx, entry, v, srcCli)
+	if errors.Is(srcNodeErr, errSourceNodeAbsent) {
+		// **资产视图与提交面必须同判**（就绪核对里那道"推断值专属核对"，见 submit.go）：归属说它是
+		// X 的完整成员，而 X 里没有这台机器的 Node 登记——一个完整成员在自己的集群里一定有 Node
+		// 对象，所以这个矛盾说明**这份归属快照已经过期**（真机 2026-11-15：刚被搬走，cutover 之后
+		// 源集群那条登记就被 hub 自己删了，而 agent 还没重新声明）。
+		//
+		// 判据读不到时不能当通过，这里连"能搬"都不许说：否则资产视图会推荐一台刚落地的机器，
+		// 而提交面要么拒绝它（清单说能搬、提交却被拒），要么在显式 --from 下放行一次没有冷却护栏的搬运。
+		return MovableUnknown, fmt.Sprintf("归属存疑（%s 里没有这台机器的 Node 登记）：hub 手里的身份摘要采集于 %s；"+
+			"这份快照很可能已经过期——刚搬完、agent 还没重新声明。先核实它现在属于哪套集群"+
+			"（`nodeferry nodes %s --why`）；节点会把最新身份带回来，不必手工改表",
+			m.Cluster, identityAgeText(v, s.now()), entry)
+	}
+	skip, note := s.checkCoolingNode(entry, v, srcNode, srcNodeErr, false)
+	if note != "" {
+		// 今天到不了这里：唯一会产生 note 的情形（源集群里没有登记）已经在上面拦下。留着它是因为
+		// note 的语义属于 checkCoolingNode；将来它再添一种"判据不适用"时，这里宁可说"未知"，
+		// 也不再回到"能搬"——资产视图说错"能搬"的代价不对称。
+		return MovableUnknown, fmt.Sprintf("%s 的完整成员；但%s", m.Cluster, note)
+	}
 	if skip == nil {
-		// note 非空 = 冷却这条判据不适用（源集群里已经没有这台机器的登记，
-		// 那正是上一次搬离成功的正常结果）。照抄 note，不要编一句"冷却通过"——
-		// 两者的证据不同，事后的可核对性也不同。
-		if note != "" {
-			return MovableYes, fmt.Sprintf("%s 的完整成员；%s", m.Cluster, note)
-		}
 		return MovableYes, fmt.Sprintf("%s 的完整成员；冷却通过（源集群 Node 年龄 ≥ %s）",
 			m.Cluster, roundDuration(s.cfg.Limits.Cooldown.Std()))
 	}
 	// 区分"冷却没过"与"判据读不到"：前者是明确的 no，后者只能是 unknown。
-	if srcErr != nil || srcCli == nil {
+	//
+	// "读不到"有两种：源集群的**登记凭据拿不到**（srcErr / srcCli），以及**这一台读不出来**
+	// （srcNodeErr：API 连不上，或读的过程中出过错）。两者都不能当通过——`nodes` 对外的承诺是
+	// "冷却读不到时可迁移未知"，那就得对每一种读不到都成立，而不是只在拿不到凭据时成立。
+	if srcErr != nil || srcCli == nil || srcNodeErr != nil {
 		return MovableUnknown, fmt.Sprintf("冷却判据读不到（需要 %s 的集群 API）：%s", m.Cluster, skip.GetReason())
 	}
 	return MovableNo, skip.GetReason()

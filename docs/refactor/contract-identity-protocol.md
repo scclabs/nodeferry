@@ -39,14 +39,17 @@
 | `Renew` | agent → hub | 是（同一 CSR 重放返回同一证书） | 否 | 在已建立的 mTLS 上续期（§2.3） |
 | `ActionChannel` | hub → agent 指令 / agent → hub 回执（一条双向流） | **是**（`actionId`） | 是 | 唯一能产生**破坏性**副作用的入口；`verify` 的可选 `PULL_IMAGES` 默认关闭（[动作契约](contract-actions.md) §2.5） |
 | `ReportState` | agent → hub | 是（幂等覆盖） | 否 | 上报本地动作进度与结果，重连即报 |
+| `ReportIdentity` | agent → hub | 是（按 `collected_at_unix` **单调**合并：旧摘要收到但不采纳） | 否 | 会话中途重新声明身份：身份被动作改写（`cutover` / `join` / `reset`）后在同一条连接上重报一次（§3.2） |
 
-**RPC 的落地**：生成代码在 `internal/wire/agent_grpc.pb.go`（服务端接口 `wire.NodeAgentServer`）。**六个 RPC 全部由 hub 提供、agent 只调用**——这是「hub 是唯一监听方、agent 零入站」的直接后果（§1 入站监听行、§4 节点侧行）。
+**RPC 的落地**：生成代码在 `internal/wire/agent_grpc.pb.go`（服务端接口 `wire.NodeAgentServer`）。**七个 RPC 全部由 hub 提供、agent 只调用**——这是「hub 是唯一监听方、agent 零入站」的直接后果（§1 入站监听行、§4 节点侧行）。
 
 动作因此不再表现为「hub 调 agent 的 unary」，而是 **`ActionChannel` 一条双向流**：agent 拨入后开流，hub 在流上写动作帧、agent 在流上写回执帧（下行是参数、上行是结果，靠 `actionId` 一一对应）。语义一个字没改：回执必须自报 `actionId` 与动作名，对不上就丢弃（`GRPCChannel.Run` 里那条读循环负责这件事）。hub 侧用 `internal/contract.NewGRPCChannel(stream, batchID)` 把服务端流包成 `NodeChannel`；agent 侧用 `internal/contract.ServeActionChannel` 消费这条流。
 
 > 修订记录（2026-11-16）：本文件原先写「U3 在 agent 侧实现 `NodeAgentServer`」并让 hub 经 `GRPCChannel` 调 `RunAction`，与「agent 零入站」以及「agent 证书只签 ClientAuth」直接冲突（一条 HTTP/2 连接上两端不能各自当服务端）。改成双向流后两处矛盾一起消失。
 >
 > 修订记录（2026-11-17）：**入网首跳的 TLS 客户端认证就此定死**：agent 不带客户端证书，hub 侧用 `tls.VerifyClientCertIfGiven`；Enroll 之前的可达面一律由应用层校验（token + 预登记 machine-id + 对端 IP）。理由：若改成「agent 带一张临时自签证书」，hub 就得用 `RequireAnyClientCert`——握手层放弃链校验之后，链校验必须写第二份，而且任何一个漏检的 RPC 都会静默放行；而「没有证书」在 `VerifyClientCertIfGiven` 下是**显式可判**的（`peer.AuthInfo` 里没有已校验链）。入网成功后 agent 重新拨一次连接，那一跳才是 §1 意义上的 mTLS。
+>
+> 修订记录（2026-11-15，真机）：身份摘要从「只在连接/重连时报一次」改为**「节点自报即可更新」**——新增 `ReportIdentity`（身份被动作改写后在同一条连接上重新声明）、hub 侧按采集时刻单调合并、`facts` 回执里的身份也并进在线视图，并且 `status` / `nodes` 的默认表格必须显示采集时刻。触发它的是现场现象：`move` 成功后 `nodes` / `status` 仍显示旧集群、`可迁移=是`，而冷却判据因此读不到任何东西。
 
 `Heartbeat` 的实现形态是 **agent 发起的 unary 调用 + hub 应答**，不维护双向流状态：§3.2 的「连续 N 次未收到即判离线」仍然成立，应答只是给 agent 一个明确的在网信号。
 
@@ -140,9 +143,12 @@
 - agent 断连后指数退避重连：1s → 2s → … → 上限 30s，带抖动；重连成功先发 `ReportState` 补报本地进度。
 - 心跳只表达"通道活着"，**不表达"节点健康"**——健康与否由事实（`facts`）与集群 API 判定。
 
-**在线视图还带一份"这台现在算谁的"的身份摘要**（2026-11-15，U6）。`Hello` 的 `identity` 字段带上一份**只读、极轻**的摘要（CA 指纹、`kubelet.conf` 在不在、客户端证书 CN、kubelet 是否在跑、代理 upstream、窗口凭据在不在、采集时刻），由 hub 与执行机上的注册表推出归属。三条纪律：
+**在线视图还带一份"这台现在算谁的"的身份摘要**（2026-11-15，U6）。`Hello` 的 `identity` 字段带上一份**只读、极轻**的摘要（CA 指纹、`kubelet.conf` 在不在、客户端证书 CN、kubelet 是否在跑、代理 upstream、窗口凭据在不在、采集时刻），由 hub 与执行机上的注册表推出归属。四条纪律：
 
-- **它是快照，不是健康状态**：摘要只在 `Hello` / 重连时采集一次，因此展示与告警**必须带上 `collected_at_unix`**（"采集于 12:03:41"）；把它当实时状态用，会让人对着几分钟前的数据做判断。
+- **它是快照，不是健康状态**：摘要只在"节点自报"的时刻采集（`Hello` / 重连、身份被动作改写后的 `ReportIdentity`、`facts` 回执），因此展示与告警**必须带上 `collected_at_unix`**（"采集于 12:03:41"）——`status` 与 `nodes` 的默认表格里就有"归属采集"这一列（真机 2026-11-15：表上没有任何提示，人只能开始怀疑数据坏了）。
+- **改了就重新声明**：身份会在动作里被改写（`cutover` 清身份 / `join` 装新身份 / `reset` 清场），而一条常驻连接可以跨越很多次搬运。agent 因此在**会改身份的动作执行完之后**（成功与失败都算：cutover 停在半路时身份同样已经变了）用 `ReportIdentity` 在同一条连接上重报一次；hub 按 `collected_at_unix` **单调合并**——旧摘要一律不采纳，并如实回 `accepted=false`（乱序与重试都会送来旧摘要，"旧盖新"正是这次要修的病）。
+  - 不采用**周期性重采**：心跳只表达"通道活着"，让它顺带改变归属会把两件事混成一件。
+  - 不采用**搬完强制重连**：断开会把动作流一起废掉，而搬运中途断流会让后续动作发不下去。
 - **采集失败不阻断连接**：采不到就不带这个字段（展示为"未知"）。把"看不到归属"升级成"节点连不上"，等于让排障工具自己变成故障源。
 - **不参与准入**：准入只看 `machine-id` 与证书（§2.1）。让自报的身份影响准入，等于给节点开了一条"自己声明自己属于谁"的路。
 

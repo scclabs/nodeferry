@@ -87,6 +87,10 @@ type Agent struct {
 	pipe        Pipe
 	inspection  certInspection
 	invalidated chan struct{}
+	// cachedMachineID 是 machineID() 在 Run 里解析出来的那一份（/etc/machine-id 或注入值）。
+	// 身份重新声明发生在动作流的 goroutine 上，因此与 pipe 一起用 mu 保护，
+	// 而不是让两处各读一遍文件（两处解析就可能出现"证书里的"与"请求体里的"不一致）。
+	cachedMachineID string
 	// journal 是本地进度账（动作分发器与 ReportState 共用同一个来源）。
 	journal Journal
 	// ownedJournal 表示这份账是 New 打开的（Run 退出时由 agent 负责关闭）。
@@ -152,13 +156,17 @@ func New(opts Options) (*Agent, error) {
 		}
 		return nil, err
 	}
-	return &Agent{
+	ag := &Agent{
 		opts:         opts,
 		journal:      journal,
 		ownedJournal: ownedJournal,
 		dispatcher:   disp,
 		invalidated:  make(chan struct{}),
-	}, nil
+	}
+	// 身份被动作改写（cutover / join / reset）之后，agent 在**同一条连接上**重新声明一次。
+	// 挂在这里而不是塞进各动作实现里："哪些动作会改身份"就只留一份判据（contract.IdentityChanging）。
+	disp.onIdentityChange = ag.declareIdentity
+	return ag, nil
 }
 
 // closeJournal 关闭我们自己打开的进度账（注入的账由调用方负责关闭）。
@@ -199,6 +207,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// 记下来：会话中途的"重新声明身份"（declareIdentity）要用同一个值，
+	// 不能各自再读一次 /etc/machine-id（两处解析就可能出现"证书里的"与"请求体里的"不一致）。
+	a.setMachineID(machineID)
 	a.log().Info("agent 启动", "machineId", machineID, "hub", a.opts.Config.Hub,
 		"binaryVersion", version.Version, "protocolVersion", version.Protocol,
 		"stateDir", a.opts.StateDir, "heartbeat", a.opts.Config.Heartbeat.String())
@@ -444,6 +455,57 @@ func (a *Agent) nodeIdentity(ctx context.Context) *wire.NodeIdentity {
 // identityCollectTimeout 是身份采集的时间上界（它挡在握手前面，必须有上界）。
 const identityCollectTimeout = 10 * time.Second
 
+// identityReportTimeout 是"重新声明身份"这次调用的时间上界：一次采集（identityCollectTimeout）
+// 再加一次 unary RPC 的余量。它挡在动作回执前面，所以必须有上界——宁可少声明一次
+// （下一次重连的 Hello 会兜底），也不能让一次声明把动作结果卡成"超时未知"。
+const identityReportTimeout = identityCollectTimeout + 5*time.Second
+
+// declareIdentity 在**会话中途**重新声明本机身份（契约 §3.2 的补充，线格式见 wire.IdentityReport）。
+//
+// 为什么必须有它：身份会在动作里被改写（cutover 清身份、join 装新身份、reset 清场），而 Hello
+// 只在连接建立时报一次。一条常驻连接可以跨越很多次搬运，于是 hub 手里的归属会停在搬之前——
+// 真机 2026-11-15 的表现是"刚搬走的机器在 status/nodes 里仍属于旧集群、冷却判据因此没有输入"。
+// 断开重连也能让 Hello 重报，但那条路会把动作流一起废掉，而搬运中途断流会让后续动作发不下去。
+//
+// 三个刻意的选择：
+//   - **成败都声明**：cutover 停在半路时身份同样已经变了（旧身份已删、新身份还没装），
+//     那正是最需要说真话的时候；
+//   - 用**脱离动作 ctx 的独立超时**：动作失败常常就是因为它的 ctx 被取消，而"这次动作失败了"
+//     恰恰是最该让 hub 知道现状的时刻；
+//   - **同步**（不另起 goroutine）：这样"动作回执发出时，身份声明已经落地或已经明确失败"，
+//     人看到批次报成功时视图就是对的；上界由 identityReportTimeout 兜住。
+//
+// 声明失败不影响动作本身的结论：只记一条日志，下一次重连的 Hello 会兜底。
+func (a *Agent) declareIdentity(ctx context.Context) {
+	pipe := a.pipeSnapshot()
+	machineID := a.currentMachineID()
+	if pipe == nil || machineID == "" {
+		return // 没有会话（或还没解析出 machine-id）：没有可声明的通道
+	}
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReportTimeout)
+	defer cancel()
+	id := a.nodeIdentity(callCtx)
+	if id == nil {
+		// 采不到就不声明：hub 会保留旧值（并且**绝不**拿一份空摘要去覆盖它）。
+		a.log().Warn("身份重新声明：本次采不到身份摘要，hub 手里的归属可能仍是旧值")
+		return
+	}
+	resp, err := pipe.ReportIdentity(callCtx, &wire.IdentityReport{MachineId: machineID, Identity: id})
+	if err != nil {
+		a.log().Warn("身份重新声明失败：hub 手里的归属可能仍是旧值，下一次重连会补上", "err", err)
+		return
+	}
+	if resp.GetAccepted() {
+		a.log().Info("身份已重新声明", "collectedAtUnix", id.GetCollectedAtUnix())
+		return
+	}
+	// 没被采纳不是失败，但必须留痕：要么 hub 手里那份比这份新（乱序/重试），
+	// 要么它视图里已经没有这个会话（hub 刚重启过，视图是空的）——两种都说明
+	// "这次声明没起作用"，下一次重连的 Hello 会兜底。
+	a.log().Warn("hub 没有采纳这次身份声明：它手里那份更新，或它没有这个会话（hub 重启后在线视图是空的）",
+		"collectedAtUnix", id.GetCollectedAtUnix())
+}
+
 // reportState 把本地进度补报给 hub（契约 §3.5：重连即报）。
 //
 // Pending 是"没到终态"的动作：已经落地的结果由 Lookup 在重复下发时幂等回放，
@@ -667,6 +729,20 @@ func (a *Agent) pipeSnapshot() Pipe {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.pipe
+}
+
+// setMachineID 在 Run 里记下本机 machine-id（解析一次，之后谁要都能拿到同一份）。
+func (a *Agent) setMachineID(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cachedMachineID = id
+}
+
+// currentMachineID 返回 Run 解析出来的 machine-id（还没解析时为空）。
+func (a *Agent) currentMachineID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cachedMachineID
 }
 
 func (a *Agent) currentInvalidated() <-chan struct{} {

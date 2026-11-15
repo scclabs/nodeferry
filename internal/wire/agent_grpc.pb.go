@@ -27,12 +27,13 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	NodeAgent_Hello_FullMethodName         = "/nodeferry.v1.NodeAgent/Hello"
-	NodeAgent_Heartbeat_FullMethodName     = "/nodeferry.v1.NodeAgent/Heartbeat"
-	NodeAgent_Enroll_FullMethodName        = "/nodeferry.v1.NodeAgent/Enroll"
-	NodeAgent_Renew_FullMethodName         = "/nodeferry.v1.NodeAgent/Renew"
-	NodeAgent_ActionChannel_FullMethodName = "/nodeferry.v1.NodeAgent/ActionChannel"
-	NodeAgent_ReportState_FullMethodName   = "/nodeferry.v1.NodeAgent/ReportState"
+	NodeAgent_Hello_FullMethodName          = "/nodeferry.v1.NodeAgent/Hello"
+	NodeAgent_Heartbeat_FullMethodName      = "/nodeferry.v1.NodeAgent/Heartbeat"
+	NodeAgent_Enroll_FullMethodName         = "/nodeferry.v1.NodeAgent/Enroll"
+	NodeAgent_Renew_FullMethodName          = "/nodeferry.v1.NodeAgent/Renew"
+	NodeAgent_ActionChannel_FullMethodName  = "/nodeferry.v1.NodeAgent/ActionChannel"
+	NodeAgent_ReportState_FullMethodName    = "/nodeferry.v1.NodeAgent/ReportState"
+	NodeAgent_ReportIdentity_FullMethodName = "/nodeferry.v1.NodeAgent/ReportIdentity"
 )
 
 // NodeAgentClient is the client API for NodeAgent service.
@@ -59,6 +60,10 @@ type NodeAgentClient interface {
 	ActionChannel(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[Envelope, Envelope], error)
 	// 进度上报：agent 重连即报本地动作进度与结果，hub 据此恢复视图（§3.5）。
 	ReportState(ctx context.Context, in *ReportStateRequest, opts ...grpc.CallOption) (*ReportStateResponse, error)
+	// 身份重新声明：身份被动作改写（cutover 清身份 / join 装新身份 / reset 清场）之后，agent 用它在
+	// **同一条连接上**重新声明一次（§3.2）。Hello 只管连接建立那一刻，而一条常驻连接可以跨越很多次
+	// 搬运——只靠 Hello，hub 的归属会停在搬之前（真机 2026-11-15 就是这么发现归属过期的）。
+	ReportIdentity(ctx context.Context, in *IdentityReport, opts ...grpc.CallOption) (*IdentityReportResponse, error)
 }
 
 type nodeAgentClient struct {
@@ -132,6 +137,16 @@ func (c *nodeAgentClient) ReportState(ctx context.Context, in *ReportStateReques
 	return out, nil
 }
 
+func (c *nodeAgentClient) ReportIdentity(ctx context.Context, in *IdentityReport, opts ...grpc.CallOption) (*IdentityReportResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(IdentityReportResponse)
+	err := c.cc.Invoke(ctx, NodeAgent_ReportIdentity_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // NodeAgentServer is the server API for NodeAgent service.
 // All implementations must embed UnimplementedNodeAgentServer
 // for forward compatibility.
@@ -156,6 +171,10 @@ type NodeAgentServer interface {
 	ActionChannel(grpc.BidiStreamingServer[Envelope, Envelope]) error
 	// 进度上报：agent 重连即报本地动作进度与结果，hub 据此恢复视图（§3.5）。
 	ReportState(context.Context, *ReportStateRequest) (*ReportStateResponse, error)
+	// 身份重新声明：身份被动作改写（cutover 清身份 / join 装新身份 / reset 清场）之后，agent 用它在
+	// **同一条连接上**重新声明一次（§3.2）。Hello 只管连接建立那一刻，而一条常驻连接可以跨越很多次
+	// 搬运——只靠 Hello，hub 的归属会停在搬之前（真机 2026-11-15 就是这么发现归属过期的）。
+	ReportIdentity(context.Context, *IdentityReport) (*IdentityReportResponse, error)
 	mustEmbedUnimplementedNodeAgentServer()
 }
 
@@ -183,6 +202,9 @@ func (UnimplementedNodeAgentServer) ActionChannel(grpc.BidiStreamingServer[Envel
 }
 func (UnimplementedNodeAgentServer) ReportState(context.Context, *ReportStateRequest) (*ReportStateResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ReportState not implemented")
+}
+func (UnimplementedNodeAgentServer) ReportIdentity(context.Context, *IdentityReport) (*IdentityReportResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ReportIdentity not implemented")
 }
 func (UnimplementedNodeAgentServer) mustEmbedUnimplementedNodeAgentServer() {}
 func (UnimplementedNodeAgentServer) testEmbeddedByValue()                   {}
@@ -302,6 +324,24 @@ func _NodeAgent_ReportState_Handler(srv interface{}, ctx context.Context, dec fu
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NodeAgent_ReportIdentity_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(IdentityReport)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeAgentServer).ReportIdentity(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NodeAgent_ReportIdentity_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeAgentServer).ReportIdentity(ctx, req.(*IdentityReport))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // NodeAgent_ServiceDesc is the grpc.ServiceDesc for NodeAgent service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -328,6 +368,10 @@ var NodeAgent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ReportState",
 			Handler:    _NodeAgent_ReportState_Handler,
+		},
+		{
+			MethodName: "ReportIdentity",
+			Handler:    _NodeAgent_ReportIdentity_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

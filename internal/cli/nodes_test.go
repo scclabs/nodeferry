@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/hub"
@@ -303,5 +304,44 @@ func TestNearMissPoolOnlyWhenMovableAndEmpty(t *testing.T) {
 	// 筛出来了：不解释（表里已经有答案）。
 	if pool := nearMissPool(all, nil, "maas", true, all[:1]); pool != nil {
 		t.Fatalf("筛出非空时不该有候选池: %+v", pool)
+	}
+}
+
+func TestDefaultTablesShowWhenMembershipWasCollected(t *testing.T) {
+	// 归属是一份**快照**：默认视图必须连着"它是什么时候采的"一起显示。
+	//
+	// 真机 2026-11-15：机器刚被搬走，而这张表还说它在旧集群、且"可迁移=是"。根因是快照过期，
+	// 但当时表上连一句提示都没有——所以"每次采集的时刻"必须出现在人默认会看的那张表里，
+	// 而不是只藏在 --why 的展开项里。
+	entry := clusterMembershipOf("cn01", "m1", "maas") // IdentityAtUnix = 1700000000
+	entry.Movable = hub.MovableYes
+	entry.MovableReason = "maas 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
+
+	app, out, _ := moveApp()
+	app.printNodes([]*wire.NodeStatus{entry})
+	statusOut := out.String()
+
+	out.Reset()
+	app.printNodeRows(nodeRows([]*wire.NodeStatus{entry}), nodeRows([]*wire.NodeStatus{entry}), true, false)
+	nodesOut := out.String()
+
+	want := time.Unix(1700000000, 0).Local().Format("15:04:05")
+	for name, got := range map[string]string{"status": statusOut, "nodes": nodesOut} {
+		if !strings.Contains(got, "归属采集") {
+			t.Errorf("%s 的默认表格里应当有「归属采集」这一列：\n%s", name, got)
+		}
+		if !strings.Contains(got, want) {
+			t.Errorf("%s 的表格里应当显示采集时刻 %s：\n%s", name, want, got)
+		}
+	}
+
+	// 没上报过身份摘要（老 agent、或本次连接还没上报）：这一格是 —，不是"1970 年采的"。
+	none := node("cn02", "m2", "", "")
+	none.IdentityAtUnix = 0
+	if got := identityAtText(none); got != "—" {
+		t.Errorf("没上报过身份摘要时应当显示 —，实际 %q", got)
+	}
+	if got := identityAtText(entry); !strings.Contains(got, "前）") {
+		t.Errorf("有采集时刻时应当连「多久以前」一起显示，实际 %q", got)
 	}
 }

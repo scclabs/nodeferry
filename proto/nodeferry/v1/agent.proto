@@ -34,6 +34,10 @@ service NodeAgent {
   rpc ActionChannel(stream Envelope) returns (stream Envelope);
   // 进度上报：agent 重连即报本地动作进度与结果，hub 据此恢复视图（§3.5）。
   rpc ReportState(ReportStateRequest) returns (ReportStateResponse);
+  // 身份重新声明：身份被动作改写（cutover 清身份 / join 装新身份 / reset 清场）之后，agent 用它在
+  // **同一条连接上**重新声明一次（§3.2）。Hello 只管连接建立那一刻，而一条常驻连接可以跨越很多次
+  // 搬运——只靠 Hello，hub 的归属会停在搬之前（真机 2026-11-15 就是这么发现归属过期的）。
+  rpc ReportIdentity(IdentityReport) returns (IdentityReportResponse);
 }
 
 message HelloRequest {
@@ -45,9 +49,10 @@ message HelloRequest {
   string machine_id = 4;
   // 节点自报的"身份摘要"：它现在信任谁的 CA、代理指向哪套控制面。
   //
-  // 为什么放在入网握手而不是新开一个 RPC：hub 的归属判定需要的正是这几个量，而它们
-  // 只在"节点主动连上来"时才有机会上报；连接（含重连）时报一次就够了，多一条 RPC
-  // 只会多一处"什么时候才会刷新"的含糊。字段缺失（老 agent）一律按"没上报"处理。
+  // 连接（含重连）时报一次是**下限**，不是全部：身份还会在动作里被改写（cutover / join / reset），
+  // 那时由 ReportIdentity 在同一条连接上再报一次（见服务定义）。"只在连接时上报一次就够"
+  // 这个前提在真机上被证伪：搬完的机器在 agent 重连之前一直显示旧集群（2026-11-15）。
+  // 字段缺失（老 agent）一律按"没上报"处理。
   //
   // 它是**快照**，不是健康判据：采集时刻必须一起上报，展示层必须一起显示。
   NodeIdentity identity = 5;
@@ -142,5 +147,25 @@ message ReportStateRequest {
 }
 
 message ReportStateResponse {
+  bool accepted = 1;
+}
+
+// IdentityReport 是会话中途的身份重新声明（§3.2）。
+//
+// 与 Hello 的分工：Hello 回答"谁连上来了、它此刻是谁"（连接首帧，含准入与版本协商）；这条只回答
+// "我刚刚把自己改成什么样了"，不重复握手、不碰连接——身份在动作里被改写时不必断开重连
+// （断开会把动作流一起废掉，而搬运中途断流会让后续动作发不下去）。
+message IdentityReport {
+  // 声明者的 machine-id；与 mTLS 证书里的不一致时拒绝（身份以证书为准，谎报直接拒绝）。
+  string machine_id = 1;
+  // 本次重新采集的身份摘要（结构与 Hello 里的同一个）。
+  NodeIdentity identity = 2;
+}
+
+message IdentityReportResponse {
+  // true = 已采纳（比 hub 手里那份新）；false = 收到但没采纳（hub 手里那份更新）。
+  //
+  // 为什么要回这一格而不是只回"收到"：乱序与重试都会送来旧摘要，而"旧摘要盖新摘要"
+  // 正是这次要修的病——采纳与否必须让上报方看得见（节点日志里能直接读出来）。
   bool accepted = 1;
 }

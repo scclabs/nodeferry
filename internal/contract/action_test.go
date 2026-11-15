@@ -79,6 +79,33 @@ func TestDestructiveActions(t *testing.T) {
 	}
 }
 
+// TestIdentityChangingActions 断言"哪些动作会改写集群身份"这条判据。
+//
+// 它与 Destructive() 今天取值相同，但是**两条**判据：这条决定 agent 要不要在动作之后重新声明身份
+// （hub 的归属快照会不会过期），那条决定能不能与别的动作并行下发。逐项钉住是为了让"新增动作时
+// 忘了想这件事"变成一条红用例，而不是一台搬完还显示旧集群的机器。
+func TestIdentityChangingActions(t *testing.T) {
+	want := map[Action]bool{
+		ActionFacts:   false,
+		ActionPrep:    false,
+		ActionCutover: true,
+		ActionJoin:    true,
+		ActionVerify:  false,
+		ActionReset:   true,
+	}
+	for a, w := range want {
+		if got := a.IdentityChanging(); got != w {
+			t.Errorf("动作 %s 的 IdentityChanging() 是 %v，期望 %v", a, got, w)
+		}
+	}
+	// 白名单里的每个动作都必须被这张表想清楚（漏一个 = 那条判据没人管）。
+	for _, a := range AllActions {
+		if _, ok := want[a]; !ok {
+			t.Errorf("动作 %s 没有出现在这张表里：新增动作时要显式回答「它改不改身份」", a)
+		}
+	}
+}
+
 // TestParseAction 严格解析：只有契约里的名字可用。宽容会把"写错了"变成"看起来生效了"。
 func TestParseAction(t *testing.T) {
 	for _, a := range AllActions {

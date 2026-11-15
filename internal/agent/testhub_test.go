@@ -228,6 +228,25 @@ type fakeHub struct {
 	streamEstablished chan struct{}
 	actions           chan *wire.Envelope
 	receipts          chan *wire.Envelope
+	// identitySignal 每收到一次身份重新声明就发一个信号：用例据此等待，不靠固定 sleep。
+	identitySignal chan struct{}
+	// identities 按顺序记下收到的身份重新声明（已由 hub 侧校验过的形态）。
+	identities []*wire.IdentityReport
+}
+
+// ReportIdentity 收下 agent 中途重新声明的身份（契约 §3.2 的补充）。
+//
+// 这里只记账、不回绝（真实 hub 会按采集时刻单调合并，那由 internal/hub 的用例覆盖）：
+// agent 侧要盯住的是"什么时候会声明、声明里带没带采集时刻"。
+func (h *fakeHub) ReportIdentity(_ context.Context, req *wire.IdentityReport) (*wire.IdentityReportResponse, error) {
+	h.mu.Lock()
+	h.identities = append(h.identities, req)
+	h.mu.Unlock()
+	select {
+	case h.identitySignal <- struct{}{}:
+	default:
+	}
+	return &wire.IdentityReportResponse{Accepted: true}, nil
 }
 
 // streamConn 把一条 gRPC 服务端流变成"测试可以直接推帧/收帧"的通道。
@@ -257,6 +276,7 @@ func newFakeHub(t *testing.T) *fakeHub {
 		streamEstablished: make(chan struct{}, 64),
 		actions:           make(chan *wire.Envelope, 64),
 		receipts:          make(chan *wire.Envelope, 64),
+		identitySignal:    make(chan struct{}, 64),
 	}
 	h.lis = bufconn.Listen(1 << 20)
 	// VerifyClientCertIfGiven：契约 §2.2 的 hub 侧形态——入网首跳**不带**客户端证书（允许），
@@ -528,6 +548,30 @@ func (h *fakeHub) waitReceipt(t *testing.T, actionID string) *wire.Envelope {
 			t.Fatalf("10s 内没有收到 actionId=%s 的回执", actionID)
 			return nil
 		}
+	}
+}
+
+// identityReportCount 返回已经收到的身份重新声明次数（用于"只读动作不该声明"）。
+func (h *fakeHub) identityReportCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.identities)
+}
+
+// waitIdentityReport 等一次身份重新声明并返回它（10s 内没有就失败）。
+func (h *fakeHub) waitIdentityReport(t *testing.T) *wire.IdentityReport {
+	t.Helper()
+	select {
+	case <-h.identitySignal:
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if len(h.identities) == 0 {
+			t.Fatal("收到了身份重新声明的信号，但账上没有记录")
+		}
+		return h.identities[len(h.identities)-1]
+	case <-time.After(10 * time.Second):
+		t.Fatal("10s 内 agent 没有重新声明身份")
+		return nil
 	}
 }
 

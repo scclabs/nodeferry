@@ -517,15 +517,10 @@ func resolveEntries(entries []string) error {
 // 判据的读法：源集群里这个 Node 对象**存在了多久**。刚搬来的节点在那个集群里是新的，
 // 因此"年龄 < 冷却期"正好等于"刚搬来，别马上再搬走"。
 // 不需要任何记账：年龄由集群自己维护（计划 §4 的"护栏先找无状态解"）。
-// checkCooling 取源集群的 Node 再判（资产视图 `nodes` 用；就绪核对走 checkCoolingNode，
-// 因为那边同一个 Node 还要先用来核对"推断出来的源集群里有没有这台机器的登记"）。
-func (s *Server) checkCooling(ctx context.Context, entry string, view NodeView, srcCli nodeReader, force bool) (*wire.NodeSkip, string) {
-	// sourceNode 保证 err == nil 时 node 一定非 nil（那条不变式写在那里）。
-	node, err := s.sourceNode(ctx, entry, view, srcCli)
-	return s.checkCoolingNode(entry, view, node, err, force)
-}
-
-// checkCoolingNode 是冷却判据的判定部分（Node 已经取好了）。
+//
+// 判据的入口是 checkCoolingNode（Node 已经取好了）：两个调用方（就绪核对与资产视图 `nodes`）
+// 都要**先**拿同一个 Node 对象去核对"推断出来的源集群里有没有这台机器的登记"，再判年龄——
+// 所以取 Node 这一步留在调用方，这里只判定，免得同一件事读两遍、看到两个时刻。
 func (s *Server) checkCoolingNode(entry string, view NodeView, node *corev1.Node, err error, force bool) (*wire.NodeSkip, string) {
 	cooldown := s.cfg.Limits.Cooldown.Std()
 	if cooldown <= 0 {

@@ -68,6 +68,24 @@ type Facts struct {
 	JoinSpecPresent bool `json:"joinSpecPresent"`
 }
 
+// Identity 把事实里"归属判据用到的那几个量"摘出来，形态与 Hello / ReportIdentity 上报的摘要一致。
+//
+// 为什么要有它（而不是让调用方自己拼）：归属判据的输入只有一组量，两处各拼一遍就会漂移——
+// 漏掉 JoinSpecPresent 会把窗口内的机器判成"完整成员"，漏掉 ProxyUpstreams 会让"搬了一半"
+// 看起来一切正常。CollectFacts 与 CollectIdentity 本来共用同一份采集（collectIdentity），
+// 这里只是把同一份采集的产物换一个出口，作为"节点最近一次自报的身份"并入 hub 的在线视图。
+func (f Facts) Identity() Identity {
+	return Identity{
+		CollectedAt:     f.CollectedAt,
+		CAFingerprint:   f.CAFingerprint,
+		KubeletConf:     f.KubeletConf,
+		ClientCertCN:    f.ClientCertCN,
+		KubeletActive:   f.KubeletState == "active",
+		ProxyUpstreams:  f.ProxyUpstreams,
+		JoinSpecPresent: f.JoinSpecPresent,
+	}
+}
+
 // EnvFacts 是节点的环境类事实，全部来自只读命令。
 type EnvFacts struct {
 	CgroupVersion  string            `json:"cgroupVersion"` // 期望 cgroup2fs

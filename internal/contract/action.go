@@ -62,6 +62,23 @@ func (a Action) Destructive() bool {
 	}
 }
 
+// IdentityChanging 表示这个动作会不会改写节点上的**集群身份**。
+//
+// 为什么需要它：归属判据（contract.DeriveMembership）读的是节点上的 CA 指纹 / kubelet.conf /
+// 客户端证书 / 代理指向 / 窗口凭据，而 cutover（清身份）、join（装新身份）、reset（清场）会改
+// 这些量。改完之后 hub 手里那份身份摘要就过期了，必须由节点重新声明一次（见 agent 的 ReportIdentity）。
+//
+// 今天它的取值域与 Destructive() 相同，但它们是**两条判据**：一条回答"能不能与别的动作并行下发"，
+// 另一条回答"hub 的归属快照会不会因此过期"。将来新增动作时各自判断，不要互相代替。
+func (a Action) IdentityChanging() bool {
+	switch a {
+	case ActionCutover, ActionJoin, ActionReset:
+		return true
+	default:
+		return false
+	}
+}
+
 // ParseAction 解析配置或命令行里的动作名。只接受契约里的名字，不做大小写或别名宽容——
 // 宽容会让"写错了但看起来生效了"变成常态，而这类动作一旦下发是不可逆的。
 func ParseAction(s string) (Action, error) {

@@ -719,16 +719,18 @@ func TestBatchLockRefusesSecondBatch(t *testing.T) {
 	}
 }
 
-// fakeHandlers 是 agent 侧的动作实现：所有动作都成功，facts 返回一个空事实集。
+// fakeHandlers 是 agent 侧的动作实现：所有动作都成功，facts 返回给定的事实集。
 //
 // 它**只**替掉"动手"这一步：动作流、编解码、幂等键派生、失配回执计数全都走生产实现，
 // 因此这些测试能真的发现"两端对不上"的问题。
-type fakeHandlers struct{}
+//
+// facts 可注入（零值 = 空事实集）：测"facts 回执里的身份会并进在线视图"时要让节点带回一份新身份。
+type fakeHandlers struct{ facts nodefacts.Facts }
 
-func (fakeHandlers) RunAction(ctx context.Context, req contract.Envelope) ([]byte, error) {
+func (f fakeHandlers) RunAction(ctx context.Context, req contract.Envelope) ([]byte, error) {
 	switch req.Action {
 	case contract.ActionFacts:
-		return contract.EncodeResult(req.Action, nodefacts.Facts{})
+		return contract.EncodeResult(req.Action, f.facts)
 	default:
 		return nil, errors.New("测试处理器只实现了 facts")
 	}

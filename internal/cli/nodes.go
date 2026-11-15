@@ -46,9 +46,15 @@ type nodeRow struct {
 	Online string
 	// Heartbeat 是"15:04:05（12s 前）"；从没心跳过为 —。
 	Heartbeat string
-	MachineID string
-	Address   string
-	AgentVer  string
+	// IdentityAt 是"这份归属是什么时候采集的"：15:04:05（12s 前）；没上报过为 —。
+	//
+	// 它必须在默认表格里，而不是只藏在 --why 里：归属是一份**快照**，采集只发生在
+	// "节点主动报"的时刻。快照旧了不代表表错了，但人得能一眼看出"这个结论有多旧"——
+	// 真机 2026-11-15 的坑正是归属停在搬之前，而表上连一句提示都没有。
+	IdentityAt string
+	MachineID  string
+	Address    string
+	AgentVer   string
 	// Why 是 --why 用的依据行（nil = 这台没有依据可展开，例如老 agent 没上报）。
 	Why []string
 }
@@ -82,6 +88,7 @@ func nodeRowOf(n *wire.NodeStatus) nodeRow {
 		Reason:     n.GetMovableReason(),
 		Online:     onlineText(n),
 		Heartbeat:  heartbeatText(n),
+		IdentityAt: identityAtText(n),
 		MachineID:  n.GetMachineId(),
 		Address:    dashIfEmpty(n.GetAddress()),
 		AgentVer:   dashIfEmpty(n.GetAgentVersion()),
@@ -134,6 +141,17 @@ func movableText(v string) string {
 	default:
 		return "—"
 	}
+}
+
+// identityAtText 渲染"这份归属是什么时候采的"，与 heartbeatText 同一形态（时刻 + 多久以前）。
+//
+// 没上报过身份摘要（老 agent、或本次连接还没上报）时为 —：那是"不知道"，不是"零时刻"。
+func identityAtText(n *wire.NodeStatus) string {
+	if n.GetIdentityAtUnix() == 0 {
+		return "—"
+	}
+	at := time.Unix(n.GetIdentityAtUnix(), 0).Local()
+	return at.Format("15:04:05") + "（" + shortDuration(time.Since(at)) + " 前）"
 }
 
 // movableRank 给可迁移排序用：是 < 未知 < 否 < 未判定（把"能搬的"顶到最前面）。
@@ -559,13 +577,13 @@ func (a *App) printNodeRows(rows, all []nodeRow, movable, why bool) {
 		fmt.Fprintln(a.Out, "（没有符合条件的节点）")
 		return
 	}
-	header := []string{"名字", "集群", "可迁移", "说明"}
+	header := []string{"名字", "集群", "归属采集", "可迁移", "说明"}
 	if !movable {
-		header = []string{"名字", "集群", "说明"}
+		header = []string{"名字", "集群", "归属采集", "说明"}
 	}
 	table := make([][]string, 0, len(rows))
 	for _, r := range rows {
-		cells := []string{r.Name, r.Cluster}
+		cells := []string{r.Name, r.Cluster, r.IdentityAt}
 		if movable {
 			cells = append(cells, r.Movable)
 		}

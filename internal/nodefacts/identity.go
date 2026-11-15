@@ -47,6 +47,15 @@ type Identity struct {
 	JoinSpecPresent bool `json:"joinSpecPresent"`
 }
 
+// HasCollectedAt 表示这份摘要带没带采集时刻——"带没带"是上报纪律，不是采集结果。
+//
+// 为什么不能写成 CollectedAt.IsZero()：线格式里"没带"是 0，而 time.Unix(0, 0) 得到的是
+// 1970-01-01，它**不是** Go 的零值 Time。用 IsZero 会把"这次声明没带时刻"读成"1970 年采的"，
+// 之后每一次时刻比较都会给出一个看似合理的错误答案（2026-11-15 的修复里就踩到过）。
+func (i Identity) HasCollectedAt() bool {
+	return !i.CollectedAt.IsZero() && i.CollectedAt.Unix() > 0
+}
+
 // CollectIdentity 采集一台节点的身份摘要。
 //
 // 与 CollectFacts 同样采取"取不到就留空、不失败"的姿势：只有"文件在、内容不是合法 PEM"

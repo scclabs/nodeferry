@@ -205,6 +205,42 @@ func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) 
 	return &wire.ReportStateResponse{Accepted: true}, nil
 }
 
+// ReportIdentity 收一次**会话中途**的身份重新声明（契约 §3.2 的补充）。
+//
+// 它存在的唯一理由：身份会在动作里被改写（cutover 清身份、join 装新身份、reset 清场），而 Hello
+// 只在连接建立时报一次——一条常驻连接可以跨越很多次搬运，于是 hub 手里的归属会停在搬之前
+// （真机 2026-11-15：刚搬走的机器在 status/nodes 里仍显示旧集群，冷却判据因此没有输入、
+// 可迁移还被判成"是"）。靠断开重连能让 Hello 重报，但那条路会把动作流一起废掉——搬运中途断流
+// 会让后续动作发不下去。这条 RPC 只更新视图里的那一格，不碰连接。
+//
+// 采纳与否按采集时刻**单调**决定（见 sessions.updateIdentity）：乱序/重试送来的旧摘要会被拒，
+// 并如实回给节点（accepted=false），让"我这次声明到底生效没有"在节点日志里就能读出来。
+func (s *Server) ReportIdentity(ctx context.Context, req *wire.IdentityReport) (*wire.IdentityReportResponse, error) {
+	certID, ok := peerMachineID(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "ReportIdentity 必须走 mTLS：这条连接没有可校验的客户端身份")
+	}
+	// 与 Hello 同一条纪律：身份以证书为准，请求体里的 machine-id 只做一致性核对。
+	if reqID, err := identity.CanonicalMachineID(req.GetMachineId()); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "ReportIdentity 里的 machine-id 非法: %v", err)
+	} else if reqID != certID {
+		return nil, status.Errorf(codes.PermissionDenied,
+			"ReportIdentity 声称的 machine-id %s 与证书里的 %s 不一致：身份以证书为准，谎报直接拒绝", reqID, certID)
+	}
+	id := identityOf(req.GetIdentity())
+	if !id.HasCollectedAt() {
+		// 没带采集时刻不是"这台没有身份"，而是"这次声明没有内容"：把它当成没有身份，
+		// 会把一台正常机器在视图里抹成未接入——那是另一类谎言。
+		return nil, status.Error(codes.InvalidArgument,
+			"ReportIdentity 没带身份摘要的采集时刻（collected_at_unix = 0）：这次声明没有内容，不按「没有身份」处理")
+	}
+	accepted := s.sessions.updateIdentity(certID, id)
+	// 被拒（送上来的比手里的旧）也要留痕：它说明上报方手里那份已经过期。
+	s.log.Info("收到身份重新声明", "machineId", certID, "accepted", accepted,
+		"collectedAtUnix", id.CollectedAt.Unix(), "identity", identityLogText(req.GetIdentity()))
+	return &wire.IdentityReportResponse{Accepted: accepted}, nil
+}
+
 // ActionChannel 是动作下发与回执的唯一通道（契约 §1、§2）。
 //
 // 这条流是**长连接**：agent 一上线就建立，直到进程退出或网络断开。hub 在派发时

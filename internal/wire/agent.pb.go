@@ -39,9 +39,10 @@ type HelloRequest struct {
 	MachineId string `protobuf:"bytes,4,opt,name=machine_id,json=machineId,proto3" json:"machine_id,omitempty"`
 	// 节点自报的"身份摘要"：它现在信任谁的 CA、代理指向哪套控制面。
 	//
-	// 为什么放在入网握手而不是新开一个 RPC：hub 的归属判定需要的正是这几个量，而它们
-	// 只在"节点主动连上来"时才有机会上报；连接（含重连）时报一次就够了，多一条 RPC
-	// 只会多一处"什么时候才会刷新"的含糊。字段缺失（老 agent）一律按"没上报"处理。
+	// 连接（含重连）时报一次是**下限**，不是全部：身份还会在动作里被改写（cutover / join / reset），
+	// 那时由 ReportIdentity 在同一条连接上再报一次（见服务定义）。"只在连接时上报一次就够"
+	// 这个前提在真机上被证伪：搬完的机器在 agent 重连之前一直显示旧集群（2026-11-15）。
+	// 字段缺失（老 agent）一律按"没上报"处理。
 	//
 	// 它是**快照**，不是健康判据：采集时刻必须一起上报，展示层必须一起显示。
 	Identity      *NodeIdentity `protobuf:"bytes,5,opt,name=identity,proto3" json:"identity,omitempty"`
@@ -807,6 +808,113 @@ func (x *ReportStateResponse) GetAccepted() bool {
 	return false
 }
 
+// IdentityReport 是会话中途的身份重新声明（§3.2）。
+//
+// 与 Hello 的分工：Hello 回答"谁连上来了、它此刻是谁"（连接首帧，含准入与版本协商）；这条只回答
+// "我刚刚把自己改成什么样了"，不重复握手、不碰连接——身份在动作里被改写时不必断开重连
+// （断开会把动作流一起废掉，而搬运中途断流会让后续动作发不下去）。
+type IdentityReport struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 声明者的 machine-id；与 mTLS 证书里的不一致时拒绝（身份以证书为准，谎报直接拒绝）。
+	MachineId string `protobuf:"bytes,1,opt,name=machine_id,json=machineId,proto3" json:"machine_id,omitempty"`
+	// 本次重新采集的身份摘要（结构与 Hello 里的同一个）。
+	Identity      *NodeIdentity `protobuf:"bytes,2,opt,name=identity,proto3" json:"identity,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IdentityReport) Reset() {
+	*x = IdentityReport{}
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IdentityReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IdentityReport) ProtoMessage() {}
+
+func (x *IdentityReport) ProtoReflect() protoreflect.Message {
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IdentityReport.ProtoReflect.Descriptor instead.
+func (*IdentityReport) Descriptor() ([]byte, []int) {
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *IdentityReport) GetMachineId() string {
+	if x != nil {
+		return x.MachineId
+	}
+	return ""
+}
+
+func (x *IdentityReport) GetIdentity() *NodeIdentity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+type IdentityReportResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// true = 已采纳（比 hub 手里那份新）；false = 收到但没采纳（hub 手里那份更新）。
+	//
+	// 为什么要回这一格而不是只回"收到"：乱序与重试都会送来旧摘要，而"旧摘要盖新摘要"
+	// 正是这次要修的病——采纳与否必须让上报方看得见（节点日志里能直接读出来）。
+	Accepted      bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IdentityReportResponse) Reset() {
+	*x = IdentityReportResponse{}
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IdentityReportResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IdentityReportResponse) ProtoMessage() {}
+
+func (x *IdentityReportResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IdentityReportResponse.ProtoReflect.Descriptor instead.
+func (*IdentityReportResponse) Descriptor() ([]byte, []int) {
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *IdentityReportResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
 var File_nodeferry_v1_agent_proto protoreflect.FileDescriptor
 
 const file_nodeferry_v1_agent_proto_rawDesc = "" +
@@ -867,14 +975,21 @@ const file_nodeferry_v1_agent_proto_rawDesc = "" +
 	"machine_id\x18\x01 \x01(\tR\tmachineId\x121\n" +
 	"\x06states\x18\x02 \x03(\v2\x19.nodeferry.v1.ActionStateR\x06states\"1\n" +
 	"\x13ReportStateResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\bR\baccepted2\xbb\x03\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\"g\n" +
+	"\x0eIdentityReport\x12\x1d\n" +
+	"\n" +
+	"machine_id\x18\x01 \x01(\tR\tmachineId\x126\n" +
+	"\bidentity\x18\x02 \x01(\v2\x1a.nodeferry.v1.NodeIdentityR\bidentity\"4\n" +
+	"\x16IdentityReportResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted2\x91\x04\n" +
 	"\tNodeAgent\x12@\n" +
 	"\x05Hello\x12\x1a.nodeferry.v1.HelloRequest\x1a\x1b.nodeferry.v1.HelloResponse\x12L\n" +
 	"\tHeartbeat\x12\x1e.nodeferry.v1.HeartbeatRequest\x1a\x1f.nodeferry.v1.HeartbeatResponse\x12C\n" +
 	"\x06Enroll\x12\x1b.nodeferry.v1.EnrollRequest\x1a\x1c.nodeferry.v1.EnrollResponse\x12@\n" +
 	"\x05Renew\x12\x1a.nodeferry.v1.RenewRequest\x1a\x1b.nodeferry.v1.RenewResponse\x12C\n" +
 	"\rActionChannel\x12\x16.nodeferry.v1.Envelope\x1a\x16.nodeferry.v1.Envelope(\x010\x01\x12R\n" +
-	"\vReportState\x12 .nodeferry.v1.ReportStateRequest\x1a!.nodeferry.v1.ReportStateResponseB1Z/github.com/scclabs/nodeferry/internal/wire;wireb\x06proto3"
+	"\vReportState\x12 .nodeferry.v1.ReportStateRequest\x1a!.nodeferry.v1.ReportStateResponse\x12T\n" +
+	"\x0eReportIdentity\x12\x1c.nodeferry.v1.IdentityReport\x1a$.nodeferry.v1.IdentityReportResponseB1Z/github.com/scclabs/nodeferry/internal/wire;wireb\x06proto3"
 
 var (
 	file_nodeferry_v1_agent_proto_rawDescOnce sync.Once
@@ -888,44 +1003,49 @@ func file_nodeferry_v1_agent_proto_rawDescGZIP() []byte {
 	return file_nodeferry_v1_agent_proto_rawDescData
 }
 
-var file_nodeferry_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_nodeferry_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_nodeferry_v1_agent_proto_goTypes = []any{
-	(*HelloRequest)(nil),        // 0: nodeferry.v1.HelloRequest
-	(*NodeIdentity)(nil),        // 1: nodeferry.v1.NodeIdentity
-	(*HelloResponse)(nil),       // 2: nodeferry.v1.HelloResponse
-	(*HeartbeatRequest)(nil),    // 3: nodeferry.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),   // 4: nodeferry.v1.HeartbeatResponse
-	(*EnrollRequest)(nil),       // 5: nodeferry.v1.EnrollRequest
-	(*EnrollResponse)(nil),      // 6: nodeferry.v1.EnrollResponse
-	(*RenewRequest)(nil),        // 7: nodeferry.v1.RenewRequest
-	(*RenewResponse)(nil),       // 8: nodeferry.v1.RenewResponse
-	(*ActionState)(nil),         // 9: nodeferry.v1.ActionState
-	(*ReportStateRequest)(nil),  // 10: nodeferry.v1.ReportStateRequest
-	(*ReportStateResponse)(nil), // 11: nodeferry.v1.ReportStateResponse
-	(Action)(0),                 // 12: nodeferry.v1.Action
-	(*Envelope)(nil),            // 13: nodeferry.v1.Envelope
+	(*HelloRequest)(nil),           // 0: nodeferry.v1.HelloRequest
+	(*NodeIdentity)(nil),           // 1: nodeferry.v1.NodeIdentity
+	(*HelloResponse)(nil),          // 2: nodeferry.v1.HelloResponse
+	(*HeartbeatRequest)(nil),       // 3: nodeferry.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),      // 4: nodeferry.v1.HeartbeatResponse
+	(*EnrollRequest)(nil),          // 5: nodeferry.v1.EnrollRequest
+	(*EnrollResponse)(nil),         // 6: nodeferry.v1.EnrollResponse
+	(*RenewRequest)(nil),           // 7: nodeferry.v1.RenewRequest
+	(*RenewResponse)(nil),          // 8: nodeferry.v1.RenewResponse
+	(*ActionState)(nil),            // 9: nodeferry.v1.ActionState
+	(*ReportStateRequest)(nil),     // 10: nodeferry.v1.ReportStateRequest
+	(*ReportStateResponse)(nil),    // 11: nodeferry.v1.ReportStateResponse
+	(*IdentityReport)(nil),         // 12: nodeferry.v1.IdentityReport
+	(*IdentityReportResponse)(nil), // 13: nodeferry.v1.IdentityReportResponse
+	(Action)(0),                    // 14: nodeferry.v1.Action
+	(*Envelope)(nil),               // 15: nodeferry.v1.Envelope
 }
 var file_nodeferry_v1_agent_proto_depIdxs = []int32{
 	1,  // 0: nodeferry.v1.HelloRequest.identity:type_name -> nodeferry.v1.NodeIdentity
-	12, // 1: nodeferry.v1.ActionState.action:type_name -> nodeferry.v1.Action
+	14, // 1: nodeferry.v1.ActionState.action:type_name -> nodeferry.v1.Action
 	9,  // 2: nodeferry.v1.ReportStateRequest.states:type_name -> nodeferry.v1.ActionState
-	0,  // 3: nodeferry.v1.NodeAgent.Hello:input_type -> nodeferry.v1.HelloRequest
-	3,  // 4: nodeferry.v1.NodeAgent.Heartbeat:input_type -> nodeferry.v1.HeartbeatRequest
-	5,  // 5: nodeferry.v1.NodeAgent.Enroll:input_type -> nodeferry.v1.EnrollRequest
-	7,  // 6: nodeferry.v1.NodeAgent.Renew:input_type -> nodeferry.v1.RenewRequest
-	13, // 7: nodeferry.v1.NodeAgent.ActionChannel:input_type -> nodeferry.v1.Envelope
-	10, // 8: nodeferry.v1.NodeAgent.ReportState:input_type -> nodeferry.v1.ReportStateRequest
-	2,  // 9: nodeferry.v1.NodeAgent.Hello:output_type -> nodeferry.v1.HelloResponse
-	4,  // 10: nodeferry.v1.NodeAgent.Heartbeat:output_type -> nodeferry.v1.HeartbeatResponse
-	6,  // 11: nodeferry.v1.NodeAgent.Enroll:output_type -> nodeferry.v1.EnrollResponse
-	8,  // 12: nodeferry.v1.NodeAgent.Renew:output_type -> nodeferry.v1.RenewResponse
-	13, // 13: nodeferry.v1.NodeAgent.ActionChannel:output_type -> nodeferry.v1.Envelope
-	11, // 14: nodeferry.v1.NodeAgent.ReportState:output_type -> nodeferry.v1.ReportStateResponse
-	9,  // [9:15] is the sub-list for method output_type
-	3,  // [3:9] is the sub-list for method input_type
-	3,  // [3:3] is the sub-list for extension type_name
-	3,  // [3:3] is the sub-list for extension extendee
-	0,  // [0:3] is the sub-list for field type_name
+	1,  // 3: nodeferry.v1.IdentityReport.identity:type_name -> nodeferry.v1.NodeIdentity
+	0,  // 4: nodeferry.v1.NodeAgent.Hello:input_type -> nodeferry.v1.HelloRequest
+	3,  // 5: nodeferry.v1.NodeAgent.Heartbeat:input_type -> nodeferry.v1.HeartbeatRequest
+	5,  // 6: nodeferry.v1.NodeAgent.Enroll:input_type -> nodeferry.v1.EnrollRequest
+	7,  // 7: nodeferry.v1.NodeAgent.Renew:input_type -> nodeferry.v1.RenewRequest
+	15, // 8: nodeferry.v1.NodeAgent.ActionChannel:input_type -> nodeferry.v1.Envelope
+	10, // 9: nodeferry.v1.NodeAgent.ReportState:input_type -> nodeferry.v1.ReportStateRequest
+	12, // 10: nodeferry.v1.NodeAgent.ReportIdentity:input_type -> nodeferry.v1.IdentityReport
+	2,  // 11: nodeferry.v1.NodeAgent.Hello:output_type -> nodeferry.v1.HelloResponse
+	4,  // 12: nodeferry.v1.NodeAgent.Heartbeat:output_type -> nodeferry.v1.HeartbeatResponse
+	6,  // 13: nodeferry.v1.NodeAgent.Enroll:output_type -> nodeferry.v1.EnrollResponse
+	8,  // 14: nodeferry.v1.NodeAgent.Renew:output_type -> nodeferry.v1.RenewResponse
+	15, // 15: nodeferry.v1.NodeAgent.ActionChannel:output_type -> nodeferry.v1.Envelope
+	11, // 16: nodeferry.v1.NodeAgent.ReportState:output_type -> nodeferry.v1.ReportStateResponse
+	13, // 17: nodeferry.v1.NodeAgent.ReportIdentity:output_type -> nodeferry.v1.IdentityReportResponse
+	11, // [11:18] is the sub-list for method output_type
+	4,  // [4:11] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_nodeferry_v1_agent_proto_init() }
@@ -940,7 +1060,7 @@ func file_nodeferry_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nodeferry_v1_agent_proto_rawDesc), len(file_nodeferry_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

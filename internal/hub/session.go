@@ -83,6 +83,34 @@ func (s *sessions) hello(machineID, name, addr, agentVersion string, id nodefact
 	return sess
 }
 
+// updateIdentity 用一份**更新的**身份摘要覆盖会话里的那一份，并回答"是不是采纳了"。
+//
+// 为什么需要它（R1：节点最近一次自报的事实就是真相）：身份会在**会话中途**被改写——
+// cutover 清掉旧集群身份、join 装上目标集群身份、reset 清场——而 Hello 只在连接建立时报一次。
+// 一条常驻连接可以跨越很多次搬运，只靠 Hello 会让归属停在搬之前（真机 2026-11-15：搬完的机器在
+// `status`/`nodes` 里仍属于旧集群，冷却判据因此没有输入，可迁移还被判成"是"）。
+//
+// 为什么按 CollectedAt **单调**合并：上报的路有三条（Hello / ReportIdentity / facts 回执），
+// 乱序与重试都会把旧摘要送到——"旧摘要盖新摘要"正是这次要修的病，所以只在严格更新时覆盖。
+// 采集时刻就是合并依据：没带时刻的摘要没有可比性，一律不覆盖已有快照
+// （宁可留旧的，也不把归属抹成未知，更不让一份"没有时刻"的摘要成为新的基准）。
+func (s *sessions) updateIdentity(machineID string, id nodefacts.Identity) bool {
+	if !id.HasCollectedAt() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.byID[machineID]
+	if !ok {
+		return false
+	}
+	if sess.identity.HasCollectedAt() && !id.CollectedAt.After(sess.identity.CollectedAt) {
+		return false
+	}
+	sess.identity = id
+	return true
+}
+
 // heartbeat 记一次心跳。返回 false 表示这台机器不在视图里（会话已因重连被替换）。
 func (s *sessions) heartbeat(machineID string) bool {
 	s.mu.Lock()

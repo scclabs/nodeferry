@@ -76,3 +76,65 @@ func TestValidateToolsDirRejectsUnresolvedTilde(t *testing.T) {
 		}
 	}
 }
+
+// TestFactsIdentityCarriesEveryMembershipInput 钉住 Facts → Identity 的映射**逐项**成立。
+//
+// 归属判据（contract.DeriveMembership）只认 Identity 里这几个量，而 facts 回执是 hub 手动刷新
+// 归属的那条路（见 hub 的 absorbFactsIdentity）。少映射一项，刷新出来的归属就会凭这一项骗人：
+// 漏 JoinSpecPresent 会把窗口内的机器报成"完整成员"，漏 ProxyUpstreams 会让"搬了一半"看着正常。
+func TestFactsIdentityCarriesEveryMembershipInput(t *testing.T) {
+	at := time.Date(2026, 11, 15, 23, 9, 41, 0, time.UTC)
+	facts := Facts{
+		CollectedAt:     at,
+		CAFingerprint:   "aaaa",
+		KubeletConf:     true,
+		ClientCertCN:    "system:node:cn-192-168-3-53",
+		KubeletState:    "active",
+		ProxyUpstreams:  []string{"192.0.2.2"},
+		JoinSpecPresent: true,
+	}
+	got := facts.Identity()
+	if !got.CollectedAt.Equal(at) {
+		t.Errorf("CollectedAt = %v，期望 %v（hub 靠它做单调合并）", got.CollectedAt, at)
+	}
+	if got.CAFingerprint != facts.CAFingerprint {
+		t.Errorf("CAFingerprint = %q，期望 %q", got.CAFingerprint, facts.CAFingerprint)
+	}
+	if !got.KubeletConf {
+		t.Error("KubeletConf 丢了：它是「身份齐不齐」的第一个输入")
+	}
+	if got.ClientCertCN != facts.ClientCertCN {
+		t.Errorf("ClientCertCN = %q，期望 %q", got.ClientCertCN, facts.ClientCertCN)
+	}
+	if !got.KubeletActive {
+		t.Error("KubeletState=active 必须映射成 KubeletActive=true")
+	}
+	if len(got.ProxyUpstreams) != 1 || got.ProxyUpstreams[0] != "192.0.2.2" {
+		t.Errorf("ProxyUpstreams = %v，期望 [192.0.2.2]", got.ProxyUpstreams)
+	}
+	if !got.JoinSpecPresent {
+		t.Error("JoinSpecPresent 丢了：窗口内的机器会被误判成完整成员")
+	}
+
+	// KubeletState 不是 active（含"拿不到"被记成 unknown）时，绝不能映射成 active。
+	for _, state := range []string{"inactive", "unknown", ""} {
+		if (Facts{KubeletState: state}).Identity().KubeletActive {
+			t.Errorf("KubeletState=%q 不该映射成 active", state)
+		}
+	}
+}
+
+// TestIdentityHasCollectedAtRejectsEpochZero 钉住"带没带采集时刻"的判据。
+//
+// time.Unix(0, 0) 是 1970-01-01，不是 Go 的零值 Time：写成 IsZero 会把"没带"读成"1970 年采的"。
+func TestIdentityHasCollectedAtRejectsEpochZero(t *testing.T) {
+	if (Identity{}).HasCollectedAt() {
+		t.Error("零值摘要没有采集时刻")
+	}
+	if (Identity{CollectedAt: time.Unix(0, 0)}).HasCollectedAt() {
+		t.Error("collected_at_unix=0 是「没带」，不许当成 1970 年采的")
+	}
+	if !(Identity{CollectedAt: time.Unix(1, 0)}).HasCollectedAt() {
+		t.Error("带了一个真实时刻就该算「带了」")
+	}
+}

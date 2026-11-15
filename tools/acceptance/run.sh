@@ -614,6 +614,11 @@ phase_p0() {
 	run_any p0 hub-service-status systemctl status nodeferry-hub --no-pager
 	# 移走目录不够：单元文件还在系统里，会留下一个指向不存在二进制的服务——清零要连单元一起卸掉。
 	run_any p0 remove-hub-unit rm -f /etc/systemd/system/nodeferry-hub.service
+	# 执行机自己也常常装着一个 agent（部署脚本会把 hub 这台机器一起纳管）。清零必须连它一起停：
+	# 否则"没有 nodeferry 进程"这一条会假失败，而且新 hub 起来后它还会拿着旧身份来连。
+	run_any p0 stop-local-agent systemctl stop nodeferry-agent
+	run_any p0 disable-local-agent systemctl disable nodeferry-agent
+	run_any p0 remove-local-agent-unit rm -f /etc/systemd/system/nodeferry-agent.service
 	run_any p0 reload-systemd systemctl daemon-reload
 	# 幂等：目录本来就不在（上一次跑过清零）也算过——清零是"到达状态"，不是"执行动作"。
 	if [ "$PURGE" = 1 ]; then

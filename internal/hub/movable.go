@@ -39,6 +39,13 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 	// 半途的（incomplete）、窗口内的（migrating）、认不出的（unconfirmed）都不该被搬：
 	// 前者要补完 join，后两者要人工确认——把它们混进"可迁移清单"正是最贵的误导。
 	if !m.Known() {
+		// 归属未知要单独说：它不是"看清了它不齐"，而是**判据的输入没到**（老 agent 不上报身份
+		// 摘要）。结论一样保守地给 no（不确定就不许搬，与"判据读不到不许当通过"同源），但原因
+		// 必须说清缺什么、下一步做什么——否则升级完 hub 的运维只会看到一排"否"而不知道该去升 agent。
+		if m.State == contract.MembershipUnknown {
+			// 原因以"归属未知"开头：展示层在"可迁移"一列旁边**原样照抄**这句话，状态词不能省。
+			return MovableNo, "归属未知：" + m.Reason + "；先升级这台节点的 agent"
+		}
 		return MovableNo, fmt.Sprintf("归属不是完整成员（%s）：%s", membershipWord(m), m.Reason)
 	}
 	// 二、环境：名单 / 在线 / 有动作流——与受理共用同一个判定函数。

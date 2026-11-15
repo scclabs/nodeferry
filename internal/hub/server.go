@@ -20,6 +20,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
+	"github.com/scclabs/nodeferry/internal/version"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
@@ -288,7 +289,14 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w\n排查：%s", err, listenHint(err, s.cfg.Listen))
 	}
-	s.log.Info("hub 已监听", "addr", addr, "minAgentVersion", s.cfg.MinAgentVersion)
+	// 打印的是**生效值**而不是配置原文：留空 = 跟随 hub 自身版本，这一层说反了会让人在
+	// "hub 升完、节点还是旧版本"的现场（真机遇到过）查错方向——日志里只看到 minAgentVersion=""
+	// 时，没人能判断那是"跟随自身"还是"没配"。
+	minAgent, err := s.cfg.EffectiveMinAgentVersion(version.Version)
+	if err != nil {
+		minAgent = "（配置不可用：" + err.Error() + "）"
+	}
+	s.log.Info("hub 已监听", "addr", addr, "minAgentVersion", minAgent)
 	return s.ServeListener(ctx, lis)
 }
 

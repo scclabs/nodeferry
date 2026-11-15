@@ -393,6 +393,74 @@ func TestHelloRejectsUnknownMachineAndVersionMismatch(t *testing.T) {
 	}
 }
 
+// TestHelloRejectsAgentBelowMinVersion 钉住混合版本升级现场（2026-11-15 真机遇到的那一个）：
+// hub 已升到新版本、节点还是旧版本时，hub 必须**明确拒绝并回报该升到哪个版本**——
+// 而不是让节点静静地连不上（在线视图里空空如也，人只能去翻日志猜）。
+//
+// 为什么这条以前没测：既有用例只覆盖了"agent 版本高于 hub"的那一半，而这个坑恰恰在最平常的
+// 升级路径上（先升执行机、再逐台升节点）。注意 `minAgentVersion` 留空 = 跟随 hub 自身版本，
+// 所以这一步不是 bug 而是必须做对的操作：hub 独占决策权，用旧判断处理新语义比连不上更危险。
+func TestHelloRejectsAgentBelowMinVersion(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	kp, certPEM := f.enrolled(t, ctx)
+	conn, err := f.dialWithCert(ctx, certPEM, kp)
+	if err != nil {
+		t.Fatalf("拨号失败: %v", err)
+	}
+	defer conn.Close()
+	client := wire.NewNodeAgentClient(conn)
+
+	// 把 hub 这一侧装成"刚升到 0.7.3"（测试二进制默认 0.0.0-dev，两个方向都比不出来）。
+	old := version.Version
+	version.Version = "0.7.3"
+	t.Cleanup(func() { version.Version = old })
+
+	// 1) minAgentVersion 留空（= 跟随 hub 自身版本）：0.7.2 的 agent 被拒，且原因是可照抄的一句。
+	oldAgent := helloRequest()
+	oldAgent.BinaryVersion = "0.7.2"
+	resp, err := client.Hello(ctx, oldAgent)
+	if err != nil {
+		t.Fatalf("版本不符是应用层拒绝，不该是连接错误: %v", err)
+	}
+	if resp.GetAccepted() {
+		t.Fatal("agent 低于最低支持版本时不该受理")
+	}
+	if resp.GetMinSupportedBinaryVersion() != "0.7.3" {
+		t.Fatalf("必须回报生效的最低支持版本，好让运维知道该升到哪个版本：%+v", resp)
+	}
+	if !strings.Contains(resp.GetReason(), "0.7.2") || !strings.Contains(resp.GetReason(), "0.7.3") {
+		t.Fatalf("原因要同时点出双方版本：%q", resp.GetReason())
+	}
+	// 被拒的 agent **不进在线视图**：status 上看不到它，这正是"节点怎么全没了"的现场。
+	if _, ok := f.srv.NodeView(testMachineID); ok {
+		t.Fatal("被拒的 agent 不该出现在在线视图里")
+	}
+
+	// 2) 按迁移说明临时放宽最低支持版本：同一台立刻能连上（升级期间不至于失去可见性）。
+	f.srv.cfg.MinAgentVersion = "0.7.2"
+	resp, err = client.Hello(ctx, oldAgent)
+	if err != nil || !resp.GetAccepted() {
+		t.Fatalf("放宽 minAgentVersion 后旧 agent 应当能连上: %v %+v", err, resp)
+	}
+	if _, ok := f.srv.NodeView(testMachineID); !ok {
+		t.Fatal("放宽后它应当回到在线视图里")
+	}
+
+	// 3) 旧 agent 不上报身份摘要 → 归属"未知"、可迁移"否"，且原因说清该去升 agent。
+	view, _ := f.srv.NodeView(testMachineID)
+	st := f.srv.nodeStatusOf(ctx, view, true)
+	if st.GetMembership() != string(contract.MembershipUnknown) {
+		t.Fatalf("没上报摘要的归属应当是 unknown，实际 %q", st.GetMembership())
+	}
+	if st.GetMovable() != MovableNo {
+		t.Fatalf("归属未知时不该说「能搬」，实际 %q", st.GetMovable())
+	}
+	if !strings.Contains(st.GetMovableReason(), "agent") {
+		t.Fatalf("原因要指出下一步（升 agent），实际 %q", st.GetMovableReason())
+	}
+}
+
 func TestActionChannelOwnershipAndOnlineView(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())

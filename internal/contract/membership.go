@@ -69,8 +69,9 @@ func (m Membership) Known() bool { return m.State == MembershipAssigned }
 func DeriveMembership(id nodefacts.Identity, reg *registry.Registry) Membership {
 	if id.CollectedAt.IsZero() {
 		return Membership{
-			State:  MembershipUnknown,
-			Reason: "这台没有上报身份摘要（agent 版本过老，或本次连接尚未上报）：归属未知",
+			State: MembershipUnknown,
+			// 原因不重复写"归属未知"：状态本身就是它，展示层会按词表显示"未知"。
+			Reason: "这台没有上报身份摘要（agent 版本过老，或本次连接尚未上报）",
 		}
 	}
 

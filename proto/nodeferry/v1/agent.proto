@@ -43,6 +43,35 @@ message HelloRequest {
   string binary_version = 3;
   // /etc/machine-id（缺失时回退 DMI product_uuid）
   string machine_id = 4;
+  // 节点自报的"身份摘要"：它现在信任谁的 CA、代理指向哪套控制面。
+  //
+  // 为什么放在入网握手而不是新开一个 RPC：hub 的归属判定需要的正是这几个量，而它们
+  // 只在"节点主动连上来"时才有机会上报；连接（含重连）时报一次就够了，多一条 RPC
+  // 只会多一处"什么时候才会刷新"的含糊。字段缺失（老 agent）一律按"没上报"处理。
+  //
+  // 它是**快照**，不是健康判据：采集时刻必须一起上报，展示层必须一起显示。
+  NodeIdentity identity = 5;
+}
+
+// NodeIdentity 是节点侧采集的极小事实集，只为回答"这台现在算谁的"。
+//
+// 采集必须走 internal/nodefacts 的同一套路径常量与判据——两份判据分叉的代价
+// （采集看到身份还在、purge 删的却是另一个路径）在本仓库付过（internal/contract/locate.go）。
+message NodeIdentity {
+  // /etc/kubernetes/ssl/ca.crt 的 sha256（空 = 读不到）。
+  string ca_fingerprint = 1;
+  // /etc/kubernetes/kubelet.conf 是否存在。
+  bool kubelet_conf = 2;
+  // 客户端证书的 CN（读不到为空）——与 kubeadm join 收尾判据用的是同一个量。
+  string client_cert_cn = 3;
+  // kubelet 是否在跑（systemctl is-active kubelet）。
+  bool kubelet_active = 4;
+  // nginx-proxy 的上游控制面地址（纯 IP，去重排序）。
+  repeated string proxy_upstreams = 5;
+  // 本地还留着窗口凭据（= 上一次 join 没走到收尾）→ 判定"搬家中"。
+  bool join_spec_present = 6;
+  // 采集时刻（Unix 秒）。
+  int64 collected_at_unix = 7;
 }
 
 message HelloResponse {

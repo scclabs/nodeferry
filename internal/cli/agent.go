@@ -24,16 +24,15 @@ func (a *App) newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agent",
 		Short: "节点侧 agent（常驻，出站拨号到 hub）",
-		Long: `节点侧执行者：只出站拨号到 hub，**不开任何入站监听**。
+		Long: `节点侧执行者：只出站拨号到 hub，不开任何入站监听。
 
-身份与信任锚（契约 §2.1/§2.2）：
-  未入网时读 token 文件（cloud-init / 平台 metadata 投放）里的 hub 地址与 CA，
-  凭一次性 token 调 Enroll 换正式证书；入网后一律走 mTLS，信任锚取 agent.yaml 的
-  trustAnchor.caCert。两者都没有时**拒绝连接**——没有「连上了就信」这条路径。
+身份与信任锚：未入网时读 token 文件（cloud-init / 平台 metadata 投放）里的 hub 地址与 CA，
+凭一次性 token 换正式证书；入网后走 mTLS，信任锚取 agent.yaml 的 trustAnchor.caCert。
+两者都没有时拒绝连接——没有“连上了就信”这条路径。
 
 动作只经 ActionChannel 一条双向流下发，agent 串行执行，结果先落本地进度、后回执。`,
 		// 与 version/status/ca 同理：agent 的配置读哪一份由 rolecfg 决定。
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	cmd.AddCommand(a.newAgentRunCmd())
 	cmd.AddCommand(a.newAgentRecoverCmd())
@@ -47,10 +46,9 @@ func (a *App) newAgentRunCmd() *cobra.Command {
 		Short: "启动 agent（常驻，直到被中断）",
 		Long: `加载 ~/.nodeferry/agent.yaml → 确认身份（入网或 mTLS）→ Hello → 心跳 + 动作流。
 
-用 --once 做一次「能不能接入」的自检：建连、Hello、动作流建立成功后就退出。
-部署时用它确认 token / 证书 / hub 地址是否对得上，而不必让它一直跑着看日志。
-
-中断（Ctrl-C / SIGTERM）会让它停止：正在执行的动作跑到收尾，但不会再接新动作。`,
+用 --once 做一次“能不能接入”的自检：建连、Hello、建立动作流后退出，
+部署时用它确认 token / 证书 / hub 地址是否对得上。
+中断（Ctrl-C / SIGTERM）会让它停止：正在执行的动作跑到收尾，但不再接新动作。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runAgent(cmd.Context(), once)
@@ -99,8 +97,12 @@ func (a *App) runAgent(ctx context.Context, once bool) error {
 	}
 	handlers := agent.NewActionHandlers(actionDeps)
 
-	// 日志一律走 stderr：stdout 留给机器可读输出（与其它子命令一致）。
-	log := cfg.Log.Logger(a.ErrOut)
+	// 日志一律走 stderr：stdout 留给机器可读输出（与其它子命令一致）；
+	// 并经 a.logger 补上全局的 --log-level/--log-format/--quiet 覆盖。
+	log, err := a.logger(cfg.Log)
+	if err != nil {
+		return err
+	}
 
 	opts := agent.Options{
 		Config:            cfg,
@@ -108,6 +110,9 @@ func (a *App) runAgent(ctx context.Context, once bool) error {
 		Log:               agent.SlogLogger(log),
 		Actions:           handlers,
 		RequireAllActions: true,
+		// 身份摘要（入网握手自报"这台算谁的"）要用同一个已展开的工作目录：
+		// 它那一条判据就是"窗口凭据还在不在"，展错目录会把"搬家中"看成"未接入"。
+		ToolsDir: actionDeps.ToolsDir,
 	}
 	var cancel context.CancelFunc
 	if once {

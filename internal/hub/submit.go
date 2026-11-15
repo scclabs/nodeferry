@@ -329,18 +329,20 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, Reason: lookupFailReason(key, srcCli != nil)})
 			continue
 		}
-		if _, ok := s.cfg.Identity.CanAccept(machineID); !ok {
+		// “下发得出去吗”的三条判据由 nodeBlocker 一处判定（资产视图 `nodes` 用的是同一份）：
+		// 这里只负责把结论翻译成受理场景的拒绝理由。两处各写一遍判据，就会出现
+		// “清单说能搬、提交却被拒”。
+		switch b := s.nodeBlocker(view); b {
+		case blockerNotEnrolled:
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
 				Reason: "machine-id 未通过准入（不在 identity.enrolled 内或已被 identity.revoked 拦下）"})
 			continue
-		}
-		if !view.Online {
+		case blockerOffline:
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
 				Reason: fmt.Sprintf("agent 不在线（最后心跳 %s，超过判定窗口 %s）：离线节点的动作不会排队等待——窗口内只能向前，排队等于让迁移在没人看着的时候继续",
 					view.LastHeartbeat.UTC().Format(time.RFC3339), s.opts.OfflineAfter)})
 			continue
-		}
-		if !view.HasChannel {
+		case blockerNoChannel:
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
 				Reason: "agent 在线但还没建立动作流：动作发不下去（连接刚建立时会出现这种瞬间状态，稍等再提交）"})
 			continue
@@ -595,9 +597,12 @@ func (s *Server) Status(ctx context.Context, req *wire.StatusRequest) (*wire.Sta
 		// 这里刻意不报错：查状态是排障时的第一个动作，不该被版本协商挡住。
 		_ = err
 	}
-	resp := &wire.StatusResponse{HubVersion: version.Version}
+	resp := &wire.StatusResponse{HubVersion: version.Version, HubStartedUnix: s.startedAt.Unix()}
+	// 逐台判定要不要算"可迁移"：只有 `nodes` 这种资产视图会要求（它要读集群 API 拿冷却
+	// 判据），`status` 不要求——查询 hub 现状不该被某套集群的 API 拖住。
+	withMovable := req.GetWithMovable()
 	for _, v := range s.sessions.views() {
-		resp.Nodes = append(resp.Nodes, nodeStatusOf(v))
+		resp.Nodes = append(resp.Nodes, s.nodeStatusOf(ctx, v, withMovable))
 	}
 	want := strings.TrimSpace(req.GetBatchId())
 	for _, b := range s.batches.list() {
@@ -642,8 +647,13 @@ func (s *Server) Watch(req *wire.StatusRequest, stream wire.HubSubmit_WatchServe
 	}
 }
 
-// nodeStatusOf 把在线视图快照搬上线格式。
-func nodeStatusOf(v NodeView) *wire.NodeStatus {
+// nodeStatusOf 把在线视图快照搬上线格式，并附上"这台现在算谁的"。
+//
+// 归属（cluster/membership/points_to）与在线视图同源而出：它们都来自这份 NodeView，
+// 因此 `status` 与 `nodes` 不可能对同一台机器给出两种说法（两个命令拿到的是同一个字段）。
+// withMovable 为真时才逐台判"能不能搬"——那条判据要读集群 API（冷却）。
+func (s *Server) nodeStatusOf(ctx context.Context, v NodeView, withMovable bool) *wire.NodeStatus {
+	m := contract.DeriveMembership(v.Identity, s.reg)
 	out := &wire.NodeStatus{
 		MachineId:         v.MachineID,
 		Name:              v.Name,
@@ -651,6 +661,18 @@ func nodeStatusOf(v NodeView) *wire.NodeStatus {
 		AgentVersion:      v.AgentVersion,
 		Online:            v.Online,
 		LastHeartbeatUnix: v.LastHeartbeat.Unix(),
+		Cluster:           m.Cluster,
+		Membership:        string(m.State),
+		MigratingFrom:     m.MigratingFrom,
+		MigratingTo:       m.MigratingTo,
+		PointsTo:          m.PointsTo,
+		HasChannel:        v.HasChannel,
+	}
+	if !v.Identity.CollectedAt.IsZero() {
+		out.IdentityAtUnix = v.Identity.CollectedAt.Unix()
+	}
+	if withMovable {
+		out.Movable, out.MovableReason = s.movableOf(ctx, v, m)
 	}
 	if ws, err := contract.EncodeStates(v.States); err == nil {
 		out.Actions = ws

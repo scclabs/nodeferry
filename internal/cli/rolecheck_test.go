@@ -49,12 +49,20 @@ func shortSock(t *testing.T) string {
 // 协议一侧改坏了它照样绿。这里只替掉 hub 的实现，RPC 名、字段与线格式都走 wire。
 func startSubmitFace(t *testing.T, sock string) func() {
 	t.Helper()
+	return startSubmitFaceWith(t, sock, stubSubmit{})
+}
+
+// startSubmitFaceWith 起一个真的提交面，服务实现由调用方给。
+//
+// 替的只是 hub 的实现：RPC 名、字段类型、线格式全走 wire，连接也走真实的 unix socket。
+func startSubmitFaceWith(t *testing.T, sock string, face wire.HubSubmitServer) func() {
+	t.Helper()
 	lis, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("监听 %s 失败: %v", sock, err)
 	}
 	gs := grpc.NewServer()
-	wire.RegisterHubSubmitServer(gs, stubSubmit{})
+	wire.RegisterHubSubmitServer(gs, face)
 	go func() { _ = gs.Serve(lis) }()
 	return func() {
 		gs.Stop()

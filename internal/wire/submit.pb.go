@@ -299,7 +299,13 @@ func (x *NodeSkip) GetReason() string {
 type StatusRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 空 = 全部批次 + 在线视图。
-	BatchId       string `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
+	BatchId string `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
+	// 要求逐台判定"现在能不能被搬动"。
+	//
+	// 默认关：这个判据里有一条要读各集群的 API（冷却看源集群里 Node 的年龄），
+	// 而 `status` 的语义是"一眼看到 hub 的现状"，不该因为某套集群慢就连不上。
+	// 只有 `nodes` 这类资产视图才打开它（见 contract-cli-errors.md §2）。
+	WithMovable   bool `protobuf:"varint,2,opt,name=with_movable,json=withMovable,proto3" json:"with_movable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -341,14 +347,26 @@ func (x *StatusRequest) GetBatchId() string {
 	return ""
 }
 
+func (x *StatusRequest) GetWithMovable() bool {
+	if x != nil {
+		return x.WithMovable
+	}
+	return false
+}
+
 type StatusResponse struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	HubVersion string                 `protobuf:"bytes,1,opt,name=hub_version,json=hubVersion,proto3" json:"hub_version,omitempty"`
 	// 在线视图：hub 内存里的连接与心跳（契约 §3.2 的「连续 3 次未收到即判离线」）。
-	Nodes         []*NodeStatus  `protobuf:"bytes,2,rep,name=nodes,proto3" json:"nodes,omitempty"`
-	Batches       []*BatchStatus `protobuf:"bytes,3,rep,name=batches,proto3" json:"batches,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Nodes   []*NodeStatus  `protobuf:"bytes,2,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	Batches []*BatchStatus `protobuf:"bytes,3,rep,name=batches,proto3" json:"batches,omitempty"`
+	// hub 进程的启动时刻（Unix 秒）。
+	//
+	// 批次运行态只活在内存里，hub 重启即丢——运维看到"批次没了"时，第一件要问的事是
+	// "hub 是不是刚重启过"。没有这个字段，那句话只能靠人去翻 hub 日志。
+	HubStartedUnix int64 `protobuf:"varint,4,opt,name=hub_started_unix,json=hubStartedUnix,proto3" json:"hub_started_unix,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
@@ -402,6 +420,13 @@ func (x *StatusResponse) GetBatches() []*BatchStatus {
 	return nil
 }
 
+func (x *StatusResponse) GetHubStartedUnix() int64 {
+	if x != nil {
+		return x.HubStartedUnix
+	}
+	return 0
+}
+
 // NodeStatus 是**在线视图**，不是节点健康：健康与否由 facts 与集群 API 判定
 // （contract-identity-protocol.md §3.2）。
 type NodeStatus struct {
@@ -415,7 +440,27 @@ type NodeStatus struct {
 	Online            bool   `protobuf:"varint,5,opt,name=online,proto3" json:"online,omitempty"`
 	LastHeartbeatUnix int64  `protobuf:"varint,6,opt,name=last_heartbeat_unix,json=lastHeartbeatUnix,proto3" json:"last_heartbeat_unix,omitempty"`
 	// 该节点在此刻在跑的批次里的动作状态（没有批次时为空）。
-	Actions       []*ActionState `protobuf:"bytes,7,rep,name=actions,proto3" json:"actions,omitempty"`
+	Actions []*ActionState `protobuf:"bytes,7,rep,name=actions,proto3" json:"actions,omitempty"`
+	// 身份归属：节点信任的 CA 命中注册表里的哪套集群（空 = 没有身份或认不出来）。
+	Cluster string `protobuf:"bytes,8,opt,name=cluster,proto3" json:"cluster,omitempty"`
+	// 归属状态：assigned / incomplete / unassigned / unconfirmed / migrating / unknown。
+	// 五个词与 contract-identity-protocol.md §3.2 的词表一一对应，展示层不许另造词。
+	Membership string `protobuf:"bytes,9,opt,name=membership,proto3" json:"membership,omitempty"`
+	// 搬家中（membership = migrating）的两头；不知道的那一头为空。
+	MigratingFrom string `protobuf:"bytes,10,opt,name=migrating_from,json=migratingFrom,proto3" json:"migrating_from,omitempty"`
+	MigratingTo   string `protobuf:"bytes,11,opt,name=migrating_to,json=migratingTo,proto3" json:"migrating_to,omitempty"`
+	// 代理（nginx-proxy）的上游指向哪套集群的控制面（空 = 没读到或不对齐任何登记集群）。
+	// 与身份不一致就是"正在搬家"或"搬了一半"——两者是同一个状态机的两个入口。
+	PointsTo string `protobuf:"bytes,12,opt,name=points_to,json=pointsTo,proto3" json:"points_to,omitempty"`
+	// 身份摘要的采集时刻（Unix 秒；0 = 这台从没上报过，或 agent 太老不认识这个字段）。
+	IdentityAtUnix int64 `protobuf:"varint,13,opt,name=identity_at_unix,json=identityAtUnix,proto3" json:"identity_at_unix,omitempty"`
+	// 在线且已建立动作流（false = 在线也发不下去动作）。
+	HasChannel bool `protobuf:"varint,14,opt,name=has_channel,json=hasChannel,proto3" json:"has_channel,omitempty"`
+	// "现在能不能被搬动"：yes / no / unknown；空 = 本次查询没有要求判定（with_movable = false）。
+	// unknown 是**判据读不到**（例如归属集群的 API 连不上），不是"不能搬"——两者下一步动作不同。
+	Movable string `protobuf:"bytes,15,opt,name=movable,proto3" json:"movable,omitempty"`
+	// movable = no/unknown 时的最短原因（照抄进运维的话就行）。
+	MovableReason string `protobuf:"bytes,16,opt,name=movable_reason,json=movableReason,proto3" json:"movable_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -497,6 +542,69 @@ func (x *NodeStatus) GetActions() []*ActionState {
 		return x.Actions
 	}
 	return nil
+}
+
+func (x *NodeStatus) GetCluster() string {
+	if x != nil {
+		return x.Cluster
+	}
+	return ""
+}
+
+func (x *NodeStatus) GetMembership() string {
+	if x != nil {
+		return x.Membership
+	}
+	return ""
+}
+
+func (x *NodeStatus) GetMigratingFrom() string {
+	if x != nil {
+		return x.MigratingFrom
+	}
+	return ""
+}
+
+func (x *NodeStatus) GetMigratingTo() string {
+	if x != nil {
+		return x.MigratingTo
+	}
+	return ""
+}
+
+func (x *NodeStatus) GetPointsTo() string {
+	if x != nil {
+		return x.PointsTo
+	}
+	return ""
+}
+
+func (x *NodeStatus) GetIdentityAtUnix() int64 {
+	if x != nil {
+		return x.IdentityAtUnix
+	}
+	return 0
+}
+
+func (x *NodeStatus) GetHasChannel() bool {
+	if x != nil {
+		return x.HasChannel
+	}
+	return false
+}
+
+func (x *NodeStatus) GetMovable() string {
+	if x != nil {
+		return x.Movable
+	}
+	return ""
+}
+
+func (x *NodeStatus) GetMovableReason() string {
+	if x != nil {
+		return x.MovableReason
+	}
+	return ""
 }
 
 type BatchStatus struct {
@@ -776,14 +884,16 @@ const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"\x04node\x18\x01 \x01(\tR\x04node\x12\x1d\n" +
 	"\n" +
 	"machine_id\x18\x02 \x01(\tR\tmachineId\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"*\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"M\n" +
 	"\rStatusRequest\x12\x19\n" +
-	"\bbatch_id\x18\x01 \x01(\tR\abatchId\"\x96\x01\n" +
+	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12!\n" +
+	"\fwith_movable\x18\x02 \x01(\bR\vwithMovable\"\xc0\x01\n" +
 	"\x0eStatusResponse\x12\x1f\n" +
 	"\vhub_version\x18\x01 \x01(\tR\n" +
 	"hubVersion\x12.\n" +
 	"\x05nodes\x18\x02 \x03(\v2\x18.nodeferry.v1.NodeStatusR\x05nodes\x123\n" +
-	"\abatches\x18\x03 \x03(\v2\x19.nodeferry.v1.BatchStatusR\abatches\"\xfb\x01\n" +
+	"\abatches\x18\x03 \x03(\v2\x19.nodeferry.v1.BatchStatusR\abatches\x12(\n" +
+	"\x10hub_started_unix\x18\x04 \x01(\x03R\x0ehubStartedUnix\"\xa8\x04\n" +
 	"\n" +
 	"NodeStatus\x12\x1d\n" +
 	"\n" +
@@ -793,7 +903,20 @@ const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"\ragent_version\x18\x04 \x01(\tR\fagentVersion\x12\x16\n" +
 	"\x06online\x18\x05 \x01(\bR\x06online\x12.\n" +
 	"\x13last_heartbeat_unix\x18\x06 \x01(\x03R\x11lastHeartbeatUnix\x123\n" +
-	"\aactions\x18\a \x03(\v2\x19.nodeferry.v1.ActionStateR\aactions\"\xd5\x01\n" +
+	"\aactions\x18\a \x03(\v2\x19.nodeferry.v1.ActionStateR\aactions\x12\x18\n" +
+	"\acluster\x18\b \x01(\tR\acluster\x12\x1e\n" +
+	"\n" +
+	"membership\x18\t \x01(\tR\n" +
+	"membership\x12%\n" +
+	"\x0emigrating_from\x18\n" +
+	" \x01(\tR\rmigratingFrom\x12!\n" +
+	"\fmigrating_to\x18\v \x01(\tR\vmigratingTo\x12\x1b\n" +
+	"\tpoints_to\x18\f \x01(\tR\bpointsTo\x12(\n" +
+	"\x10identity_at_unix\x18\r \x01(\x03R\x0eidentityAtUnix\x12\x1f\n" +
+	"\vhas_channel\x18\x0e \x01(\bR\n" +
+	"hasChannel\x12\x18\n" +
+	"\amovable\x18\x0f \x01(\tR\amovable\x12%\n" +
+	"\x0emovable_reason\x18\x10 \x01(\tR\rmovableReason\"\xd5\x01\n" +
 	"\vBatchStatus\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12!\n" +
 	"\ffrom_cluster\x18\x02 \x01(\tR\vfromCluster\x12\x1d\n" +

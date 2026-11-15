@@ -84,6 +84,12 @@ message NodeSkip {
 message StatusRequest {
   // 空 = 全部批次 + 在线视图。
   string batch_id = 1;
+  // 要求逐台判定"现在能不能被搬动"。
+  //
+  // 默认关：这个判据里有一条要读各集群的 API（冷却看源集群里 Node 的年龄），
+  // 而 `status` 的语义是"一眼看到 hub 的现状"，不该因为某套集群慢就连不上。
+  // 只有 `nodes` 这类资产视图才打开它（见 contract-cli-errors.md §2）。
+  bool with_movable = 2;
 }
 
 message StatusResponse {
@@ -91,6 +97,11 @@ message StatusResponse {
   // 在线视图：hub 内存里的连接与心跳（契约 §3.2 的「连续 3 次未收到即判离线」）。
   repeated NodeStatus nodes = 2;
   repeated BatchStatus batches = 3;
+  // hub 进程的启动时刻（Unix 秒）。
+  //
+  // 批次运行态只活在内存里，hub 重启即丢——运维看到"批次没了"时，第一件要问的事是
+  // "hub 是不是刚重启过"。没有这个字段，那句话只能靠人去翻 hub 日志。
+  int64 hub_started_unix = 4;
 }
 
 // NodeStatus 是**在线视图**，不是节点健康：健康与否由 facts 与集群 API 判定
@@ -106,6 +117,30 @@ message NodeStatus {
   int64 last_heartbeat_unix = 6;
   // 该节点在此刻在跑的批次里的动作状态（没有批次时为空）。
   repeated ActionState actions = 7;
+  // —— 以下字段是**节点自报的身份摘要**（Hello 时上报，见 agent.proto 的 NodeIdentity）
+  // 在 hub 侧与集群注册表比对后的结论。它是**快照**，不是健康判据，也不代替受理时的
+  // 就绪核对：界面必须把 identity_at_unix 一起显示出来（contract-identity-protocol.md §3.2）。
+
+  // 身份归属：节点信任的 CA 命中注册表里的哪套集群（空 = 没有身份或认不出来）。
+  string cluster = 8;
+  // 归属状态：assigned / incomplete / unassigned / unconfirmed / migrating / unknown。
+  // 五个词与 contract-identity-protocol.md §3.2 的词表一一对应，展示层不许另造词。
+  string membership = 9;
+  // 搬家中（membership = migrating）的两头；不知道的那一头为空。
+  string migrating_from = 10;
+  string migrating_to = 11;
+  // 代理（nginx-proxy）的上游指向哪套集群的控制面（空 = 没读到或不对齐任何登记集群）。
+  // 与身份不一致就是"正在搬家"或"搬了一半"——两者是同一个状态机的两个入口。
+  string points_to = 12;
+  // 身份摘要的采集时刻（Unix 秒；0 = 这台从没上报过，或 agent 太老不认识这个字段）。
+  int64 identity_at_unix = 13;
+  // 在线且已建立动作流（false = 在线也发不下去动作）。
+  bool has_channel = 14;
+  // "现在能不能被搬动"：yes / no / unknown；空 = 本次查询没有要求判定（with_movable = false）。
+  // unknown 是**判据读不到**（例如归属集群的 API 连不上），不是"不能搬"——两者下一步动作不同。
+  string movable = 15;
+  // movable = no/unknown 时的最短原因（照抄进运维的话就行）。
+  string movable_reason = 16;
 }
 
 message BatchStatus {

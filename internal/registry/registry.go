@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 )
 
 // caFingerprintRe 是 CA 公钥 DER 的 sha256（小写十六进制）。
@@ -37,13 +39,23 @@ type Cluster struct {
 type Registry struct {
 	clusters map[string]Cluster
 	order    []string
+	// caOwner / cpOwner 是两张反查表：它们既是加载期的去重判据（见 New），也是运行时
+	// 回答"这台现在算谁的"的唯一入口。两张表都只由 New 写、只读使用。
+	//
+	// 为什么必须由注册表自己回答：指纹与控制面 IP 的唯一性是在**这里**校验的
+	// （New 拒绝重复），所以"指纹 → 集群"是个函数；谁要这个答案都得回到这里，
+	// 自己再写一遍查找循环就等于把同一条规则抄成两份。
+	caOwner map[string]string // CA 指纹 → 集群名
+	cpOwner map[string]string // 控制面 IP → 集群名
 }
 
 // New 校验并构造 Registry；一次性返回所有错误，便于配置修复。
 func New(clusters []Cluster) (*Registry, error) {
-	r := &Registry{clusters: make(map[string]Cluster, len(clusters))}
-	caOwner := make(map[string]string, len(clusters)) // CA 指纹 → 集群名
-	cpOwner := make(map[string]string, len(clusters)) // 控制面 IP → 集群名
+	r := &Registry{
+		clusters: make(map[string]Cluster, len(clusters)),
+		caOwner:  make(map[string]string, len(clusters)),
+		cpOwner:  make(map[string]string, len(clusters)),
+	}
 	var errs []error
 	for i, c := range clusters {
 		// apiServer 缺省 = 控制面列表的第一个：少一个必填项，且不会指向列表外的地址。
@@ -60,19 +72,19 @@ func New(clusters []Cluster) (*Registry, error) {
 		}
 		// 跨集群自洽：CA 指纹重复意味着"这台节点属于谁"无法判定；控制面 IP 被两套集群共用
 		// 则意味着这台机器同时是两边的控制面。两者都会让身份判定失去意义，必须在加载阶段拦住。
-		if prev, dup := caOwner[c.CAFingerprint]; dup {
+		if prev, dup := r.caOwner[c.CAFingerprint]; dup {
 			errs = append(errs, fmt.Errorf("clusters[%d] (%s): caFingerprint 与集群 %s 相同（两套集群不能共用 CA）", i, c.Name, prev))
 			continue
 		}
-		if prev, dup := cpOwner[c.APIServer]; dup {
+		if prev, dup := r.cpOwner[c.APIServer]; dup {
 			errs = append(errs, fmt.Errorf("clusters[%d] (%s): apiServer %s 已属于集群 %s", i, c.Name, c.APIServer, prev))
 			continue
 		}
 		r.clusters[c.Name] = c
 		r.order = append(r.order, c.Name)
-		caOwner[c.CAFingerprint] = c.Name
+		r.caOwner[c.CAFingerprint] = c.Name
 		for _, ip := range c.ControlPlanes {
-			cpOwner[ip] = c.Name
+			r.cpOwner[ip] = c.Name
 		}
 	}
 	if len(errs) > 0 {
@@ -127,6 +139,31 @@ func (r *Registry) All() []Cluster {
 		out = append(out, r.clusters[n])
 	}
 	return out
+}
+
+// ClusterByFingerprint 按 CA 指纹反查集群。
+//
+// 指纹在加载期已被校验唯一（New 拒绝重复），因此这里是 0 或 1 的函数——
+// "这台节点属于哪套已登记集群"从这个问题出发永远只有一个答案，不需要调用方再挑。
+// 指纹形态先归一化（去掉 kubeadm 的 `sha256:` 前缀、转小写）：节点侧算出来的形态与控制面
+// 工具输出未必一致，而"同形"这件事只允许有一份实现（nodefacts.NormalizeFingerprint）。
+func (r *Registry) ClusterByFingerprint(fp string) (Cluster, bool) {
+	name, ok := r.caOwner[nodefacts.NormalizeFingerprint(fp)]
+	if !ok {
+		return Cluster{}, false
+	}
+	return r.clusters[name], true
+}
+
+// ClusterByControlPlane 按控制面 IP 反查集群（用于回答"流量现在指向谁"）。
+//
+// 与指纹同理：控制面 IP 跨集群唯一由 New 保证，所以这就是一个函数。
+func (r *Registry) ClusterByControlPlane(ip string) (Cluster, bool) {
+	name, ok := r.cpOwner[strings.TrimSpace(ip)]
+	if !ok {
+		return Cluster{}, false
+	}
+	return r.clusters[name], true
 }
 
 // Len 返回集群数量。

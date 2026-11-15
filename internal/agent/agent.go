@@ -17,6 +17,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/backoff"
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
 	"github.com/scclabs/nodeferry/internal/wire"
@@ -68,6 +69,13 @@ type Options struct {
 	// 没有它就只能靠日志或超时去猜，两者都会让自检变得不可靠。
 	// 正常常驻运行不需要它（为 nil 时什么都不做）。
 	OnSessionReady func()
+	// ToolsDir 是节点工作目录（与动作层同一个值，由 CLI 传入 actionDeps.ToolsDir，
+	// 即已展开 `~`）。它只用于一处判据：窗口凭据（join-spec.json）还在不在——
+	// 那一条恰好决定"搬家中"与"未接入"的区别。
+	ToolsDir string
+	// NodeEnv 是节点环境（文件系统根 + 两个 OS 原语）。为 nil 时打真实操作系统；
+	// 测试注入一个临时根目录，让身份摘要的采集变得确定（同一个接缝，见 nodefacts.Env）。
+	NodeEnv *nodefacts.Env
 }
 
 // Agent 是节点侧的常驻进程。
@@ -325,7 +333,7 @@ func (a *Agent) dialPipe(ctx context.Context, machineID string) (Pipe, error) {
 // 被拒时把 hub 给的 reason 与 min_supported_binary_version **带进错误**：节点侧日志要能
 // 照抄这两句话，否则运维只知道"连不上"，不知道"该升到哪个版本"。
 func (a *Agent) hello(ctx context.Context, pipe Pipe, machineID string) (string, error) {
-	resp, err := pipe.Hello(ctx, helloRequest(machineID))
+	resp, err := pipe.Hello(ctx, helloRequest(machineID, a.nodeIdentity(ctx)))
 	if err != nil {
 		return "", fmt.Errorf("Hello 失败（hub %s）: %w", a.opts.Config.Hub, err)
 	}
@@ -373,16 +381,68 @@ func reasonOrUnknown(s string) string {
 	return s
 }
 
-// helloRequest 组装连接首帧：协议版本 + 二进制版本 + machine-id（契约 §3.1）。
-func helloRequest(machineID string) *wire.HelloRequest {
+// helloRequest 组装连接首帧：协议版本 + 二进制版本 + machine-id + 身份摘要（契约 §3.1）。
+//
+// id 为 nil 表示没采到（或本机环境读不到）：hub 会把它当"没上报"，展示为"归属未知"。
+// 摘要只喂展示，**不参与准入**——让它可以影响准入，等于给节点开了一条"自己声明自己属于谁"的路。
+func helloRequest(machineID string, id *wire.NodeIdentity) *wire.HelloRequest {
 	p := version.CurrentProtocol()
 	return &wire.HelloRequest{
 		ProtocolMajor: uint32(p.Major),
 		ProtocolMinor: uint32(p.Minor),
 		BinaryVersion: version.Version,
 		MachineId:     machineID,
+		Identity:      id,
 	}
 }
+
+// nodeIdentity 采集本机的身份摘要（入网握手用）。
+//
+// 三个刻意的选择：
+//
+//	只读、极轻：几次文件读 + 一次 systemctl（见 nodefacts.CollectIdentity）——它跑在每次
+//	连接/重连上，把完整 facts（kubelet/containerd/runc --version、df/du、nvidia-smi）
+//	塞进握手是没道理的。
+//	尽量而为：采不到就返回 nil（hub 显示"归属未知"），**绝不阻断连接**。把"看不到归属"
+//	升级成"节点连不上"，等于让排障工具自己变成故障源。
+//	超时自限：采集里的外部命令不能拖住握手（systemctl 卡住时 agent 仍要能连上 hub）。
+func (a *Agent) nodeIdentity(ctx context.Context) *wire.NodeIdentity {
+	env := a.opts.NodeEnv
+	if env == nil {
+		env = nodefacts.Local()
+	}
+	toolsDir := strings.TrimSpace(a.opts.ToolsDir)
+	if toolsDir == "" {
+		toolsDir = DefaultToolsDir
+	}
+	resolved, err := ExpandToolsDir(toolsDir)
+	if err != nil {
+		// 展不开就**整个不报**：窗口凭据（join-spec）那一条判据正靠这个目录，
+		// 而它恰好决定"搬家中"与"未接入"的区别——宁可显示"归属未知"，
+		// 也不给一个漏了一条判据的结论（与 Locate 的"判不了就不猜"同一纪律）。
+		a.log().Debug("身份摘要：节点工作目录展不开，本次不上报归属", "err", err)
+		return nil
+	}
+	scope, cancel := context.WithTimeout(ctx, identityCollectTimeout)
+	defer cancel()
+	id, err := nodefacts.CollectIdentity(scope, env, nodefacts.Options{Host: a.opts.Config.Hub, ToolsDir: resolved})
+	if err != nil {
+		a.log().Debug("身份摘要采集失败：这次不上报归属", "err", err)
+		return nil
+	}
+	return &wire.NodeIdentity{
+		CaFingerprint:   id.CAFingerprint,
+		KubeletConf:     id.KubeletConf,
+		ClientCertCn:    id.ClientCertCN,
+		KubeletActive:   id.KubeletActive,
+		ProxyUpstreams:  id.ProxyUpstreams,
+		JoinSpecPresent: id.JoinSpecPresent,
+		CollectedAtUnix: id.CollectedAt.Unix(),
+	}
+}
+
+// identityCollectTimeout 是身份采集的时间上界（它挡在握手前面，必须有上界）。
+const identityCollectTimeout = 10 * time.Second
 
 // reportState 把本地进度补报给 hub（契约 §3.5：重连即报）。
 //

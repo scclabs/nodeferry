@@ -56,18 +56,21 @@ func NewApp() *App {
 func (a *App) newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
-		Short: "打印版本信息",
-		Args:  noArgs,
-		// 显式覆盖根命令的 setup：version 不加载配置。
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		Short: "打印版本、协议版本与支持形态",
+		Long: `打印版本、协议版本与支持的部署形态；不读任何配置。
+第一行机器可读（nodeferry <x.y.z> (commit …, built …)），发布工作流用它比对标签。`,
+		Args: noArgs,
+		// 覆盖根命令的 pre-run：version 不加载配置，但仍要校验全局标志。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 		RunE: func(*cobra.Command, []string) error {
 			// 第一行是机器可读的（`nodeferry <x.y.z> (commit …)`）：发布工作流用 awk 取第二个字段
 			// 与标签比对，改动这一行的形状会打断发版（单测钉着它）。
 			fmt.Fprintln(a.Out, version.String())
-			fmt.Fprintf(a.Out, "协议版本: %s（Hello 版本协商用它，见 docs/refactor/contract-identity-protocol.md §3.1）\n",
-				version.Protocol)
-			fmt.Fprintf(a.Out, "支持形态: %s，K8s %s（其他组合未验证，见 docs/compatibility.md）\n",
-				gate.SupportedFormText, gate.SupportedK8sRangeText())
+			fmt.Fprintf(a.Out, "协议版本 %s | 支持形态 %s\n", version.Protocol, gate.SupportedFormText)
+			// 这个区间是**门禁放行**区间（下沿属灰区），不等于对外承诺的支持范围；
+			// 承诺以 docs/compatibility.md 的支持矩阵为准，这里只指路、不复述。
+			fmt.Fprintf(a.Out, "K8s 门禁放行 %s（声明支持与未验证形态见 docs/compatibility.md）\n",
+				gate.SupportedK8sRangeText())
 			return nil
 		},
 	}
@@ -78,50 +81,45 @@ func (a *App) NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "nodeferry",
 		Short: "在独立 Kubernetes 集群之间摆渡计算节点（身份平移，不重装）",
-		Long: `nodeferry 用于管理同一批物理 GPU 计算节点在多个独立 Kubernetes 集群之间的归属。
+		Long: `nodeferry 在多个独立 Kubernetes 集群之间摆渡同一批物理 GPU 节点：换集群只替换节点上的
+集群身份并重新 join，不重装组件。
 
-核心机制：节点上的集群"身份"只有有限的几处（kubelet.conf、ssl/ca.crt、客户端证书、
-nginx-proxy 配置），因此跨集群迁移不需要重装组件，只需按正确顺序替换身份并重新 join。
+hub 是唯一的监听方与唯一调度者（节点面 mTLS + 本机提交面 unix socket；并发、熔断、冷却、
+限速、批次锁都在它一侧）。move 只提交并看进度，agent 只出站拨号并在本机执行动作。
+节点当前属于哪套集群由 hub 判定；--from/--to 仍要显式写出（冷却判据读源集群里 Node 的年龄）。
 
-命令：
-  move      把节点搬到指定集群（--node 单台 / --nodes 列表批量；自动判定它当前在哪）
-  config    从 kubeconfig 生成集群注册表（写进 ~/.nodeferry/nodeferry.yaml）
-  status    查看 hub 与批次状态（hub 提交面是否可达）
-  hub       执行机侧常驻进程（唯一监听方：节点面 mTLS + 本机提交面 unix socket）
-  agent     节点侧常驻进程（在节点上跑，只出站拨号到 hub）
-  ca        证书工具（ca init 创建 hub 的 CA 与服务器证书）
-  version   版本信息
+退出码：0 成功；1 失败；2 用法错；3 未执行；4 连不上 hub
 
-节点当前属于哪套集群由 hub 判定（依据 agent 采到的 CA 指纹与身份文件），不需要先选命令、
-也不需要先声明源集群；--from 与 --to 是批次的记录方向（冷却判据要读源集群）。
-
-架构上永远只存在一个调度者：hub。它同时是唯一的监听方（节点面 mTLS + 本机提交面
-unix socket），并发/熔断/冷却/限速/批次锁都由它一侧说了算；move 只提交并看进度，
-agent 只出站拨号、在自己的机器上执行动作。
-
-工具不落动作台账：节点是唯一事实源（结果先落节点本地、再回报给 hub），
-hub 重启后靠 agent 重连与补报恢复视图，批次则要重新提交。`,
+上手：ca init → config init <kubeconfig> → 填 listen.address → config check --role hub → hub serve
+（细节见各子命令 --help 与 docs/）`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		// 全局标志的校验挂在根上：completion / help 这类没有自己 pre-run 的命令也走它。
+		// 其余命令各自在 pre-run 里调 a.prepare()（见各命令构造）。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	// cobra 自己产生的标志错误（unknown flag / 缺少参数值等）也属于用法错误：
 	// 包成 usageError 后退出码才是 2，而不是混进业务失败(1)。
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usagef("%v", err) })
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖配置文件）")
-	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖配置文件）")
-	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上日志")
+	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖 $NODEFERRY_LOG_LEVEL 与配置文件）")
+	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖 $NODEFERRY_LOG_FORMAT 与配置文件）")
+	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上（优先于 --log-level）")
 
 	root.AddCommand(
 		a.newVersionCmd(),
 		a.newMoveCmd(),
 		a.newConfigCmd(),
 		a.newStatusCmd(),
+		a.newNodesCmd(),
 		a.newCACmd(),
 		a.newAgentCmd(),
 		a.newHubCmd(),
 	)
+	// 用法模板与内置命令文案在这里收口：cobra 的子命令继承父命令的模板，改一处覆盖整棵树。
+	root.SetUsageTemplate(usageTemplate)
+	localizeCmdTree(root)
 	return root
 }
 
@@ -240,6 +238,10 @@ func usagef(format string, args ...any) error {
 // move / status / hub dispatch 用它：这三条命令与 hub 同机，读的是同一份
 // ~/.nodeferry/nodeferry.yaml，所以不再有"两端各写一个 socket"的现场（见 internal/rolecfg 包注释）。
 func (a *App) setupClient() error {
+	// 先校验全局标志再读配置：写错参数的人不该先撞上"配置读不到"那种环境问题。
+	if err := a.prepare(); err != nil {
+		return err
+	}
 	loaded, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
 		return err
@@ -254,8 +256,12 @@ func (a *App) setupClient() error {
 }
 
 // logger 按"命令行 > 环境变量 > 文件 > 默认值"建日志器：文件与环境变量那两层已经由
-// rolecfg 的加载函数做完（applyLogEnv），这里只补最后一层命令行覆盖。
+// rolecfg 的加载函数做完（applyLogEnv），这里补命令行那一层。
 func (a *App) logger(lg rolecfg.Log) (*slog.Logger, error) {
+	// 先单独校验命令行给的值：写错的是参数（退出码 2），不该和"配置文件本身坏了"（1）混成一个码。
+	if err := a.Flags.validateLog(); err != nil {
+		return nil, err
+	}
 	if v := strings.TrimSpace(a.Flags.logLevel); v != "" {
 		lg.Level = v
 	}
@@ -270,4 +276,107 @@ func (a *App) logger(lg rolecfg.Log) (*slog.Logger, error) {
 	}
 	// 日志一律走 stderr：stdout 要留给 --json 之类的机器可读输出。
 	return lg.Logger(a.ErrOut), nil
+}
+
+// prepare 是"自己不加载配置"的命令的 pre-run：只校验全局标志。
+//
+// 每条命令都要挂它（或 setupClient）：不挂就没人校验——同一个 --log-level 写错，
+// 在 move 上退 2、在别处被静默吞掉，比不提供这个开关更糟。
+func (a *App) prepare() error { return a.Flags.validateLog() }
+
+// validateLog 只校验命令行给的那两个值（空 = 没给），返回用法错误（退出码 2）。
+//
+// 合法性判据复用 rolecfg.Log.Validate：白名单只有一份，两处各写一遍必然漂移。
+// 先补默认值再校验，否则"什么都没给"会被误判成非法。
+func (f flags) validateLog() error {
+	lg := rolecfg.DefaultLog()
+	if v := strings.TrimSpace(f.logLevel); v != "" {
+		lg.Level = v
+	}
+	if v := strings.TrimSpace(f.logFormat); v != "" {
+		lg.Format = v
+	}
+	if err := lg.Validate(); err != nil {
+		return usagef("%v", err)
+	}
+	return nil
+}
+
+// usageTemplate 是中文版的用法模板（cobra 默认模板的逐项翻译）。
+//
+// 为什么用模板而不是给每条命令写一份帮助：cobra 的子命令**继承父命令的模板**
+// （Command.UsageTemplate 会向上找），一处就覆盖整棵树，也不会随命令增减而漂移。
+const usageTemplate = `用法：{{if .Runnable}}
+  {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
+  {{.CommandPath}} [command]{{end}}{{if gt (len .Aliases) 0}}
+
+别名：
+  {{.NameAndAliases}}{{end}}{{if .HasExample}}
+
+示例：
+{{.Example}}{{end}}{{if .HasAvailableSubCommands}}{{$cmds := .Commands}}{{if eq (len .Groups) 0}}
+
+可用命令：{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{else}}{{range $group := .Groups}}
+
+{{.Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (or .IsAvailableCommand (eq .Name "help")))}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if not .AllChildCommandsHaveGroup}}
+
+附加命令：{{range $cmds}}{{if (and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help")))}}
+  {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
+
+标志：
+{{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
+
+全局标志：
+{{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasHelpSubCommands}}
+
+附加帮助主题：{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
+  {{rpad .CommandPath .CommandPathPadding}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableSubCommands}}
+
+用 "{{.CommandPath}} [command] --help" 查看某条命令的详细用法。{{end}}
+`
+
+// localizeCmdTree 把 cobra 自动生成的英文元素换成中文：-h/--help 的说明，以及 help 与
+// completion 两条内置命令的文案。
+//
+// 必须是"命令树建完之后"的最后一步：这两条命令是 cobra 懒加载的（Execute 时才加），
+// 不先显式初始化就找不到它们。
+func localizeCmdTree(root *cobra.Command) {
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+
+	var walk func(*cobra.Command)
+	walk = func(c *cobra.Command) {
+		c.InitDefaultHelpFlag()
+		if f := c.Flags().Lookup("help"); f != nil {
+			if c.HasParent() {
+				f.Usage = "显示 " + c.Name() + " 的帮助"
+			} else {
+				f.Usage = "显示帮助"
+			}
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(root)
+
+	for _, c := range root.Commands() {
+		switch c.Name() {
+		case "help":
+			c.Short = "查看任意命令的帮助"
+			c.Long = "查看任意命令的帮助：nodeferry help [命令]。"
+		case "completion":
+			c.Short = "生成 shell 补全脚本"
+			c.Long = "生成 nodeferry 的 shell 补全脚本。"
+			for _, sub := range c.Commands() {
+				sub.Short = "生成 " + sub.Name() + " 补全脚本"
+				sub.Long = "把 " + sub.Name() + " 补全脚本写到 stdout，由 shell 加载。"
+				if f := sub.Flags().Lookup("no-descriptions"); f != nil {
+					f.Usage = "不生成描述文本"
+				}
+			}
+		}
+	}
 }

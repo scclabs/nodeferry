@@ -32,6 +32,11 @@
 |---|---|---|
 | `node` | string | 预登记名单里给人看的名字（未登记时为空） |
 | `machineId` | string | machine-id（身份的唯一键） |
+| `cluster` | string | 这台机器**现在**属于哪套集群（展示词）：集群名 / `搬家中 A→B` / `未接入` / `待人工确认` / `未知`；hub 没上报身份摘要时省略 |
+| `membership` | string | 归属判定的机器可读取值：`assigned` / `incomplete` / `unassigned` / `unconfirmed` / `migrating` / `unknown`（与 `cluster` 同源，供脚本分类） |
+| `movable` | string | hub 对「现在能不能搬」的三态结论：`yes` / `no` / `unknown`；本次查询没判定（`status`）时省略 |
+| `movableReason` | string | 可迁移结论的最短原因（`movable` 为 `yes` 时是「为什么能」） |
+| `identityAt` | string | 身份摘要的采集时刻（RFC3339）；没上报摘要则省略 |
 | `state` | string | 批次逐台状态：`pending` / `running` / `done` / `failed` / `skipped` / `unknown`；在线视图里为空 |
 | `reason` | string | 非正常出口的原因（跳过 / 失败 / 未知）；成功时省略 |
 | `actions` | array | 这台机器在本批次里逐个动作的状态（§2.1） |

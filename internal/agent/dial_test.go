@@ -266,7 +266,7 @@ func TestDialUnenrolledSendsNoClientCertificate(t *testing.T) {
 	}
 	defer pipe.Close()
 
-	if _, err := pipe.Hello(context.Background(), helloRequest(testMachine)); err != nil {
+	if _, err := pipe.Hello(context.Background(), helloRequest(testMachine, nil)); err != nil {
 		t.Fatalf("入网首跳上的 Hello 应当到达应用层: %v", err)
 	}
 	select {
@@ -312,7 +312,7 @@ func TestDialEnrolledModeUsesIssuedCert(t *testing.T) {
 	}
 	defer pipe.Close()
 
-	if _, err := pipe.Hello(context.Background(), helloRequest(testMachine)); err != nil {
+	if _, err := pipe.Hello(context.Background(), helloRequest(testMachine, nil)); err != nil {
 		t.Fatalf("Hello 应当成功: %v", err)
 	}
 	select {
@@ -398,7 +398,7 @@ func TestDialReportsUnimplementedOverRealConnection(t *testing.T) {
 	}
 	defer pipe.Close()
 
-	_, err = pipe.Hello(context.Background(), helloRequest(testMachine))
+	_, err = pipe.Hello(context.Background(), helloRequest(testMachine, nil))
 	if status.Code(err) != codes.Unimplemented {
 		t.Fatalf("对面没有实现 Hello 时应当回 Unimplemented，实际 %v", err)
 	}

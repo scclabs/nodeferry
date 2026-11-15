@@ -278,6 +278,52 @@ func TestExecuteUsageExitCode(t *testing.T) {
 	}
 }
 
+// TestGlobalLogFlagsApplyEverywhere 钉住"全局标志真的全局"。
+//
+// --log-level/--log-format 挂在根命令上，但每条可执行命令都必须真的用它：非法值要当场报
+// 用法错误（退出码 2），而不是被静默忽略。同一个开关在一处生效、在另一处被吞掉，
+// 比不提供这个开关更糟——这条测试就是防止它再退回去。
+func TestGlobalLogFlagsApplyEverywhere(t *testing.T) {
+	cases := [][]string{
+		{"version"},
+		{"status"},
+		{"ca", "init"},
+		{"config", "check"},
+		{"config", "init", "some-kubeconfig.conf"},
+		{"hub", "serve"},
+		{"hub", "token", "list"},
+		{"hub", "token", "issue"},
+		{"hub", "dispatch", "--node", "1.2.3.4", "--from", "cluster-a", "--to", "cluster-b"},
+		{"agent", "run"},
+		{"agent", "recover"},
+		{"move", "--from", "cluster-a", "--to", "cluster-b", "--node", "1.2.3.4"},
+		{"completion", "bash"},
+	}
+	for _, args := range cases {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			for _, bad := range [][]string{{"--log-level", "verbose"}, {"--log-format", "yaml"}} {
+				app := NewApp()
+				app.Out, app.ErrOut = &bytes.Buffer{}, &bytes.Buffer{}
+				root := app.NewRootCmd()
+				root.SetArgs(append(append([]string(nil), args...), bad...))
+				if err := root.Execute(); !isUsageErr(err) {
+					t.Fatalf("%v 应当报用法错误（退出码 2），实际 %v", bad, err)
+				}
+			}
+		})
+	}
+	// 合法值不能被误判：version 不读配置，必须能跑完（退出码 0）。
+	for _, args := range [][]string{{"version", "--log-level", "debug"}, {"version", "--log-format", "json"}} {
+		app := NewApp()
+		app.Out, app.ErrOut = &bytes.Buffer{}, &bytes.Buffer{}
+		root := app.NewRootCmd()
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("%v 应当成功，实际 %v", args, err)
+		}
+	}
+}
+
 // TestVersionCmdDeclaresSupportedScope 锁定“版本声明”与“preflight 门禁”同源：
 // nodeferry version 打出的支持区间必须就是门禁判定的那个区间，
 // 否则用户看到的承诺与实际拦截的行为会不一致。

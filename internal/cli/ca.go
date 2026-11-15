@@ -23,11 +23,10 @@ func (a *App) newCACmd() *cobra.Command {
 		Args:  noArgs,
 		Long: `生成并管理 hub 侧的证书。
 
-为什么 CA 必须由人显式执行而不是 hub 启动时自动创建：CA 私钥一换，所有已签发证书
-立刻验不过，在跑的 agent 会集体断连。把这一刻变成一次明确的命令，就不会有
-"重启一下 hub 结果把 CA 换了"这种事。`,
-		// 与 version 同理：证书工具用在"配置可能还不完整"的时候。
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+CA 必须由人显式创建，不能在 hub 启动时自动建：CA 私钥一换，所有已签发证书立刻失效、
+在跑的 agent 集体断连。做成一条明确的命令，就不会有“重启一下 hub 结果把 CA 换了”。`,
+		// 与 version 同理：证书工具用在"配置可能还不完整"的时候；只校验全局标志。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	cmd.AddCommand(a.newCAInitCmd())
 	return cmd
@@ -39,18 +38,13 @@ func (a *App) newCAInitCmd() *cobra.Command {
 		Use:   "init",
 		Short: "创建 hub 的 CA 与服务器证书",
 		Long: `生成四个文件（路径取自 nodeferry.yaml 的 pki 段，默认 ~/.nodeferry/pki/）：
+  ca.crt / ca.key      hub 的 CA：证书分发给节点作信任锚，私钥必须留在 hub 机器上
+  hub.crt / hub.key    hub 的服务端证书：SAN 取 listen.address 与本机主机名
 
-  ca.crt / ca.key      hub 的 CA。证书要分发给节点（信任锚），私钥必须留在 hub 机器上
-  hub.crt / hub.key    hub 的服务端证书。SAN 取 nodeferry.yaml 里 listen.address 与本机主机名
-
-为什么 SAN 必须是 listen.address：agent 校验"连的是不是真 hub"只看这个值。
-写 0.0.0.0 或域名都会让校验失去确定的判断对象（契约 §4/§5），因此这里直接拒绝。
-
+SAN 必须是 listen.address（写 0.0.0.0 或域名会让 agent 的校验失去确定对象，直接拒绝）。
 已存在即整体拒绝，不覆盖、不留半套：换 CA 要重新给所有节点入网，必须是人的决定。
 
-示例：
-  nodeferry ca init
-  nodeferry ca init --cn nodeferry-hub-ca`,
+示例：nodeferry ca init --cn nodeferry-hub-ca`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// 首次生成时 nodeferry.yaml 可能还不完整（还没有 listen.address），

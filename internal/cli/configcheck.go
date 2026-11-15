@@ -39,20 +39,16 @@ func (a *App) newConfigCheckCmd() *cobra.Command {
 		Short: "检查两台机器的配置能不能用",
 		Long: `按机器读取各自的配置文件并整体校验，一次报出所有问题。
 
-两个文件（默认都在 ~/.nodeferry/ 下，可用 $HOME 改变落点）：
-  nodeferry.yaml   执行机：hub 的监听、CA、名单、集群注册表、护栏 + move/status 的提交 socket 与超时
+  nodeferry.yaml   执行机：hub 监听、CA、名单、集群注册表、护栏 + move/status 的提交 socket 与超时
   agent.yaml       节点：hub 地址、信任锚、状态目录、心跳
 
-文件不存在**不算错**：那是"还没生成配置"的正常状态，此时用默认值继续，
-由校验决定这份默认配置能不能跑。所以 nodeferry.yaml 不存在时会失败（默认值凑不出
-一个能跑的 hub：没有 listen.address），而 agent.yaml 不存在时能通过（默认值就是可用的）。
+文件不存在不算错（用默认值继续）：nodeferry.yaml 的默认值凑不出能跑的 hub，因此会失败；
+agent.yaml 的默认值可用，因此能通过。配置是严格解析的：写错的键会被拒绝，不会静默忽略。
 
-配置文件是严格解析的：写错的键、别的机器的键都会被拒绝，不会被静默忽略。
-
-退出码：0 全部可用；1 有角色不可用；2 用法错误。`,
+退出码：0 可用；1 有角色不可用；2 用法错`,
 		Args: noArgs,
-		// 这条命令必须能在"配置还没生成/已损坏"时使用：它就是用来回答这个问题的。
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		// 这条命令必须能在"配置还没生成/已损坏"时使用：它就是用来回答这个问题的；只校验全局标志。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			roles := roleNames
 			if role != "" {

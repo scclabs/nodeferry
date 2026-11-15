@@ -3,12 +3,16 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/version"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
@@ -40,10 +44,50 @@ func (s *Server) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.Hello
 	}
 
 	node, _ := s.cfg.Identity.CanAccept(certID)
-	s.sessions.hello(certID, node.Name, peerAddr(ctx), req.GetBinaryVersion())
+	// 身份摘要只做记录，**不参与准入**：准入用的是证书里的 machine-id 与名单
+	// （上面几步已经做完）。摘要是给人看的快照，让它可以影响准入等于给节点开了一条
+	// "自己声明自己属于谁"的路。
+	s.sessions.hello(certID, node.Name, peerAddr(ctx), req.GetBinaryVersion(), identityOf(req.GetIdentity()))
 	s.log.Info("agent 已连接", "machineId", certID, "name", node.Name, "addr", peerAddr(ctx),
-		"agentVersion", req.GetBinaryVersion())
+		"agentVersion", req.GetBinaryVersion(), "identity", identityLogText(req.GetIdentity()))
 	return resp, nil
+}
+
+// identityOf 把线上的身份摘要换成内部类型。
+//
+// 缺失（老 agent）返回零值：CollectedAt 为零就是"没上报"的正标记，contract.DeriveMembership
+// 据此给 unknown，而不是把它当成"一台什么都没有的新机器"。
+func identityOf(in *wire.NodeIdentity) nodefacts.Identity {
+	if in == nil {
+		return nodefacts.Identity{}
+	}
+	return nodefacts.Identity{
+		CollectedAt:     time.Unix(in.GetCollectedAtUnix(), 0),
+		CAFingerprint:   in.GetCaFingerprint(),
+		KubeletConf:     in.GetKubeletConf(),
+		ClientCertCN:    in.GetClientCertCn(),
+		KubeletActive:   in.GetKubeletActive(),
+		ProxyUpstreams:  in.GetProxyUpstreams(),
+		JoinSpecPresent: in.GetJoinSpecPresent(),
+	}
+}
+
+// identityLogText 把摘要压成一行日志（排障时要能一眼看出"它自报的是谁"）。
+func identityLogText(in *wire.NodeIdentity) string {
+	if in == nil {
+		return "没上报"
+	}
+	return fmt.Sprintf("ca=%s kubeletConf=%t clientCert=%t upstreams=%s joinSpec=%t",
+		shortFingerprint(in.GetCaFingerprint()), in.GetKubeletConf(), in.GetClientCertCn() != "",
+		strings.Join(in.GetProxyUpstreams(), ","), in.GetJoinSpecPresent())
+}
+
+// shortFingerprint 把长指纹截短，便于日志里人眼核对（空值原样返回）。
+func shortFingerprint(fp string) string {
+	if len(fp) <= 12 {
+		return fp
+	}
+	return fp[:12] + "…"
 }
 
 // protocolText 把 Hello 里的协议两段拼回 "major.minor"（日志与提示用）。

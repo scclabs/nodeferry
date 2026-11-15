@@ -114,6 +114,12 @@ type Server struct {
 	batchMu        sync.Mutex
 	batchRunning   bool
 	batchRunningID string
+
+	// startedAt 是本进程的启动时刻。
+	//
+	// 为什么要把它上线：批次运行态只活在内存里，hub 重启即丢——运维看到"批次没了"时的
+	// 第一个问题就是"hub 是不是刚重启过"。这一行字比任何解释都直接。
+	startedAt time.Time
 }
 
 // offlineAfterDefault 是离线判定窗口：默认心跳 × 3（契约 §3.2）。
@@ -193,6 +199,7 @@ func New(opts Options) (*Server, error) {
 		allowedText: strings.Join(allowedText, ", "),
 		log:         opts.Log,
 		now:         opts.Now,
+		startedAt:   opts.Now(),
 	}
 	srv.sourceNodes = srv.cachedSourceNodes
 	srv.tokenWriter = srv.cachedTokenWriter

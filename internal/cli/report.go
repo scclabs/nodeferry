@@ -82,6 +82,18 @@ type ReportNode struct {
 	Reason string `json:"reason,omitempty"`
 	// Actions 是这台机器在本批次里逐个动作的状态。
 	Actions []ReportAction `json:"actions,omitempty"`
+	// Cluster 是这台机器**现在**属于哪套集群（展示词：集群名 / 搬家中 A→B / 未接入 /
+	// 待人工确认 / 未知；hub 没上报身份摘要时为空）。
+	// 它与 Membership 一起构成"这台算谁的"：只看 Cluster 会把"搬家中"误读成"还在源集群"。
+	Cluster    string `json:"cluster,omitempty"`
+	Membership string `json:"membership,omitempty"`
+	// Movable 是 hub 对"现在能不能搬"的三态结论：yes / no / unknown（空 = 本次没判定）。
+	// unknown 的意思是**判据读不到**，不是"不能搬"——别把它当 no 用。
+	Movable       string `json:"movable,omitempty"`
+	MovableReason string `json:"movableReason,omitempty"`
+	// IdentityAt 是身份摘要的采集时刻（RFC3339，空 = 这台没上报摘要）。
+	// 它是**快照**的时刻，不是健康状态：展示与告警都必须带上它。
+	IdentityAt string `json:"identityAt,omitempty"`
 	// Online 只表示"心跳新鲜、通道活着"，**不等于节点健康**。
 	Online bool `json:"online"`
 	// LastHeartbeat 是最后一次心跳的时刻（RFC3339；从没心跳过则为空）。
@@ -116,6 +128,11 @@ func newReport(kind, clientVersion string, resp *wire.StatusResponse) *Report {
 		rep.Nodes = append(rep.Nodes, ReportNode{
 			Node:          n.GetName(),
 			MachineID:     n.GetMachineId(),
+			Cluster:       clusterText(n),
+			Membership:    n.GetMembership(),
+			Movable:       n.GetMovable(),
+			MovableReason: n.GetMovableReason(),
+			IdentityAt:    unixRFC3339(n.GetIdentityAtUnix()),
 			Online:        n.GetOnline(),
 			LastHeartbeat: unixRFC3339(n.GetLastHeartbeatUnix()),
 			AgentVersion:  n.GetAgentVersion(),

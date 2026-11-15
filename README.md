@@ -18,8 +18,8 @@ unix socket），并发、熔断、冷却、限速、批次锁都由它一侧说
 拨号回 hub、在自己那台机器上执行动作。没有 SSH 全链，也没有"绕过 hub 的单台旁路"——直连节点意味着
 进程内的第二个调度者，而那几个护栏保护的是**不可逆窗口**。
 
-业务命令只有 `move`（搬节点）、`status`（看现状）与 `version`；`hub` / `agent` / `ca` / `config` 是部署动作与
-一次性动作。
+业务命令只有 `move`（搬节点）、`nodes`（看每台现在属于哪套集群、哪些能搬）、`status`（看现状）与
+`version`；`hub` / `agent` / `ca` / `config` 是部署动作与一次性动作。
 
 ## 安装
 
@@ -74,8 +74,11 @@ nodeferry hub serve
 nodeferry hub token issue --machine-id <机器的 machine-id>
 nodeferry agent run                          # 在节点上：只出站拨号，不开任何入站监听
 
-# 5) 搬一台（先确认提交面可达与在线视图，再提交）
+# 5) 看现状：每台现在属于哪套集群、哪些能搬（可迁移只看静态条件，节点上的负载要人工核对）
 nodeferry status
+nodeferry nodes --in cluster-a --movable --plain        # 每行一台，可直接喂给下面的 --nodes
+
+# 6) 搬一台
 nodeferry move --from cluster-a --to cluster-b --node 192.0.2.54
 nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 ```
@@ -225,15 +228,25 @@ nodeferry status --batch <批次 id> --report - | jq '.batches[0].nodes[] | {nod
 | `batches[].nodes[].state` | `pending` / `running` / `done` / `failed` / `skipped` / `unknown` |
 | `nodes[].actions[]` | 这台机器逐个动作的状态、落盘时间与原因（失败原因就是给人照做的那句话） |
 | `nodes[].online` / `lastHeartbeat` | 心跳只证通道活着，**不等于节点健康** |
+| `nodes[].cluster` / `membership` | 这台**现在**属于哪套集群（人读词 / 机器可读值），与 `nodeferry nodes` 是同一份判定 |
+| `nodes[].movable` / `movableReason` | `yes` / `no` / `unknown`（`unknown` = 判据读不到，别当 `no` 用）；只有 `nodes` 会判，`status` 省略 |
+| `nodes[].identityAt` | 身份摘要的**采集时刻**——它是快照，不是实时状态 |
 
 ## 观察现状与排障入口
 
 ```sh
 nodeferry status                                    # 在线视图 + 批次进度（连不上 hub 退 4）
 nodeferry status --batch <id>                       # 只看一个批次
+nodeferry nodes                                     # 每台现在属于哪套集群（含一行汇总）
+nodeferry nodes cn01 --why                          # 单台点查：名字/IP/machine-id 都认，附逐条依据
+nodeferry nodes --in cluster-a --movable --plain    # 可迁移清单（每行一台，可直接喂 move --nodes）
 nodeferry hub dispatch --node X --action facts \
     --from cluster-a --to cluster-b --wait          # 单动作排障（走同一个提交面、同一批护栏）
 ```
+
+`nodes` 的"可迁移"只看**静态条件**（在线且有动作流、在预登记名单内、不在冷却期、是当前集群的完整
+成员、不在正在跑的批次里）：节点上有没有在跑的活**不在判据里**，要人工核对——所以它是候选清单，
+不是"可以动手"的批准。判据读不到时显示"未知"，且**不算可迁移**。
 
 `hub dispatch` **不是旁路**：它就是普通批次，单台单动作只是它的最小形态。所有批次（含排障批次）
 都走 hub 的并发/熔断/冷却/限速，因此"排障"永远不会变成绕过护栏的第二次改动。

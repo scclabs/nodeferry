@@ -17,10 +17,11 @@ import (
 
 // newStatusCmd 查看 hub 与批次状态。
 //
-// 它回答两件事，且刻意分成两栏：
+// 它回答三件事，且刻意分成几栏：
 //
-//  1. **在线视图**：hub 内存里的连接与心跳（哪些机器连着、多久没心跳）；
-//  2. **批次进度**：hub 内存里的批次运行态（受理了什么、每台到了哪个动作）。
+//  1. **节点**：hub 内存里的连接与心跳，加上"这台现在算谁的"（归属由节点自报的身份摘要推出）；
+//  2. **批次进度**：hub 内存里的批次运行态（受理了什么、每台到了哪个动作）；
+//  3. **hub 本身**：提交面在哪、hub 版本与已运行多久（"批次没了"的第一解释）。
 //
 // 两者都不是"节点健康"：心跳只表达通道活着，节点健不健康由 `facts` 与集群 API 判定
 // （contract-identity-protocol.md §3.2）。输出里必须让这句话字面成立——把"在线"
@@ -35,26 +36,23 @@ func (a *App) newStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "查看 hub 在线视图与批次进度",
-		Long: `查看 hub 的在线视图（连接与心跳）与批次运行态（受理与每台的动作进度）。
+		Long: `查看 hub 的在线视图（连接与心跳 + 每台现在属于哪套集群）与批次运行态。
 
-退出码：
-  0  hub 在监听，视图与进度如上
-  4  连不上 hub（hub 没启动或没监听）——什么都**没有**提交，重跑即可
-  1  move 配置本身不可用（socket 路径非法等）
+“在线”不等于“健康”：心跳只证明通道活着；归属来自节点连接时自报的身份摘要，是一份快照。
+要可迁移清单（含逐台理由）用 nodeferry nodes：本命令不逐台判，免得某套集群的 API 半死不活时把这张表也拖住。
+批次运行态不落盘：hub 重启后视图靠 agent 重连恢复，批次要重新提交。
 
-"在线"不等于"健康"：心跳只证明通道活着，节点健不健康要看 facts 与集群 API 的结论。
-批次运行态**不落盘**（节点是唯一事实源）：hub 重启后视图靠 agent 重连与补报恢复，
-批次则要重新提交。`,
+退出码：0 正常；1 执行机配置不可用；2 用法错；4 连不上 hub（本命令不提交批次，不会退 3）`,
 		Args: noArgs,
-		// 与 version 同理：这条命令恰恰用在"环境可能有问题"的时候，不该先被配置拦住。
-		// 它只要"往哪儿连"这一个值，由 runStatus 自己读（只读 socket，不要求 hub 那半份配置齐备）。
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+		// 与 version 同理：这条命令恰恰用在"环境可能有问题"的时候，不该先被配置拦住；
+		// 它只要"往哪儿连"这一个值，由 runStatus 自己读（不要求 hub 那半份配置齐备）。
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runStatus(cmd.Context(), batchID, reportFile)
 		},
 	}
 	cmd.Flags().StringVar(&batchID, "batch", "", "只看某个批次（默认全部）")
-	cmd.Flags().StringVar(&reportFile, "report", "", "把机器可读快照写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读表格）")
+	cmd.Flags().StringVar(&reportFile, "report", "", "机器可读快照写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读表格）")
 	return cmd
 }
 
@@ -66,11 +64,10 @@ func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 	sock := loaded.Config.Socket
 	conn, err := hub.DialSubmit(ctx, sock)
 	if err != nil {
+		// 与 move / hub dispatch 同一句话：连不上提交面是同一件事，四个命令不该各说各的。
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"连不上 hub 的提交面 %s: %w\n"+
-				"hub 没在跑（或没监听这个 socket）——本次没有提交任何任务。\n"+
-				"排查顺序：hub 进程是否在跑（`nodeferry hub serve`）；提交面路径写在本机执行机配置里（来自 %s）",
-			sock, err, loaded.Path))
+			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份"+
+				"（hub 监听、本机连接，同一个值），本机读的是 %s", err, loaded.Path))
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -85,32 +82,41 @@ func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 	if quietForReport(reportFile) {
 		return nil
 	}
-	fmt.Fprintf(a.Out, "hub 提交面可达: %s（hub 版本 %s）\n", sock, resp.GetHubVersion())
+	fmt.Fprintf(a.Out, "hub 提交面可达：%s（hub %s%s）\n", sock, resp.GetHubVersion(), hubUptimeText(resp))
 	a.printNodes(resp.GetNodes())
 	a.printBatches(resp.GetBatches())
 	return nil
 }
 
 // printNodes 打印在线视图。
+//
+// 列的取值与 `nodes` **同源**（nodeRows）：同一台机器在两个命令里必须逐字相同，
+// 否则运维看到不一致的第一反应是"数据坏了"，接着就不信这张表了。这里只选更少的列，
+// 细节（machine-id、地址、版本、依据）在 `nodeferry nodes --why`。
 func (a *App) printNodes(nodes []*wire.NodeStatus) {
+	rows := nodeRows(nodes)
 	fmt.Fprintln(a.Out)
-	if len(nodes) == 0 {
-		fmt.Fprintln(a.Out, "在线视图：（还没有任何 agent 连上来）")
+	if len(rows) == 0 {
+		fmt.Fprintln(a.Out, "节点：（还没有任何 agent 连上来）")
 		return
 	}
-	fmt.Fprintf(a.Out, "在线视图（%d 台；在线 = 心跳新鲜，不代表节点健康）:\n", len(nodes))
-	rows := make([][]string, 0, len(nodes))
-	for _, n := range nodes {
-		rows = append(rows, []string{
-			dashIfEmpty(n.GetName()),
-			n.GetMachineId(),
-			dashIfEmpty(n.GetAddress()),
-			dashIfEmpty(n.GetAgentVersion()),
-			onlineText(n),
-			heartbeatText(n),
-		})
+	fmt.Fprintln(a.Out, nodeSummary(rows, false, "节点"))
+	fmt.Fprintln(a.Out, "（在线 = 心跳新鲜，不代表节点健康；归属与候选清单见 `nodeferry nodes`）")
+	table := make([][]string, 0, len(rows))
+	for _, r := range rows {
+		table = append(table, []string{r.Name, r.Cluster, r.Online, r.Heartbeat})
 	}
-	writeTable(a.Out, []string{"名字", "machine-id", "地址", "agent 版本", "在线", "最后心跳"}, rows)
+	writeTable(a.Out, []string{"名字", "集群", "在线", "最后心跳"}, table)
+}
+
+// hubUptimeText 说清 hub 跑了多久（空 = 老 hub 没这一项）。
+//
+// 它是"为什么批次没了"的直接答案：批次运行态只活在内存里，hub 重启即丢。
+func hubUptimeText(resp *wire.StatusResponse) string {
+	if resp.GetHubStartedUnix() == 0 {
+		return ""
+	}
+	return "，已运行 " + shortDuration(time.Since(time.Unix(resp.GetHubStartedUnix(), 0)))
 }
 
 // onlineText 把在线与否渲染成人读的字。
@@ -133,7 +139,8 @@ func heartbeatText(n *wire.NodeStatus) string {
 func (a *App) printBatches(batches []*wire.BatchStatus) {
 	fmt.Fprintln(a.Out)
 	if len(batches) == 0 {
-		fmt.Fprintln(a.Out, "批次：内存里没有批次（hub 重启后批次运行态不保留；节点侧的事实要问节点）")
+		fmt.Fprintln(a.Out, "批次：没有在跑的批次（hub 内存里没有；批次运行态不落盘，hub 重启即丢）")
+		a.printStatusHints()
 		return
 	}
 	for _, b := range batches {
@@ -168,6 +175,15 @@ func actionsText(states []*wire.ActionState) string {
 		parts = append(parts, strings.ToLower(s.GetAction().String())+"="+stateText(s.GetState()))
 	}
 	return strings.Join(parts, " ")
+}
+
+// printStatusHints 给出可照抄的下一步。
+//
+// 只给命令、不给解释：`status` 是用来一眼看清现状的，把"下一步怎么做"写成两行可粘贴的命令，
+// 比写一段说明有用。
+func (a *App) printStatusHints() {
+	fmt.Fprintln(a.Out, "      看某台细节：nodeferry nodes <名字> --why")
+	fmt.Fprintln(a.Out, "      看候选清单：nodeferry nodes --in <集群> --movable --plain")
 }
 
 func stateText(s string) string {

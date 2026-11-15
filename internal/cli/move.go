@@ -49,37 +49,17 @@ func (a *App) newMoveCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "move --to <目标集群> --from <源集群> (--node <机器> | --nodes <文件>)",
 		Short: "把节点搬到目标集群（提交给 hub，并跟着看进度）",
-		Long: `把一台或多台节点搬到 --to 指定的集群。任务提交给 hub，本命令只负责提交与看进度。
+		Long: `把一台或多台节点搬到 --to 指定的集群：提交给 hub，然后跟着看进度。
 
-节点怎么给：
-  --node <machine-id|预登记名字|IP|node 名>   可重复给多台；一台也是一批（护栏照常生效）
-  --nodes <文件>                              每行一台，# 注释
+  --node          可重复给多台；一台也是一批（护栏照常生效）
+  --nodes         清单文件，每行一台，# 注释（不是逗号列表）
+  --from / --to   必填：批次记录方向，冷却判据读源集群里 Node 的年龄
 
-方向必须写全（--from 与 --to）：批次要记录"从哪搬到哪"，而冷却判据读的正是源集群里
-Node 的年龄——没有源集群这个名字，这道护栏就没有输入。
+默认流水线 prep → cutover → join → verify，由 hub 按现场决定；重跑安全（已搬完的只做验收）。
+--detach 只提交不跟随；--report 把机器可读结论写成 JSON（给 - 则进 stdout，进度改走 stderr）。
 
-动作序列不由本命令决定：一次搬运就是 hub 的默认流水线（prep → cutover → join → verify）。
-hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 定位），因此"这台该不该搬、
-该从哪一步接着走"由现场决定，不由命令行的参数决定——重跑同一条命令是安全的：
-已经是目标集群成员的机器只做验收，窗口内中断的机器接着往前做完。
-
-默认跟着看进度（事件流，逐动作一行）。--detach 则只提交不跟随，用
-  ` + "`nodeferry status --batch <id>`" + ` 自己看。
-
---report <文件|-> 把本次的机器可读结论（逐个动作的状态与原因，含受理时被跳过的机器）
-写成 JSON：给 - 则进 stdout，此时进度改走 stderr，管道里只剩结果。
-
-退出码：
-  0  全部成功
-  1  有节点失败（逐台原因在进度与最后一段汇总里）
-  2  用法错（缺参数、--node 与 --nodes 同时给、并发度为负）
-  3  未执行：整批被就绪核对拒绝，或全部节点都被跳过（**没有任何动作被下发**）
-  4  连不上 hub 的提交面（hub 没启动 / socket 不一致）——什么都没提交，重跑即可
-
-注意：本命令不提供 ` + "`--plan`" + ` 这种"预检"开关。预检要看的两件事本来就是只读动作——
-` + "`nodeferry status`" + ` 看在线视图，` + "`nodeferry hub dispatch --node <机器> --action facts`" + ` 看一台机器的现状；
-再加一个"看起来像预检、实际是第二次判定"的入口，只会多一处会与现场不一致的结论。
-`,
+退出码：0 成功；1 有节点失败；2 用法错；3 未执行；4 连不上 hub
+（预检用 nodeferry status 与 nodeferry hub dispatch --action facts，没有单独的 --plan 开关）`,
 		// move 与 hub 同机：提交面 socket 与等待超时都读执行机那一份 nodeferry.yaml，
 		// 日志也据此建（见 setupClient）。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.setupClient() },
@@ -117,16 +97,16 @@ hub 在开窗口之前会先看清每台机器的现状（事实 → 门禁 → 
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&to, "to", "", "目标集群名（注册表里的名字）")
-	f.StringVar(&from, "from", "", "源集群名（这些机器现在属于的集群）")
-	f.StringArrayVar(&nodeFlag, "node", nil, "要搬的机器（machine-id/预登记名字/IP/node 名），可重复")
-	f.StringVar(&nodesFile, "nodes", "", "节点清单文件（每行一台，# 注释）")
-	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只能收窄 hub 配置里的值；0 = 用配置值）")
-	f.BoolVar(&forceCooling, "force-cooling", false, "放宽冷却（不绕过并发与熔断；只用于确认节点已稳定）")
+	f.StringVar(&to, "to", "", "目标集群名（注册表里的名字）（必填）")
+	f.StringVar(&from, "from", "", "源集群名（这些机器现在属于的集群）（必填）")
+	f.StringArrayVar(&nodeFlag, "node", nil, "要搬的机器（machine-id / 预登记名字 / IP / node 名），可重复给多台")
+	f.StringVar(&nodesFile, "nodes", "", "节点清单文件（每行一台，# 注释）；不是逗号列表（逗号列表是 hub dispatch --nodes）")
+	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度：只影响 cutover；0 = 用 hub 配置值，只能收窄")
+	f.BoolVar(&forceCooling, "force-cooling", false, "放宽冷却（不绕过并发与熔断）")
 	f.BoolVar(&keepSourceNode, "keep-source-node", false,
-		"保留源集群里的旧 Node 登记（默认搬完就清掉：留着它会连带挂住该节点的 DaemonSet 与镜像 Pod，搬回去时还会撞名）")
-	f.BoolVar(&detach, "detach", false, "提交后就返回，不跟着看进度（用 nodeferry status --batch <id> 看）")
-	f.StringVar(&reportFile, "report", "", "把本次的机器可读结论写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读输出）")
+		"保留源集群里的旧 Node 登记（默认搬完清掉；留着会挂住该节点的 DaemonSet 与镜像 Pod）")
+	f.BoolVar(&detach, "detach", false, "提交后返回，不跟着看进度（用 nodeferry status --batch <id> 看）")
+	f.StringVar(&reportFile, "report", "", "机器可读结论写成 JSON 到该文件；给 - 则写 stdout（此时进度改走 stderr）")
 	return cmd
 }
 

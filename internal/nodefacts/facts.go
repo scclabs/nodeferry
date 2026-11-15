@@ -141,6 +141,12 @@ func validateToolsDir(toolsDir string) error {
 	return nil
 }
 
+// fingerprintPrefix 是 kubeadm 那侧给指纹加的前缀（`--discovery-token-ca-cert-hash`）。
+//
+// 单独一个常量只为"加前缀"与"去前缀"用同一个字面量：两处各写一遍，改一处就会
+// 悄悄让 join 的 token 门禁认不出自己的哈希。
+const fingerprintPrefix = "sha256:"
+
 // FingerprintFromCertPEM 与 cluster 包同算法：证书公钥 DER 的 sha256。
 //
 // 归一化（`NormalizeFingerprint`）与计算放在同一个包里是有意的：指纹的**形态**与它的
@@ -167,7 +173,11 @@ func FingerprintFromCertPEM(certPEM []byte) (string, error) {
 // 这里刻意只做形态归一、不做校验：长度/字符是否合法由调用方按需要判。
 func NormalizeFingerprint(hash string) string {
 	h := strings.TrimSpace(hash)
-	h = strings.TrimPrefix(h, "sha256:")
+	// 前缀按**大小写无关**去：kubeadm 输出的是小写 `sha256:`，但人手从工单/工具里粘出来
+	// 常常是大写。前缀与 hex 的大小写都不该改变"同一个 CA"这个事实。
+	if len(h) >= len(fingerprintPrefix) && strings.EqualFold(h[:len(fingerprintPrefix)], fingerprintPrefix) {
+		h = h[len(fingerprintPrefix):]
+	}
 	return strings.ToLower(strings.TrimSpace(h))
 }
 
@@ -187,7 +197,7 @@ func KubeadmJoinTokenHashFromPEM(certPEM []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "sha256:" + fp, nil
+	return fingerprintPrefix + fp, nil
 }
 
 func parseCert(certPEM []byte) (*x509.Certificate, error) {

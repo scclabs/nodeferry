@@ -41,7 +41,8 @@
 | `version` | 二进制版本 + 协议版本 + 已支持形态 | **不读任何配置**（没有 `$HOME` 也要能跑） | 0 / 1 |
 | `config init <kubeconfig>...` | 从 kubeconfig 推导集群身份，落盘配置与登记凭据 | 不需要（生成配置这件事发生在配置还不存在时） | 0 / 1 / 2 |
 | `config check [--role hub\|agent\|move]` | 按角色读取并整体校验，一次报出所有问题 | 只读角色配置 | 0 / 1 / 2 |
-| `status [--batch <id>] [--report <文件\|->]` | 查 hub 的**在线视图**与**批次运行态**（经提交面的 `Status` RPC） | 只读 `nodeferry.yaml`（只用 `socket`） | 0 / 4 / 1 |
+| `nodes [<名字\|IP\|machine-id> ...] [--in <集群>] [--movable] [--why] [--plain]` | 资产视图：各节点**现在属于哪套集群**，以及哪些能迁移（经提交面的 `Status` RPC，`with_movable`） | 只读 `nodeferry.yaml`（`socket`；`--in` 的名字核对另读 `clusters`，**不要求整份配置可用**） | 0 / 1 / 2 / 4 |
+| `status [--batch <id>] [--report <文件\|->]` | 查 hub 的**在线视图**（名字/归属/在线/最后心跳 + 一行汇总）与**批次运行态**（经提交面的 `Status` RPC；不要求 hub 判可迁移） | 只读 `nodeferry.yaml`（只用 `socket`） | 0 / 4 / 1 |
 | `hub serve` | hub 常驻：节点面 mTLS + 本机提交面 unix socket（唯一监听方） | 只读 `nodeferry.yaml` | 0 / 1 |
 | `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `nodeferry.yaml` | 0 / 1 / 2 |
 | `hub token list` | 列出已签出凭据的 machine-id（**不打印 token 本身**） | 只读 `nodeferry.yaml` | 0 / 1 |
@@ -68,6 +69,16 @@
 - **`--report` 回来了，但换了内容**（2026-11-17，U5）：U4 曾把它暂时摘掉（换内容不换名字会让冻结契约静默失效），U5 与 [机器可读报告契约](contract-report.md) 一起重新提供——`status` 与 `move` 都有，`-` 进 stdout（此时人读输出改走 stderr），写失败不改退出码。
 
 - **证书不由命令行签发 agent 的**：agent 的证书只由 hub 在入网时按预登记名单签发（[身份与协议契约](contract-identity-protocol.md) §2.2）。命令行多一条签发路径，等于让"谁被批准成为节点"有两个答案。
+
+**`nodes` 是资产视图：这台现在算谁的、哪些能搬**（2026-11-15）。它回答的正是现场最常问的那句"cn01 此刻在 maas 还是 mlops"。
+
+- **归属由 hub 判定**，命令行**不自己读注册表去推**：`nodes` 与 `status` 都只把 hub 给的字段（`cluster` / `membership` / `migratingFrom` / `migratingTo` / `pointsTo` / `identityAt`）渲染成人话。判定只许有一份（[身份与协议契约](contract-identity-protocol.md) §3.2 的词表）；两个命令各推一遍，就会出现"同一台机器在两条命令里说法不同"——而运维看到不一致时就不再信这张表。
+- **"能搬"是三态，不是布尔**：`yes` / `no` / `unknown`。`unknown` 的含义是**判据读不到**（例如归属集群的 API 连不上），它**不算可迁移**——`--movable` 只筛 `yes`。这与就绪核对的纪律同源：判据读不到时不能当通过。
+- **可迁移只看静态条件**：在线且有动作流、在预登记名单内、不在冷却期、是当前集群的完整成员、不在正在跑的批次里。**节点上的负载不在判据里**（`--why` 会明确写出"未核对：节点上的负载"）。它是清单/筛选视图，不是预测：能不能搬仍以提交受理时的就绪核对为准。
+- **不做第二个判定**：没有 `--plan`（那会长成与受理并行的一套判断），v1 也不给 `nodes --report`；需要机器可读快照时用 `status --report` / `move --report`。
+- **退出码 0 / 1 / 2 / 4，永不退 3**：筛出空是成功（0）；点查的名字/IP/machine-id 在在线视图里找不到是失败（1）——脚本里 `nodes cn99 --plain` 拿到空输出却退 0，会把打错的名字伪装成"这台不在集群里"；`--in` 给了不存在的集群名是用法错误（2，错误里列出可用集群名）。本命令不碰节点、不提交任何批次，因此没有"未执行"这种结果。
+- **`--plain` 的 stdout 是清单**：每行一台（可直接重定向成 `move --nodes` 的清单文件），注释与汇总一律走 stderr；名字缺失时退回 machine-id（清单条目必须能解析到这台机器）。
+- **筛出空必须解释为什么**（只在这种情况：要求判定且结果为空）：先给「筛出 0 台 / 全体 N 台（分布）」，再逐台列出候选（= 去掉可迁移这一道的筛选结果）与各自的最短原因（最多 8 台）。`nodes --in mlops --movable` 打出「0 台」而上一行写着「mlops 2」，没有这段解释时人只会以为工具坏了——真正要的信息是「为什么一台都不行」（冷却？身份不齐？API 读不到？）。`--plain` 时这段解释走 stderr（stdout 只能是清单条目）。
 
 ## 3. 两台机器各自的配置
 

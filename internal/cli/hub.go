@@ -39,15 +39,13 @@ func (a *App) newHubCmd() *cobra.Command {
 		Short: "执行机侧 hub（常驻；唯一监听方与唯一调度者）",
 		Long: `hub 是执行机上的常驻进程：唯一监听方、唯一决策者。
 
-它做两件事：
-  * 节点面：mTLS 监听，提供六个 RPC（Hello/Heartbeat/Enroll/Renew/ActionChannel/ReportState），
-    在线签发入网与续期证书，并经 ActionChannel 下发动作；
-  * 提交面：unix socket（~/.nodeferry/hub.sock，0600），对本机同一个 uid 的调用方
-    提供 Submit/Status/Watch；**不提供远程提交入口**。
+节点面：mTLS 监听，六个 RPC（Hello/Heartbeat/Enroll/Renew/ActionChannel/ReportState），
+在线签发入网与续期证书，并经 ActionChannel 下发动作。
+提交面：unix socket（~/.nodeferry/hub.sock，0600），对本机同一个 uid 提供 Submit/Status/Watch；
+不提供远程提交入口。
 
-它不碰节点本地事实、不落动作台账：节点是唯一事实源，hub 重启后重连即恢复视图
-（见 docs/refactor/contract-identity-protocol.md 与 contract-submit.md）。`,
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+节点是唯一事实源，hub 不落动作台账：重启后靠 agent 重连与补报恢复视图。`,
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	cmd.AddCommand(a.newHubServeCmd())
 	cmd.AddCommand(a.newHubTokenCmd())
@@ -61,13 +59,9 @@ func (a *App) newHubServeCmd() *cobra.Command {
 		Short: "启动 hub（常驻，直到被中断）",
 		Long: `加载 ~/.nodeferry/nodeferry.yaml → 建提交面 socket（含启动自检）→ 监听节点面 → 服务。
 
-启动自检（契约 contract-submit.md §1）：
-  * socket 已存在且能连上 → **拒绝启动**（已有 hub 在跑，两个 hub 抢一个提交面
-    会让 move 提交到其中一个却以为只有一个）；
-  * socket 是上次崩溃的残留（连不上）→ 清掉重建；
-  * socket 0600、所在目录 0700：同 uid 之外谁也连不上。
-
-中断（Ctrl-C / SIGTERM）会温和收尾：在途 RPC 最多等几秒，然后强停并删掉 socket。`,
+启动自检：socket 已存在且能连上 → 拒绝启动（已有 hub 在跑，两个 hub 抢一个提交面）；
+连不上 = 上次崩溃的残留 → 清掉重建；socket 0600、目录 0700：同 uid 之外谁也连不上。
+中断（Ctrl-C / SIGTERM）温和收尾：在途 RPC 最多等几秒，然后强停并删掉 socket。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runHubServe(cmd.Context())
@@ -85,7 +79,11 @@ func (a *App) runHubServe(ctx context.Context) error {
 		}
 		return err
 	}
-	log := loaded.Config.Log.Logger(a.ErrOut)
+	// 日志经 a.logger：全局的 --log-level/--log-format/--quiet 必须对所有命令生效。
+	log, err := a.logger(loaded.Config.Log)
+	if err != nil {
+		return err
+	}
 	srv, err := hub.New(hub.Options{Config: loaded.Config, Log: log, SubmitSocketPath: loaded.Config.Socket})
 	if err != nil {
 		return err
@@ -97,15 +95,12 @@ func (a *App) newHubTokenCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "token",
 		Short: "入网凭据（一次性 token + hub CA）",
-		Long: `入网凭据是每台机器一枚的一次性 token，连同 hub 地址与 hub CA 证书（信任锚）
-一起投放给节点（cloud-init / 平台 metadata），落在节点的 ~/.nodeferry/enroll.yaml。
+		Long: `入网凭据是每台机器一枚的一次性 token，连同 hub 地址与 hub CA 证书（信任锚）一起投放给
+节点（cloud-init / 平台 metadata），落在节点的 ~/.nodeferry/enroll.yaml。
 
-hub 侧那份是**原件**（~/.nodeferry/enroll-tokens/<machine-id>.yaml），节点侧那份是副本：
-校验时读的就是原件，因此不存在第二份 token 台账要维护。
-
-为什么必须随文件带 CA 证书：首次入网时 agent 手里还没有任何可信根，
-只凭系统根证书去连，任何能签出一张"看起来像 hub"的证书的人都能收走这台机器的入网请求。`,
-		PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
+hub 侧那份是原件（~/.nodeferry/enroll-tokens/<machine-id>.yaml），节点侧是副本，校验读原件，
+因此没有第二份 token 台账。必须随文件带 CA：首次入网时 agent 手里还没有任何可信根。`,
+		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	cmd.AddCommand(a.newHubTokenIssueCmd())
 	cmd.AddCommand(a.newHubTokenListCmd())
@@ -120,18 +115,15 @@ func (a *App) newHubTokenIssueCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "issue",
 		Short: "为某台机器签一枚入网凭据",
-		Long: `为 --machine-id 指定的机器生成一枚 token 并落到 hub 侧的原件目录。
-
-前提：这台机器必须已经在 nodeferry.yaml 的 identity.enrolled 名单里（否则凭据投到节点上
-也会被准入拒绝——这里提前拦住，省掉一次"节点上失败、回 hub 查原因"的往返）。
-
-签发后把该文件投放给节点（路径见输出），节点首次启动会用它入网。`,
+		Long: `为 --machine-id 指定的机器生成一枚 token，落到 hub 侧的原件目录。
+前提：该 machine-id 必须已在 nodeferry.yaml 的 identity.enrolled 名单里（否则会被准入拒绝）。
+签发后把该文件投放给节点，节点首次启动会用它入网。`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runHubTokenIssue(machineID, force)
 		},
 	}
-	cmd.Flags().StringVar(&machineID, "machine-id", "", "目标机器的 machine-id（节点上执行 cat /etc/machine-id）")
+	cmd.Flags().StringVar(&machineID, "machine-id", "", "目标机器的 machine-id（节点上执行 cat /etc/machine-id）（必填）")
 	cmd.Flags().BoolVar(&force, "force", false, "已存在时覆盖（会让节点上那份旧凭据作废，换完记得重新投放）")
 	return cmd
 }
@@ -201,16 +193,11 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "dispatch",
 		Short: "下发一个批次（排障入口，走提交面）",
-		Long: `对一台或多台机器下发一段动作序列，用于逐动作排障（acceptance runbook §1–§6）。
+		Long: `下发一个批次（排障入口）：一台机器 + 一个动作也是普通批次，走同一个提交面、同一个调度器、
+同一条 ActionChannel。前提是目标机器在线且已建立动作流（nodeferry status 可见）。
+本命令的 --nodes 是逗号列表；move 的 --nodes 是清单文件。
 
-它**不是**第二条通路：内部就是"若干台、若干动作"的普通批次，经同一个提交面、
-同一个调度器、同一条 ActionChannel 下发——单台单动作只是批次的一种，
-而不是特例（dev-plan-by-boundary.md §4 U4）。
-
-前提：目标机器在线且已建立动作流（用 nodeferry status 可见）。
-
-退出码：0 受理（--wait 时还要求批次成功）；1 失败；2 用法错误；
-3 未执行（被就绪核对整批拦下，或全部节点被冷却跳过——原因逐条打印）；4 连不上 hub。`,
+退出码：0 受理（--wait 时还要求批次成功）；1 失败；2 用法错；3 未执行；4 连不上 hub`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runHubDispatch(cmd.Context(), dispatchRequest{
@@ -227,12 +214,12 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&nodes, "node", nil, "目标机器：machine-id / 预登记名字 / IP / node 名（可重复）")
-	cmd.Flags().StringVar(&nodeList, "nodes", "", "目标机器列表（逗号分隔，等价于重复写 --node）")
+	cmd.Flags().StringVar(&nodeList, "nodes", "", "目标机器列表（逗号分隔，中英文逗号都认；等价于重复写 --node）")
 	cmd.Flags().StringVar(&action, "action", "", "单个动作（facts / prep / cutover / join / verify / reset）；与 --actions 二选一")
 	cmd.Flags().StringVar(&actionsText, "actions", "", "动作序列（逗号分隔，按给定顺序执行），例如 prep,cutover,join,verify")
-	cmd.Flags().StringVar(&from, "from", "", "源集群名（注册表里的短名）")
-	cmd.Flags().StringVar(&to, "to", "", "目标集群名（注册表里的短名）")
-	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "并发宽度（只影响 cutover 段；0 = 取 hub 配置默认，且只能比它小）")
+	cmd.Flags().StringVar(&from, "from", "", "源集群名（注册表里的短名）（必填）")
+	cmd.Flags().StringVar(&to, "to", "", "目标集群名（注册表里的短名）（必填）")
+	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只影响 cutover；0 = 用 hub 配置值，只能收窄）")
 	cmd.Flags().BoolVar(&forceCooling, "force-cooling", false, "一次性放行被冷却拦下的节点（审计里会记下实测年龄）")
 	cmd.Flags().BoolVar(&keepSourceNode, "keep-source-node", false,
 		"保留源集群里的旧 Node 登记（默认搬完就清掉）")
@@ -443,7 +430,12 @@ func (a *App) loadHubForLocal() (*hub.Server, rolecfg.Loaded[rolecfg.Hub], error
 	if err != nil {
 		return nil, loaded, err
 	}
-	srv, err := hub.New(hub.Options{Config: loaded.Config, Log: loaded.Config.Log.Logger(a.ErrOut)})
+	// 日志经 a.logger：全局的 --log-level/--log-format/--quiet 必须对所有命令生效。
+	log, err := a.logger(loaded.Config.Log)
+	if err != nil {
+		return nil, loaded, err
+	}
+	srv, err := hub.New(hub.Options{Config: loaded.Config, Log: log})
 	if err != nil {
 		return nil, loaded, err
 	}

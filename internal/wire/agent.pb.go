@@ -36,7 +36,15 @@ type HelloRequest struct {
 	// VERSION 文件里的 x.y.z
 	BinaryVersion string `protobuf:"bytes,3,opt,name=binary_version,json=binaryVersion,proto3" json:"binary_version,omitempty"`
 	// /etc/machine-id（缺失时回退 DMI product_uuid）
-	MachineId     string `protobuf:"bytes,4,opt,name=machine_id,json=machineId,proto3" json:"machine_id,omitempty"`
+	MachineId string `protobuf:"bytes,4,opt,name=machine_id,json=machineId,proto3" json:"machine_id,omitempty"`
+	// 节点自报的"身份摘要"：它现在信任谁的 CA、代理指向哪套控制面。
+	//
+	// 为什么放在入网握手而不是新开一个 RPC：hub 的归属判定需要的正是这几个量，而它们
+	// 只在"节点主动连上来"时才有机会上报；连接（含重连）时报一次就够了，多一条 RPC
+	// 只会多一处"什么时候才会刷新"的含糊。字段缺失（老 agent）一律按"没上报"处理。
+	//
+	// 它是**快照**，不是健康判据：采集时刻必须一起上报，展示层必须一起显示。
+	Identity      *NodeIdentity `protobuf:"bytes,5,opt,name=identity,proto3" json:"identity,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -99,6 +107,116 @@ func (x *HelloRequest) GetMachineId() string {
 	return ""
 }
 
+func (x *HelloRequest) GetIdentity() *NodeIdentity {
+	if x != nil {
+		return x.Identity
+	}
+	return nil
+}
+
+// NodeIdentity 是节点侧采集的极小事实集，只为回答"这台现在算谁的"。
+//
+// 采集必须走 internal/nodefacts 的同一套路径常量与判据——两份判据分叉的代价
+// （采集看到身份还在、purge 删的却是另一个路径）在本仓库付过（internal/contract/locate.go）。
+type NodeIdentity struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// /etc/kubernetes/ssl/ca.crt 的 sha256（空 = 读不到）。
+	CaFingerprint string `protobuf:"bytes,1,opt,name=ca_fingerprint,json=caFingerprint,proto3" json:"ca_fingerprint,omitempty"`
+	// /etc/kubernetes/kubelet.conf 是否存在。
+	KubeletConf bool `protobuf:"varint,2,opt,name=kubelet_conf,json=kubeletConf,proto3" json:"kubelet_conf,omitempty"`
+	// 客户端证书的 CN（读不到为空）——与 kubeadm join 收尾判据用的是同一个量。
+	ClientCertCn string `protobuf:"bytes,3,opt,name=client_cert_cn,json=clientCertCn,proto3" json:"client_cert_cn,omitempty"`
+	// kubelet 是否在跑（systemctl is-active kubelet）。
+	KubeletActive bool `protobuf:"varint,4,opt,name=kubelet_active,json=kubeletActive,proto3" json:"kubelet_active,omitempty"`
+	// nginx-proxy 的上游控制面地址（纯 IP，去重排序）。
+	ProxyUpstreams []string `protobuf:"bytes,5,rep,name=proxy_upstreams,json=proxyUpstreams,proto3" json:"proxy_upstreams,omitempty"`
+	// 本地还留着窗口凭据（= 上一次 join 没走到收尾）→ 判定"搬家中"。
+	JoinSpecPresent bool `protobuf:"varint,6,opt,name=join_spec_present,json=joinSpecPresent,proto3" json:"join_spec_present,omitempty"`
+	// 采集时刻（Unix 秒）。
+	CollectedAtUnix int64 `protobuf:"varint,7,opt,name=collected_at_unix,json=collectedAtUnix,proto3" json:"collected_at_unix,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *NodeIdentity) Reset() {
+	*x = NodeIdentity{}
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeIdentity) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeIdentity) ProtoMessage() {}
+
+func (x *NodeIdentity) ProtoReflect() protoreflect.Message {
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeIdentity.ProtoReflect.Descriptor instead.
+func (*NodeIdentity) Descriptor() ([]byte, []int) {
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *NodeIdentity) GetCaFingerprint() string {
+	if x != nil {
+		return x.CaFingerprint
+	}
+	return ""
+}
+
+func (x *NodeIdentity) GetKubeletConf() bool {
+	if x != nil {
+		return x.KubeletConf
+	}
+	return false
+}
+
+func (x *NodeIdentity) GetClientCertCn() string {
+	if x != nil {
+		return x.ClientCertCn
+	}
+	return ""
+}
+
+func (x *NodeIdentity) GetKubeletActive() bool {
+	if x != nil {
+		return x.KubeletActive
+	}
+	return false
+}
+
+func (x *NodeIdentity) GetProxyUpstreams() []string {
+	if x != nil {
+		return x.ProxyUpstreams
+	}
+	return nil
+}
+
+func (x *NodeIdentity) GetJoinSpecPresent() bool {
+	if x != nil {
+		return x.JoinSpecPresent
+	}
+	return false
+}
+
+func (x *NodeIdentity) GetCollectedAtUnix() int64 {
+	if x != nil {
+		return x.CollectedAtUnix
+	}
+	return 0
+}
+
 type HelloResponse struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Accepted bool                   `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
@@ -115,7 +233,7 @@ type HelloResponse struct {
 
 func (x *HelloResponse) Reset() {
 	*x = HelloResponse{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[1]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -127,7 +245,7 @@ func (x *HelloResponse) String() string {
 func (*HelloResponse) ProtoMessage() {}
 
 func (x *HelloResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[1]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -140,7 +258,7 @@ func (x *HelloResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HelloResponse.ProtoReflect.Descriptor instead.
 func (*HelloResponse) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{1}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *HelloResponse) GetAccepted() bool {
@@ -194,7 +312,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[2]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -206,7 +324,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[2]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -219,7 +337,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{2}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *HeartbeatRequest) GetMachineId() string {
@@ -238,7 +356,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[3]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -250,7 +368,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[3]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -263,7 +381,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{3}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *HeartbeatResponse) GetHubBinaryVersion() string {
@@ -286,7 +404,7 @@ type EnrollRequest struct {
 
 func (x *EnrollRequest) Reset() {
 	*x = EnrollRequest{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[4]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -298,7 +416,7 @@ func (x *EnrollRequest) String() string {
 func (*EnrollRequest) ProtoMessage() {}
 
 func (x *EnrollRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[4]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -311,7 +429,7 @@ func (x *EnrollRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollRequest.ProtoReflect.Descriptor instead.
 func (*EnrollRequest) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *EnrollRequest) GetMachineId() string {
@@ -351,7 +469,7 @@ type EnrollResponse struct {
 
 func (x *EnrollResponse) Reset() {
 	*x = EnrollResponse{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[5]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -363,7 +481,7 @@ func (x *EnrollResponse) String() string {
 func (*EnrollResponse) ProtoMessage() {}
 
 func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[5]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -376,7 +494,7 @@ func (x *EnrollResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollResponse.ProtoReflect.Descriptor instead.
 func (*EnrollResponse) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *EnrollResponse) GetClientCertPem() []byte {
@@ -417,7 +535,7 @@ type RenewRequest struct {
 
 func (x *RenewRequest) Reset() {
 	*x = RenewRequest{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[6]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -429,7 +547,7 @@ func (x *RenewRequest) String() string {
 func (*RenewRequest) ProtoMessage() {}
 
 func (x *RenewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[6]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -442,7 +560,7 @@ func (x *RenewRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewRequest.ProtoReflect.Descriptor instead.
 func (*RenewRequest) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RenewRequest) GetMachineId() string {
@@ -469,7 +587,7 @@ type RenewResponse struct {
 
 func (x *RenewResponse) Reset() {
 	*x = RenewResponse{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[7]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -481,7 +599,7 @@ func (x *RenewResponse) String() string {
 func (*RenewResponse) ProtoMessage() {}
 
 func (x *RenewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[7]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -494,7 +612,7 @@ func (x *RenewResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewResponse.ProtoReflect.Descriptor instead.
 func (*RenewResponse) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RenewResponse) GetClientCertPem() []byte {
@@ -530,7 +648,7 @@ type ActionState struct {
 
 func (x *ActionState) Reset() {
 	*x = ActionState{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[8]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -542,7 +660,7 @@ func (x *ActionState) String() string {
 func (*ActionState) ProtoMessage() {}
 
 func (x *ActionState) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[8]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -555,7 +673,7 @@ func (x *ActionState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActionState.ProtoReflect.Descriptor instead.
 func (*ActionState) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ActionState) GetActionId() string {
@@ -603,7 +721,7 @@ type ReportStateRequest struct {
 
 func (x *ReportStateRequest) Reset() {
 	*x = ReportStateRequest{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[9]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -615,7 +733,7 @@ func (x *ReportStateRequest) String() string {
 func (*ReportStateRequest) ProtoMessage() {}
 
 func (x *ReportStateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[9]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -628,7 +746,7 @@ func (x *ReportStateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportStateRequest.ProtoReflect.Descriptor instead.
 func (*ReportStateRequest) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ReportStateRequest) GetMachineId() string {
@@ -654,7 +772,7 @@ type ReportStateResponse struct {
 
 func (x *ReportStateResponse) Reset() {
 	*x = ReportStateResponse{}
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[10]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -666,7 +784,7 @@ func (x *ReportStateResponse) String() string {
 func (*ReportStateResponse) ProtoMessage() {}
 
 func (x *ReportStateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nodeferry_v1_agent_proto_msgTypes[10]
+	mi := &file_nodeferry_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -679,7 +797,7 @@ func (x *ReportStateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReportStateResponse.ProtoReflect.Descriptor instead.
 func (*ReportStateResponse) Descriptor() ([]byte, []int) {
-	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_nodeferry_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ReportStateResponse) GetAccepted() bool {
@@ -693,13 +811,22 @@ var File_nodeferry_v1_agent_proto protoreflect.FileDescriptor
 
 const file_nodeferry_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x18nodeferry/v1/agent.proto\x12\fnodeferry.v1\x1a\x19nodeferry/v1/common.proto\"\xa2\x01\n" +
+	"\x18nodeferry/v1/agent.proto\x12\fnodeferry.v1\x1a\x19nodeferry/v1/common.proto\"\xda\x01\n" +
 	"\fHelloRequest\x12%\n" +
 	"\x0eprotocol_major\x18\x01 \x01(\rR\rprotocolMajor\x12%\n" +
 	"\x0eprotocol_minor\x18\x02 \x01(\rR\rprotocolMinor\x12%\n" +
 	"\x0ebinary_version\x18\x03 \x01(\tR\rbinaryVersion\x12\x1d\n" +
 	"\n" +
-	"machine_id\x18\x04 \x01(\tR\tmachineId\"\x8e\x02\n" +
+	"machine_id\x18\x04 \x01(\tR\tmachineId\x126\n" +
+	"\bidentity\x18\x05 \x01(\v2\x1a.nodeferry.v1.NodeIdentityR\bidentity\"\xa6\x02\n" +
+	"\fNodeIdentity\x12%\n" +
+	"\x0eca_fingerprint\x18\x01 \x01(\tR\rcaFingerprint\x12!\n" +
+	"\fkubelet_conf\x18\x02 \x01(\bR\vkubeletConf\x12$\n" +
+	"\x0eclient_cert_cn\x18\x03 \x01(\tR\fclientCertCn\x12%\n" +
+	"\x0ekubelet_active\x18\x04 \x01(\bR\rkubeletActive\x12'\n" +
+	"\x0fproxy_upstreams\x18\x05 \x03(\tR\x0eproxyUpstreams\x12*\n" +
+	"\x11join_spec_present\x18\x06 \x01(\bR\x0fjoinSpecPresent\x12*\n" +
+	"\x11collected_at_unix\x18\a \x01(\x03R\x0fcollectedAtUnix\"\x8e\x02\n" +
 	"\rHelloResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12?\n" +
@@ -761,42 +888,44 @@ func file_nodeferry_v1_agent_proto_rawDescGZIP() []byte {
 	return file_nodeferry_v1_agent_proto_rawDescData
 }
 
-var file_nodeferry_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_nodeferry_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_nodeferry_v1_agent_proto_goTypes = []any{
 	(*HelloRequest)(nil),        // 0: nodeferry.v1.HelloRequest
-	(*HelloResponse)(nil),       // 1: nodeferry.v1.HelloResponse
-	(*HeartbeatRequest)(nil),    // 2: nodeferry.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),   // 3: nodeferry.v1.HeartbeatResponse
-	(*EnrollRequest)(nil),       // 4: nodeferry.v1.EnrollRequest
-	(*EnrollResponse)(nil),      // 5: nodeferry.v1.EnrollResponse
-	(*RenewRequest)(nil),        // 6: nodeferry.v1.RenewRequest
-	(*RenewResponse)(nil),       // 7: nodeferry.v1.RenewResponse
-	(*ActionState)(nil),         // 8: nodeferry.v1.ActionState
-	(*ReportStateRequest)(nil),  // 9: nodeferry.v1.ReportStateRequest
-	(*ReportStateResponse)(nil), // 10: nodeferry.v1.ReportStateResponse
-	(Action)(0),                 // 11: nodeferry.v1.Action
-	(*Envelope)(nil),            // 12: nodeferry.v1.Envelope
+	(*NodeIdentity)(nil),        // 1: nodeferry.v1.NodeIdentity
+	(*HelloResponse)(nil),       // 2: nodeferry.v1.HelloResponse
+	(*HeartbeatRequest)(nil),    // 3: nodeferry.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),   // 4: nodeferry.v1.HeartbeatResponse
+	(*EnrollRequest)(nil),       // 5: nodeferry.v1.EnrollRequest
+	(*EnrollResponse)(nil),      // 6: nodeferry.v1.EnrollResponse
+	(*RenewRequest)(nil),        // 7: nodeferry.v1.RenewRequest
+	(*RenewResponse)(nil),       // 8: nodeferry.v1.RenewResponse
+	(*ActionState)(nil),         // 9: nodeferry.v1.ActionState
+	(*ReportStateRequest)(nil),  // 10: nodeferry.v1.ReportStateRequest
+	(*ReportStateResponse)(nil), // 11: nodeferry.v1.ReportStateResponse
+	(Action)(0),                 // 12: nodeferry.v1.Action
+	(*Envelope)(nil),            // 13: nodeferry.v1.Envelope
 }
 var file_nodeferry_v1_agent_proto_depIdxs = []int32{
-	11, // 0: nodeferry.v1.ActionState.action:type_name -> nodeferry.v1.Action
-	8,  // 1: nodeferry.v1.ReportStateRequest.states:type_name -> nodeferry.v1.ActionState
-	0,  // 2: nodeferry.v1.NodeAgent.Hello:input_type -> nodeferry.v1.HelloRequest
-	2,  // 3: nodeferry.v1.NodeAgent.Heartbeat:input_type -> nodeferry.v1.HeartbeatRequest
-	4,  // 4: nodeferry.v1.NodeAgent.Enroll:input_type -> nodeferry.v1.EnrollRequest
-	6,  // 5: nodeferry.v1.NodeAgent.Renew:input_type -> nodeferry.v1.RenewRequest
-	12, // 6: nodeferry.v1.NodeAgent.ActionChannel:input_type -> nodeferry.v1.Envelope
-	9,  // 7: nodeferry.v1.NodeAgent.ReportState:input_type -> nodeferry.v1.ReportStateRequest
-	1,  // 8: nodeferry.v1.NodeAgent.Hello:output_type -> nodeferry.v1.HelloResponse
-	3,  // 9: nodeferry.v1.NodeAgent.Heartbeat:output_type -> nodeferry.v1.HeartbeatResponse
-	5,  // 10: nodeferry.v1.NodeAgent.Enroll:output_type -> nodeferry.v1.EnrollResponse
-	7,  // 11: nodeferry.v1.NodeAgent.Renew:output_type -> nodeferry.v1.RenewResponse
-	12, // 12: nodeferry.v1.NodeAgent.ActionChannel:output_type -> nodeferry.v1.Envelope
-	10, // 13: nodeferry.v1.NodeAgent.ReportState:output_type -> nodeferry.v1.ReportStateResponse
-	8,  // [8:14] is the sub-list for method output_type
-	2,  // [2:8] is the sub-list for method input_type
-	2,  // [2:2] is the sub-list for extension type_name
-	2,  // [2:2] is the sub-list for extension extendee
-	0,  // [0:2] is the sub-list for field type_name
+	1,  // 0: nodeferry.v1.HelloRequest.identity:type_name -> nodeferry.v1.NodeIdentity
+	12, // 1: nodeferry.v1.ActionState.action:type_name -> nodeferry.v1.Action
+	9,  // 2: nodeferry.v1.ReportStateRequest.states:type_name -> nodeferry.v1.ActionState
+	0,  // 3: nodeferry.v1.NodeAgent.Hello:input_type -> nodeferry.v1.HelloRequest
+	3,  // 4: nodeferry.v1.NodeAgent.Heartbeat:input_type -> nodeferry.v1.HeartbeatRequest
+	5,  // 5: nodeferry.v1.NodeAgent.Enroll:input_type -> nodeferry.v1.EnrollRequest
+	7,  // 6: nodeferry.v1.NodeAgent.Renew:input_type -> nodeferry.v1.RenewRequest
+	13, // 7: nodeferry.v1.NodeAgent.ActionChannel:input_type -> nodeferry.v1.Envelope
+	10, // 8: nodeferry.v1.NodeAgent.ReportState:input_type -> nodeferry.v1.ReportStateRequest
+	2,  // 9: nodeferry.v1.NodeAgent.Hello:output_type -> nodeferry.v1.HelloResponse
+	4,  // 10: nodeferry.v1.NodeAgent.Heartbeat:output_type -> nodeferry.v1.HeartbeatResponse
+	6,  // 11: nodeferry.v1.NodeAgent.Enroll:output_type -> nodeferry.v1.EnrollResponse
+	8,  // 12: nodeferry.v1.NodeAgent.Renew:output_type -> nodeferry.v1.RenewResponse
+	13, // 13: nodeferry.v1.NodeAgent.ActionChannel:output_type -> nodeferry.v1.Envelope
+	11, // 14: nodeferry.v1.NodeAgent.ReportState:output_type -> nodeferry.v1.ReportStateResponse
+	9,  // [9:15] is the sub-list for method output_type
+	3,  // [3:9] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_nodeferry_v1_agent_proto_init() }
@@ -811,7 +940,7 @@ func file_nodeferry_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nodeferry_v1_agent_proto_rawDesc), len(file_nodeferry_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

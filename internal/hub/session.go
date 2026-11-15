@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 )
 
 // session 是一台节点在 hub 内存里的**在线视图**条目。
@@ -34,6 +35,13 @@ type session struct {
 	// reported 是 agent 最近一次 `ReportState` 报上来的本地进度（重连即报，契约 §3.5）。
 	// 切片1 只把它记下来供 `status` 透出；按它对账（补删孤儿记录等）属于切片2。
 	reported []contract.ActionState
+
+	// identity 是这台 agent 在 Hello 里自报的**身份摘要**（节点实际信任谁、代理指向哪）。
+	//
+	// 它为什么存在这里：hub 要回答"这台现在算谁的"，只能靠节点自报 + 执行机上的注册表；
+	// 而节点事实在批次结束时就随内存丢掉了（节点才是事实源）。摘要只回答归属，
+	// 不回答健康——所以它**不参与**就绪核对，只喂视图（见 contract/membership.go）。
+	identity nodefacts.Identity
 }
 
 // sessions 是在线视图：machine-id → 会话。
@@ -55,7 +63,10 @@ func newSessions(now func() time.Time, offlineAfter time.Duration) *sessions {
 //
 // 重连必须**换一个新会话对象**：旧对象上可能还挂着上一个连接的 channel 指针，
 // 复用它会让派发写进一条已经死掉的流（写失败还好，写成功但对面是旧连接才是灾难）。
-func (s *sessions) hello(machineID, name, addr, agentVersion string) *session {
+//
+// id 是本次 Hello 里自报的身份摘要（老 agent 会是零值 = 没上报）；它随会话一起被替换，
+// 因为重连时报的就是最新的一份。
+func (s *sessions) hello(machineID, name, addr, agentVersion string, id nodefacts.Identity) *session {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -66,6 +77,7 @@ func (s *sessions) hello(machineID, name, addr, agentVersion string) *session {
 		agentVersion:  agentVersion,
 		connectedAt:   now,
 		lastHeartbeat: now,
+		identity:      id,
 	}
 	s.byID[machineID] = sess
 	return sess
@@ -142,6 +154,8 @@ type NodeView struct {
 	// 就绪核对必须把它当"不能下发"（否则派发会在取流那一步才失败）。
 	HasChannel bool
 	States     []contract.ActionState
+	// Identity 是节点自报的身份摘要；CollectedAt 为零表示这台没上报过。
+	Identity nodefacts.Identity
 }
 
 // views 返回全部节点的快照，按 machine-id 排序（输出稳定，便于人比对与测试断言）。
@@ -160,6 +174,7 @@ func (s *sessions) views() []NodeView {
 			LastHeartbeat: sess.lastHeartbeat,
 			HasChannel:    sess.channel != nil,
 			States:        append([]contract.ActionState(nil), sess.reported...),
+			Identity:      sess.identity,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].MachineID < out[j].MachineID })

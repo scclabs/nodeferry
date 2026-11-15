@@ -2,8 +2,6 @@ package nodefacts
 
 import (
 	"context"
-	"fmt"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -83,46 +81,41 @@ func CollectFacts(ctx context.Context, env *Env, opts Options) (Facts, error) {
 
 	hostname := env.Output(ctx, "hostname")
 	proxyImage := proxyImageFromManifest(env)
+	// 身份那几个量只采一次：下面的 Facts 与 CollectIdentity（入网握手用的摘要）共用它。
+	ident, x, err := collectIdentity(ctx, env, opts.ToolsDir, opts.Host)
+	if err != nil {
+		return Facts{}, err
+	}
 
 	f := Facts{
 		Host:                 opts.Host,
 		CollectedAt:          time.Now(),
 		Hostname:             hostname,
-		KubeletState:         orUnknown(env.Output(ctx, "systemctl", "is-active", "kubelet")),
+		KubeletState:         orUnknown(x.KubeletState),
 		DiskFreeMB:           diskFreeMB(ctx, env),
 		StagingMB:            stagingMB(ctx, env, opts.ToolsDir),
 		IdentityStores:       env.ListDir(identitiesPath),
-		KubeletConf:          env.FileExists(kubeletConfPath),
+		KubeletConf:          ident.KubeletConf,
 		BootstrapKubeletConf: env.FileExists(bootstrapConfPath),
-		ProxyUpstreams:       nginxUpstreams(env),
+		ProxyUpstreams:       ident.ProxyUpstreams,
 		KubeletServer:        kubeletServer(env),
 		KubeletVersion:       nthField(env.Output(ctx, "kubelet", "--version"), 2),
 		ContainerdVersion:    nthField(env.Output(ctx, "containerd", "--version"), 3),
 		RuncVersion:          nthField(firstLine(env.Output(ctx, "runc", "--version")), 3),
 		// 窗口凭据只看"在不在"：内容含明文 token，采集侧一个字都不读。
-		JoinSpecPresent: env.FileExists(filepath.Join(opts.ToolsDir, JoinSpecFileName)),
+		JoinSpecPresent: ident.JoinSpecPresent,
 	}
 	f.Env = collectEnvFacts(ctx, env, hostname, proxyImage)
 	f.GPU = collectGPUFacts(ctx, env)
 
-	// CA 指纹：节点上没有 ca.crt 时留空，由上层给出明确 FAIL（而不是静默通过）。
-	if pemBytes, ok := env.ReadFile(caCertPath); ok {
-		fp, err := FingerprintFromCertPEM(pemBytes)
-		if err != nil {
-			return f, fmt.Errorf("计算 %s 的 CA 指纹: %w", opts.Host, err)
-		}
-		f.CAFingerprint = fp
-	}
-
-	// 客户端证书：kubelet 实际加载的那张，CN 应为 system:node:<hostname>。
-	if pemBytes, ok := env.ReadFile(clientCertPath); ok {
-		cert, err := parseCert(pemBytes)
-		if err != nil {
-			return f, fmt.Errorf("解析 %s 的客户端证书: %w", opts.Host, err)
-		}
-		f.ClientCertNotAfter = cert.NotAfter
-		f.ClientCertCN = cert.Subject.CommonName
-		f.CertDaysLeft = int(time.Until(cert.NotAfter).Hours() / 24)
+	// 身份那几个量（CA 指纹、kubelet.conf、客户端证书、代理 upstream、窗口凭据）由
+	// collectIdentity 一处产出——它同时也是 CollectIdentity（入网握手用的摘要）的实现，
+	// 因此"采集看到的身份"与"hub 判归属看到的身份"永远是同一份判据。
+	f.CAFingerprint = ident.CAFingerprint
+	f.ClientCertCN = ident.ClientCertCN
+	if x.ClientCertOK {
+		f.ClientCertNotAfter = x.ClientCertNotAfter
+		f.CertDaysLeft = int(time.Until(x.ClientCertNotAfter).Hours() / 24)
 	}
 
 	return f, nil

@@ -42,7 +42,7 @@
 | RPC | 方向 | 说明 |
 |---|---|---|
 | `Submit` | move → hub | 提交一批；同步返回受理与跳过清单（§3） |
-| `Status` | move → hub | 在线视图 + 批次进度；`batch_id` 为空 = 全部（§4） |
+| `Status` | move → hub | 在线视图 + 批次进度；`batch_id` 为空 = 全部（§4）；`with_movable = true` 时另判「各节点现在能不能搬」（§4.1） |
 | `Watch` | move → hub（服务端流） | 订阅进度事件，用于进度展示（§5） |
 
 **版本协商**：每个请求带 `client_version`（`VERSION` 的 `x.y.z`）与 `protocol_version`（`major.minor`，↔ proto 包名 `nodeferry.v1`）。hub 要求 **protocol major 一致**且**二进制版本相等**，不满足即拒绝并说明。
@@ -154,11 +154,30 @@
 | 部分 | 内容 | 事实来源 |
 |---|---|---|
 | `nodes` | `machine-id`、预登记名单里的名字、对端地址、agent 版本、是否在线、最后心跳时间 | hub 内存里的在线视图（[身份与协议契约](contract-identity-protocol.md) §3.2，连续 3 次未收到即判离线） |
+| `nodes`（归属） | `cluster` / `membership` / `migrating_from` / `migrating_to` / `points_to` / `has_channel` / `identity_at_unix` | agent 在 `Hello` 里自报的身份摘要 + 执行机注册表（[身份与协议契约](contract-identity-protocol.md) §3.2）；它是**快照**，所以必须带上采集时刻 |
+| `nodes`（可迁移） | `movable`（`yes` / `no` / `unknown`）与 `movable_reason` | 只在 `with_movable = true` 时填（§4.1） |
+| `hub_started_unix` | hub 进程的启动时刻 | 进程自己记的；「批次为什么没了」的直接答案（批次运行态不落盘） |
 | `batches` | 批次状态与每台的节点进度、动作状态 | hub 内存里的批次运行态（**不落盘**：节点是唯一事实源，计划 §6） |
 
 **`nodes` 是在线视图，不是节点健康**：心跳只表达"通道活着"；节点健不健康由 `facts` 与集群 API 判定（[身份与协议契约](contract-identity-protocol.md) §3.2）。`status` 的输出必须让这句话在字面上成立，不能把"在线"说成"正常"。
 
 **动作状态复用 `ActionState`**（`agent.proto` 里的定义：`action_id` / `action` / `state` / `result` / `updated_at_unix`）：它就是 agent 本地进度账里的一行，hub 只是把它透出来，不另立一套字段——两套字段一定会长出两套语义。
+
+### 4.1 `with_movable`："现在能不能搬"（2026-11-15，U6）
+
+默认关。打开时 hub 为每台另判一个三态值 `movable`（+ 最短原因 `movable_reason`），给 `nodeferry nodes` 用：
+
+| 值 | 含义 |
+|---|---|
+| `yes` | 是当前集群的完整成员、在线且有动作流、在预登记名单内、不在冷却期、不在正在跑的批次里 |
+| `no` | 上面任一条明确不通过（原因里说清是哪一条） |
+| `unknown` | **判据读不到**（例如归属集群的 API 连不上）：不能当"能搬"，也不能当"不能搬"——它是"去看一眼 API" |
+
+三条纪律：
+
+- **判据必须与受理共用同一份实现**：在线 / 动作流 / 名单由同一个判定函数给出，冷却由同一个 `checkCooling` 给出。各写一份，就会出现"清单说能搬、提交却被拒"——而运维会照清单去动机器。
+- **判据读不到时不能当通过**（与 §3.2 受理判据同源）：`unknown` 在展示层必须与 `yes` 区分开。
+- **默认关是为了 `status` 快**：判可迁移要逐台读归属集群的 API；某套集群半死不活时，那张表会卡到超时——而 `status` 恰恰用在"在故障现场看一眼现状"的时候。谁要清单，谁显式打开。
 
 ## 5. `Watch`：进度流
 

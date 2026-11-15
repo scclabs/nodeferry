@@ -88,7 +88,7 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 
 	// 二、干净节点：没有 CA、也没有 kubelet.conf。
 	if facts.CAFingerprint == "" && !facts.KubeletConf {
-		if proxyPointsTo(facts, to) {
+		if ProxyPointsTo(facts.ProxyUpstreams, to) {
 			// 代理指向目标只是"窗口开着"的一半条件：另一半是**窗口凭据还在本地**。
 			// 凭据不在时（reset 之后、或上一次 cutover 没把凭据写下去）绝不能只说“接着做完 join”：
 			// join 的凭据正是 cutover 写下去的那一份，少了它就无从下手。2026-11-14 真机就撞上这个：
@@ -123,7 +123,7 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 	if facts.CAFingerprint == to.CAFingerprint {
 		// 代理改指发生在 join 之前（contract-actions.md §2.3），所以「有目标的 CA、没有 kubelet.conf」
 		// 有两种中间态，凭代理指向区分；两种都只能向前走。
-		if proxyPointsTo(facts, to) {
+		if ProxyPointsTo(facts.ProxyUpstreams, to) {
 			return LocateResult{
 				Path:       PathNoSource,
 				NextAction: ActionJoin,
@@ -156,7 +156,7 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 			}
 		}
 		// 只有 CA、没有 kubelet.conf：上一次尝试的残留，清掉重做即可（不是"别人的完整身份"）。
-		if proxyPointsTo(facts, to) {
+		if ProxyPointsTo(facts.ProxyUpstreams, to) {
 			return LocateResult{
 				Path:       PathNoSource,
 				NextAction: ActionJoin,
@@ -186,11 +186,11 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 	}
 }
 
-// proxyPointsTo 判断节点上的 nginx-proxy 是否已经指向目标集群的控制面。
+// ProxyPointsTo 判断节点上的 nginx-proxy 是否已经指向目标集群的控制面。
 //
 // 判据是"集合完全一致"（registry.Cluster.ControlPlanes 的注释就是这么定义的）：
 // 只要求"包含目标"，就会把"还指着一个别的集群"当成已完成——那正是不可逆窗口里最贵的错。
-func proxyPointsTo(facts nodefacts.Facts, to registry.Cluster) bool {
+func ProxyPointsTo(upstreams []string, to registry.Cluster) bool {
 	want := to.ControlPlanes
 	if len(want) == 0 {
 		if to.APIServer == "" {
@@ -198,11 +198,11 @@ func proxyPointsTo(facts nodefacts.Facts, to registry.Cluster) bool {
 		}
 		want = []string{hostOnly(to.APIServer)}
 	}
-	if len(facts.ProxyUpstreams) == 0 {
+	if len(upstreams) == 0 {
 		return false
 	}
-	got := make(map[string]bool, len(facts.ProxyUpstreams))
-	for _, ip := range facts.ProxyUpstreams {
+	got := make(map[string]bool, len(upstreams))
+	for _, ip := range upstreams {
 		got[ip] = true
 	}
 	if len(got) != len(want) {

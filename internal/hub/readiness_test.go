@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
 
@@ -62,7 +63,7 @@ func nodeAt(name, ip string, now time.Time, age time.Duration) *corev1.Node {
 // onlineAgent 把一台 agent 摆进在线视图（连上 + 心跳 + 动作流），addr 是 hub 看到的对端地址。
 func (f *fixture) onlineAgent(t *testing.T, machineID, name, addr string) {
 	t.Helper()
-	f.srv.sessions.hello(machineID, name, addr, "0.0.0-test")
+	f.srv.sessions.hello(machineID, name, addr, "0.0.0-test", nodefacts.Identity{CollectedAt: time.Now()})
 	f.srv.sessions.heartbeat(machineID)
 	// 用一个"占位流"表示动作流已建立：就绪核对只看"有没有流"，
 	// 不看那条流能不能用（那是派发时的事）。

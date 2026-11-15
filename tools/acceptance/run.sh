@@ -988,6 +988,9 @@ phase_p5_move() {
 	else
 		manual_step p5 move-detach "P0 基线里源集群只有一台，--detach 这一条没得跑（它要求至少两台）"
 	fi
+	# --detach 把批次留在后台跑，而 hub 一次只允许一个批次：**必须在这里等它跑完**再发下一条，
+	# 否则后面的成批搬运会被"已有批次在运行"整批拒绝（真机踩到：P5 后半段整串红）。
+	run_step p5 wait-detached-batch 0 -- wait_batches_idle 120
 
 	# 成批 + 收窄窗口：余下的源集群机器走清单文件，--concurrency 2（窗口只影响 cutover）。
 	if [ "$DRY_RUN" = 1 ]; then
@@ -1017,9 +1020,6 @@ phase_p5_move() {
 			say "  [不过] p5/归属没跟上：$_p5_n 在 hub 视图里是 $_p5_got（期望 $_p5_b）"
 		fi
 	done
-
-	# --detach 把批次留在后台跑：先把等它跑完，再看归属与登记（否则看到的是半途状态）。
-	run_step p5 wait-detached-batch 0 -- wait_batches_idle 120
 
 	# 搬完之后再验一次 verify：这时它才算"住进了目标集群"。
 	if [ -n "$_p5_n1" ]; then
@@ -1055,11 +1055,12 @@ phase_p6_guards() {
 	run_step p6 wait-batches-idle 0 -- wait_batches_idle 60
 	_p6_a=$(cluster_a)
 	_p6_b=$(cluster_b)
-	# 冷却要在"刚被搬进 b 的那台"上验：就是 P5 逐台搬过去的第一台。
-	_p6_n1=$(target_node_in "$_p6_a" 1)
-	# 推断路径要有"当前在 b 的机器"：优先 P5 第二台，其次起始就在 b 的那台。
-	_p6_back=$(target_node_in "$_p6_a" 2)
-	[ -n "$_p6_back" ] || _p6_back=$(target_node_in "$_p6_b" 1)
+	# 按**当前**归属挑（不按基线）：P5 已经把源集群搬空，按基线挑出来的机器其实已经在 b 了。
+	# 冷却要在"刚被搬进 b 的那台"上验：b 里现在有谁，就是谁。
+	_p6_n1=$(current_in_cluster_list "$_p6_b" | grep -v '^$' | head -1)
+	# 推断路径也要一台"当前在 b 的机器"，跟冷却那条错开一台（冷却那条最后会把它搬回 a）。
+	_p6_back=$(current_in_cluster_list "$_p6_b" | grep -v '^$' | sed -n 2p)
+	[ -n "$_p6_back" ] || _p6_back=$_p6_n1
 
 	# 刚搬进 b 的机器：b 里那个 Node 是新的 → 冷却应当拦下再搬。
 	if [ -n "$_p6_n1" ] && [ "$(hub_cluster_of "$_p6_n1")" = "$_p6_b" ]; then
@@ -1073,7 +1074,8 @@ phase_p6_guards() {
 
 	# 推断路径：缺 --from 时按归属推断；其余错误面只记录退出码（由人对着 CLI 契约核）。
 	if [ -n "$_p6_back" ]; then
-		run_step p6 inferred-from 0 -- run_nf move --to "$_p6_a" --node "$_p6_back" --detach
+		# 验的是"缺 --from 也能按归属推出来"，不是冷却：这台刚搬进 b，不带旗标会被冷却拦下。
+		run_step p6 inferred-from 0 -- run_nf move --to "$_p6_a" --node "$_p6_back" --force-cooling --detach
 	else
 		manual_step p6 inferred-from "没有可用的\"当前在 $(cluster_b) 的机器\"来验缺 --from 的推断路径"
 	fi
@@ -1091,6 +1093,8 @@ phase_p6_guards() {
 # ---------------------------------------------------------------------------
 phase_p7_recovery() {
 	hdr "P7 恢复演练"
+	# 重启 hub 之前必须没有批次在跑：批次运行态不落盘，重启即丢，半途的机器会被留在"搬家中"。
+	run_step p7 wait-batches-idle 0 -- wait_batches_idle 120
 	_p7_a=$(cluster_a)
 	_p7_n1=$(first_node)
 
@@ -1165,7 +1169,9 @@ phase_p9_identity() {
 
 	# 1) 搬一台，**不重启 hub、不重连**，归属必须立刻跟过去。
 	if [ -n "$_p9_n3" ]; then
-		run_step p9 move-and-check 0 -- run_nf move --from "$_p9_from" --to "$_p9_to" --node "$_p9_n3"
+		# 这里是刻意搬反方向（验归属刷新是否立刻跟到）：刚被搬过来的机器必然在冷却期里，
+		# 所以带 --force-cooling；冷却判据本身由 p9/cooldown-blocks-move 与 P6 单独验。
+		run_step p9 move-and-check 0 -- run_nf move --from "$_p9_from" --to "$_p9_to" --node "$_p9_n3" --force-cooling
 		run_step p9 nodes-with-identity-column 0 -- run_nf nodes "$_p9_n3" --why
 	fi
 	refresh_status

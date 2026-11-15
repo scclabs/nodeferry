@@ -282,6 +282,8 @@ run_step() {
 
 	"$@" >"$_rs_out" 2>"$_rs_err"
 	_rs_rc=$?
+	# 供调用方判断"上一步到底退了几"（收敛重跑要用；run_step 自己不返回真实码）。
+	LAST_RC=$_rs_rc
 	_rs_all=$RUN_DIR/$_rs_phase-$_rs_idx-$_rs_name.all
 	cat "$_rs_out" "$_rs_err" >"$_rs_all"
 
@@ -512,14 +514,57 @@ PY
 # 为什么不判输出里有没有"在线"两个字：那两个字在表头里也有——判它等于没判。
 # 真正要判的是报告里每台的 online 都为真，所以这里读 JSON 数台数。
 all_nodes_online() {
-	run_nf status
-	refresh_status
-	[ -f "$STATUS_JSON" ] || return 1
-	python3 -c "
+	# hub 重启后 agent 要等下一次心跳（默认 15s）才会重新上线，所以这里**轮询等待**：
+	# 一次读就判会把"刚重启完还没回来"记成失败（真机踩到：视图空，后面整串都跟着红）。
+	_ao_try=1
+	_ao_ok=1
+	while [ "$_ao_try" -le 18 ]; do
+		refresh_status
+		if [ -f "$STATUS_JSON" ] && python3 -c "
 import json,sys
 doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
 online=[n for n in doc.get('nodes',[]) or [] if n.get('online')]
-sys.exit(0 if len(online)>=$NODE_COUNT else 1)"
+sys.exit(0 if len(online)>=$NODE_COUNT else 1)"; then
+			_ao_ok=0
+			break
+		fi
+		sleep 5
+		_ao_try=$((_ao_try + 1))
+	done
+	run_nf status || true
+	return "$_ao_ok"
+}
+
+# hub_node_name <目标地址>：这台机器在 hub 视图里被登记的名字（CLI 用的就是它）。
+#
+# 为什么要这一跳：`--nodes` 给的是 SSH 能连到的地址，而 hub 视图里的名字取决于装机时清单里
+# 写的是什么（用 IP 装就叫 IP，用 node 名装就叫 node 名）。搬运/下发命令必须喂**hub 认的那个名字**，
+# 否则会出现"视图里明明在线，命令却说没这台"（真机踩到：cn-192-168-3-50 认不出，IP 才认）。
+hub_node_name() {
+	_hn_want=$1
+	refresh_status
+	[ -f "$STATUS_JSON" ] || {
+		printf '%s' "$_hn_want"
+		return 0
+	}
+	python3 -c "
+import json
+want='$_hn_want'
+best=''
+doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
+for n in doc.get('nodes',[]) or []:
+    addr=(n.get('address') or '').split(':')[0]
+    if want in (n.get('name') or '', n.get('machineId') or '', n.get('nodeName') or '') or addr==want:
+        best=n.get('name') or want
+        break
+print(best or want)"
+}
+
+# target_node_in <集群> <序号>：按基线挑一台该集群的机器，换成 hub 视图里的名字。
+target_node_in() {
+	_tn_addr=$(nth_baseline_node_in "$1" "$2")
+	[ -n "$_tn_addr" ] || return 0
+	hub_node_name "$_tn_addr"
 }
 
 # baseline_cluster_of <node 名>：P0 记下来的起始归属。
@@ -592,10 +637,11 @@ phase_p0() {
 		for _p0_n in $NODES; do
 			_p0_row=$(target_baseline "$_p0_n")
 			if [ -n "$_p0_row" ]; then
-				_p0_name=$(printf '%s' "$_p0_row" | cut -f1)
+				# 第一列记**--nodes 给的地址**：视图里这台叫什么由 hub_node_name 现场解析
+				#（装机清单写 IP 就叫 IP，写 node 名就叫 node 名），别把 kubectl 的叫法当成凭据。
 				_p0_cl=$(printf '%s' "$_p0_row" | cut -f2)
-				printf '%s\t%s\n' "$_p0_name" "$_p0_cl" >>"$BASELINE"
-				say "  基线：$_p0_n（$_p0_name）在 $_p0_cl"
+				printf '%s\t%s\n' "$_p0_n" "$_p0_cl" >>"$BASELINE"
+				say "  基线：$_p0_n（$(printf '%s' "$_p0_row" | cut -f1)）在 $_p0_cl"
 			else
 				printf '%s\t%s\n' "$_p0_n" "未知" >>"$BASELINE"
 				say "  基线：$_p0_n 在集群 API 里对不上（记成未知，P10 不自动搬它）"
@@ -679,7 +725,23 @@ install_and_enroll() {
 	run_step "$_ie_phase" candidates-nonempty 0 -- test -s "$_ie_cand"
 	# 候选只能落在目标机器里：多出来的（控制面、执行机自己）会让 agent 装到不该碰的机器上。
 	run_step "$_ie_phase" candidates-within-targets 0 -- sh -c "test \$(wc -l < '$_ie_cand') -le $NODE_COUNT"
-	run_step "$_ie_phase" agent-install 0 -- nf_ssh agent install --from-file "$_ie_cand"
+	# 装机要**收敛重跑**：上一发布版可能带"新签一枚入网凭据就崩"的缺陷（0.7.6 现场：进程内 hub
+	# 没有日志口，签完那行日志 SIGSEGV，退出码 2）。它每跑一次至少往前推一台——那枚凭据已经落盘，
+	# 重跑就沿用、于是继续装下一台——所以按台数收敛；每次都留证据，收敛不了才算失败。
+	_ie_rc=1
+	if [ "$DRY_RUN" = 1 ]; then
+		say "[dry] $_ie_phase/agent-install：收敛重跑（最多 $((NODE_COUNT + 2)) 次），直到退 0"
+		_ie_rc=0
+	else
+		_ie_try=1
+		while [ "$_ie_try" -le $((NODE_COUNT + 2)) ]; do
+			run_any "$_ie_phase" "agent-install-attempt-$_ie_try" nf_ssh agent install --from-file "$_ie_cand"
+			_ie_rc=$LAST_RC
+			[ "$_ie_rc" = 0 ] && break
+			_ie_try=$((_ie_try + 1))
+		done
+	fi
+	run_step "$_ie_phase" agent-install-converged 0 -- test "$_ie_rc" = 0
 	run_step "$_ie_phase" agent-install-idempotent 0 -- nf_ssh agent install --from-file "$_ie_cand"
 	run_step "$_ie_phase" doctor-all 0 -- nf_ssh agent doctor --from-file "$_ie_cand"
 	run_step "$_ie_phase" status-online 0 -- all_nodes_online
@@ -766,7 +828,7 @@ phase_p3_views() {
 	# 归属三方对照：hub 视图 vs P0 记下来的集群侧登记。
 	refresh_status
 	for _p3_n in $(node_list); do
-		say "  归属对照：$_p3_n hub=$(hub_cluster_of "$_p3_n") baseline(kubectl)=$(baseline_cluster_of "$_p3_n")"
+		say "  归属对照：$_p3_n hub=$(hub_cluster_of "$_p3_n") baseline=$(baseline_cluster_of "$_p3_n") kubectl=$(target_baseline "$_p3_n" | tr '\t' '/')"
 	done
 }
 
@@ -777,7 +839,7 @@ phase_p4_single() {
 	hdr "P4 单动作下发（facts / prep / verify + 幂等 + 用法错）"
 	_p4_a=$(cluster_a)
 	_p4_b=$(cluster_b)
-	_p4_n=$(first_node)
+	_p4_n=$(hub_node_name "$(first_node)")
 
 	run_step p4 dispatch-facts 0 -- run_nf hub dispatch --node "$_p4_n" --action facts --from "$_p4_a" --to "$_p4_b" --wait
 	run_step p4 dispatch-prep 0 -- run_nf hub dispatch --node "$_p4_n" --action prep --from "$_p4_a" --to "$_p4_b" --wait
@@ -796,8 +858,8 @@ phase_p5_move() {
 	_p5_a=$(cluster_a)
 	_p5_b=$(cluster_b)
 	# 逐台/成批都在**起始归属在源集群**的机器里挑（现场可能不是 5 台全在一边）。
-	_p5_n1=$(nth_baseline_node_in "$_p5_a" 1)
-	_p5_n2=$(nth_baseline_node_in "$_p5_a" 2)
+	_p5_n1=$(target_node_in "$_p5_a" 1)
+	_p5_n2=$(target_node_in "$_p5_a" 2)
 	_p5_list=$RUN_DIR/p5-batch-nodes.txt
 
 	if [ "$DRY_RUN" = 0 ]; then
@@ -844,7 +906,16 @@ phase_p5_move() {
 	done
 
 	# 目标集群的 Node 登记：搬过的每一台都要在 b 里出现。
-	_p5_moved=$(printf '%s\n' "$_p5_n1" "$_p5_n2"; cat "$_p5_list" 2>/dev/null | tr -d '\r')
+	# kubectl 侧要按**集群里的 node 名**核（hub 视图里的名字可能是 IP，两者不一定同一个叫法）。
+	_p5_moved=
+	for _p5_m in "$_p5_n1" "$_p5_n2"; do
+		[ -n "$_p5_m" ] || continue
+		_p5_kn=$(target_baseline "$_p5_m" | cut -f1)
+		_p5_moved="$_p5_moved${_p5_kn:-$_p5_m}
+"
+	done
+	_p5_moved="$_p5_moved$(cat "$_p5_list" 2>/dev/null | tr -d '\r')
+"
 	_p5_grep=$(printf '%s' "$_p5_moved" | grep -v '^$' | paste -sd '|' -)
 	if [ -n "$_p5_grep" ]; then
 		run_step p5 kubectl-b-has-nodes 0 -- sh -c "'$KUBECTL' --kubeconfig '$(kcfg "$_p5_b")' get nodes -o wide | grep -E '$_p5_grep'"
@@ -863,10 +934,10 @@ phase_p6_guards() {
 	_p6_a=$(cluster_a)
 	_p6_b=$(cluster_b)
 	# 冷却要在"刚被搬进 b 的那台"上验：就是 P5 逐台搬过去的第一台。
-	_p6_n1=$(nth_baseline_node_in "$_p6_a" 1)
+	_p6_n1=$(target_node_in "$_p6_a" 1)
 	# 推断路径要有"当前在 b 的机器"：优先 P5 第二台，其次起始就在 b 的那台。
-	_p6_back=$(nth_baseline_node_in "$_p6_a" 2)
-	[ -n "$_p6_back" ] || _p6_back=$(nth_baseline_node_in "$_p6_b" 1)
+	_p6_back=$(target_node_in "$_p6_a" 2)
+	[ -n "$_p6_back" ] || _p6_back=$(target_node_in "$_p6_b" 1)
 
 	# 刚搬进 b 的机器：b 里那个 Node 是新的 → 冷却应当拦下再搬。
 	if [ -n "$_p6_n1" ] && [ "$(hub_cluster_of "$_p6_n1")" = "$_p6_b" ]; then
@@ -957,12 +1028,12 @@ phase_p9_identity() {
 
 	# 方向按 P0 基线定，而且**优先搬起始就在 b 的那台**：P5 已经把 a 侧的机器搬过去了，
 	# 这里补的是反方向（b→a）——同一个回归点，两个方向都要盖住。
-	_p9_n3=$(nth_baseline_node_in "$(cluster_b)" 1)
+	_p9_n3=$(target_node_in "$(cluster_b)" 1)
 	if [ -n "$_p9_n3" ]; then
 		_p9_from=$(cluster_b)
 		_p9_to=$(cluster_a)
 	else
-		_p9_n3=$(nth_baseline_node_in "$(cluster_a)" 1)
+		_p9_n3=$(target_node_in "$(cluster_a)" 1)
 		_p9_from=$(cluster_a)
 		_p9_to=$(cluster_b)
 	fi
@@ -1044,7 +1115,7 @@ phase_p10_restore() {
 		_p10_rc=0
 		# 复位必然撞冷却（刚搬过），所以显式 --force-cooling：这是"人决定搬回去"，
 		# 与 P6 里那条"冷却就该拦下"的判据不冲突。
-		run_nf move --from "$_p10_got" --to "$_p10_want" --node "$_p10_n" --force-cooling >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1 || _p10_rc=$?
+		run_nf move --from "$_p10_got" --to "$_p10_want" --node "$(hub_node_name "$_p10_n")" --force-cooling >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1 || _p10_rc=$?
 		if [ "$_p10_rc" = 0 ]; then
 			printf 'p10\tmove-back-%s\t0\t0\tPASS\n' "$_p10_n" >>"$SUMMARY"
 		else

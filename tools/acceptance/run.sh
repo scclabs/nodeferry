@@ -625,6 +625,54 @@ current_in_cluster_list() {
 	done
 }
 
+# enroll_vs_node_name：注册名（hub 视图名）与集群里的 Node 名一致吗。
+#
+# 两者不一致时，产品"清掉源/目标集群里同名 Node 对象"的判据（用视图名去找对象）会**静默跳过**：
+# 源集群留下墓碑，反方向搬运被 kubeadm 的 `a Node with name … already exists` 拒掉
+#（真机 2026-11-16：本轮注册名是 IP、集群 Node 名是主机名 → 见验收记录 F-1）。
+# 这一步只把差异摆到人眼前，不替产品判。
+enroll_vs_node_name() {
+	_evn_bad=0
+	for _evn_t in $NODES; do
+		_evn_k=$(target_baseline "$_evn_t" | cut -f1)
+		_evn_v=$(hub_node_name "$_evn_t")
+		if [ -n "$_evn_k" ] && [ -n "$_evn_v" ] && [ "$_evn_v" != "$_evn_k" ]; then
+			echo "注册名 $_evn_v ≠ 集群 Node 名 $_evn_k（$_evn_t）"
+			_evn_bad=1
+		fi
+	done
+	if [ "$_evn_bad" = 0 ]; then
+		echo "注册名与集群里的 Node 名逐台一致（按名字清同名对象这条路走得通）"
+	else
+		echo "注册名与集群 Node 名对不上：产品按名字清同名对象的动作会静默跳过，源集群会留墓碑"
+	fi
+	return 0
+}
+
+# wait_target_settled <集群> <集群里的 Node 名> [轮数]：等目标集群里那条同名旧登记不再 Ready。
+#
+# 为什么要有这一步：搬走之后源集群会留下同名墓碑，它在大约 40 秒（node-monitor grace period）
+# 之内**还是 Ready**；此时 kubeadm join 会被 `a Node with name … already exists` 拒掉
+#（真机 2026-11-16：P9 反方向搬运紧跟 P5，正好踩在这个窗口里）。正常搬运有 2h 冷却期挡着，
+# 只有 `--force-cooling` 的演练会撞上——所以这一步是**演练专用**的前置，不改产品行为。
+wait_target_settled() {
+	_ws_cl=$1
+	_ws_name=$2
+	_ws_max=${3:-12}
+	_ws_i=1
+	while [ "$_ws_i" -le "$_ws_max" ]; do
+		_ws_st=$(kc "$_ws_cl" get node "$_ws_name" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)
+		if [ -z "$_ws_st" ] || [ "$_ws_st" != "True" ]; then
+			echo "目标集群 $_ws_cl 里没有（或已不再）Ready 的同名登记 $_ws_name（第 $_ws_i 轮）"
+			return 0
+		fi
+		sleep 5
+		_ws_i=$((_ws_i + 1))
+	done
+	echo "目标集群 $_ws_cl 里 $_ws_name 一直是 Ready：同名旧登记没退，join 会被 kubeadm 拒——先清掉它再搬（产品的同名清理为何跳过：见验收记录 F-1）"
+	return 1
+}
+
 # ca_fingerprint_want <集群>：hub 配置里这套集群登记的 CA 指纹。
 ca_fingerprint_want() {
 	awk -v c="$1" '/^  - name:/{n=$3} /caFingerprint:/{if(n==c){print $2; exit}}' "$NF_CONFIG" 2>/dev/null
@@ -931,6 +979,7 @@ phase_p3_views() {
 	run_step p3 nodes-plain 0 -- run_nf nodes --plain
 	run_step p3 nodes-one 0 -- run_nf nodes "$(first_node)"
 	run_step p3 attribution-readable 0 -- check_attribution
+	manual_step p3 enroll-name-vs-node-name "$(enroll_vs_node_name)；人工确认：不一致时源集群的墓碑不会被自动清（产品按视图名找对象），反方向搬运会被 kubeadm 的同名检查拒——要不要按机器身份兜底由人决定（见验收记录 F-1）"
 	run_step p3 nodes-unknown-name 1 -- run_nf nodes cn-not-exist
 	run_step p3 nodes-discover-a 0 -- run_nf nodes --discover --in "$_p3_a"
 	run_step p3 config-check-hub 0 -- run_nf config check --role hub
@@ -1165,6 +1214,13 @@ phase_p9_identity() {
 	fi
 	if [ -z "$_p9_n3" ]; then
 		manual_step p9 move-and-check "hub 视图里没有归属在某套集群的机器可搬（没装成 / 全未接入？）——P9 这一轮没得跑"
+	fi
+
+	# 0) 反方向演练的前置：目标集群里那条同名旧登记得先不再是 Ready（kubeadm 只拦 Ready）。
+	if [ -n "$_p9_n3" ]; then
+		_p9_kname=$(target_baseline "$_p9_n3" | cut -f1)
+		[ -n "$_p9_kname" ] || _p9_kname=$_p9_n3
+		run_step p9 target-registration-settled 0 -- wait_target_settled "$_p9_to" "$_p9_kname" 12
 	fi
 
 	# 1) 搬一台，**不重启 hub、不重连**，归属必须立刻跟过去。

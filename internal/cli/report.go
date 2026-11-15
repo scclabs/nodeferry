@@ -29,6 +29,36 @@ const (
 	ReportKindStatus = "status"
 	// ReportKindMove 是搬运类报告（`move --report`）：含本批次的最终逐台结论。
 	ReportKindMove = "move"
+	// ReportKindHubInit 是执行机初始化报告（`hub init --report`）。
+	//
+	// 生命周期命令族（hub init / agent install|doctor|upgrade|uninstall / service）都用
+	// `operations[]` 描述"对哪台机器做了什么"；读报告的人必须忽略不认识的 kind
+	// （契约 §1：新增 kind 不算破坏性变更）。
+	ReportKindHubInit = "hub-init"
+	// ReportKindAgentInstall 是节点安装报告（`agent install --report`）：每台一条 operations[]。
+	ReportKindAgentInstall = "agent-install"
+	// ReportKindAgentDoctor 是节点体检报告（`agent doctor --report`）：每台一条 operations[]，
+	// 检查项进 steps[]（把“没查”记成 done 是这里最要防的一种谎）。
+	ReportKindAgentDoctor = "agent-doctor"
+	// ReportKindAgentUpgrade 是节点升级报告（`agent upgrade --report`）：每台一条 operations[]；
+	// `backup` 字段在这里最重要——它是唯一的人工回滚点。
+	ReportKindAgentUpgrade = "agent-upgrade"
+	// ReportKindAgentUninstall 是节点卸载报告（`agent uninstall --report`）。
+	ReportKindAgentUninstall = "agent-uninstall"
+	// ReportKindService 是服务与日志报告（`service …--report`）：每台一条 operations[]。
+	ReportKindService = "service"
+
+	// 生命周期动作名（契约 contract-report.md §4 的 action 取值）。它们与 kind 不是一回事：
+	// kind 说"这是哪一类报告"，action 说"对这台机器做了什么"——两个词表各管一件事，
+	// 值都与契约逐字一致（拼错就等于把报告写给了一个不存在的动作）。
+	ActionHubInit        = "hub-init"
+	ActionInstall        = "install"
+	ActionDoctor         = "doctor"
+	ActionUpgrade        = "upgrade"
+	ActionUninstall      = "uninstall"
+	ActionServiceStatus  = "service-status"
+	ActionServiceRestart = "service-restart"
+	ActionServiceLogs    = "service-logs"
 
 	// reportStdout 是 `--report` 的特殊取值：报告写 stdout（此时抑制人读输出）。
 	reportStdout = "-"
@@ -49,6 +79,9 @@ type Report struct {
 	Nodes []ReportNode `json:"nodes,omitempty"`
 	// Batches 是批次运行态；move 报告里只有一个（本次这一批）。
 	Batches []ReportBatch `json:"batches,omitempty"`
+	// Operations 是生命周期命令族的逐台动作流水（hub init / agent … / service）；
+	// 查询与搬运类报告没有它。字段契约见 docs/refactor/contract-report.md §4。
+	Operations []ReportOperation `json:"operations,omitempty"`
 }
 
 // ReportBatch 是一个批次的运行态。
@@ -109,6 +142,42 @@ type ReportAction struct {
 	// UpdatedAt 是节点落盘该状态的时间（RFC3339；未落盘则为空）。
 	UpdatedAt string `json:"updatedAt,omitempty"`
 	// Reason 是失败原因或跳过的理由（成功时为空）。
+	Reason string `json:"reason,omitempty"`
+}
+
+// ReportOperation 是**一次生命周期动作落在某台机器上**的记录。
+//
+// 为什么与 batches/nodes 分开：那两处描述的是"搬运"（业务面），而这里是"装与养"
+// （生命周期面）。混进 nodes 会让读了半年 move 报告的脚本突然多出语义不同的条目。
+type ReportOperation struct {
+	// Target 是被操作的那台机器（hub init 是执行机自己；agent/service 是目标节点）。
+	Target string `json:"target"`
+	// MachineID 是节点侧的身份（执行机上的 hub init 没有它，为空）。
+	MachineID string `json:"machineId,omitempty"`
+	// Action 取值见下面那组 Action* 常量（契约 contract-report.md §4 的 action 词表）：
+	// hub-init / install / doctor / upgrade / uninstall / service-*。它与 kind 不是同一个词表。
+	Action string `json:"action"`
+	// Result 取值：done / failed / skipped（skipped = 未执行，与"失败"严格分开）。
+	Result  string `json:"result"`
+	Changed bool   `json:"changed"`
+	// Reason 说明为什么是这个结果；失败与跳过必须写清。
+	Reason string `json:"reason,omitempty"`
+	// StartedAt / FinishedAt 是这一步动作的开始与结束时刻（RFC3339，本地时区）。
+	StartedAt  string `json:"startedAt"`
+	FinishedAt string `json:"finishedAt"`
+	// Operator 是发起者（user@host）：事后要能回答"这次是谁动的"。
+	Operator string `json:"operator,omitempty"`
+	// Backup 是被替换掉的旧二进制的备份路径（升级/重装时才有）。
+	Backup string `json:"backup,omitempty"`
+	// Steps 是本次实际跑到的步骤（name / state / reason），排障用。
+	Steps []ReportStep `json:"steps,omitempty"`
+}
+
+// ReportStep 是 operations[].steps 里的一步。
+type ReportStep struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	// Reason 说明这一步为什么是这个结果。
 	Reason string `json:"reason,omitempty"`
 }
 

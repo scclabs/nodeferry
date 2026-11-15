@@ -47,6 +47,7 @@ func (a *App) newHubCmd() *cobra.Command {
 节点是唯一事实源，hub 不落动作台账：重启后靠 agent 重连与补报恢复视图。`,
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
+	cmd.AddCommand(a.newHubInitCmd())
 	cmd.AddCommand(a.newHubServeCmd())
 	cmd.AddCommand(a.newHubTokenCmd())
 	cmd.AddCommand(a.newHubDispatchCmd())

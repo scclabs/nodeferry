@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -61,38 +62,25 @@ SAN 必须是 listen.address（写 0.0.0.0 或域名会让 agent 的校验失去
 					"写不出来就没法签发。请先填上**节点能连到的那个 IP**（不是 0.0.0.0、不是域名）", loaded.Path)
 			}
 
-			// 四个目标文件整体预检：任意一个已存在就拒绝，避免"CA 写了、服务端证书没写"的半套。
-			targets := []string{h.PKI.CACert, h.PKI.CAKey, h.PKI.ServerCert, h.PKI.ServerKey}
-			for _, p := range targets {
-				if _, err := os.Stat(p); err == nil {
-					return fmt.Errorf("%s 已存在：`ca init` 不覆盖已有证书。要换 CA 请先人工备份并删除这些文件"+
-						"（换 CA 会让所有已签发证书立即失效，所有节点都要重新入网）", p)
-				} else if !os.IsNotExist(err) {
-					return fmt.Errorf("检查 %s 是否存在失败: %w", p, err)
-				}
-			}
-
-			ca, err := identity.NewCA(cn)
-			if err != nil {
-				return err
+			// 生成规则全在 identity.InitHubCA 里（与 `hub init` 共用同一份实现）：
+			// 四件套齐全即 ErrCAExists（不覆盖），只齐一部分直接报错（不留半套）。
+			files := identity.CAFiles{
+				CACert:     h.PKI.CACert,
+				CAKey:      h.PKI.CAKey,
+				ServerCert: h.PKI.ServerCert,
+				ServerKey:  h.PKI.ServerKey,
 			}
 			hosts := []string{addr}
 			if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" && hn != addr {
 				// 主机名只作补充：agent 连的是地址，主机名是方便人在同一台机器上用名字访问。
 				hosts = append(hosts, hn)
 			}
-			if err := ca.SaveNew(h.PKI.CACert, h.PKI.CAKey); err != nil {
-				return err
+			fp, err := identity.InitHubCA(files, cn, hosts)
+			if errors.Is(err, identity.ErrCAExists) {
+				return fmt.Errorf("证书四件套已存在（%v）：`ca init` 不覆盖已有证书，也不补半套——"+
+					"换 CA 会让所有已签发证书立即失效、所有节点都要重新入网，必须是人的决定。"+
+					"要重来请先人工备份并删掉这四个文件", files.Paths())
 			}
-			certPEM, keyPEM, err := ca.IssueServer(hosts, identity.DefaultLeafValidity)
-			if err != nil {
-				return err
-			}
-			if err := identity.SaveCertKey(h.PKI.ServerCert, h.PKI.ServerKey, certPEM, keyPEM); err != nil {
-				return err
-			}
-
-			fp, err := identity.Fingerprint(ca.CertPEM)
 			if err != nil {
 				return err
 			}

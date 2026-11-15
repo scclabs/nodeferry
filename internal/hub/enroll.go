@@ -237,6 +237,34 @@ func (s *Server) IssueEnrollmentToken(machineID string, force bool) (identity.To
 // 与投放给节点的那份副本，从不经过 stdout（stdout 会进日志、进工单、进聊天记录）。
 func (s *Server) EnrollmentTokens() ([]string, error) { return s.tokens.Issued() }
 
+// EnsureEnrollmentToken 保证某台机器有一枚可用的入网凭据，并返回原件路径（幂等）。
+//
+// 与 IssueEnrollmentToken 的差别只在“已存在时怎么办”：`hub token issue` 是人工操作，
+// 已存在就报错让人决定（覆盖会让节点上那份作废）；`agent install` 是批量、可重跑的，
+// 它要的是“把该有的凭据备好”——已存在就沿用（那枚 token 本来就是给这台机器的，
+// 同机重复使用是允许的，见 tokenStore.Verify）。
+//
+// 原件存在但读不出来（内容坏了、权限不对）时报错而不是重签：凭据是安全物件，
+// 静默覆盖会把“有人在动 hub 上的凭据目录”这件事盖掉。
+func (s *Server) EnsureEnrollmentToken(machineID string) (identity.TokenFile, string, error) {
+	id, err := identity.CanonicalMachineID(machineID)
+	if err != nil {
+		return identity.TokenFile{}, "", fmt.Errorf("machine-id 非法: %w", err)
+	}
+	path, err := s.tokens.Path(id)
+	if err != nil {
+		return identity.TokenFile{}, "", err
+	}
+	switch tf, err := identity.LoadTokenFile(path); {
+	case err == nil:
+		return tf, path, nil
+	case errors.Is(err, os.ErrNotExist):
+		return s.IssueEnrollmentToken(id, false)
+	default:
+		return identity.TokenFile{}, path, fmt.Errorf("读取既有入网凭据 %s 失败: %w", path, err)
+	}
+}
+
 // Enroll 处理首次入网（契约 §2.2）。
 //
 // 校验顺序刻意与契约一致，且**每一条失败都给出可照做的下一步**——入网失败是

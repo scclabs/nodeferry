@@ -89,6 +89,15 @@ func (c *clusterCache) client(cfg rolecfg.Hub, name string) (*cluster.Client, er
 	return cli, nil
 }
 
+// ClusterClient 构造某个**登记集群**的完整客户端。
+//
+// 导出的原因只有一个：`nodes --discover` 要在命令行侧列集群的 Node——而"怎么找到这个集群的
+// kubeconfig、用哪个 context、限速多少"必须与 hub 内部**逐字同一份**判断（这里是唯一实现）。
+// 两处各写一遍的结果，是"命令行看到的节点"与"hub 看到的节点"在某次配置调整后悄悄分叉。
+func ClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
+	return buildClusterClient(cfg, name)
+}
+
 func buildClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
 	path, err := cfg.KubeconfigPath(name)
 	if err != nil {

@@ -35,6 +35,11 @@ func (a *App) newAgentCmd() *cobra.Command {
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	cmd.AddCommand(a.newAgentRunCmd())
+	cmd.AddCommand(a.newAgentInstallCmd())
+	cmd.AddCommand(a.newAgentDoctorCmd())
+	cmd.AddCommand(a.newAgentUpgradeCmd())
+	cmd.AddCommand(a.newAgentUninstallCmd())
+	cmd.AddCommand(a.newAgentServiceCmd())
 	cmd.AddCommand(a.newAgentRecoverCmd())
 	return cmd
 }

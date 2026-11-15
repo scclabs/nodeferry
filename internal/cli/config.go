@@ -63,14 +63,18 @@ func (a *App) newConfigInitCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			hubPath, kcDir, err := a.landRoleArtifacts(resolved)
+			hubPath, kcDir, err := setup.LandArtifacts(resolved, a.Log)
 			if err != nil {
 				return err
 			}
 			fmt.Fprintf(a.Out, "已把 %d 套集群写进执行机配置 %s（不含任何密钥）\n", len(resolved), hubPath)
 			fmt.Fprintf(a.Out, "登记 kubeconfig 复制到 %s/（每套集群一个 <集群名>.conf，含凭据，0600）\n", kcDir)
-			fmt.Fprintf(a.Out, "下一步：编辑 %s 填上 listen.address（节点能连到的那个 IP），再跑 %s config check --role hub\n",
-				hubPath, cmd.Root().Name())
+			// 生成配置只是第一步：listen.address、证书、二进制与单元由 hub init 负责。
+			// 这里不顺手替用户做（那是另一个命令的职责，也是另一个退出码的故事），
+			// 但必须把"下一步跑什么"说清楚——手工填 listen.address 这条老路仍然有效。
+			fmt.Fprintf(a.Out, "下一步：跑 %s hub init --kubeconfig <同一份 kubeconfig> 完成剩余步骤"+
+				"（listen.address、证书、二进制、systemd 单元与启动）；也可以只手工填 %s 里的 listen.address 再跑 %s ca init\n",
+				cmd.Root().Name(), hubPath, cmd.Root().Name())
 			return nil
 		},
 	}

@@ -312,6 +312,7 @@ func (a *App) newNodesCmd() *cobra.Command {
 		movable   bool
 		why       bool
 		plain     bool
+		discover  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "nodes [<名字|IP|machine-id> ...]",
@@ -328,13 +329,24 @@ func (a *App) newNodesCmd() *cobra.Command {
 并说明缺什么；冷却读不到（集群 API 连不上）时可迁移“未知”。
 筛出来是空的：会把候选里没通过判据的那几台和各自的原因一并列出（否则“0 台”看着像工具坏了）。
 
-退出码：0 查询成功（筛出来是空的也算成功）；1 失败（点查的名字不存在、配置不可用）；2 用法错；4 连不上 hub
+装机候选（--discover）：改成读**归属集群的 API Node 列表**——没装 agent 的机器在 hub 眼里不存在，
+而“哪些还没装”正是装机前要知道的。逐条与在线视图按 IP / node 名对齐，**对齐不上的就是候选**：
+  nodeferry nodes --discover --in maas
+  nodeferry nodes --discover --in maas --plain > nodes.txt   # 只打未接入的，直接喂下面这条
+  nodeferry agent install --from-file nodes.txt
+它只读：不改名单、不装东西、不碰节点（候选进不进预登记名单由 agent install 决定）。
+
+退出码：0 查询成功（筛出来是空的也算成功）；1 失败（点查的名字不存在、配置不可用、集群 API 读不到）；
+2 用法错；4 连不上 hub（--discover 要对齐在线视图，否则分不清“接没接入”）
 （本命令不碰节点、不提交任务，不会退 3）`,
 		Args: cobra.ArbitraryArgs,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
 			return a.prepare()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if discover {
+				return a.runNodesDiscover(cmd.Context(), args, inCluster, movable, why, plain)
+			}
 			return a.runNodes(cmd.Context(), args, inCluster, movable, why, plain)
 		},
 	}
@@ -342,6 +354,8 @@ func (a *App) newNodesCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&movable, "movable", false, "只看可迁移的节点")
 	cmd.Flags().BoolVar(&why, "why", false, "每个结论附一行依据（身份/指向/动作流/判据来源与时间）")
 	cmd.Flags().BoolVar(&plain, "plain", false, "只输出名字，一行一台（便于重定向成 move 的清单文件）")
+	cmd.Flags().BoolVar(&discover, "discover", false,
+		"改从归属集群的 API Node 列表取候选（含还没装 agent 的机器）：需 --in <集群>")
 	return cmd
 }
 

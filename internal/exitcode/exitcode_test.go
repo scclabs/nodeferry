@@ -10,18 +10,20 @@ import (
 func TestCodesAreFrozen(t *testing.T) {
 	// 数值即契约：这一条测试的作用是"改数值会让谁红"。改契约可以，但必须是有意识的改动。
 	want := map[string]int{
-		"OK":             0,
-		"Failure":        1,
-		"Usage":          2,
-		"NotRun":         3,
-		"HubUnreachable": 4,
+		"OK":              0,
+		"Failure":         1,
+		"Usage":           2,
+		"NotRun":          3,
+		"HubUnreachable":  4,
+		"NodeUnreachable": 5,
 	}
 	got := map[string]int{
-		"OK":             OK,
-		"Failure":        Failure,
-		"Usage":          Usage,
-		"NotRun":         NotRun,
-		"HubUnreachable": HubUnreachable,
+		"OK":              OK,
+		"Failure":         Failure,
+		"Usage":           Usage,
+		"NotRun":          NotRun,
+		"HubUnreachable":  HubUnreachable,
+		"NodeUnreachable": NodeUnreachable,
 	}
 	for name, w := range want {
 		if got[name] != w {
@@ -29,8 +31,8 @@ func TestCodesAreFrozen(t *testing.T) {
 		}
 	}
 
-	// 0-4 必须连续且都有说明：新增码时最容易忘的就是漏写 Text。
-	for code := OK; code <= HubUnreachable; code++ {
+	// 0-5 必须连续且都有说明：新增码时最容易忘的就是漏写 Text。
+	for code := OK; code <= NodeUnreachable; code++ {
 		if !Known(code) {
 			t.Errorf("退出码 %d 没有被契约定义（Text 返回空）", code)
 		}
@@ -40,7 +42,7 @@ func TestCodesAreFrozen(t *testing.T) {
 	}
 
 	// 未定义的码必须老实说"不认识"，而不是编一句说明。
-	for _, code := range []int{-1, 5, 42} {
+	for _, code := range []int{-1, 6, 42} {
 		if Known(code) {
 			t.Errorf("退出码 %d 未被契约定义，Known 不该返回 true（说明：%q）", code, Text(code))
 		}

@@ -9,8 +9,9 @@
 
 ### 0.1 部署二进制（执行机与全部节点）
 
-执行机与节点都没有 Go 工具链，所以在开发机构建、把产物连同仓库根的 [install.sh](../install.sh)
-一起送过去，由脚本校验并落盘（带上同名 `.sha256` 脚本就自动校验，没有则只警告）：
+**只有执行机需要这一步**：节点上的二进制由执行机经 SSH 推过去（`agent install`），节点侧不需要任何人
+登录、也不需要 `install.sh`。执行机与节点都没有 Go 工具链，所以在开发机构建、把产物连同仓库根的
+[install.sh](../install.sh) 一起送过去，由脚本校验并落盘（带上同名 `.sha256` 脚本就自动校验，没有则只警告）：
 
 ```bash
 make build-linux
@@ -22,12 +23,10 @@ ssh root@<主机> 'cd /root && sh install.sh install'
 
 默认装到 `/root/.nodeferry/bin/nodeferry`，项目约定**所有相关内容都在 `/root/.nodeferry/` 下**
 （二进制、两份配置、PKI、状态、日志），所以它**不在 `PATH` 上**——命令、配置路径一律写绝对路径。
-升级 `sh install.sh update`（旧二进制备份成 `nodeferry.bak`），卸载 `sh install.sh uninstall`。
-脚本做的是"校验 → 写临时文件 → 原子改名 → 跑一次 `version` 自检"；手工 `scp` 到同一个绝对路径再
-`chmod +x` 也等价。
-
-执行机与节点的部署步骤见 [deploy/README.md](../deploy/README.md)；目录可以用 `sh deploy/hub-install.sh layout` /
-`sh deploy/agent-install.sh layout` 一次铺好（`agent-ctl.sh doctor` 会核对权限）。
+`install.sh` 做的是"校验 → 写临时文件 → 原子改名 → 跑一次 `version` 自检"；手工 `scp` 到同一个绝对路径
+再 `chmod +x` 也等价。**落一次就够**：此后执行机自己的升级走 `nodeferry hub init`（重跑即换二进制、
+旧版备份为 `nodeferry.bak`），节点的升级走 `nodeferry agent upgrade`——两个都幂等，都不再需要手工
+`scp` 与 `install.sh`（设计见[SSH 化的安装与生命周期管理](refactor/design-lifecycle-ssh.md)）。
 
 **换版本必须 hub 先行、agent 随后**（[身份与协议契约](refactor/contract-identity-protocol.md) §3.1）：新版
 agent 会被旧 hub 拒绝，反过来也会——新 hub 的"最低支持版本"默认就是它自己。所以顺序是：
@@ -35,14 +34,14 @@ agent 会被旧 hub 拒绝，反过来也会——新 hub 的"最低支持版本
 ```bash
 # 1) 执行机：先把"最低支持版本"临时压到当前在跑的 agent 版本，否则新 hub 一起来节点全掉线
 #    编辑 ~/.nodeferry/nodeferry.yaml：minAgentVersion: 0.7.1（写当前版本）
-sh deploy/hub-install.sh update                 # 换二进制 + 单元 + 重启
+nodeferry hub init --kubeconfig ~/.nodeferry/kubeconfig/maas.conf   # 重跑即换二进制 + 重启 hub
 
 # 2) 节点逐台升级（不必停机，agent.yaml 与凭据都不动）
-sh deploy/agent-install.sh update
+nodeferry agent upgrade --in maas --report upgrade.json
 
 # 3) 就绪核对全过之后，把最低支持版本收回到"跟随 hub"（留空）再重启 hub
 nodeferry status                                # 全部节点都报新版本
-sh deploy/agent-ctl.sh doctor                   # 每台 FAIL 0
+nodeferry agent doctor --from-file nodes.txt --report doctor.json   # 每台 FAIL 0（清单一行一个地址/名字）
 #    编辑 nodeferry.yaml：minAgentVersion: ""  然后 systemctl restart nodeferry-hub
 ```
 
@@ -100,9 +99,9 @@ clusters: [ … ]            # config init 写入
 nodeferry hub serve        # 前台；生产用 systemd
 ```
 
-生产单元是 [deploy/systemd/nodeferry-hub.service](../deploy/systemd/nodeferry-hub.service)：可以直接拷到
-`/etc/systemd/system/`，也可以用 `sh deploy/hub-install.sh install` 装（它顺带把目录铺规范、enable 好）。
-关键几行与理由：
+生产单元由 `nodeferry hub init` **成文并安装**（文本在 `internal/systemd`，一处实现）：它把目录铺规范、
+写好单元、`enable --now`，再自检（配置过运行期校验 + 提交面 socket 真的连得上）。要核对单元内容时看
+`systemctl cat nodeferry-hub.service`。关键几行与理由：
 
 ```ini
 [Service]
@@ -133,19 +132,17 @@ systemd 交给进程的 `HOME` 未必是运行用户的家目录（真机 2026-1
 nodeferry hub token issue --machine-id <机器的 machine-id>   # 节点上 cat /etc/machine-id
 ```
 
-先决条件：这台机器必须已经在 `nodeferry.yaml` 的 `identity.enrolled` 名单里（否则凭据投到节点上也会被
-准入拒绝，这里提前拦住）。把凭据文件按输出给到的路径投放到节点（例如
-`/root/.nodeferry/enroll.yaml`，0600）。**agent.yaml 不用手写**：
-[deploy/agent-install.sh](../deploy/agent-install.sh) 会按目录规范建目录、从凭据里读出 hub 地址、
-渲染一份规范的 agent.yaml（0600，字段与 `internal/rolecfg` 的默认值同形），装好 systemd 单元，
-并跑一次 `agent run --once` 证明**能接入**；出问题用 [deploy/agent-ctl.sh](../deploy/agent-ctl.sh) `doctor` 体检。
+不过正常情况下**不需要手工走这一步**：`agent install` 会替你登记 machine-id、签发凭据、经 stdin 投放、
+在节点本机装好二进制与配置、成文安装单元并跑一次接入自检（凭据不落 `/tmp`，也不经 scp）。
 
 ```bash
-# 节点上（二进制、install.sh、deploy/ 与凭据都带过去之后）
-sh install.sh install
-sh deploy/agent-install.sh install
-sh deploy/agent-ctl.sh doctor      # 目录规范 + 配置 + 接入，只读
+nodeferry agent install --node 192.0.2.54                    # 一台
+nodeferry agent install --from-file gpu-nodes.txt            # 一批（清单可由 nodes --discover --plain 生成）
+nodeferry agent doctor  --node 192.0.2.54                    # 体检：身份/权限/配置/单元与服务/接入，只读
 ```
+
+`hub token issue` 是**低层入口**：连 SSH 都到不了（或要在没有执行机的环境里手工接入）时才用它——
+它只签发凭据、给到路径，投放与写配置都要人来做。
 
 要手写 `agent.yaml` 也行，最小一份长这样（其余字段取 `internal/rolecfg` 的默认值）：
 

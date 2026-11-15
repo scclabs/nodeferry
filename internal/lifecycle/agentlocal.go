@@ -1,0 +1,548 @@
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/payload"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
+	"github.com/scclabs/nodeferry/internal/systemd"
+)
+
+// 本文件是 `agent install` 的**节点侧**一半（`agent install --local`）。
+//
+// 为什么节点侧要有一个"自己装自己"的入口，而不是让执行机用 scp + systemctl 拼出来：
+// 设计稿 §6 定的是"SSH 只做传文件 + 起一条命令，**所有写入都由刚推过去的那份二进制在节点本机完成**"。
+// 那样 agent.yaml、单元、权限、顺序只有一份实现，节点上出问题时也能直接跑同一条命令复现
+// （执行机不在现场时，这一条就是排障手段）。
+//
+// 它与执行机侧的分工：
+//   - 执行机：登记 machine-id → 重启 hub 一次 → 签/取入网凭据 → 推二进制 → 调本命令（凭据走 stdin）；
+//   - 节点本机（本文件）：装二进制 → 落凭据与 agent.yaml → 装单元 → 接入自检 → 起服务。
+
+// Probe 是节点现状（`agent install --local --dry-run` 的输出，也是执行机判断"要不要动手"的依据）。
+//
+// 它是一份**机器可读**的文本（kv 行），因为执行机是它的唯一消费者：`--node` 那条路上，
+// 执行机需要知道"这台机器的 machine-id 是什么"才能把它登记进名单——那是本命令唯一无法
+// 由执行机自己算出来的信息（它必须来自节点本身）。
+type Probe struct {
+	MachineID string
+	Installed bool
+	Enrolled  bool
+	// Unit 是单元的现状：active / inactive / absent / unknown（这台机器上没有 systemctl）。
+	Unit string
+}
+
+// 单元现状的取值。
+const (
+	UnitActive   = "active"
+	UnitInactive = "inactive"
+	UnitAbsent   = "absent"
+	UnitUnknown  = "unknown"
+)
+
+// Probe 输出的键名。**改动这里等于改动执行机与节点之间的协议**：两侧共用同一份常量，
+// 因此拼错不会变成"解析失败"这种模糊错误，而是编译期就发现的引用错误。
+const (
+	probeKeyMachineID = "machineId"
+	probeKeyInstalled = "installed"
+	probeKeyEnrolled  = "enrolled"
+	probeKeyUnit      = "unit"
+)
+
+// Text 把现状渲染成机器可读的 kv 行（顺序固定：人读时也一眼能看全）。
+func (p Probe) Text() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s=%s\n", probeKeyMachineID, p.MachineID)
+	fmt.Fprintf(&b, "%s=%t\n", probeKeyInstalled, p.Installed)
+	fmt.Fprintf(&b, "%s=%t\n", probeKeyEnrolled, p.Enrolled)
+	fmt.Fprintf(&b, "%s=%s\n", probeKeyUnit, p.Unit)
+	return b.String()
+}
+
+// ParseProbe 解析节点侧输出，缺键、多键、值非法都报错。
+//
+// 严格的原因与 rolecfg 的严格解析同一条：静默容忍一个空 machine-id，会让执行机把
+// **别的机器**（或一条空条目）登记进名单；而名单是准入判据，写错的代价不是"这条命令失败"，
+// 而是"某台没登记的机器连不上"或"一条没用的授权留在配置里"。
+func ParseProbe(out string) (Probe, error) {
+	var p Probe
+	seen := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return Probe{}, fmt.Errorf("节点侧输出了无法解析的一行 %q：期望 `键=值`（这一般是版本不一致——执行机与节点上的二进制不是同一份）", line)
+		}
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if seen[key] {
+			return Probe{}, fmt.Errorf("节点侧输出里 %q 出现了两次：无法确定该用哪一个", key)
+		}
+		seen[key] = true
+		switch key {
+		case probeKeyMachineID:
+			id, err := identity.CanonicalMachineID(value)
+			if err != nil {
+				return Probe{}, fmt.Errorf("节点侧报的 machine-id 不可用: %w", err)
+			}
+			p.MachineID = id
+		case probeKeyInstalled:
+			b, err := strconv.ParseBool(value)
+			if err != nil {
+				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+			}
+			p.Installed = b
+		case probeKeyEnrolled:
+			b, err := strconv.ParseBool(value)
+			if err != nil {
+				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+			}
+			p.Enrolled = b
+		case probeKeyUnit:
+			switch value {
+			case UnitActive, UnitInactive, UnitAbsent, UnitUnknown:
+				p.Unit = value
+			default:
+				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是 %s / %s / %s / %s 之一",
+					key, value, UnitActive, UnitInactive, UnitAbsent, UnitUnknown)
+			}
+		default:
+			return Probe{}, fmt.Errorf("节点侧输出了未知的键 %q：执行机与节点上的二进制版本不一致（不能忽略它——静默忽略未知键会让“少看了一件事”看起来像“一切正常”）", key)
+		}
+	}
+	for _, k := range []string{probeKeyMachineID, probeKeyInstalled, probeKeyEnrolled, probeKeyUnit} {
+		if !seen[k] {
+			return Probe{}, fmt.Errorf("节点侧输出里缺 %q：这台机器上的 nodeferry 版本可能比执行机旧", k)
+		}
+	}
+	return p, nil
+}
+
+// LocalOptions 是节点侧安装的全部输入。
+type LocalOptions struct {
+	// Token 是入网凭据文件的内容（执行机经 stdin 送进来，不落节点磁盘）。
+	// DryRun 时可以为空（探测不需要凭据）。
+	Token []byte
+	// DryRun 只探测并打印现状，不写任何文件、不动服务。
+	DryRun bool
+	// SelfPath 是"要装的那份二进制"，空表示 os.Executable()。
+	SelfPath string
+	// UnitDir 是 systemd 单元的落点，空表示 /etc/systemd/system；单测指向临时目录。
+	UnitDir string
+	// Paths 是 machine-id 的读取路径，零值表示真机路径（identity.DefaultPaths）。
+	Paths identity.Paths
+	// Runner 是执行命令的接缝（systemctl、`agent run --once`），空表示本机执行。
+	Runner Runner
+	Log    *slog.Logger
+}
+
+// LocalResult 是一次节点侧安装的结果。
+type LocalResult struct {
+	MachineID     string
+	TokenFile     string
+	ConfigPath    string
+	BinaryPath    string
+	UnitPath      string
+	BinaryChanged bool
+	TokenChanged  bool
+	ConfigChanged bool
+	UnitChanged   bool
+	Service       string
+	ServiceReason string
+	// SelfChecked 表示本轮真的跑过 `agent run --once` 且通过（而不是"服务已经在跑"）。
+	SelfChecked bool
+	// Enrolled 是**本轮结束时**这台机器是否已有客户端证书（入网成功）。
+	Enrolled bool
+	Steps    []Step
+	DryRun   bool
+	// Probe 是动手前的现状（--dry-run 时就是全部输出）。
+	Probe Probe
+}
+
+// Changed 报告本次是否真的动了节点上的东西：false 就是"已是最新（未改动）"。
+func (r *LocalResult) Changed() bool {
+	return r.BinaryChanged || r.TokenChanged || r.ConfigChanged || r.UnitChanged
+}
+
+// AgentInstallLocal 在**节点本机**执行一次安装（`agent install --local`）。
+//
+// 出错时也返回已经填好的 res：走到哪一步、改了什么，是半途失败时最需要知道的事。
+func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, error) {
+	run := opts.Runner
+	if run == nil {
+		run = LocalRunner{}
+	}
+	res := &LocalResult{DryRun: opts.DryRun}
+
+	root, err := rolecfg.Dir()
+	if err != nil {
+		return res, err
+	}
+	res.BinaryPath = filepath.Join(root, "bin", systemd.BinaryName)
+	res.ConfigPath, res.TokenFile = "", ""
+	if p, err := rolecfg.AgentPath(); err == nil {
+		res.ConfigPath = p
+	}
+	if p, err := rolecfg.EnrollPath(); err == nil {
+		res.TokenFile = p
+	}
+	unitDir := opts.UnitDir
+	if unitDir == "" {
+		unitDir = systemd.UnitDir
+	}
+	res.UnitPath = filepath.Join(unitDir, systemd.AgentUnit)
+
+	paths := opts.Paths
+	if paths.MachineIDFile == "" && paths.ProductUUIDFile == "" {
+		paths = identity.DefaultPaths()
+	}
+	machineID, err := paths.ReadMachineID()
+	if err != nil {
+		return res, err
+	}
+	res.MachineID = machineID
+
+	// 现状：dry-run 时这就是全部输出；非 dry-run 时它是"这台机器之前是什么样"的基线——
+	// 报告里的 changed 之所以可信，是因为每一步都与基线比过，而不是"我调用过写函数"。
+	before, err := probeNode(ctx, run, res, opts)
+	if err != nil {
+		return res, err
+	}
+	res.Probe = before
+	res.Enrolled = before.Enrolled
+
+	if opts.DryRun {
+		res.step(StepSkipped, "安装二进制", "dry-run：只探测现状，未写任何文件")
+		res.step(StepSkipped, "投放入网凭据与配置", "dry-run")
+		res.step(StepSkipped, "安装 systemd 单元与起服务", "dry-run")
+		return res, nil
+	}
+
+	// ① 入网凭据：执行机经 stdin 送来的那一份。它是"这台机器是谁"的凭据，
+	// 因此先解析、后写盘——解析不过就一个字节都不该落地。
+	if len(opts.Token) == 0 {
+		return res, errors.New("没有收到入网凭据：`agent install --local` 由执行机经 stdin 投放凭据，" +
+			"直接在本机跑时要先想清楚凭据从哪来（它内含 hub 地址、token 与 hub CA）")
+	}
+	tf, err := identity.ParseTokenFile(opts.Token)
+	if err != nil {
+		return res, fmt.Errorf("入网凭据不可用: %w", err)
+	}
+	if err := tf.Validate(); err != nil {
+		return res, fmt.Errorf("入网凭据不可用: %w", err)
+	}
+
+	// ② 目录：与执行机那套不同——节点上没有 kubeconfig，也不该有 enroll-tokens
+	// （那是 hub 侧的凭据原件目录：一台节点没有理由持有别的机器的入网令牌）。
+	if err := ensureNodeLayout(root); err != nil {
+		return res, err
+	}
+	res.step(StepDone, "准备目录", "%s（bin 0755，其余 0700）", root)
+
+	// ③ 二进制：内容一致就不换 inode（正在跑的 agent 还开着旧的）。
+	self := opts.SelfPath
+	if self == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return res, fmt.Errorf("取当前二进制路径失败: %w", err)
+		}
+		self = exe
+	}
+	binChanged, err := payload.Install(self, res.BinaryPath)
+	if err != nil {
+		return res, err
+	}
+	res.BinaryChanged = binChanged
+	if binChanged {
+		res.step(StepDone, "安装二进制", "%s（旧版备份为 %s%s）", res.BinaryPath, res.BinaryPath, payload.BackupSuffix)
+	} else {
+		res.step(StepSkipped, "安装二进制", "已是最新（内容一致）：%s", res.BinaryPath)
+	}
+
+	// ④ 凭据落盘 0600：agent 首次入网时读它换正式证书（契约 §2.4：重装、丢私钥都走同一条路）。
+	tokenChanged, err := writeFileIfChanged(res.TokenFile, opts.Token, 0o600)
+	if err != nil {
+		return res, err
+	}
+	res.TokenChanged = tokenChanged
+	if tokenChanged {
+		res.step(StepDone, "投放入网凭据", "%s（0600）", res.TokenFile)
+	} else {
+		res.step(StepSkipped, "投放入网凭据", "已是最新（内容一致）：%s", res.TokenFile)
+	}
+
+	// ⑤ agent.yaml：hub 地址取凭据里那一个（**不另立一份**地址来源），其余用 rolecfg 的默认落点。
+	cfgChanged, err := ensureAgentConfig(res.ConfigPath, tf.Hub)
+	if err != nil {
+		return res, err
+	}
+	res.ConfigChanged = cfgChanged
+	if cfgChanged {
+		res.step(StepDone, "写入 agent.yaml", "hub=%s → %s", tf.Hub, res.ConfigPath)
+	} else {
+		res.step(StepSkipped, "写入 agent.yaml", "已是最新（内容一致）：hub=%s", tf.Hub)
+	}
+
+	// ⑥ 单元：内容一致就不重写（写一次 daemon-reload 是白折腾）。
+	unitChanged, err := installAgentUnit(res.UnitPath, res.BinaryPath)
+	systemdUp, systemdWhy := systemdAvailable(ctx, run)
+	switch {
+	case err == nil:
+		res.UnitChanged = unitChanged
+		if unitChanged {
+			res.step(StepDone, "安装 systemd 单元", "%s", res.UnitPath)
+		} else {
+			res.step(StepSkipped, "安装 systemd 单元", "已是最新（内容一致）：%s", res.UnitPath)
+		}
+	case errors.Is(err, fs.ErrPermission) && !systemdUp:
+		res.step(StepSkipped, "安装 systemd 单元", "%v；%s", err, systemdWhy)
+	default:
+		return res, err
+	}
+
+	// ⑦ 接入自检：**在服务没在跑的时候**做，这样它不会与在跑的那个 agent 抢同一条会话。
+	// 它也是"装完到底通不通"的唯一硬证据：Hello + 建立动作流走的是与生产完全相同的路径。
+	if !isActive(ctx, run, systemd.AgentUnit) {
+		if err := selfCheck(ctx, run, res.BinaryPath); err != nil {
+			return res, err
+		}
+		res.SelfChecked = true
+		res.step(StepDone, "接入自检", "`agent run --once` 通过（Hello + 动作流已建立）")
+	} else {
+		res.step(StepSkipped, "接入自检", "服务已经在跑，跳过（自检会与在跑的 agent 抢会话）；服务本身是它接入成功的证据")
+	}
+
+	// ⑧ 起服务（幂等：本轮无改动且服务在跑就不重启）。
+	ready := fileExists(res.TokenFile) && fileExists(res.ConfigPath)
+	service, reason, err := activate(ctx, run, systemd.AgentUnit, "agent", ready, res.Changed(), systemdUp, systemdWhy, agentNotReadyReason(res))
+	res.Service, res.ServiceReason = service, reason
+	res.step(serviceStepState(service), "启动 agent", "%s", reason)
+	if err != nil {
+		return res, err
+	}
+
+	// ⑨ 收尾探测：把"现在是什么样"报给执行机（报告里的 result/changed 与之一致）。
+	after, err := probeNode(ctx, run, res, opts)
+	if err != nil {
+		return res, err
+	}
+	res.Enrolled = after.Enrolled
+	res.Probe = after
+	return res, nil
+}
+
+// probeNode 读节点现状。
+func probeNode(ctx context.Context, run Runner, res *LocalResult, opts LocalOptions) (Probe, error) {
+	id, err := res.identityFor(opts)
+	if err != nil {
+		return Probe{}, err
+	}
+	p := Probe{
+		MachineID: id,
+		Installed: fileExists(res.BinaryPath),
+		Enrolled:  fileExists(agentCertPath()),
+		Unit:      unitState(ctx, run, res.UnitPath, systemd.AgentUnit),
+	}
+	return p, nil
+}
+
+// identityFor 复用前面读到的 machine-id（避免 dry-run 之外的路径读两遍）。
+func (r *LocalResult) identityFor(opts LocalOptions) (string, error) {
+	if r.MachineID != "" {
+		return r.MachineID, nil
+	}
+	paths := opts.Paths
+	if paths.MachineIDFile == "" && paths.ProductUUIDFile == "" {
+		paths = identity.DefaultPaths()
+	}
+	return paths.ReadMachineID()
+}
+
+// agentCertPath 是入网成功后才存在的那个文件：它比"服务在跑"更能说明"这台机器接进来了"。
+func agentCertPath() string {
+	pki, err := rolecfg.PKIDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(pki, "agent.crt")
+}
+
+// unitState 报单元的现状：文件在不在、在跑没有。
+func unitState(ctx context.Context, run Runner, unitPath, unit string) string {
+	if !fileExists(unitPath) {
+		return UnitAbsent
+	}
+	if _, err := run.Run(ctx, []string{"systemctl", "--version"}); err != nil {
+		return UnitUnknown
+	}
+	if isActive(ctx, run, unit) {
+		return UnitActive
+	}
+	return UnitInactive
+}
+
+// ensureNodeLayout 建好节点上的目录并规范权限。
+//
+// 与执行机那套（ensureLayout）刻意不同：节点上不需要 kubeconfig 目录（它不读集群凭据），
+// 更不该有 enroll-tokens（那是 hub 侧的入网凭据原件目录——一台节点持有别的机器的令牌，
+// 等于把"每人一枚"这条规矩作废）。
+func ensureNodeLayout(root string) error {
+	dirs := []struct {
+		path string
+		mode fs.FileMode
+	}{
+		{root, 0o700},
+		{filepath.Join(root, "bin"), 0o755},
+		{filepath.Join(root, "pki"), 0o700},
+		{filepath.Join(root, "state"), 0o700},
+		{filepath.Join(root, "tools"), 0o700},
+	}
+	for _, d := range dirs {
+		if err := os.MkdirAll(d.path, d.mode); err != nil {
+			return fmt.Errorf("创建目录 %s: %w", d.path, err)
+		}
+		if err := os.Chmod(d.path, d.mode); err != nil {
+			return fmt.Errorf("设置目录权限 %s → %o: %w", d.path, d.mode, err)
+		}
+	}
+	return nil
+}
+
+// ensureAgentConfig 只在内容确实不同的时候写 agent.yaml。
+//
+// 只改**魔法值来源**那几个键（hub / tokenFile）与默认落点，其余保持文件里原样：
+// 现场可能手工调过 heartbeat 或 toolsDir，重跑 install 不该把它们抹掉。
+func ensureAgentConfig(path, hub string) (bool, error) {
+	loaded, err := rolecfg.LoadAgent(rolecfg.Options{SkipValidate: true})
+	if err != nil {
+		return false, err
+	}
+	cfg := loaded.Config
+	enroll, err := rolecfg.EnrollPath()
+	if err != nil {
+		return false, err
+	}
+	changed := false
+	if cfg.Hub != hub {
+		cfg.Hub = hub
+		changed = true
+	}
+	if cfg.TokenFile != enroll {
+		cfg.TokenFile = enroll
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return false, fmt.Errorf("生成的 agent.yaml 过不了校验: %w", err)
+	}
+	if err := cfg.Save(path); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// installAgentUnit 写节点上的单元文件（内容一致就不动）。
+func installAgentUnit(path, binary string) (bool, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false, fmt.Errorf("取 HOME 失败（单元里必须写死绝对路径）: %w", err)
+	}
+	text, err := systemd.RenderAgent(systemd.UnitOptions{Home: home, Binary: binary})
+	if err != nil {
+		return false, err
+	}
+	return installUnitText(path, text)
+}
+
+// selfCheck 跑一次 `agent run --once`：建立会话即退出，是"这台机器能不能接进来"的最小判据。
+//
+// 它用的是**刚装好的那一份**二进制（而不是当前进程）：当前进程可能是执行机通过 SSH 起的
+// 临时副本，而单元将来跑的是装好的那一份；用装好的那一份自检，才算验证了真正会长期运行的东西。
+func selfCheck(ctx context.Context, run Runner, binary string) error {
+	out, err := run.Run(ctx, []string{binary, "agent", "run", "--once"})
+	if err != nil {
+		return fmt.Errorf("接入自检失败（`agent run --once`）：这台机器还没能接入 hub。"+
+			"先看凭据里的 hub 地址与 CA 对不对、hub 是否在跑、端口是否可达；节点侧输出:\n%s\n%w", out, err)
+	}
+	return nil
+}
+
+// agentNotReadyReason 复述 agent 的就绪条件。
+func agentNotReadyReason(res *LocalResult) string {
+	var missing []string
+	if !fileExists(res.TokenFile) {
+		missing = append(missing, res.TokenFile)
+	}
+	if !fileExists(res.ConfigPath) {
+		missing = append(missing, res.ConfigPath)
+	}
+	if len(missing) == 0 {
+		return "配置与凭据都在"
+	}
+	return "缺 " + strings.Join(missing, "、")
+}
+
+// writeFileIfChanged 内容一致就不写（幂等：报告里的 changed 要反映"真的改了吗"）。
+func writeFileIfChanged(path string, data []byte, mode fs.FileMode) (bool, error) {
+	if old, err := os.ReadFile(path); err == nil {
+		if string(old) == string(data) {
+			// 权限也要对：文件是上一版脚本（或人手）建的，0600 是凭据契约的一部分。
+			if info, serr := os.Stat(path); serr == nil && info.Mode().Perm() != mode {
+				if cerr := os.Chmod(path, mode); cerr != nil {
+					return false, fmt.Errorf("设置权限 %s → %o: %w", path, mode, cerr)
+				}
+				return true, nil
+			}
+			return false, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return false, fmt.Errorf("读 %s: %w", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return false, fmt.Errorf("创建目录 %s: %w", filepath.Dir(path), err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return false, fmt.Errorf("写 %s: %w", tmp, err)
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		_ = os.Remove(tmp)
+		return false, fmt.Errorf("设置权限 %s → %o: %w", tmp, mode, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return false, fmt.Errorf("安装 %s: %w", path, err)
+	}
+	return true, nil
+}
+
+// fileExists 只回答"在不在"（权限、内容由各自的检查负责）。
+func fileExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// step 记一步（与 hub init 同一份记录、同一套词汇）。
+func (r *LocalResult) step(state, name, format string, args ...any) {
+	s := Step{Name: name, State: state}
+	if format != "" {
+		s.Reason = fmt.Sprintf(format, args...)
+	}
+	r.Steps = append(r.Steps, s)
+}

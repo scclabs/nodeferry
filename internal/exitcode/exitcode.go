@@ -33,6 +33,10 @@ const (
 	// 单列的理由：它与"节点失败"是两件事（前者没进入任何破坏性步骤，后者可能已经动了节点），
 	// 告警处置完全不同（一个去看 hub 进程，一个去看节点）。
 	HubUnreachable = 4
+	// NodeUnreachable：**连不上节点**（SSH 连接或认证失败）——生命周期命令（agent / service）
+	// 专用的码。单列的理由与 4 同源：这台机器**没有被碰过**（重跑即可），而"节点上执行失败"
+	// 可能已经动过节点（要去看节点）。`move` 永远不直连节点，因此它不会退 5。
+	NodeUnreachable = 5
 )
 
 // Text 返回该码的一句话说明（进日志、`--help`、以及"exitCode 是几"的提示）。
@@ -49,6 +53,8 @@ func Text(code int) string {
 		return "本次未执行（跳过）：批次锁争用、整批被就绪核对拒绝，或全部节点被跳过（冷却/熔断）"
 	case HubUnreachable:
 		return "连不上 hub（hub 未启动或未监听提交 socket）：什么都没做"
+	case NodeUnreachable:
+		return "连不上节点（SSH 连接或认证失败）：这台机器没有被碰过，重跑即可"
 	default:
 		return ""
 	}

@@ -20,6 +20,18 @@
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-11-15
+
+### Removed
+
+- **`deploy/` 整套部署脚本与单元模板（P6，2026-11 开发期）**：`hub-install.sh`、`agent-install.sh`、
+  `agent-ctl.sh`、`deploy/systemd/*.service` 与 `deploy/README.md` 全部删除。安装与生命周期只剩
+  **二进制一条路径**：执行机 `hub init`（装自己、写单元、起服务、自检），节点 `agent install`
+  （推二进制 + 投放凭据 + 本机安装 + 接入自检），体检 `agent doctor`，服务与日志 `service`，
+  升级 `agent upgrade`，卸载 `agent uninstall`，候选发现 `nodes --discover`。
+  systemd 单元文本改由 `internal/systemd` 一处成文写出；仓库根的 `install.sh` 保留——它是"机器上
+  还没有 nodeferry"时把第一份二进制放下去的引导脚本，每个装机现场最多用一次。
+
 ### Added
 
 - **[设计稿：SSH 化的安装与生命周期管理](docs/refactor/design-lifecycle-ssh.md)**：把执行机与节点两侧的
@@ -27,7 +39,70 @@
   `agent install|doctor|upgrade|uninstall` 与 `service status|restart|logs` 全部由执行机经 SSH 远程完成，
   节点侧不需要手工步骤、也不手写配置；用户只提供 kubeconfig 与节点清单（k8s Node 列表生成候选 +
   人工清单文件）。业务面（迁移、facts、就绪核对、批次）仍只走 agent 的动作通道。设计已对齐，
-  实现顺序见该文 §10，代码尚未开始。
+  实现顺序见[开发计划](docs/refactor/dev-plan-by-boundary.md) §12（该文 §10 是摘要），按 P0–P6 六个阶段落地。
+
+- **`nodeferry nodes --discover`：装机候选从集群 API 来（P5，2026-11 开发期）**：
+  没装 agent 的机器在 hub 的在线视图里根本不存在，而"哪些机器还没装"正是装机前唯一要知道的事——
+  因此 `nodes --discover --in <集群>` 改读**归属集群的 API `Node` 列表**，逐条与在线视图
+  **先按 IP、再按 node 名**对齐：对齐不上的就是候选。在线但归属**别的集群**的机器单列一类
+  （既不是候选也不该去装——那多半是搬迁未完成）。
+  `--plain` **只打未接入的那些**（每行一台，直接喂 `agent install --from-file`），
+  汇总与注释走 stderr；本命令只读：不改名单、不装东西、不碰节点。hub 连不上退 4
+  （要对齐在线视图，否则分不清"接没接入"——猜错会让人去重装已经在跑的机器）。
+  代码：`internal/cli/nodesdiscover.go`、`internal/hub`（`ClusterClient` 与 hub 内部同一份构造）。
+
+- **`nodeferry agent upgrade` 与 `nodeferry agent uninstall`：升上去与卸干净（P4，2026-11 开发期）**：
+  `agent upgrade --node|--in|--from-file` 把节点上那份二进制换成**执行机上正在运行的那一份**——
+  推临时路径 → 节点侧 sha256 比对 → 同目录 tmp + `rename` 原子替换 → 旧版备份 `nodeferry.bak` →
+  重启服务并等它变成 active。执行升级的是**推上去的那份新二进制**（升级逻辑属于要装上去的版本）；
+  内容一致时**什么都不做**（不换 inode、不重启服务）；**不自动回滚**，报告里写清备份在哪；
+  升级**不碰 hub**，所以 hub 挂着也能升级；没装的机器直接拒绝（那该用 `agent install`）。
+  `agent uninstall --node|--from-file [--keep-registry]` 把安装反过来做干净：停服务 → 删单元 →
+  `daemon-reload` → 清 `~/.nodeferry` → **复核**目录与单元真的不在 → 从执行机的 `identity.enrolled`
+  撤销这几台的 machine-id 并重启一次 hub（`--keep-registry` 时名单一个字都不动）。已经干净的机器
+  不装作做了事，也不算失败（幂等）。退役不是一条命令：先 `uninstall` 卸干净、再用 `move` 挪机器。
+  两份报告 kind `agent-upgrade` / `agent-uninstall`，退出码 0 / 1 / 2 / 4 / 5。
+  代码：`internal/lifecycle/agentupgrade.go`、`internal/lifecycle/agentuninstall.go`、`internal/cli/agentupgrade.go`。
+
+- **`nodeferry agent doctor` 与 `nodeferry service`：体检与养机器（P3，2026-11 开发期）**：
+  `agent doctor --node|--from-file` 只读体检——机器身份、配置、目录权限（0700/0755）、关键文件
+  （凭据与私钥必须 0600）、单元与服务状态、接入自检（`agent run --once`），FAIL 退 1。
+  它**不推任何文件、不改任何配置、不重启任何服务**：“这台机器还没装”是一条结论（退 1）而不是工具故障；
+  服务已经在跑时接入自检记 **skip**——体检不扰动被测对象，而“没查”与“查过没问题”必须分得开。
+  `service status|restart|logs [--node <地址> | --in <集群>] [--lines N]` 一个命令管两种机器：
+  不给 `--node`/`--in` 就是**本机 hub**（直接 `systemctl` / `journalctl`，不经 SSH），给了就是**节点上的
+  agent**（经 SSH 调节点本机的 `agent service --local`，远程仍然只跑 nodeferry 自己的子命令）。
+  `status` 在报告现状（单元没在跑也是成功回答，原文照打），`restart` 在改变现状（`systemctl restart`
+  返回 0 不等于服务好了，必须轮询到 active，否则算失败并把日志尾巴带上）。报告 kind `agent-doctor` /
+  `service`，退出码 0 / 1 / 2 / 4 / 5。
+  代码：`internal/lifecycle/agentdoctor.go`、`internal/lifecycle/nodeservice.go`、`internal/cli/agentdoctor.go`、`internal/cli/service.go`。
+
+- **`nodeferry hub init`：执行机一条命令装好（P1，2026-11 开发期）**：从 kubeconfig 一路做到
+  "hub 在跑"——登记集群 → 从**到 apiserver 的路由源地址**推出 `listen.address`（多张网卡推出不同结果时
+  必须 `--listen` 指定，绝不猜）→ 建 CA 与服务端证书（SAN 取该地址）→ 落盘配置与登记凭据 →
+  把**正在运行的这一份二进制**装到 `~/.nodeferry/bin/nodeferry`（旧版留 `.bak`）→ 成文并安装
+  systemd 单元 → 启动 → 自检（配置过运行期校验 + 提交面 socket 真的连得上）。
+  幂等：重跑逐项报"已是最新"，内容一致不重写文件、也不重启在跑的 hub；**重跑永不重建 CA**。
+  `--dry-run` 只推导并打印计划；退出码 0 / 1 / 2 / 4（新增的 5 只属于连不上节点的场景）。
+  `config init` 与 `ca init` 保留为低层命令，与 `hub init` 调用**同一份实现**。
+  代码：`internal/lifecycle` / `internal/setup` / `internal/identity` / `internal/payload` / `internal/systemd`。
+
+- **`nodeferry agent install`：节点一条命令装好并接入（P2，2026-11 开发期）**：执行机经 SSH（系统
+  `ssh` / `scp`，沿用运维现有 key）把节点从“刚上电、只有一个 IP”推到“agent 在跑并接进 hub”，
+  节点侧零手工步骤。四轮编排（`internal/lifecycle`）：① 逐台推二进制并 `sha256sum` 校验、
+  让节点报出自己的 machine-id 与现状；② 把这批 machine-id **一次性**登记进 `identity.enrolled` 后
+  **重启一次 hub**（hub 没有配置热重载）；③ 逐台取/签一次性入网凭据（已存在则沿用）；
+  ④ 凭据**经 stdin** 交给节点上刚推过去的那份二进制，由它在本机完成写入（二进制、`agent.yaml`、
+  单元、`agent run --once` 接入自检、起服务）。一台失败不停，末尾逐台汇总；
+  幂等：重跑逐项报“已是最新”，不重写文件、不重启服务、名单没变就不重启 hub。
+  `--dry-run` 不碰任何一台节点；`--report` 每台一条 `operations[]`。
+  退出码：0 / 1（节点上执行失败）/ 2 / 4 / 5（SSH 连不上——那台机器没有被碰过，重跑即可）。
+  节点本机形态 `agent install --local` 是同一份实现的节点侧入口（凭据走 stdin，stdout 只出四行 kv），
+  供执行机调用与现场排障。代码：`internal/lifecycle/{ssh,agentinstall,agentlocal}.go`。
+
+### Changed
+
+- **生命周期管理先收口契约与计划（P0，2026-11 开发期）**：新增退出码 **5 = 连不上节点（SSH 不可达）**（既有 0–4 语义不动）；`contract-cli-errors.md` §2 命令面补上 `hub init` / `agent install|doctor|upgrade|uninstall` / `service` / `nodes --discover`；`contract-report.md` 新增 §4 `operations[]`（生命周期留痕字段，含幂等判据 `changed`）；[开发计划](docs/refactor/dev-plan-by-boundary.md) 新增 §12 承接一期顺序与出口条件（设计稿 §10 降为摘要），并把 §11.3 末行的"无 SSH 残留"判据限定在业务面。同批拍板：`listen.address` 由 `hub init` 从路由源地址推导（`--listen` 可覆盖）、`hub init` 重跑永不重建 CA、登记名单靠"先登记 → 重启一次 hub → 再入网"生效、SSH 走系统 `ssh`/`scp`（沿用运维现有 key，`BatchMode=yes` + `StrictHostKeyChecking=accept-new`）。
 
 ## [0.7.3] - 2026-11-15
 
@@ -130,7 +205,7 @@
 
 ### Added
 
-- **部署面 `deploy/`**：hub 与 agent 的 systemd 单元，执行机脚本 `hub-install.sh`、节点脚本 `agent-install.sh`（目录规范 / install / update / uninstall + 接入自检）与 `agent-ctl.sh`（`doctor` 只读体检），以及 [deploy/README.md](deploy/README.md) 的部署步骤（执行机与节点各一段可直接照抄的命令序列）。二进制的安装规则仍只有 `install.sh` 一份，新脚本只调用它。
+- **部署面 `deploy/`**：hub 与 agent 的 systemd 单元，执行机脚本 `hub-install.sh`、节点脚本 `agent-install.sh`（目录规范 / install / update / uninstall + 接入自检）与 `agent-ctl.sh`（`doctor` 只读体检），以及 `deploy/README.md`（该目录已在 P6 整体删除，那套脚本的职责由 `hub init` / `agent install` 等子命令接管，见 `[Unreleased] → Removed`）的部署步骤（执行机与节点各一段可直接照抄的命令序列）。二进制的安装规则仍只有 `install.sh` 一份，新脚本只调用它。
 
 ## [0.7.1] - 2026-11-14
 

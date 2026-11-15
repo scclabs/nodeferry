@@ -24,24 +24,25 @@
 | 2 | 用法错误 | 参数、标志、子命令写错（`--role hubb`、缺 kubeconfig 位置参数） |
 | 3 | 本次**未执行**（跳过） | 批次锁争用、整批被中断；被跳过的节点没有被碰过 |
 | 4 | 连不上 hub（提交面不可达） | `status` / `move` 连不上 `~/.nodeferry/hub.sock`：hub 没启动或没监听 |
+| 5 | 连不上节点（SSH 不可达） | 生命周期命令（`agent …` / `service …`）SSH 连接或认证失败；这台机器**没有被碰过**，重跑即可 |
 
 四条纪律：
 
-1. **只增新码，不改既有码的语义。** 0–3 的含义随 v0.6.x 的输出契约发布过（前身是 `docs/ferry/contract.md` §1，该目录随 U5 删除），改了就是破坏既有的告警规则；新情形**新增**一个码（4 就是这么来的）。
+1. **只增新码，不改既有码的语义。** 0–3 的含义随 v0.6.x 的输出契约发布过（前身是 `docs/ferry/contract.md` §1，该目录随 U5 删除），改了就是破坏既有的告警规则；新情形**新增**一个码（4 就是这么来的；5 同理——SSH 不可达，2026-11 生命周期管理引入）。
 2. **"未执行"与"失败"必须分开。** 跳过不该计入成功率分母，也不该触发上层熔断。
-3. **"hub 不可达"与"节点失败"必须分开。** 前者没进入任何破坏性步骤（重跑即可）；后者可能已经动过节点（要去看节点）。两者的告警处置完全不同——这是 4 单列的全部理由。
+3. **"hub 不可达"与"节点失败"必须分开。** 前者没进入任何破坏性步骤（重跑即可）；后者可能已经动过节点（要去看节点）。两者的告警处置完全不同——这是 4 单列的全部理由。生命周期命令同理：**"连不上节点"（5）与"节点上执行失败"（1）必须分开**，这是 5 单列的理由；5 只在生命周期命令上出现（`move` 永远不直连节点，不会退 5）。
 4. **报告字段不动。** 退出码与 `--report` 字段是同一份输出契约的两面；加码不改字段，改字段必须另立契约。报告字段的唯一事实源已迁到 [机器可读报告契约](contract-report.md)（2026-11-17，U5）：旧字段随 SSH 执行链删除，新报告只描述 hub 的视图。
 
 分类不出来时一律 **1**：绝不能让一个没人认识的错误"退 0"。
 
-## 2. 命令面（U0 骨架）
+## 2. 命令面
 
 | 命令 | 作用 | 读哪些配置 | 退出码 |
 |---|---|---|---|
 | `version` | 二进制版本 + 协议版本 + 已支持形态 | **不读任何配置**（没有 `$HOME` 也要能跑） | 0 / 1 |
 | `config init <kubeconfig>...` | 从 kubeconfig 推导集群身份，落盘配置与登记凭据 | 不需要（生成配置这件事发生在配置还不存在时） | 0 / 1 / 2 |
 | `config check [--role hub\|agent\|move]` | 按角色读取并整体校验，一次报出所有问题 | 只读角色配置 | 0 / 1 / 2 |
-| `nodes [<名字\|IP\|machine-id> ...] [--in <集群>] [--movable] [--why] [--plain]` | 资产视图：各节点**现在属于哪套集群**，以及哪些能迁移（经提交面的 `Status` RPC，`with_movable`） | 只读 `nodeferry.yaml`（`socket`；`--in` 的名字核对另读 `clusters`，**不要求整份配置可用**） | 0 / 1 / 2 / 4 |
+| `nodes [<名字\|IP\|machine-id> ...] [--in <集群>] [--movable] [--why] [--plain] [--discover]` | 资产视图：各节点**现在属于哪套集群**，以及哪些能迁移（经提交面的 `Status` RPC，`with_movable`）；`--discover`（需 `--in <集群>`）改从**归属集群的 API `Node` 列表**取候选（含还没装 agent 的机器），与在线视图按 IP / node 名对齐；`--plain` **只列未接入的**（直接喂 `agent install --from-file`，汇总走 stderr），归属别的集群的机器单列一类 | 只读 `nodeferry.yaml`（`socket`；`--in` 的名字核对另读 `clusters`，**不要求整份配置可用**）。`--discover` 要完整可用的配置：它读 `kubeconfigDir` 下的登记凭据与 `limits.apiQPS/apiBurst`（构造集群客户端必须与 hub 内部同一份口径） | 0 / 1 / 2 / 4 |
 | `status [--batch <id>] [--report <文件\|->]` | 查 hub 的**在线视图**（名字/归属/在线/最后心跳 + 一行汇总）与**批次运行态**（经提交面的 `Status` RPC；不要求 hub 判可迁移） | 只读 `nodeferry.yaml`（只用 `socket`） | 0 / 4 / 1 |
 | `hub serve` | hub 常驻：节点面 mTLS + 本机提交面 unix socket（唯一监听方） | 只读 `nodeferry.yaml` | 0 / 1 |
 | `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `nodeferry.yaml` | 0 / 1 / 2 |
@@ -49,6 +50,25 @@
 | `move --to <目标集群> --from <源集群> (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度） | 只读 `nodeferry.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
 | `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] --from <源> --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态） | 只读 `nodeferry.yaml`（提交面 + hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
 | `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `nodeferry.yaml`（允许"还没填完"） | 0 / 1 |
+| `hub init --kubeconfig <文件>... [--listen <IP>] [--dry-run] [--report <文件\|->]` | 执行机：登记集群 → 定 `listen.address` → 建 CA 与服务端证书 → 成文并安装单元 → 起服务 → 自检（**组合命令**，调用 `config init` / `ca init` 的同一份实现） | 读写 `nodeferry.yaml`（可以还不存在） | 0 / 1 / 2 / 4 |
+| `agent install (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 逐台：SSH 推二进制（sha256 校验）并探测 machine-id → **一批一次**登记 `identity.enrolled` 并重启 hub（名单不重启不生效）→ 逐台取/签凭据（经 stdin 投放，不落节点磁盘）→ 节点本机装二进制、写 `agent.yaml`、装单元 → `agent run --once` 接入自检 → 起服务；一台失败不停，末尾汇总（端口默认交给 `ssh`，即 22 或 `~/.ssh/config`） | `nodeferry.yaml`（写 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
+| `agent doctor (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 只读体检（不推文件、不改配置）：机器身份、目录与权限 0700/0755、关键文件 0600、配置校验、单元与服务状态、接入自检（`agent run --once`；服务在跑时记 skip）；“还没装”也算 FAIL（退 1） | 只读 `nodeferry.yaml` | 0 / 1 / 2 / 5 |
+| `agent upgrade (--node … \| --in <集群> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-*]` | 换成执行机上正在运行的那一份二进制（sha256 校验、旧版留 `nodeferry.bak`）、重启服务并等它 active；内容一致时不动文件也不重启；没装的机器拒绝（退 1）；不碰 hub | `nodeferry.yaml` | 0 / 1 / 2 / 4 / 5 |
+| `agent uninstall (--node … \| --from-file <清单>) [--keep-registry] [--dry-run] [--report <文件\|->] [--ssh-*]` | 停服务、删单元、清 `~/.nodeferry`、复核删干净、撤销登记并重启一次 hub（`--keep-registry` 保留名单条目）；已经干净的机器是成功而不是失败 | `nodeferry.yaml`（改 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
+| `service status\|restart\|logs [--node <地址> \| --in <集群>] [--lines N] [--report <文件\|->]` | 服务与日志：不给 `--node` / `--in` = **本机 hub**（直接 `systemctl` / `journalctl`，不经 SSH）；给了 = 节点上的 agent（经 SSH 调节点本机的 `agent service --local`）。`status` 报现状（没在跑也是成功回答），`restart` 轮询到 active 才算成功 | 只读 `nodeferry.yaml`；`--in` 另读提交面（问 hub 要名单） | 0 / 1 / 2 / 4 / 5 |
+
+**生命周期命令族（2026-11，P0 增补；规格见[设计稿](design-lifecycle-ssh.md)）**——`hub init` / `agent …` / `service …` 是本次新增的安装与运维面，四条纪律：
+
+- **只有一条路径**：`hub init` 是组合命令，调用 `config init` / `ca init` 的**同一份实现**（不是第二份落盘代码）；低层命令保留，用于"配置还在、只是要重来一步"的现场。
+- **幂等是硬要求**：内容一致时打"已是最新（未改动）"并退 0；`hub init` 重跑**永不重建 CA**（换 CA 会让所有已签发证书立刻失效）。
+- **SSH 只由白名单子命令拼成**（`nodeferry agent …` 的固定形态 + 已校验参数），不接受任意远程命令；走系统 `ssh` / `scp`（`BatchMode=yes` + `StrictHostKeyChecking=accept-new`），沿用运维现有 key，不新建信任体系。
+- **5 = 连不上节点**：SSH 不可达时这台机器**没有被碰过**（重跑即可），与“节点上执行失败”（1）的处置不同。
+- **节点本机形态只有五条**：`agent install --local`（凭据走 stdin，stdout 只出四行 kv）、
+  `agent doctor --local`（stdout 只出 JSON）、`agent service --local --action …`（stdout 就是 systemctl /
+  journalctl 的原文）、`agent upgrade --local`（stdout 出六行 kv，含回滚点）、
+  `agent uninstall --local`（stdout 出四行 kv，含删完的复核结果）。
+  它们由执行机经 SSH 调用，也可以现场手工复现同一条路径。
+- **节点侧写入只由推过去的那份二进制完成**：执行机只做“推文件 + 起一条命令 + 把凭据从 stdin 喂给它”，`agent.yaml`、单元、权限与起服务全部在**节点本机**完成。因此 `agent install --local` 是这条通道的第二个入口（由执行机经 SSH 调用，不是给人用的日常命令）：凭据从 stdin 进来，stdout 只输出 `machineId` / `installed` / `enrolled` / `unit` 四行 kv——执行机靠它取 machine-id 与现状。
 
 两条与"能不能在故障现场用"有关的规矩：
 
@@ -147,7 +167,8 @@
 | 二进制版本、协议版本与协商 | `internal/version` |
 | 日志构造 | `internal/logging`（既有实现，`rolecfg.Log.Logger` 是唯一入口） |
 | 证书、`machine-id`、入网 token | `internal/identity`（`ca init` 消费它；`Fingerprint` 转调 `internal/nodefacts`，不写第二份） |
-| 命令与落盘 | `internal/cli`（`version` / `config init` / `config check` / `status` / `ca init`） |
+| 命令与落盘 | `internal/cli`（`version` / `config init` / `config check` / `status` / `ca init` / `hub init`） |
+| 执行机安装与生命周期编排 | `internal/lifecycle`（`hub init`；单元与 argv 在 `internal/systemd`，二进制投放与 sha256 在 `internal/payload`） |
 
 ## 7. 冻结后的变更规则
 

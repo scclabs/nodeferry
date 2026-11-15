@@ -40,13 +40,16 @@ type App struct {
 	// 只有 move / status / hub dispatch 会填它，见 setupClient。
 	Client rolecfg.Loaded[rolecfg.HubClient]
 	Log    *slog.Logger
+	// In 是标准输入。只有 `agent install --local`（节点本机形态）读它：入网凭据经 stdin 进来，
+	// 因此不必在节点 /tmp 留一份明文凭据（scp 不保留权限）。
+	In     io.Reader
 	Out    io.Writer
 	ErrOut io.Writer
 }
 
 // NewApp 构造应用（输出默认走 stdout/stderr，便于测试替换）。
 func NewApp() *App {
-	return &App{Out: os.Stdout, ErrOut: os.Stderr}
+	return &App{In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr}
 }
 
 // newVersionCmd 打印版本与支持形态（构建时注入；见 Makefile）。
@@ -116,6 +119,7 @@ hub 是唯一的监听方与唯一调度者（节点面 mTLS + 本机提交面 u
 		a.newCACmd(),
 		a.newAgentCmd(),
 		a.newHubCmd(),
+		a.newServiceCmd(),
 	)
 	// 用法模板与内置命令文案在这里收口：cobra 的子命令继承父命令的模板，改一处覆盖整棵树。
 	root.SetUsageTemplate(usageTemplate)

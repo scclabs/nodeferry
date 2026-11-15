@@ -4,7 +4,7 @@
   <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.3-ea7233" alt="最新版本"></a>
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.4-ea7233" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Go-1.27.3-007ec6" alt="Go 版本">
   <img src="https://img.shields.io/badge/许可证-Apache--2.0-67ac09" alt="许可证">
 </p>
@@ -38,9 +38,11 @@ sh install.sh uninstall    # 卸载（连同备份一起删）
 调用一律走绝对路径。只有临时验证想换目录时才用 `NODEFERRY_BIN_DIR`。**它不联网下载**——
 Release 资产的下载域名在实验网里不可达，请把产物与脚本一起送过去。
 
-部署步骤（systemd 单元、agent 部署与管理脚本）见 [`deploy/`](deploy/README.md)：执行机跑
-`sh deploy/hub-install.sh install`，节点跑 `sh deploy/agent-install.sh install`，节点自检用
-`sh deploy/agent-ctl.sh doctor`。
+**这套脚本只在"机器上还没有 nodeferry"时用一次**。之后的安装与生命周期都由二进制自己做：执行机
+`nodeferry hub init` 装好自己并起服务，节点由 `nodeferry agent install` 经 SSH 推二进制、投放凭据、
+在本机装好并自检；体检与服务用 `agent doctor` / `service`，升级与卸载用 `agent upgrade` /
+`agent uninstall`（幂等、留 `.bak` 回滚点）。systemd 单元不再由脚本安装——它由二进制成文写入，
+一处实现（`internal/systemd`）。
 
 **从源码（开发机，需要 Go）**：
 
@@ -57,28 +59,46 @@ GOROOT 与 `go.mod` 要求对不上时直接 `unset`）。`make build` 另有一
 
 ## 快速开始
 
-四步：登记集群 → 建 CA → 起 hub → 给节点入网，然后就可以反复搬。
+三步：装执行机 → 起 hub → 给节点入网，然后就可以反复搬。
 
 ```bash
-# 1) 执行机上：从 kubeconfig 生成集群注册表（nodeferry.yaml 的 clusters + 登记凭据）
-nodeferry config init ~/.kube/a.conf ~/.kube/b.conf
+# 1) 执行机：一条命令从 kubeconfig 装到“hub 在跑”——登记集群 → 定 listen.address（本机到
+#    apiserver 的路由源地址）→ 建 CA 与服务端证书 → 装二进制 → 装 systemd 单元 → 启动 → 自检
+nodeferry hub init --kubeconfig ~/.kube/a.conf --kubeconfig ~/.kube/b.conf
 nodeferry config check                       # 两台机器的配置一次全查
 
-# 2) 建 hub 的 CA 与服务端证书（SAN 取 nodeferry.yaml 的 listen.address）
-nodeferry ca init
+# hub init 是幂等的：重跑只报“已是最新”，不重建 CA、也不重启在跑的 hub。
+# 要精细控制（例如只要证书、先不装服务）时用低层命令——它们与 hub init 是同一份实现：
+#   nodeferry config init ~/.kube/a.conf ~/.kube/b.conf   # 只登记集群
+#   nodeferry ca init                                     # 只建 CA 与服务端证书
+#   nodeferry hub serve                                   # 前台起 hub（排障用）
 
-# 3) 起 hub：唯一监听方（节点面 mTLS + 本机提交面 ~/.nodeferry/hub.sock）
-nodeferry hub serve
+# 2) 先发现候选：从集群 API 的 Node 列表里找出还**没有** agent 的机器（--plain 只列未接入的）
+nodeferry nodes --discover --in maas --plain > gpu-nodes.txt
+# 再给节点入网：执行机经 SSH 把节点装好并接进来（节点侧零手工）
+nodeferry agent install --node 192.0.2.54
+nodeferry agent install --from-file gpu-nodes.txt   # 成批：文件每行一台
 
-# 4) 给一台节点签发入网 token，把凭据与二进制投放到节点，再在节点上跑 agent
-nodeferry hub token issue --machine-id <机器的 machine-id>
-nodeferry agent run                          # 在节点上：只出站拨号，不开任何入站监听
+# 它做四件事：推二进制（sha256 校验）→ 一批一次登记 machine-id 并重启 hub → 投放入网凭据（经 stdin）
+# → 在节点本机装二进制/配置/单元并跑一次接入自检。幂等：重跑不改动、不重启。
+# 节点上不需要任何人登录：agent 只出站拨号，不开任何入站监听。
+# 要手工复现同一条路径（排障）：cat ~/.nodeferry/enroll.yaml | nodeferry agent install --local
+# 连 SSH 都还到不了时用低层入口：nodeferry hub token issue --machine-id <id>（凭据自己投放）
+# 3) 体检与养机器：体检是只读的；服务与日志一条命令拿到（不给 --node/--in 就是本机 hub）
+nodeferry agent doctor --node 192.0.2.54          # 逐项：身份/权限/配置/单元与状态/接入自检
+nodeferry service status --node 192.0.2.54        # 节点上的 agent（经 SSH）
+nodeferry service logs --lines 200                # 本机 hub 的日志（不经 SSH）
 
-# 5) 看现状：每台现在属于哪套集群、哪些能搬（可迁移只看静态条件，节点上的负载要人工核对）
+# 3.1) 升级与退役：升级只换二进制（旧版留 .bak），退役 = 先卸干净、再 move 把机器挪走
+nodeferry agent upgrade --in cluster-a                  # 把这一群的 nodeferry 换成本次运行的那一份
+nodeferry agent uninstall --from-file retiring.txt      # 卸干净并撤销预登记（--keep-registry 可留名单）
+nodeferry hub init --kubeconfig maas.yaml               # 执行机自己的升级：重跑 hub init（同样留 .bak、幂等）
+
+# 4) 看现状：每台现在属于哪套集群、哪些能搬（可迁移只看静态条件，节点上的负载要人工核对）
 nodeferry status
 nodeferry nodes --in cluster-a --movable --plain        # 每行一台，可直接喂给下面的 --nodes
 
-# 6) 搬一台
+# 5) 搬一台
 nodeferry move --from cluster-a --to cluster-b --node 192.0.2.54
 nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 ```

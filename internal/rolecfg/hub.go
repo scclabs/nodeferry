@@ -316,6 +316,71 @@ func (in Identity) CanAccept(machineID string) (Node, bool) {
 	return in.IsEnrolled(machineID)
 }
 
+// Enroll 把一台机器登记进预登记名单（幂等）。
+//
+// 为什么它住在配置层而不是命令层：`agent install`（成批登记）与将来的手工排障都要写这份
+// 名单，两处各写一遍的结果是"一个用 canonical id、一个用原文"——而名单是按 machine-id
+// 的规范形态查的，写法不一致会让刚登记的那台机器查不到自己。
+//
+// 返回值 changed 是幂等判据：false = 它本来就在名单里（重跑不该改文件、更不该重启 hub）。
+// name / note 只为人读；已有条目的名字变了就顺手更新（名字改了，名单里应当看到新名字）。
+func (h *Hub) Enroll(machineID, name, note string) (changed bool, err error) {
+	id, err := identity.CanonicalMachineID(machineID)
+	if err != nil {
+		return false, fmt.Errorf("machine-id %q 非法: %w", machineID, err)
+	}
+	if _, revoked := h.Identity.IsRevoked(id); revoked {
+		return false, fmt.Errorf("machine-id %s 在 identity.revoked 名单里：同一台机器不能既被预登记又被拒绝。"+
+			"要重新接入请先从 revoked 里删掉它（那是人的决定，不是工具的决定）", id)
+	}
+	for i := range h.Identity.Enrolled {
+		cur, cerr := identity.CanonicalMachineID(h.Identity.Enrolled[i].MachineID)
+		if cerr != nil || cur != id {
+			continue
+		}
+		if name != "" && h.Identity.Enrolled[i].Name != name {
+			h.Identity.Enrolled[i].Name = name
+			changed = true
+		}
+		if note != "" && h.Identity.Enrolled[i].Note != note {
+			h.Identity.Enrolled[i].Note = note
+			changed = true
+		}
+		return changed, nil
+	}
+	h.Identity.Enrolled = append(h.Identity.Enrolled, Node{MachineID: id, Name: name, Note: note})
+	return true, nil
+}
+
+// Revoke 把一台机器从预登记名单里删掉（找不到就返回 changed=false）。
+//
+// 它与 Enroll 是同一份名单的两端，所以住在同一个文件里：**"删干净"必须用与"写进去"同一条
+// canonical 口径**，否则会出现"登记时归一化过、删的时候按原文找不着"的幽灵条目——
+// 那条幽灵会让 `agent uninstall` 报"撤销成功"而机器下次还能接进来。
+//
+// 已签发的客户端证书不在这里处理（本仓库没有 CRL）：撤销登记的含义是"不再允许它走预登记入网"，
+// 已经拿到手的证书随节点上的 ~/.nodeferry 一起被清理。
+func (h *Hub) Revoke(machineID string) (changed bool, err error) {
+	id, err := identity.CanonicalMachineID(machineID)
+	if err != nil {
+		return false, fmt.Errorf("machine-id %q 非法: %w", machineID, err)
+	}
+	kept := make([]Node, 0, len(h.Identity.Enrolled))
+	for i := range h.Identity.Enrolled {
+		cur, cerr := identity.CanonicalMachineID(h.Identity.Enrolled[i].MachineID)
+		if cerr == nil && cur == id {
+			changed = true
+			continue
+		}
+		kept = append(kept, h.Identity.Enrolled[i])
+	}
+	if !changed {
+		return false, nil
+	}
+	h.Identity.Enrolled = kept
+	return true, nil
+}
+
 // AllowedNetworks 解析 identity.allowedCIDRs，返回解析好的网段与一份用于提示的原文。
 //
 // 解析放在这里、而不是让每个使用点各跑一遍 net.ParseCIDR：判据"哪些网段算数"

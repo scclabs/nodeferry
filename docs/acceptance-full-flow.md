@@ -126,6 +126,18 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 | 2 | 把本机（执行机）也放进清单重跑一次 | 仍然不崩；本机能入网（它本来就是 hub 所在机器） |
 | 3 | `agent doctor --node <本机>` | 逐项 ok 或给出可照做的原因，而不是 panic |
 | 4 | 单元回归（判据在仓库里） | `go test ./internal/lifecycle/ -run TestLocalHubEnsureToken` 通过；回退修复即 SIGSEGV |
+### 5.3 同名 Node 对象的清理（0.7.7 起每轮都要看）
+
+产品的同名清理按**视图名**去目标/源集群找对象；注册名与集群里的 Node 名不一致时它会静默跳过
+（源集群留下墓碑，把机器搬回去时 `kubeadm join` 以 `a Node with name … already exists` 失败）。
+判据：
+
+| # | 动作 | 判据 |
+| --- | --- | --- |
+| 1 | `nodes --discover --plain` 产出的候选，与集群里 `kubectl get no` 的名字逐台对照 | 一致（如 4 台都是 `cn-…`）：清理这条路走得通 |
+| 2 | 不一致时（例如注册名是 IP） | 如实记「清理会跳过」——**不得**当成偶发：搬回来之前先按运行手册手工清同名登记（或产品补 machineID 兜底） |
+| 3 | 反方向演练（`--force-cooling` 搬回来） | 目标集群里同名登记先退 `Ready`（搬走后 ~40 秒内它还是 `Ready`）；否则 join 必被 kubeadm 拒 |
+
 ## 6. 升级路径的两条纪律
 
 - **hub 先行、agent 随后**：新 hub 的"最低支持版本"默认是它自己。所以先落新 hub、必要时临时把

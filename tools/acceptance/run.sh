@@ -610,6 +610,21 @@ hit=[n for n in doc.get('nodes',[]) or [] if n.get('online') and (n.get('cluster
 sys.exit(0 if hit else 1)"
 }
 
+# current_in_cluster_list <集群>：**现在**归属是该集群的机器（hub 视图里的名字，逐行）。
+#
+# 与 baseline_nodes_in 的区别：那个读 P0 基线（起始归属），这个读当下。方向类判据要用"现在"——
+# P5 把源集群搬空之后，按基线挑出来的"a 侧机器"其实已经在 b 了，拿它去搬 a→b 会被整批拒绝。
+current_in_cluster_list() {
+	_cic_cl=$1
+	refresh_status
+	for _cic_t in $NODES; do
+		_cic_name=$(hub_node_name "$_cic_t")
+		if [ "$(hub_cluster_of "$_cic_name")" = "$_cic_cl" ]; then
+			printf '%s\n' "$_cic_name"
+		fi
+	done
+}
+
 # ca_fingerprint_want <集群>：hub 配置里这套集群登记的 CA 指纹。
 ca_fingerprint_want() {
 	awk -v c="$1" '/^  - name:/{n=$3} /caFingerprint:/{if(n==c){print $2; exit}}' "$NF_CONFIG" 2>/dev/null
@@ -1133,19 +1148,19 @@ phase_p9_identity() {
 	require_confirm p9
 	hdr "P9 专项：归属刷新、冷却、同判"
 
-	# 方向按 P0 基线定，而且**优先搬起始就在 b 的那台**：P5 已经把 a 侧的机器搬过去了，
-	# 这里补的是反方向（b→a）——同一个回归点，两个方向都要盖住。
-	_p9_n3=$(target_node_in "$(cluster_b)" 1)
+	# 方向按**当前归属**定：P5 已经把源集群搬空，所以这里补反方向（b→a）——同一个回归点，两个方向都要盖。
+	# 挑**最后一台**在 b 的机器：P6 还要用最先搬过去的那几台（冷却、"刚搬进 b"、推断三条），别动它的机器。
+	_p9_n3=$(current_in_cluster_list "$(cluster_b)" | grep -v '^$' | tail -1)
 	if [ -n "$_p9_n3" ]; then
 		_p9_from=$(cluster_b)
 		_p9_to=$(cluster_a)
 	else
-		_p9_n3=$(target_node_in "$(cluster_a)" 1)
+		_p9_n3=$(current_in_cluster_list "$(cluster_a)" | grep -v '^$' | tail -1)
 		_p9_from=$(cluster_a)
 		_p9_to=$(cluster_b)
 	fi
 	if [ -z "$_p9_n3" ]; then
-		manual_step p9 move-and-check "P0 基线里没有可搬的机器（baseline.tsv 是空的？）——P9 这一轮没得跑"
+		manual_step p9 move-and-check "hub 视图里没有归属在某套集群的机器可搬（没装成 / 全未接入？）——P9 这一轮没得跑"
 	fi
 
 	# 1) 搬一台，**不重启 hub、不重连**，归属必须立刻跟过去。

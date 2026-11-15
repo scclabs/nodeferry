@@ -560,6 +560,46 @@ for n in doc.get('nodes',[]) or []:
 print(best or want)"
 }
 
+# wait_batches_idle [轮数]：等所有批次跑完。
+#
+# hub 一次只允许一个批次，而 `move --detach` 会把批次留在后台跑。不等它就去发下一条，
+# 会被"已有批次在运行"整批拒绝（真机踩到：P5 之后整串 move 全红，看着像搬运坏了，其实是没等）。
+wait_batches_idle() {
+	_wb_max=${1:-60}
+	_wb_try=1
+	while [ "$_wb_try" -le "$_wb_max" ]; do
+		refresh_status
+		if [ ! -f "$STATUS_JSON" ]; then
+			return 0
+		fi
+		if python3 -c "
+import json,sys
+doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
+running=[b for b in doc.get('batches',[]) or [] if (b.get('state') or '')=='running']
+sys.exit(0 if not running else 1)"; then
+			return 0
+		fi
+		sleep 5
+		_wb_try=$((_wb_try + 1))
+	done
+	return 1
+}
+
+# cluster_has_online <集群>：这套集群里现在有没有在线节点。
+#
+# 用来跳过"这套集群里根本没机器"的命令：`agent upgrade --in <空集群>` 必然退 1，
+# 那是现场的形态，不是升级失败（真机踩到：5 台全在 maas 时 mlops 那一条红得没道理）。
+cluster_has_online() {
+	refresh_status
+	[ -f "$STATUS_JSON" ] || return 1
+	python3 -c "
+import json,sys
+doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
+want='$1'
+hit=[n for n in doc.get('nodes',[]) or [] if n.get('online') and (n.get('cluster') or '')==want]
+sys.exit(0 if hit else 1)"
+}
+
 # target_node_in <集群> <序号>：按基线挑一台该集群的机器，换成 hub 视图里的名字。
 target_node_in() {
 	_tn_addr=$(nth_baseline_node_in "$1" "$2")
@@ -785,7 +825,12 @@ phase_p2_upgrade() {
 	run_step p2 status-after-lowering 0 -- all_nodes_online
 
 	run_step p2 agent-upgrade-a 0 -- nf_ssh agent upgrade --in "$(cluster_a)" --report "$RUN_DIR/p2-upgrade-a.json"
-	run_step p2 agent-upgrade-b 0 -- nf_ssh agent upgrade --in "$(cluster_b)" --report "$RUN_DIR/p2-upgrade-b.json"
+	# 某套集群里没有机器时，"该集群没有在线节点"是现场形态而不是失败：按"无机器"记。
+	if [ "$DRY_RUN" = 0 ] && ! cluster_has_online "$(cluster_b)"; then
+		manual_step p2 agent-upgrade-b "集群 $(cluster_b) 里现在没有在线节点（本轮机器都在 $(cluster_a)）——这一条按\"该集群无机器\"记"
+	else
+		run_step p2 agent-upgrade-b 0 -- nf_ssh agent upgrade --in "$(cluster_b)" --report "$RUN_DIR/p2-upgrade-b.json"
+	fi
 	run_step p2 doctor-after-upgrade 0 -- nf_ssh agent doctor --from-file "$RUN_DIR/p1-prev-candidates.txt"
 	refresh_status
 	run_step p2 all-nodes-report-new-version 0 -- python3 -c "
@@ -836,14 +881,15 @@ phase_p3_views() {
 # P4 单动作下发
 # ---------------------------------------------------------------------------
 phase_p4_single() {
-	hdr "P4 单动作下发（facts / prep / verify + 幂等 + 用法错）"
+	hdr "P4 单动作下发（facts / prep + 幂等 + 用法错）"
 	_p4_a=$(cluster_a)
 	_p4_b=$(cluster_b)
 	_p4_n=$(hub_node_name "$(first_node)")
 
 	run_step p4 dispatch-facts 0 -- run_nf hub dispatch --node "$_p4_n" --action facts --from "$_p4_a" --to "$_p4_b" --wait
 	run_step p4 dispatch-prep 0 -- run_nf hub dispatch --node "$_p4_n" --action prep --from "$_p4_a" --to "$_p4_b" --wait
-	run_step p4 dispatch-verify 0 -- run_nf hub dispatch --node "$_p4_n" --action verify --from "$_p4_a" --to "$_p4_b" --wait
+	# verify 是"这台已经住进目标集群了吗"的验收动作，机器还在源集群时它必然不过（会去比对目标集群的 CA），
+	# 所以它放在 P5 搬完之后跑，不在这里。
 	run_step p4 dispatch-usage-error 2 -- run_nf hub dispatch --node "$_p4_n" --action facts --actions prep --to "$_p4_b"
 	run_step p4 dispatch-unknown-target 3 -- run_nf hub dispatch --node cn-not-exist --action facts --from "$_p4_a" --to "$_p4_b" --wait
 	run_any p4 status-after-single run_nf status
@@ -905,6 +951,14 @@ phase_p5_move() {
 		fi
 	done
 
+	# --detach 把批次留在后台跑：先把等它跑完，再看归属与登记（否则看到的是半途状态）。
+	run_step p5 wait-detached-batch 0 -- wait_batches_idle 120
+
+	# 搬完之后再验一次 verify：这时它才算"住进了目标集群"。
+	if [ -n "$_p5_n1" ]; then
+		run_step p5 dispatch-verify-after-move 0 -- run_nf hub dispatch --node "$_p5_n1" --action verify --from "$_p5_a" --to "$_p5_b" --wait
+	fi
+
 	# 目标集群的 Node 登记：搬过的每一台都要在 b 里出现。
 	# kubectl 侧要按**集群里的 node 名**核（hub 视图里的名字可能是 IP，两者不一定同一个叫法）。
 	_p5_moved=
@@ -931,6 +985,7 @@ phase_p5_move() {
 phase_p6_guards() {
 	require_confirm p6
 	hdr "P6 护栏与失败面"
+	run_step p6 wait-batches-idle 0 -- wait_batches_idle 60
 	_p6_a=$(cluster_a)
 	_p6_b=$(cluster_b)
 	# 冷却要在"刚被搬进 b 的那台"上验：就是 P5 逐台搬过去的第一台。
@@ -1088,6 +1143,7 @@ phase_p9_identity() {
 phase_p10_restore() {
 	require_confirm p10
 	hdr "P10 复位（搬回 P0 基线）"
+	run_step p10 wait-batches-idle 0 -- wait_batches_idle 60
 	_p10_a=$(cluster_a)
 	_p10_b=$(cluster_b)
 

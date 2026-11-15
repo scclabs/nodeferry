@@ -65,6 +65,8 @@
   不是读一次就判——读一次会把"刚重启完还没回来"记成失败，后面整串跟着红。
 - **喂 hub 认的那个名字**：搬运/下发用视图里的名字（脚本现场解析），`--nodes` 给的 SSH 地址只用来连；
   kubectl 侧另按集群里的 node 名核。两边叫法不同是常态（用 IP 装就叫 IP，用 node 名装就叫 node 名）。
+- **等批次跑完再发下一条**：`move --detach` 把批次留在后台跑，hub 一次只允许一个批次；
+  不等就发下一条会被"已有批次在运行"整批拒绝（真机踩到：P5 之后整串 move 全红，看着像搬运坏了）。
 - **装机收敛重跑**：装机命令反复执行到退 0。上一发布版若带"新签一枚入网凭据就崩"的缺陷
   （0.7.6 现场：进程内 hub 没有日志口，签完那行日志 SIGSEGV），每跑一次至少多装一台——凭据已经落盘，
   重跑就沿用——所以按台数收敛；每次退出码都留证据，收敛不了才算失败。
@@ -76,10 +78,10 @@
 | **P0 清零与基线** | 停 hub、卸 hub 单元；移走执行机 `~/.nodeferry`（`--purge` 才真删）；逐台停 agent 单元、删 `/etc/systemd/system/nodeferry-agent.service`、移走节点 `~/.nodeferry`；`kubectl get no` 记两个集群的 Node 现状 | 两台机器上不再有 nodeferry 进程/单元/目录；`baseline.tsv` 记下 5 台各自的**起始归属**与 Node 登记；旧机制确认已停 |
 | **P1a 从零部署** | `sh install.sh install` → `hub init --kubeconfig ~/.kube/maas.yaml --kubeconfig ~/.kube/mlops.yaml` → `nodes --discover --in <集群> --plain`（两台集群各发现一次、合并去重）→ `agent install --from-file f` | 退 0；`listen.address` 是节点可达的真实 IP；5 台四个键值行齐全（`machineId/installed/enrolled/unit`）；名单一次性登记、hub 只重启一次 |
 | **P1b 装上一发布版** | 上一版二进制 + `install.sh install` → `hub init` → 装机候选同上（两台集群各发现一次）→ `agent install --from-file f` | 同上；另记 `version`（确认起点确实是上一版） |
-| **P2 升级（默认路径）** | 待测版 + `install.sh update` → `hub init`（换二进制 + 重启 hub）→ 观察"最低支持版本"门禁 → `agent upgrade --in maas` / `--in mlops` → `status` 全绿 → 收回 `minAgentVersion: ""` 再重启 hub | 升级期间不丢在线视图、不重发凭据、不重写 `agent.yaml`；节点二进制换新且内容一致时不动；旧版留 `.bak`；升级完 `status` 里 5 台都报新版本；`agent doctor` 每台 FAIL 0；门禁行为与[运行手册 §0.1](runbook.md) 写的一致 |
+| **P2 升级（默认路径）** | 待测版 + `install.sh update` → `hub init`（换二进制 + 重启 hub）→ 观察"最低支持版本"门禁 → `agent upgrade --in maas` / `--in mlops`（该集群里没机器就按"无机器"记，不算失败）→ `status` 全绿 → 收回 `minAgentVersion: ""` 再重启 hub | 升级期间不丢在线视图、不重发凭据、不重写 `agent.yaml`；节点二进制换新且内容一致时不动；旧版留 `.bak`；升级完 `status` 里 5 台都报新版本；`agent doctor` 每台 FAIL 0；门禁行为与[运行手册 §0.1](runbook.md) 写的一致 |
 | **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report` | 5 台在线、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
-| **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep\|verify`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错 | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
-| **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次、`--concurrency 2` 一次；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清 |
+| **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错（`verify` 是"住进目标集群了吗"的验收动作，放在 P5 搬完之后跑） | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
+| **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清 |
 | **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](refactor/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
 | **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次 | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；源集群孤儿登记被补删；重连退避有上界 |
 | **P8 生命周期子命令** | `agent doctor --from-file f`；`service status\|logs --node`、`--in maas`；`agent upgrade --in maas`（已是最新）；`agent uninstall --node <一台>`（含 `--keep-registry`）；重新 `agent install` | doctor 只读且"没装"退 1；`restart` 轮询到 active 才算成功；升级/重装幂等；uninstall 清干净并（默认）撤预登记；重装后回到在线 |

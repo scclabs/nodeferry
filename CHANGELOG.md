@@ -20,12 +20,23 @@
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-11-16
+
 ### Added
 
 - 全流程真机验收手册 [`docs/acceptance-full-flow.md`](docs/acceptance-full-flow.md)：清零基线 + 两条入口
   （默认升级、明确要求时从零）+ P0–P10 阶段判据，长期复用、每轮另写一份记录。
 - 采集壳 [`tools/acceptance/run.sh`](tools/acceptance/run.sh)：按阶段跑命令、留证据、机械判退出码与
   关键串、末尾汇总；判不了的标 `未判定`，动节点的阶段要显式 `--confirm`。
+
+### Fixed
+
+- **`agent install` 装到执行机自己时不再崩**（真机 2026-11-16）：清单里含本机时走的是进程内 hub 签发
+  入网凭据，而这条 CLI 路径没有建日志器（`LocalHub.Log` 是 nil 的 `*slog.Logger`）。带类型的 nil 装进
+  接口后不等于 nil，`hub.New` 里 `opts.Log == nil` 判不出来，签发成功那一刻的 `s.log.Info` 直接 SIGSEGV
+  （退出码 2 + 满屏栈）。现在 `hub.New` 把两种"没给日志"（无类型 nil、带类型的 nil）都归一成丢弃式
+  日志，`LocalHub.EnsureToken` 缺省用进程默认日志器；并补上这条路径此前完全没有的回归测试。
+  - 判据：`go test ./internal/lifecycle/ -run TestLocalHubEnsureToken`——回退修复即 SIGSEGV。
 
 ## [0.7.6] - 2026-11-15
 

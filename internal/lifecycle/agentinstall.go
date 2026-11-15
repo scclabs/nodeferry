@@ -127,12 +127,19 @@ func (h LocalHub) Revoke(machineID string) (bool, error) {
 }
 
 // EnsureToken 取（或首次签发）这台机器的入网凭据。
+//
+// 日志器缺省用进程默认值而不是留 nil：这条路径是**进程内 hub**，签发凭据是安全动作，
+// 出问题时至少要有一行日志；而 nil（哪怕是带类型的 nil）会让 hub 里第一次写日志就崩。
 func (h LocalHub) EnsureToken(machineID string) ([]byte, error) {
 	loaded, err := h.loaded()
 	if err != nil {
 		return nil, err
 	}
-	srv, err := hub.New(hub.Options{Config: loaded.Config, Log: h.Log})
+	log := h.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	srv, err := hub.New(hub.Options{Config: loaded.Config, Log: log})
 	if err != nil {
 		return nil, err
 	}

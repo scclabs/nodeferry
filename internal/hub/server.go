@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -136,6 +137,23 @@ const offlineAfterDefault = 3 * rolecfg.DefaultHeartbeat
 // 落地，比事后对账便宜得多。
 const gracefulStopTimeout = 5 * time.Second
 
+// normalizeLog 把"没给日志"的两种写法都归一成丢弃式日志。
+//
+// 为什么不能只判 `opts.Log == nil`：日志口是接口，而调用方常常把一个**具体类型为指针**的
+// 空值塞进来（`LocalHub{Log: nil}` 里的 `*slog.Logger`）。这种"带类型的 nil"在接口里
+// **不等于 nil**，于是 `opts.Log == nil` 判不出来，第一次 `s.log.Info(...)` 就是
+// nil 指针解引用——真机上 `agent install` 把执行机自己算进目标时就是这么崩的
+// （`hub token issue` 的进程内路径，见 internal/lifecycle/agentinstall.go 的 LocalHub）。
+func normalizeLog(l logger) logger {
+	if l == nil {
+		return discardLogger{}
+	}
+	if v := reflect.ValueOf(l); v.Kind() == reflect.Ptr && v.IsNil() {
+		return discardLogger{}
+	}
+	return l
+}
+
 // New 构造 hub：加载 CA、集群注册表与入网凭据目录，准备好在线视图。
 //
 // 它**不监听、也不注册 gRPC 服务**：监听是 Serve 的事，注册在 GRPCServer 里懒做。
@@ -154,9 +172,7 @@ func New(opts Options) (*Server, error) {
 		}
 		opts.TokensDir = dir
 	}
-	if opts.Log == nil {
-		opts.Log = discardLogger{}
-	}
+	opts.Log = normalizeLog(opts.Log)
 
 	cfg := opts.Config
 	// 整体校验一遍：CLI 走 rolecfg.LoadHub 时已经校验过，但 New 是**公开入口**

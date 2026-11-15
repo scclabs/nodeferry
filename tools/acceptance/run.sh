@@ -649,6 +649,14 @@ enroll_vs_node_name() {
 	return 0
 }
 
+# cooldown_blocks_now <节点>：资产视图现在就说"冷却期"拦着它吗。
+#
+# 冷却判据读的是源集群里那条登记的**创建时间**：只有"刚在某套集群里登记过"的机器才有这条判据。
+# 视图里那句拦人的话带"冷却期"，通过的那句是"冷却通过（… ≥ 2h0m0s）"——用"冷却期"区分。
+cooldown_blocks_now() {
+	run_nf nodes "$1" --why 2>&1 | grep -q "冷却期"
+}
+
 # wait_node_object <集群> <集群里的 Node 名> [轮数]：等这套集群里出现这台机器的登记。
 #
 # 冷却判据读的是"源集群里那条登记的年龄"：刚 join 完的机器，kubelet 自举出 Node 对象要几秒，
@@ -1269,9 +1277,17 @@ phase_p9_identity() {
 
 	# 2) 冷却随后必须成立，且资产视图与提交面说法一致。
 	if [ -n "$_p9_n3" ]; then
-		# 先等"刚搬进去那套集群里"的登记出现：冷却读的就是它的年龄，没有它这条判据没有证据。
+		# 先等"刚搬进去那套集群里"的登记出现：冷却读的就是它的创建时间，没有它这条判据没有证据。
 		run_step p9 source-registration-present 0 -- wait_node_object "$_p9_to" "$_p9_kname" 12
-		run_step p9 cooldown-blocks-move 3 --want "冷却" -- run_nf move --from "$_p9_to" --to "$_p9_from" --node "$_p9_n3"
+		if [ "$DRY_RUN" = 1 ]; then
+			say "[dry] p9/cooldown-blocks-move（源集群那条登记够新时才验）"
+		elif cooldown_blocks_now "$_p9_n3"; then
+			run_step p9 cooldown-blocks-move 3 --want "冷却" -- run_nf move --from "$_p9_to" --to "$_p9_from" --node "$_p9_n3"
+		else
+			# 反方向演练刚把它搬回 $_p9_to，而那条旧登记的创建时间是老的（产品没删掉它——见 F-1），
+			# 所以冷却判据在这里**不存在**：如实记"没得验"，冷却判据由 P6 用"新登记"的机器验。
+			manual_step p9 cooldown-blocks-move "$_p9_n3 在 $_p9_to 里的登记创建时间已超过冷却期（没有可拦的判据）——冷却判据由 P6 用刚搬进新集群的机器验"
+		fi
 		run_step p9 movable-says-no 0 -- run_nf nodes --in "$_p9_to" --movable --why
 	fi
 

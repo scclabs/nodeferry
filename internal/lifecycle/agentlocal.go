@@ -39,6 +39,13 @@ type Probe struct {
 	Enrolled  bool
 	// Unit 是单元的现状：active / inactive / absent / unknown（这台机器上没有 systemctl）。
 	Unit string
+	// Changed 是**本轮有没有动过这台机器上的东西**（二进制 / 凭据 / agent.yaml / 单元）。
+	//
+	// 只有真的安装（`agent install --local`）才报这一项：--dry-run 不写任何文件，报它没有意义。
+	// 用指针是为了区分"节点说没改动"（false）与"节点没有报这一项"（nil：更旧的二进制，
+	// 或者这正是动手前的探测）——后者不能当成"没改动"，那会把一次真装了东西的安装说成"已是最新"。
+	// 真机 2026-11-15 踩过：执行机因此永远报 `changed=false`，报告里看不出这次到底动没动过节点。
+	Changed *bool
 }
 
 // 单元现状的取值。
@@ -56,6 +63,7 @@ const (
 	probeKeyInstalled = "installed"
 	probeKeyEnrolled  = "enrolled"
 	probeKeyUnit      = "unit"
+	probeKeyChanged   = "changed"
 )
 
 // Text 把现状渲染成机器可读的 kv 行（顺序固定：人读时也一眼能看全）。
@@ -65,6 +73,9 @@ func (p Probe) Text() string {
 	fmt.Fprintf(&b, "%s=%t\n", probeKeyInstalled, p.Installed)
 	fmt.Fprintf(&b, "%s=%t\n", probeKeyEnrolled, p.Enrolled)
 	fmt.Fprintf(&b, "%s=%s\n", probeKeyUnit, p.Unit)
+	if p.Changed != nil {
+		fmt.Fprintf(&b, "%s=%t\n", probeKeyChanged, *p.Changed)
+	}
 	return b.String()
 }
 
@@ -109,6 +120,12 @@ func ParseProbe(out string) (Probe, error) {
 				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
 			}
 			p.Enrolled = b
+		case probeKeyChanged:
+			b, err := strconv.ParseBool(value)
+			if err != nil {
+				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+			}
+			p.Changed = &b
 		case probeKeyUnit:
 			switch value {
 			case UnitActive, UnitInactive, UnitAbsent, UnitUnknown:
@@ -171,7 +188,13 @@ type LocalResult struct {
 }
 
 // Changed 报告本次是否真的动了节点上的东西：false 就是"已是最新（未改动）"。
+//
+// 执行机那条路（installNodeRemote）拿到的是节点侧自己报的 changed（见 Probe.Changed）——
+// 它才是**动过手的那一端**；本机那条路（AgentInstallLocal 直接跑）没有这一项，用四个标志位算。
 func (r *LocalResult) Changed() bool {
+	if r.Probe.Changed != nil {
+		return *r.Probe.Changed
+	}
 	return r.BinaryChanged || r.TokenChanged || r.ConfigChanged || r.UnitChanged
 }
 
@@ -338,6 +361,12 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 		return res, err
 	}
 	res.Enrolled = after.Enrolled
+	if !opts.DryRun {
+		// 把"本轮动没动过东西"一起报给执行机：动过手的是节点这一端，只有它能说准。
+		// --dry-run 不报这一项：它什么都没写，报 changed 只会让人误读成"动过"。
+		changed := res.Changed()
+		after.Changed = &changed
+	}
 	res.Probe = after
 	return res, nil
 }

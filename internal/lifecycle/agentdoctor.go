@@ -167,13 +167,19 @@ func AgentDoctorLocal(ctx context.Context, opts DoctorOptions) (*DoctorLocal, er
 		out.checkDir(d.name, d.path, d.want)
 	}
 
-	// ④ 关键文件：凭据与私钥必须是 0600（它们是身份本体）。
+	// ④ 关键文件：**秘密 0600、证书 0644**。
+	//
+	// 这不是"松一点"：证书本来就是公开分发的（hub 的服务端证书要发给每个节点，agent 的客户端证书
+	// 也只有配对的私钥才有用），identity 层就是这么写的（`fileModeCert = 0o644`，理由写在那一处）；
+	// 真正必须锁死的是**私钥与一次性入网凭据**。真机 2026-11-15 踩过：doctor 起初一律要求 0600，
+	// 于是每一台健康节点都报"agent 证书权限 0644，应为 0600"——一条永远修不掉的 FAIL 会训练人
+	// 忽略体检输出，那比漏检更糟。
 	files := []fileCheck{
 		{"入网凭据", filepath.Join(root, rolecfg.EnrollFileName), 0o600},
 	}
 	if cfgErr == nil {
 		files = append(files,
-			fileCheck{"agent 证书", loaded.Config.PKI.Cert, 0o600},
+			fileCheck{"agent 证书", loaded.Config.PKI.Cert, 0o644},
 			fileCheck{"agent 私钥", loaded.Config.PKI.Key, 0o600},
 			fileCheck{"信任锚", loaded.Config.TrustAnchor.CACert, 0o644},
 		)

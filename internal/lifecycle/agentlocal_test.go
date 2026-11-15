@@ -357,6 +357,46 @@ func TestProbeTextRoundTrip(t *testing.T) {
 	}
 }
 
+// TestProbeChangedIsOptionalAndAuthoritative 钉住 changed 这一项的两种语义：
+// 旧二进制不报它（nil = 不知道，不能当成"没改动"）；报了就以它为准（动过手的是节点那一端）。
+func TestProbeChangedIsOptionalAndAuthoritative(t *testing.T) {
+	base := Probe{MachineID: "0123456789abcdef0123456789abcdef", Installed: true, Enrolled: true, Unit: UnitActive}
+
+	// 旧二进制：四行，没有 changed。
+	old, err := ParseProbe(base.Text())
+	if err != nil {
+		t.Fatalf("缺 changed 时不该报错（更旧的节点也要能回话）：%v", err)
+	}
+	if old.Changed != nil {
+		t.Errorf("节点没报 changed 时应当是「不知道」（nil），得到 %v", *old.Changed)
+	}
+
+	// 新二进制：报了就以它为准。
+	yes := true
+	withChanged := base
+	withChanged.Changed = &yes
+	got, err := ParseProbe(withChanged.Text())
+	if err != nil {
+		t.Fatalf("解析带 changed 的输出失败: %v", err)
+	}
+	if got.Changed == nil || !*got.Changed {
+		t.Fatalf("changed=true 没解析出来：%+v", got)
+	}
+
+	// 节点说没改动，就压过本机那四个标志位（本机那条路才用它们）。
+	local := &LocalResult{BinaryChanged: true, Probe: Probe{Changed: boolPtrFalse()}}
+	if local.Changed() {
+		t.Error("节点报 changed=false 时必须听节点的")
+	}
+	// 节点没报时，退回本机的标志位。
+	fallback := &LocalResult{BinaryChanged: true}
+	if !fallback.Changed() {
+		t.Error("节点没报 changed 时要用本机标志位判断")
+	}
+}
+
+func boolPtrFalse() *bool { f := false; return &f }
+
 func TestParseProbeRejectsBrokenOutput(t *testing.T) {
 	cases := []struct {
 		name string
@@ -367,6 +407,7 @@ func TestParseProbeRejectsBrokenOutput(t *testing.T) {
 		{"重复键", "machineId=0123456789abcdef0123456789abcdef\nmachineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\n"},
 		{"machine-id 非法", "machineId=cn-1\ninstalled=false\nenrolled=false\nunit=absent\n"},
 		{"不是键值行", "nodeferry: 装好了\n"},
+		{"changed 不是布尔", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nchanged=yes\n"},
 		{"unit 取值非法", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=running\n"},
 	}
 	for _, c := range cases {

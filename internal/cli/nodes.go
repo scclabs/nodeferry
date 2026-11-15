@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -481,11 +482,14 @@ func rowMatches(r nodeRow, want string) bool {
 
 // hostOnlyAddr 只留 host（去掉 host:port 的端口），用于把点查条目与对端地址对齐。
 func hostOnlyAddr(s string) string {
-	host, _, found := strings.Cut(s, ":")
-	if !found {
-		return strings.TrimSpace(s)
+	s = strings.TrimSpace(s)
+	// 在线视图里的 Address 是 nodeferry 看到的**对端地址**：agent 拨号时的临时端口会跟在后面
+	// （192.0.2.50:57300）。点查要比的是主机，SSH 目标要的也是主机——那个端口与 SSH 毫无关系。
+	// 裸 IPv6（fe80::1）没有可拆的端口，SplitHostPort 会报错，此时原样返回。
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		return strings.TrimSpace(host)
 	}
-	return host
+	return s
 }
 
 // nearMissPool 返回"筛出空"时该解释的那几台：候选池里有、但没通过可迁移判据的。

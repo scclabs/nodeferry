@@ -178,7 +178,7 @@ func newInstallFixture(t *testing.T, hosts ...string) *installFixture {
 			host:  h,
 			sha:   fp,
 			probe: Probe{MachineID: id, Installed: false, Enrolled: false, Unit: UnitAbsent},
-			after: Probe{MachineID: id, Installed: true, Enrolled: true, Unit: UnitActive},
+			after: Probe{MachineID: id, Installed: true, Enrolled: true, Unit: UnitActive, Changed: boolPtr(true)},
 		})
 		f.target = append(f.target, h)
 	}
@@ -239,6 +239,36 @@ func TestAgentInstallBatchRegistersOnceAndRestartsOnce(t *testing.T) {
 		t.Error("留在节点 /tmp 的临时二进制应当被清掉")
 	}
 }
+
+// TestAgentInstallReportsNodeSideChanged 钉住真机上暴露的一件事（2026-11-15）：
+// 执行机看不到节点上的文件，"这次到底动没动过"只有节点那一端说得准。
+// 节点报 changed=false 时，报告里的 changed 与那一步的措辞都必须是"未改动"。
+func TestAgentInstallReportsNodeSideChanged(t *testing.T) {
+	f := newInstallFixture(t, "cn-1")
+	f.nodes[0].after.Changed = boolPtr(false)
+	res, err := AgentInstall(context.Background(), f.opts())
+	if err != nil {
+		t.Fatalf("安装失败: %v", err)
+	}
+	if res.Nodes[0].Changed {
+		t.Error("节点报 changed=false，报告里就不该说动过东西")
+	}
+	var found bool
+	for _, st := range res.Nodes[0].Steps {
+		if st.Name != "安装到节点本机" {
+			continue
+		}
+		found = true
+		if !strings.Contains(st.Reason, "未改动") {
+			t.Errorf("节点说没改动时这一步要说实话，得到 %q", st.Reason)
+		}
+	}
+	if !found {
+		t.Fatalf("没有「安装到节点本机」这一步：%+v", res.Nodes[0].Steps)
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
 
 func TestAgentInstallRerunDoesNotRestartHub(t *testing.T) {
 	f := newInstallFixture(t, "cn-1")

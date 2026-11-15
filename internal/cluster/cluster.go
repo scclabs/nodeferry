@@ -136,18 +136,37 @@ func restConfig(opts Options) (*rest.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("解析 kubeconfig: %w", err)
 	}
-	if _, ok := raw.Contexts[opts.Context]; !ok {
+	selected := opts.Context
+	if _, ok := raw.Contexts[selected]; !ok {
 		names := make([]string, 0, len(raw.Contexts))
 		for name := range raw.Contexts {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		return nil, fmt.Errorf("kubeconfig 里没有 context %q（它得与注册表里的集群名一致）：文件里有 %s",
-			opts.Context, strings.Join(names, " / "))
+		// 回退：文件里**只有一个 context** 时就用它。
+		//
+		// 为什么必须有这条回退：集群短名是**推导**出来的，而 context 名与文件路径毫无关系。
+		// kubespray/kubeadm 的 kubeconfig 里集群名是 `cluster.local`（通用名，被 setup 的
+		// genericNames 判为不能用），于是短名改用文件路径推导——`…/maas.conf` → `maas`；
+		// 而它的 context 叫 `kubernetes-admin@cluster.local`。要求两者相等，等于让最普通的
+		// kubeadm kubeconfig 永远用不了（真机 2026-11-15 踩过：`nodes --discover --in maas`
+		// 与 `nodes --in maas --movable` 全都卡在这一句上）。
+		//
+		// 只在"只有一个 context"时回退：那时这个文件不可能是别的集群的（hub 只读按集群名
+		// 取到的那个文件，见 hub.buildClusterClient）。多个 context 才是有歧义的输入——
+		// 那需要人来指定，而不是让程序替他从 current-context 里猜（那正是 Options.Context
+		// 想避免的：动作打到哪个集群不能由源文件决定）。
+		if len(raw.Contexts) != 1 {
+			return nil, fmt.Errorf("kubeconfig 里没有 context %q（它得与注册表里的集群名一致），文件里有 %s："+
+				"把这个集群的 context 改名为 %q（`kubectl config rename-context <原名> %s`），"+
+				"或者让这份 kubeconfig 只留一个 context",
+				opts.Context, strings.Join(names, " / "), opts.Context, opts.Context)
+		}
+		selected = names[0]
 	}
-	rc, err := clientcmd.NewNonInteractiveClientConfig(*raw, opts.Context, &clientcmd.ConfigOverrides{}, nil).ClientConfig()
+	rc, err := clientcmd.NewNonInteractiveClientConfig(*raw, selected, &clientcmd.ConfigOverrides{}, nil).ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("按 context %q 造客户端配置: %w", opts.Context, err)
+		return nil, fmt.Errorf("按 context %q 造客户端配置: %w", selected, err)
 	}
 	return rc, nil
 }

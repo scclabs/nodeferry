@@ -51,6 +51,30 @@ func (LocalRunner) Run(ctx context.Context, argv []string) (string, error) {
 	return out, nil
 }
 
+// execOutSplit 执行 argv 并把 stdout 与 stderr **分开**返回。
+//
+// 为什么必须分开：节点本机形态把"数据"放 stdout（`key=value` 或 JSON）、把"人读文本"放 stderr
+// （设计稿 §6.4 / 契约 §2 的"节点本机形态只有五条"）。执行机要解析的是 stdout——两条流一合并，
+// 人读的那几行就会混进数据里，让解析器以为"节点上跑的是另一份二进制"。
+// 真机 2026-11-15 踩过：0.7.3 → 0.7.4 的 `agent upgrade --from-file` 全部解析失败，
+// 报的却是"版本不一致"，离真相很远。
+//
+// 错误分支仍然要把两路输出都带上：远端失败时操作者能拿到的全部信息就是这个返回值。
+func execOutSplit(ctx context.Context, argv []string, stdin []byte) (stdout, stderr string, err error) {
+	if len(argv) == 0 {
+		return "", "", errors.New("空命令：argv 至少要有一个元素")
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	err = cmd.Run()
+	return strings.TrimSpace(outBuf.String()), strings.TrimSpace(errBuf.String()), err
+}
+
 // execOut 执行 argv，返回合并输出与**原始**执行错误（`*exec.ExitError` 等）。
 //
 // 保留原始错误是为了让调用方分得清两件不同的事："命令跑了但退出码非零"与

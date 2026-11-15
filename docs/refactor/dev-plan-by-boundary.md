@@ -106,7 +106,7 @@
 
 - **并发**：`internal/hub/semaphore.go`（许可池）+ `batch.window`（**每批次**的窗口宽度）+ `prepSem`（全局写入拍）。宽度在**受理时**定下：`resolveConcurrency` 让请求只能**收窄**（`0` = 取 `limits.cutoverConcurrency`，超过上限按上限执行并告警）——配置里那个数是运维按规模算出来的上限，不该被最后一刻的命令行顶掉。`cutover` 取窗口许可、`join` 结束（成功或失败都）归还：切在 `cutover` 之后等于宽一倍，永不归还则一台卡住锁死整批。批次改为**每台一个 goroutine、节点内严格按动作顺序**。
 - **冷却**：判据是**源集群里那个 `Node` 对象的年龄**（`creationTimestamp`），不需要任何记账——刚搬来的节点在源集群里就是新的。落在 `skipped`（按台）而不是整批拒绝；带 `force_cooling` 时放行但把**实测年龄**写进审计与批次说明（契约 §3.3）。两处细化见[提交面契约](contract-submit.md) §3.2 的日期注。
-- **清单解析**（契约 §2.1 的"唯一解析点"）：`machine-id` / 预登记名字 / IP / node 名四种写法收在 `lookupEntry`；后两种先落在某个**已拨入**的会话上，`machine-id` 仍是身份（IP 只是入口，撞车不会搬错机器）。node 名要读源集群的 `Node` 地址，因此新增按集群名取客户端（`internal/hub/clusterclient.go`，走 `kubeconfigDir` 的约定、只读不 SSH），并给 `cluster.Options` 加了 `Context`——**按注册表里的集群名选 context**，不依赖 kubeconfig 的 `current-context`（一份多集群 kubeconfig 会被复制成每集群一份，依赖它就等于让"动作打到哪个集群"由源文件决定）。
+- **清单解析**（契约 §2.1 的"唯一解析点"）：`machine-id` / 预登记名字 / IP / node 名四种写法收在 `lookupEntry`；后两种先落在某个**已拨入**的会话上，`machine-id` 仍是身份（IP 只是入口，撞车不会搬错机器）。node 名要读源集群的 `Node` 地址，因此新增按集群名取客户端（`internal/hub/clusterclient.go`，走 `kubeconfigDir` 的约定、只读不 SSH），并给 `cluster.Options` 加了 `Context`——**按注册表里的集群名选 context**，不依赖 kubeconfig 的 `current-context`（一份多集群 kubeconfig 会被复制成每集群一份，依赖它就等于让"动作打到哪个集群"由源文件决定）。名字对不上时有一条窄回退：**文件里只有一个 context 就用它**（集群短名是从文件路径推导的，context 名却与路径无关——kubeadm 的 `kubernetes-admin@cluster.local` 永远对不上 `maas`；只有一个 context 时这个文件不可能是别的集群的）；多个 context 仍然报错，并让人去 `kubectl config rename-context`。
 - 判据读不到时的口径统一为"**按台跳过**"：`facts` 与只读路径不因缺 kubeconfig 而不可用（那是把护栏做成了路障）。
 
 **落进展（2026-11-17，U2 切片2 第二批：参数装配、窗口凭据、熔断、限速）**：

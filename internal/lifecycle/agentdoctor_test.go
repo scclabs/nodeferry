@@ -25,7 +25,9 @@ func doctorFixture(t *testing.T) (*agentFixture, *agentRunner) {
 	pki := filepath.Dir(f.certPath)
 	run := &agentRunner{certOn: func() {
 		// 真实入网会写这三样：agent 证书、私钥，以及从凭据里落下来的信任锚。
-		_ = os.WriteFile(f.certPath, []byte("cert"), 0o600)
+		// 证书按 identity 层的规则写 0644（证书公开分发，秘密是私钥）——夹具要照着真实行为造，
+		// 否则体检的期望会漂到"证书也必须 0600"上去（真机 2026-11-15 正是这么漂的）。
+		_ = os.WriteFile(f.certPath, []byte("cert"), 0o644)
 		_ = os.WriteFile(filepath.Join(pki, "agent.key"), []byte("key"), 0o600)
 		_ = os.WriteFile(filepath.Join(pki, "hub-ca.crt"), []byte("ca"), 0o644)
 	}}
@@ -98,6 +100,36 @@ func TestAgentDoctorLocalFindsLoosePermissions(t *testing.T) {
 	}
 	if !strings.Contains(res.Text(), "0600") {
 		t.Errorf("报问题时要写清该改成什么权限：%s", res.Text())
+	}
+}
+
+// TestAgentDoctorLocalAcceptsCertificateModeButNotLooseKey 钉住"秘密 0600、证书 0644"这条判据：
+// 证书 0644 是**正常**（identity 就这么写），私钥 0644 才是问题。两者必须分得开，
+// 否则一台健康节点会永远挂着一条修不掉的 FAIL。
+func TestAgentDoctorLocalAcceptsCertModeButNotLooseKey(t *testing.T) {
+	f, run := doctorFixture(t)
+	res, err := AgentDoctorLocal(context.Background(), f.doctorOpts(run))
+	if err != nil {
+		t.Fatalf("体检失败: %v", err)
+	}
+	if state, _ := checkState(res, "agent 证书"); state != StepDone {
+		t.Errorf("证书 0644 是正常的，不该报问题，得到 %q（%s）", state, res.Text())
+	}
+	if state, _ := checkState(res, "agent 私钥"); state != StepDone {
+		t.Errorf("私钥 0600 应当通过，得到 %q", state)
+	}
+
+	loose, looseRun := doctorFixture(t)
+	if err := os.Chmod(filepath.Join(filepath.Dir(loose.certPath), "agent.key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = AgentDoctorLocal(context.Background(), loose.doctorOpts(looseRun))
+	if err != nil {
+		t.Fatalf("体检失败: %v", err)
+	}
+	state, ok := checkState(res, "agent 私钥")
+	if !ok || state != StepFailed {
+		t.Errorf("私钥 0644 必须报问题（那才是能冒用身份的钥匙），得到 %q（%s）", state, res.Text())
 	}
 }
 

@@ -162,6 +162,18 @@ func remoteArg(host, path string, o SSHOptions) string {
 	return o.user() + "@" + strings.TrimSpace(host) + ":" + path
 }
 
+// joinOut 把两路输出拼成一段给人看的文本（只用在错误里）。
+func joinOut(stdout, stderr string) string {
+	switch {
+	case stdout == "":
+		return stderr
+	case stderr == "":
+		return stdout
+	default:
+		return stdout + "\n" + stderr
+	}
+}
+
 // NodeSession 是"在一台节点上做事"的接缝：跑一条白名单命令、把二进制推上去。
 //
 // 为什么要 Push 而不是"让远端自己去取"：节点侧只有出站能力（业务面就是按这个前提设计的），
@@ -201,17 +213,19 @@ func (s *SSHSession) run(ctx context.Context, argv []string, stdin []byte) (stri
 	if len(argv) == 0 {
 		return "", errors.New("远端命令是空的：argv 至少要有一个元素")
 	}
-	out, err := execOut(ctx, SSHArgv(s.Host, s.SSHOptions, argv...), stdin)
+	// 只把 stdout 当作这条命令的返回值：节点本机的数据（kv / JSON）都在 stdout，
+	// 人读文本在 stderr（见 execOutSplit 的说明）。两条流合并会让所有解析器读到人话。
+	stdout, stderr, err := execOutSplit(ctx, SSHArgv(s.Host, s.SSHOptions, argv...), stdin)
 	if err == nil {
-		return out, nil
+		return stdout, nil
 	}
-	full := commandError(SSHArgv(s.Host, s.SSHOptions, argv...), out, err)
+	full := commandError(SSHArgv(s.Host, s.SSHOptions, argv...), joinOut(stdout, stderr), err)
 	if isUnreachable(err) {
-		return out, exitcode.Wrap(exitcode.NodeUnreachable, fmt.Errorf(
+		return stdout, exitcode.Wrap(exitcode.NodeUnreachable, fmt.Errorf(
 			"连不上节点 %s（SSH 连接或认证失败）：这台机器没有被碰过，修好网络、key 或 known_hosts 后重跑即可。原始错误: %w",
 			s.Host, err))
 	}
-	return out, full
+	return stdout, full
 }
 
 // Push 把本机文件推到节点。
@@ -224,13 +238,13 @@ func (s *SSHSession) Push(ctx context.Context, local, remote string) error {
 	}
 	argv := SCPArgv(local, remoteArg(s.Host, remote, s.SSHOptions), s.SSHOptions)
 	// 推送成功的输出是进度条（`\r` 刷新的那一行），不进错误、也不进报告（见下）。
-	out, err := execOut(ctx, argv, nil)
+	stdout, stderr, err := execOutSplit(ctx, argv, nil)
 	if err != nil {
 		if isUnreachable(err) {
 			return exitcode.Wrap(exitcode.NodeUnreachable, fmt.Errorf(
 				"连不上节点 %s（SSH 连接或认证失败）：这台机器没有被碰过，重跑即可。原始错误: %w", s.Host, err))
 		}
-		return commandError(argv, out, err)
+		return commandError(argv, joinOut(stdout, stderr), err)
 	}
 	return nil
 }

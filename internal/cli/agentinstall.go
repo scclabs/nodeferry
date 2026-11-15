@@ -123,7 +123,7 @@ func (a *App) runAgentInstallLocal(ctx context.Context, cmd *cobra.Command, dryR
 		return usagef("--local 是节点本机形态：不接受 --node / --from-file（那是执行机上的用法）")
 	}
 	if reportFile != "" {
-		return usagef("--local 没有 --report：它的 stdout 就是给执行机读的 machineId/installed/enrolled/unit 四行，" +
+		return usagef("--local 没有 --report：它的 stdout 就是给执行机读的 machineId/installed/enrolled/unit 四行（真装一次还会多一行 changed），" +
 			"写报告会污染这份协议（执行机侧的 --report 才是给人读的汇总）")
 	}
 	if sshUser != "" || sshKey != "" || cmd.Flags().Changed("ssh-port") {
@@ -142,7 +142,7 @@ func (a *App) runAgentInstallLocal(ctx context.Context, cmd *cobra.Command, dryR
 		DryRun: dryRun,
 		Log:    a.Log,
 	})
-	// 人读步骤走 stderr，stdout 只留机器可读的四行（执行机要解析它）。
+	// 人读步骤走 stderr，stdout 只留机器可读的 kv 行（执行机要解析它）。
 	if res != nil {
 		for _, s := range res.Steps {
 			fmt.Fprintf(a.ErrOut, "  [%s] %s：%s\n", stepMark(s.State), s.Name, s.Reason)

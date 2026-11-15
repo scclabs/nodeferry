@@ -439,10 +439,18 @@ func installNodeRemote(ctx context.Context, sess NodeSession, tmp string, token 
 	}
 	// 节点侧的人读步骤走 stderr（stdout 只放 kv 行），因此这里生成的步骤是执行机视角的：
 	// 它要说清"做了什么、现在是什么样"，明细在节点侧那条命令的输出里。
+	// 节点侧自己报的 changed 决定这句话：说"已是最新"还是"装了什么"。
+	// （执行机看不到节点上的文件，凭猜测写"已就位"会在重跑时骗人。）
+	installed := "二进制、凭据、agent.yaml、单元已就位"
+	if p.Changed != nil && !*p.Changed {
+		installed = "节点侧已是最新（未改动）"
+	} else if p.Changed == nil {
+		installed = "二进制、凭据、agent.yaml、单元已就位（节点未报改动标志）"
+	}
 	steps := []Step{
 		{Name: "登记 machine-id", State: StepDone, Reason: p.MachineID},
 		{Name: "安装到节点本机", State: StepDone,
-			Reason: fmt.Sprintf("二进制、凭据、agent.yaml、单元已就位；服务 %s", p.Unit)},
+			Reason: fmt.Sprintf("%s；服务 %s", installed, p.Unit)},
 	}
 	if p.Enrolled {
 		steps = append(steps, Step{Name: "接入自检", State: StepDone, Reason: "节点已有客户端证书：入网成功"})

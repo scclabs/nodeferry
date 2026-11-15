@@ -84,3 +84,65 @@ func TestApplyRateLimits(t *testing.T) {
 		})
 	}
 }
+
+// kubeconfigFor 造一份最小 kubeconfig：contexts 决定"有几个 context、分别叫什么"。
+func kubeconfigFor(contexts ...string) []byte {
+	var b strings.Builder
+	b.WriteString("apiVersion: v1\nkind: Config\nclusters:\n- name: cluster.local\n  cluster:\n    server: https://192.0.2.21:6443\nusers:\n- name: kubernetes-admin\n  user: {}\ncontexts:\n")
+	for _, c := range contexts {
+		b.WriteString("- name: " + c + "\n  context:\n    cluster: cluster.local\n    user: kubernetes-admin\n")
+	}
+	b.WriteString("current-context: " + contexts[0] + "\n")
+	return []byte(b.String())
+}
+
+// TestRestConfigFallsBackToSingleContext 钉住真机上暴露的矛盾（2026-11-15）：
+// 集群短名是从**文件路径**推导的（kubeadm 的 `cluster.local` 是通用名，不能用），
+// 而 context 名（`kubernetes-admin@cluster.local`）与文件路径毫无关系。要求两者相等，
+// 等于让最普通的 kubeconfig 永远构造不出客户端。
+func TestRestConfigFallsBackToSingleContext(t *testing.T) {
+	rc, err := restConfig(Options{
+		Name:       "maas",
+		Kubeconfig: kubeconfigFor("kubernetes-admin@cluster.local"),
+		Context:    "maas",
+	})
+	if err != nil {
+		t.Fatalf("只有一个 context 时应当回退到它：%v", err)
+	}
+	if rc.Host != "https://192.0.2.21:6443" {
+		t.Errorf("回退后应当拿到这个集群的 server，得到 %q", rc.Host)
+	}
+}
+
+// TestRestConfigPrefersNamedContext 钉住主判据没被动过：名字对得上就用它（回退只是兜底）。
+func TestRestConfigPrefersNamedContext(t *testing.T) {
+	rc, err := restConfig(Options{
+		Name:       "maas",
+		Kubeconfig: kubeconfigFor("kubernetes-admin@cluster.local", "maas"),
+		Context:    "maas",
+	})
+	if err != nil {
+		t.Fatalf("按名字选 context 失败: %v", err)
+	}
+	if rc.Host != "https://192.0.2.21:6443" {
+		t.Errorf("选中的 context 应当是这个集群的 server，得到 %q", rc.Host)
+	}
+}
+
+// TestRestConfigRejectsAmbiguousMultiContext 钉住"有歧义时必须报错"：
+// 多个 context 且没有同名的那一个，就得让人来指定，不能让程序去猜 current-context。
+func TestRestConfigRejectsAmbiguousMultiContext(t *testing.T) {
+	_, err := restConfig(Options{
+		Name:       "maas",
+		Kubeconfig: kubeconfigFor("admin@cluster-a", "admin@cluster-b"),
+		Context:    "maas",
+	})
+	if err == nil {
+		t.Fatal("两个 context 都不叫 maas 时必须报错（猜错 = 动作打到别的集群上）")
+	}
+	for _, want := range []string{"maas", "admin@cluster-a", "admin@cluster-b", "rename-context"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("错误里要说清怎么修（缺 %q）：%v", want, err)
+		}
+	}
+}

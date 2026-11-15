@@ -52,7 +52,7 @@
 | `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `nodeferry.yaml`（允许"还没填完"） | 0 / 1 |
 | `hub init --kubeconfig <文件>... [--listen <IP>] [--dry-run] [--report <文件\|->]` | 执行机：登记集群 → 定 `listen.address` → 建 CA 与服务端证书 → 成文并安装单元 → 起服务 → 自检（**组合命令**，调用 `config init` / `ca init` 的同一份实现） | 读写 `nodeferry.yaml`（可以还不存在） | 0 / 1 / 2 / 4 |
 | `agent install (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 逐台：SSH 推二进制（sha256 校验）并探测 machine-id → **一批一次**登记 `identity.enrolled` 并重启 hub（名单不重启不生效）→ 逐台取/签凭据（经 stdin 投放，不落节点磁盘）→ 节点本机装二进制、写 `agent.yaml`、装单元 → `agent run --once` 接入自检 → 起服务；一台失败不停，末尾汇总（端口默认交给 `ssh`，即 22 或 `~/.ssh/config`） | `nodeferry.yaml`（写 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
-| `agent doctor (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 只读体检（不推文件、不改配置）：机器身份、目录与权限 0700/0755、关键文件 0600、配置校验、单元与服务状态、接入自检（`agent run --once`；服务在跑时记 skip）；“还没装”也算 FAIL（退 1） | 只读 `nodeferry.yaml` | 0 / 1 / 2 / 5 |
+| `agent doctor (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 只读体检（不推文件、不改配置）：机器身份、目录与权限 0700/0755、关键文件（私钥与入网凭据 0600、证书 0644——证书是要分发的，秘密是私钥）、配置校验、单元与服务状态、接入自检（`agent run --once`；服务在跑时记 skip）；“还没装”也算 FAIL（退 1） | 只读 `nodeferry.yaml` | 0 / 1 / 2 / 5 |
 | `agent upgrade (--node … \| --in <集群> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-*]` | 换成执行机上正在运行的那一份二进制（sha256 校验、旧版留 `nodeferry.bak`）、重启服务并等它 active；内容一致时不动文件也不重启；没装的机器拒绝（退 1）；不碰 hub | `nodeferry.yaml` | 0 / 1 / 2 / 4 / 5 |
 | `agent uninstall (--node … \| --from-file <清单>) [--keep-registry] [--dry-run] [--report <文件\|->] [--ssh-*]` | 停服务、删单元、清 `~/.nodeferry`、复核删干净、撤销登记并重启一次 hub（`--keep-registry` 保留名单条目）；已经干净的机器是成功而不是失败 | `nodeferry.yaml`（改 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
 | `service status\|restart\|logs [--node <地址> \| --in <集群>] [--lines N] [--report <文件\|->]` | 服务与日志：不给 `--node` / `--in` = **本机 hub**（直接 `systemctl` / `journalctl`，不经 SSH）；给了 = 节点上的 agent（经 SSH 调节点本机的 `agent service --local`）。`status` 报现状（没在跑也是成功回答），`restart` 轮询到 active 才算成功 | 只读 `nodeferry.yaml`；`--in` 另读提交面（问 hub 要名单） | 0 / 1 / 2 / 4 / 5 |
@@ -63,12 +63,16 @@
 - **幂等是硬要求**：内容一致时打"已是最新（未改动）"并退 0；`hub init` 重跑**永不重建 CA**（换 CA 会让所有已签发证书立刻失效）。
 - **SSH 只由白名单子命令拼成**（`nodeferry agent …` 的固定形态 + 已校验参数），不接受任意远程命令；走系统 `ssh` / `scp`（`BatchMode=yes` + `StrictHostKeyChecking=accept-new`），沿用运维现有 key，不新建信任体系。
 - **5 = 连不上节点**：SSH 不可达时这台机器**没有被碰过**（重跑即可），与“节点上执行失败”（1）的处置不同。
-- **节点本机形态只有五条**：`agent install --local`（凭据走 stdin，stdout 只出四行 kv）、
+- **节点本机形态只有五条**：`agent install --local`（凭据走 stdin，stdout 出四行现状 kv；真装时
+  再加一行 `changed=<bool>`——"这次动没动过东西"只有节点那一端说得准，`--dry-run` 不报它）、
   `agent doctor --local`（stdout 只出 JSON）、`agent service --local --action …`（stdout 就是 systemctl /
   journalctl 的原文）、`agent upgrade --local`（stdout 出六行 kv，含回滚点）、
   `agent uninstall --local`（stdout 出四行 kv，含删完的复核结果）。
-  它们由执行机经 SSH 调用，也可以现场手工复现同一条路径。
-- **节点侧写入只由推过去的那份二进制完成**：执行机只做“推文件 + 起一条命令 + 把凭据从 stdin 喂给它”，`agent.yaml`、单元、权限与起服务全部在**节点本机**完成。因此 `agent install --local` 是这条通道的第二个入口（由执行机经 SSH 调用，不是给人用的日常命令）：凭据从 stdin 进来，stdout 只输出 `machineId` / `installed` / `enrolled` / `unit` 四行 kv——执行机靠它取 machine-id 与现状。
+  它们由执行机经 SSH 调用，也可以现场手工复现同一条路径。**执行机只把 stdout 当数据**（kv / JSON 都在
+  stdout、人读文本在 stderr）：两条流一合并，解析器就会读到人话——真机 2026-11-15 踩过，
+  `agent upgrade --from-file` 全部报"节点侧的二进制版本不一致"，而真相是 stderr 混进了 stdout。
+- **节点侧写入只由推过去的那份二进制完成**：执行机只做“推文件 + 起一条命令 + 把凭据从 stdin 喂给它”，`agent.yaml`、单元、权限与起服务全部在**节点本机**完成。因此 `agent install --local` 是这条通道的第二个入口（由执行机经 SSH 调用，不是给人用的日常命令）：凭据从 stdin 进来，stdout 输出 `machineId` / `installed` / `enrolled` / `unit` 四行现状 kv（真装一次还多一行 `changed`，
+  `--dry-run` 不报）——执行机靠它取 machine-id、现状与本轮改动。
 
 两条与"能不能在故障现场用"有关的规矩：
 

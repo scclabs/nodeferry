@@ -104,6 +104,38 @@
 
 - **生命周期管理先收口契约与计划（P0，2026-11 开发期）**：新增退出码 **5 = 连不上节点（SSH 不可达）**（既有 0–4 语义不动）；`contract-cli-errors.md` §2 命令面补上 `hub init` / `agent install|doctor|upgrade|uninstall` / `service` / `nodes --discover`；`contract-report.md` 新增 §4 `operations[]`（生命周期留痕字段，含幂等判据 `changed`）；[开发计划](docs/refactor/dev-plan-by-boundary.md) 新增 §12 承接一期顺序与出口条件（设计稿 §10 降为摘要），并把 §11.3 末行的"无 SSH 残留"判据限定在业务面。同批拍板：`listen.address` 由 `hub init` 从路由源地址推导（`--listen` 可覆盖）、`hub init` 重跑永不重建 CA、登记名单靠"先登记 → 重启一次 hub → 再入网"生效、SSH 走系统 `ssh`/`scp`（沿用运维现有 key，`BatchMode=yes` + `StrictHostKeyChecking=accept-new`）。
 
+### Fixed
+
+- **SSH 通道把 stdout 与 stderr 合并了**：节点本机形态把数据放 stdout、人读文本放 stderr，
+  而 `SSHSession` 用合并输出当返回值，于是所有解析器都会读到人话——真机部署 0.7.4 时
+  `agent upgrade --from-file` 五台机器全报"节点侧输出了无法解析的一行 …（这一般是版本不一致）"，
+  而节点上其实一个字节都没动。现在 SSH 会话只取 stdout，stderr 只在失败时拼进错误信息。
+- **`nodes --discover` 把已装好的机器当成候选**：在线视图的 `Address` 带着 agent 拨号的临时端口
+  （`192.168.3.50:57300`），而 API 侧给的是裸 InternalIP——IP 这条对齐路永远走不通，只能靠名字兜底
+  （真机 2026-11-15 踩过：5 台已接入的机器整批列进候选，汇总还写着"已接入的不打进 stdout"）。
+  现在按主机部分对齐，名字只作兜底。
+- **`agent install` 会用目标地址盖掉已登记的名字**：`identity.enrolled[].name` 是人的抓手
+  （预登记时写下、清单与 `nodes <名字>` 引用它），而 install 传进来的是"这次用的目标"（常常是 IP）。
+  真机 2026-11-15 踩过：一次 `agent install --from-file`（清单里是 IP）把 5 台机器从
+  `cn-192-168-3-50` 之类改成了 IP，引用旧名字的清单会静默失效。现在名字为空时才填，已有名字不动
+  （要改名就直接改 `nodeferry.yaml`）。
+- **`nodes --discover` / `nodes --movable` 在 kubeadm 的 kubeconfig 上用不了**：集群短名是从文件路径推导的
+  （kubeadm 的集群名 `cluster.local` 是通用名，被 `setup` 判为不能用，于是 `…/maas.conf` → `maas`），
+  而代码要求 kubeconfig 里有一个**同名 context**——context 名（`kubernetes-admin@cluster.local`）与文件路径
+  毫无关系，两者永远对不上。现在名字对不上且**文件里只有一个 context** 时回退到它（那时这个文件不可能是
+  别的集群的）；多个 context 仍然报错，并给出 `kubectl config rename-context` 这条修法。
+- **`agent install` 的报告永远说 `changed=false`**：执行机看不到节点上的文件，"这次动没动过"只有节点那一端
+  说得准，而节点侧的 stdout 里没有这一项，于是重跑与"真的写了凭据/配置/单元"在报告里长得一模一样
+  （真机 2026-11-15 踩过：五台机器都新写了 `enroll.yaml`，报告却全是"未改动"）。现在节点侧在真装时多报一行
+  `changed=<bool>`（`--dry-run` 不报，更旧的节点不报时按"不知道"处理，不冒充"没改动"），报告与那一步的措辞都听它。
+- **`agent doctor` 把"证书权限 0644"当成问题，而 identity 层就是按 0644 写证书的**：于是每一台健康
+  节点都报一条永远修不掉的 FAIL（真机 2026-11-15 看到 5/5 台全红）。体检现在按"秘密 0600、证书 0644"
+  判：入网凭据与 agent 私钥 0600，agent 证书与信任锚 0644——与 `identity` 的 `fileModeCert` 一致。
+- **`--in <集群>` 把 hub 在线视图里的临时端口当成了 SSH 目标**：在线视图的 `Address` 是 hub 看到的
+  对端地址（`192.168.3.50:57300`，端口是 agent 拨号时的临时端口），`agent upgrade --in maas` 于是
+  报 `scp: dest open "57300:/tmp/…": No such file or directory`。现在只取主机部分（没有地址时退回名字），
+  并补了 IPv6 括号形式的处理。
+
 ## [0.7.3] - 2026-11-15
 
 ### Added

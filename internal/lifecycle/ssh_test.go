@@ -161,3 +161,53 @@ func TestIsUnreachableOnlyMatchesSshConvention(t *testing.T) {
 		t.Fatal("找不到 ssh 可执行文件不是“连不上节点”")
 	}
 }
+
+// TestSSHSessionRunKeepsStdoutAndStderrApart 是真机事故的回归测试（2026-11-15）：
+// 节点本机形态把数据放 stdout、人读文本放 stderr；两条流一合并，解析器就会读到人话，
+// 报出来的却是"节点上的二进制版本不一致"——离真相很远。
+func TestSSHSessionRunKeepsStdoutAndStderrApart(t *testing.T) {
+	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{
+		Binary: fakeSSH(t, 0, "echo machineId=abc; echo 'installed=true'; echo '  [skip] 安装二进制：dry-run' >&2"),
+	}}
+	out, err := sess.Run(context.Background(), []string{"true"})
+	if err != nil {
+		t.Fatalf("Run 不该失败: %v", err)
+	}
+	if strings.Contains(out, "skip") {
+		t.Fatalf("返回值只能是 stdout：人读文本（stderr）混进来了：%q", out)
+	}
+	if out != "machineId=abc\ninstalled=true" {
+		t.Fatalf("stdout 要原样返回（解析器按行读 kv）：%q", out)
+	}
+}
+
+// TestSSHSessionRunFailureKeepsBothStreams 的错误分支仍要带上两路输出：
+// 远端失败时，操作者能拿到的全部信息就是这个返回值。
+func TestSSHSessionRunFailureKeepsBothStreams(t *testing.T) {
+	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{
+		Binary: fakeSSH(t, 1, "echo 'machineId=abc'; echo '装不上：目录权限不对' >&2"),
+	}}
+	_, err := sess.Run(context.Background(), []string{"true"})
+	if err == nil {
+		t.Fatal("非零退出必须报错")
+	}
+	for _, want := range []string{"machineId=abc", "装不上：目录权限不对"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("错误里缺 %q：%v", want, err)
+		}
+	}
+}
+
+func TestExecOutSplitSeparatesStreams(t *testing.T) {
+	out, errOut, err := execOutSplit(context.Background(),
+		[]string{"sh", "-c", "echo k=v; echo 人读的一行 >&2"}, nil)
+	if err != nil {
+		t.Fatalf("执行失败: %v", err)
+	}
+	if out != "k=v" {
+		t.Errorf("stdout 应当只有数据：%q", out)
+	}
+	if errOut != "人读的一行" {
+		t.Errorf("stderr 应当单独拿到：%q", errOut)
+	}
+}

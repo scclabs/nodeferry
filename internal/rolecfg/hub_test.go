@@ -348,3 +348,32 @@ func TestLimitsRateLimitsValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestHubEnrollKeepsExistingName 钉住一条"不覆盖人的抓手"的纪律：
+// `agent install` 传进来的是"这次用的目标"（常常是 IP），而 identity.enrolled[].name 是
+// 操作者预登记时写下的名字、清单与 `nodes <名字>` 引用的也是它。用 IP 盖掉它会让引用旧名字的
+// 清单悄悄失效（真机 2026-11-15 踩过：一次 `agent install --from-file`（清单里是 IP）
+// 把 5 台机器从 `cn-192-168-3-50` 之类改成了 IP）。名字为空时才填。
+func TestHubEnrollKeepsExistingName(t *testing.T) {
+	h := &rolecfg.Hub{Identity: rolecfg.Identity{Enrolled: []rolecfg.Node{{MachineID: testMachineA, Name: "gpu-a1"}}}}
+	changed, err := h.Enroll(testMachineA, "10.0.0.5", "")
+	if err != nil {
+		t.Fatalf("登记失败: %v", err)
+	}
+	if changed {
+		t.Error("名字没变、条目本来就在：不该报改动")
+	}
+	if got := h.Identity.Enrolled[0].Name; got != "gpu-a1" {
+		t.Errorf("已有的名字不能被目标地址盖掉，得到 %q", got)
+	}
+
+	// 空名字才填：新登记的机器得有个抓手。
+	fresh := &rolecfg.Hub{Identity: rolecfg.Identity{Enrolled: []rolecfg.Node{{MachineID: testMachineA}}}}
+	changed, err = fresh.Enroll(testMachineA, "10.0.0.5", "")
+	if err != nil {
+		t.Fatalf("登记失败: %v", err)
+	}
+	if !changed || fresh.Identity.Enrolled[0].Name != "10.0.0.5" {
+		t.Errorf("空名字时应当填入目标名并报改动：changed=%v name=%q", changed, fresh.Identity.Enrolled[0].Name)
+	}
+}

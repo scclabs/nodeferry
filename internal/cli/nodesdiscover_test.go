@@ -155,3 +155,29 @@ func TestDiscoverRowsAgainstWireView(t *testing.T) {
 		t.Errorf("在线视图里的机器应当被判为已接入：%+v（online=%+v）", rows[0], online)
 	}
 }
+
+// TestDiscoverRowsAlignsByIPWhenAddressCarriesAgentPort 是真机事故的回归测试（2026-11-15）：
+// 在线视图的 Address 是 hub 看到的对端地址，带着 agent 拨号时的临时端口
+// （192.168.3.50:57300），而 API 侧给的是裸 InternalIP。不取主机部分就永远对不上 IP，
+// "已接入"只能靠名字兜底——重装改过登记名之后，5 台已装好的机器会被整批当成候选，
+// 汇总还写着"已接入的不打进 stdout"。
+func TestDiscoverRowsAlignsByIPWhenAddressCarriesAgentPort(t *testing.T) {
+	nodes := []corev1.Node{
+		k8sNode("cn-1", "192.0.2.11"), // 已装：地址带临时端口，且登记名与 node 名也不一样
+		k8sNode("cn-2", "192.0.2.12"), // 真没装
+	}
+	online := []nodeRow{
+		onlineNode("192.0.2.11", "192.0.2.11:57300", "maas", "00000000000000000000000000000001"),
+	}
+	rows := discoverRows(nodes, online, "maas")
+	state := map[string]string{}
+	for _, r := range rows {
+		state[r.Name] = r.State
+	}
+	if got := state["cn-1"]; got != discoverEnrolled {
+		t.Errorf("地址带端口时也必须按 IP 对齐，cn-1 应当已接入，得到 %q", got)
+	}
+	if got := state["cn-2"]; got != discoverCandidate {
+		t.Errorf("在线视图里没有的才是候选，得到 %q", got)
+	}
+}

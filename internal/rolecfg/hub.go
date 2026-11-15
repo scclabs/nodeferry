@@ -338,7 +338,13 @@ func (h *Hub) Enroll(machineID, name, note string) (changed bool, err error) {
 		if cerr != nil || cur != id {
 			continue
 		}
-		if name != "" && h.Identity.Enrolled[i].Name != name {
+		// 已有的名字**不覆盖**：那个名字是人的抓手（操作者预登记时写下的、命令行与清单里引用的
+		// 都是它），而 `agent install` 传进来的是"这次用的是哪个目标"（常常是个 IP）——
+		// 用 IP 盖掉 `gpu-a1` 会让引用旧名字的清单与 `nodes <名字>` 一起失效，而且没有任何提示。
+		// 真机 2026-11-15 踩过：一次 `agent install --from-file nodes.txt`（清单里是 IP）
+		// 把 5 台机器登记名从 `cn-192-168-3-50` 之类改成了 IP。要改名是人的决定：直接改
+		// nodeferry.yaml 里的 `identity.enrolled[].name`。
+		if name != "" && h.Identity.Enrolled[i].Name == "" {
 			h.Identity.Enrolled[i].Name = name
 			changed = true
 		}

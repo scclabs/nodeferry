@@ -1,0 +1,140 @@
+# 全流程真机验收手册
+
+> **用途**：每轮改动/发版后，在测试环境把 nodeferry 的完整流程跑一遍——部署、配置、主要子命令、
+> 迁移、护栏、恢复、生命周期——逐阶段给判据、逐阶段留证据，跑完写一份记录。
+>
+> **长期复用**：本文件是**方案**（阶段、判据、约定），每轮新增一份**记录**（只记跑过的，模板见 §7）。
+> 阶段与判据改动都改在本文件里，记录只追加、不回改。
+>
+> **真机地址不回源**：本文件一律写角色占位（执行机 `exec-01`、节点 `cn-a1`…）。真实地址与占位的
+> 对照表放在执行机 `<证据目录>/PLACEHOLDERS.md`，原始输出（含真实地址）也只留在执行机的证据目录里。
+
+相关文档：[运行手册](runbook.md)（一次性准备与现场处置）·
+[agent 动作真机验收手册](refactor/agent-acceptance-runbook.md)（六个动作的逐项判据）·
+[身份与协议契约](refactor/contract-identity-protocol.md) ·
+[CLI 与退出码契约](refactor/contract-cli-errors.md) ·
+[机器可读报告契约](refactor/contract-report.md) ·
+[SSH 化安装与生命周期设计](refactor/design-lifecycle-ssh.md) ·
+[兼容范围](compatibility.md)。
+
+## 1. 环境与角色
+
+| 角色 | 占位 | 本轮（测试环境） | 说明 |
+| --- | --- | --- | --- |
+| 执行机 | `exec-01` | `mn-192-168-3-21`（`maas-mc01`，root） | hub + 提交面；`~/.kube/{maas,mlops}.yaml` |
+| 节点 | `cn-a1`…`cn-a5` | `cn-192-168-3-50`…`-54`（5 台） | 执行机经 root SSH 逐台推二进制 |
+| 集群 A | `maas` | `~/.kube/maas.yaml` | 归属与 Node 登记以 `kubectl get no` 为准 |
+| 集群 B | `mlops` | `~/.kube/mlops.yaml` | 搬运的目标/源，两个方向都要跑 |
+| 被测产物 | — | `make build-linux-amd64` | 记录 `VERSION` + commit；带 `.sha256` |
+| 上一发布版 | — | 上一 tag 的同一构建方式 | 升级路径需要它做起点 |
+
+前置：执行机能免密 root SSH 到 5 台节点；两份 kubeconfig 可用；执行机与节点上**没有**第二个
+动同一批机器的机制（旧的 crontab / 守护进程必须先停——两套机制同时动手，出的问题无法归因）。
+
+## 2. 两条入口路径
+
+**清零基线是固定的**：执行机与 5 台节点上的 nodeferry 产物全部清掉（P0），每轮都从这里出发。
+在基线之上有两条入口，**默认走升级路径**；只有明确说"从零开始"时才走从零路径。
+
+| | **升级路径（默认）** | **从零路径（明确要求时）** |
+| --- | --- | --- |
+| 起点 | 清零基线 | 清零基线 |
+| 入口阶段 | P1b：装**上一发布版**并接入 5 台 → P2：换成待测版走升级 | P1a：直接用待测版部署并接入 5 台 |
+| 多回答的问题 | "从上一版升上来会不会坏"（真实发版现场） | "从零装得上、配得对"（首次落地/兜底） |
+| 汇入 | P3–P9（同一套功能判据） | P3–P9（同一套功能判据） |
+| 收尾 | P10 复位 | P10 复位 |
+
+**为什么默认升级**：发版现场永远是"已经装过、要往上走"。从零路径只验证第一次落地，跑一百遍也
+回答不了"升级会不会把在线视图/凭据/名单弄坏"——而那正是这个项目历史上出过事的地方。
+
+## 3. 证据与判据约定
+
+- **一次运行一个目录**：`<证据根>/<run-id>/`（执行机上，`run-id` 形如 `20261116T0145-v0.7.6`）。
+  目录内：每个步骤一份 `<阶段>-<序号>-<名字>.out` / `.err`（外加合并视图 `.all`），另有 `summary.tsv`
+  （阶段、步骤、期望码、实际码、结论）、`baseline.tsv`（P0 现状）、`PLACEHOLDERS.md`。
+- **判据只认两样**：退出码，以及输出里必须出现/不得出现的关键串。脚本能机械判的一律机械判；
+  判不了（界面是否说得清楚、理由是否可照做）由人判，并把原话抄进记录。
+- **报告一律落 JSON**：`--report <文件>`，用 `python3 -c` 做结构断言（字段在不在、台数对不对；
+  执行机上不一定有 `jq`，所以脚本用 `python3`）。人读的表只做展示，不作为判据。
+- **一台失败不停**：脚本继续跑完本阶段、末尾汇总；记录里逐条写"过/不过/未跑"，**不写推测**。
+
+## 4. 阶段与判据
+
+| 阶段 | 做什么（命令） | 通过判据 |
+| --- | --- | --- |
+| **P0 清零与基线** | 停 hub、卸 hub 单元；移走执行机 `~/.nodeferry`（`--purge` 才真删）；逐台停 agent 单元、删 `/etc/systemd/system/nodeferry-agent.service`、移走节点 `~/.nodeferry`；`kubectl get no` 记两个集群的 Node 现状 | 两台机器上不再有 nodeferry 进程/单元/目录；`baseline.tsv` 记下 5 台各自的**起始归属**与 Node 登记；旧机制确认已停 |
+| **P1a 从零部署** | `sh install.sh install` → `hub init --kubeconfig ~/.kube/maas.yaml --kubeconfig ~/.kube/mlops.yaml` → `nodes --discover --in <集群> --plain`（两台集群各发现一次、合并去重）→ `agent install --from-file f` | 退 0；`listen.address` 是节点可达的真实 IP；5 台四个键值行齐全（`machineId/installed/enrolled/unit`）；名单一次性登记、hub 只重启一次 |
+| **P1b 装上一发布版** | 上一版二进制 + `install.sh install` → `hub init` → 装机候选同上（两台集群各发现一次）→ `agent install --from-file f` | 同上；另记 `version`（确认起点确实是上一版） |
+| **P2 升级（默认路径）** | 待测版 + `install.sh update` → `hub init`（换二进制 + 重启 hub）→ 观察"最低支持版本"门禁 → `agent upgrade --in maas` / `--in mlops` → `status` 全绿 → 收回 `minAgentVersion: ""` 再重启 hub | 升级期间不丢在线视图、不重发凭据、不重写 `agent.yaml`；节点二进制换新且内容一致时不动；旧版留 `.bak`；升级完 `status` 里 5 台都报新版本；`agent doctor` 每台 FAIL 0；门禁行为与[运行手册 §0.1](runbook.md) 写的一致 |
+| **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report` | 5 台在线、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
+| **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep\|verify`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错 | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
+| **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次、`--concurrency 2` 一次；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清 |
+| **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](refactor/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
+| **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次 | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；源集群孤儿登记被补删；重连退避有上界 |
+| **P8 生命周期子命令** | `agent doctor --from-file f`；`service status\|logs --node`、`--in maas`；`agent upgrade --in maas`（已是最新）；`agent uninstall --node <一台>`（含 `--keep-registry`）；重新 `agent install` | doctor 只读且"没装"退 1；`restart` 轮询到 active 才算成功；升级/重装幂等；uninstall 清干净并（默认）撤预登记；重装后回到在线 |
+| **P9 本轮专项** | 见 §5（0.7.6 的身份刷新与同判），每轮把当轮修复的判据补进来 | 逐条见 §5 |
+| **P10 复位与结论** | 把与 `baseline.tsv` 不一致的机器 `move --force-cooling` 搬回起始归属；`nodes`/`status`/`kubectl` 三方复核；写记录 | 5 台归属与 P0 基线逐行对齐；记录只写跑过的段落 |
+
+## 5. 本轮专项（0.7.6）：归属快照不再停在搬之前
+
+真机 2026-11-15：`move` 成功后 `status`/`nodes` 仍显示旧集群、且"可迁移=是"。下列判据每轮都要重跑，
+作为"归属视图会不会再次过期"的回归点：
+
+| # | 动作 | 判据 |
+| --- | --- | --- |
+| 1 | 搬完一台，**不重启 hub、不让 agent 重连** | `status`/`nodes` 立即显示新集群，`归属采集` 列是刚才那一刻 |
+| 2 | 紧接着 `nodes --movable` 与 `move` | 两边都说"不行"且理由一致（Node 年龄 < 冷却期） |
+| 3 | 把一台的 `cutover` 卡在半路（窗口内中断） | 归属显示 `搬家中`/未知，**不是**旧集群；身份仍被重新声明 |
+| 4 | `hub dispatch --action facts` 手动刷新 | 归属变成节点现状；再灌一份更旧的摘要不会把它拉回去 |
+| 5 | `agent upgrade` 之后看 `归属采集` 列 | 升级本身不改写归属，时刻不倒流 |
+
+## 6. 升级路径的两条纪律
+
+- **hub 先行、agent 随后**：新 hub 的"最低支持版本"默认是它自己。所以先落新 hub、必要时临时把
+  `minAgentVersion` 压到旧 agent 版本（否则节点一上线就被拒，视图里会"全空"），升完再收回成
+  "跟随 hub"——收回是**人的决定**，不是升级的副作用（[运行手册 §0.1](runbook.md)）。
+- **回滚靠 `.bak`，不靠重装**：执行机与节点的旧二进制都留着 `.bak`；回滚 = 换回旧二进制 + 重启对应
+  服务，凭据与名单不动。回滚演练每轮至少做一次（P2 末尾或 P8 里），因为"升不回去"比"升不上去"更贵。
+
+## 7. 记录模板（每轮复制成 `docs/refactor/acceptance-record-<日期>.md`）
+
+```markdown
+# 全流程验收记录 <日期>
+
+- 被测产物：`nodeferry <版本>`（commit `<sha>`，`linux/amd64`）
+- 路径：升级（上一版 `<上一版版本>`）/ 从零
+- 证据目录：`<执行机路径>`（真址对照见其中的 PLACEHOLDERS.md）
+- 环境：执行机 1 台、节点 5 台、集群 `maas`/`mlops`
+
+| 阶段 | 结论 | 证据文件 | 备注（原话抄录） |
+| --- | --- | --- | --- |
+| P0 … | 过/不过/未跑 | `P0-*.out` | |
+
+**本轮发现**（每条：现象 → 判据 → 处置 → 复验产物）
+```
+
+## 附：脚本
+
+`tools/acceptance/run.sh` 是上面阶段的采集壳：**在执行机上运行**，按阶段跑命令、留证据、机械判
+退出码与关键串、末尾汇总。它不代替人判，也不猜——不确定的一律标 `未判定`。
+
+执行机上先把 `install.sh`、待测产物（与 `.sha256`）放到 `/root`（或用 `--install-sh` / `--new-binary`
+指定），上一发布版二进制单独放一处（`--prev-binary`）；脚本自己开 root SSH 到节点。
+
+```sh
+# 到执行机先跑自检：判定逻辑本身还对不对（只用 true/false/echo，不碰 nodeferry、不碰节点）
+sh tools/acceptance/run.sh selftest
+# 默认：升级路径全流程（P0 → P2 → P3…P9 → P10）
+sh tools/acceptance/run.sh all --path upgrade --prev-binary /root/nf-prev/nodeferry \
+  --run-id 20261116T0145-v0.7.6
+
+# 从零路径
+sh tools/acceptance/run.sh all --path zero --run-id 20261116T0145-zero
+
+# 单跑一个阶段（可续跑）；动节点的阶段要显式 --confirm
+sh tools/acceptance/run.sh p3-views --run-id 20261116T0145-v0.7.6
+sh tools/acceptance/run.sh p0 --run-id 20261116T0145-v0.7.6 --confirm
+
+# 先空跑看一眼要执行什么（`--dry-run` 不动任何机器，动节点的阶段仍要显式 --confirm）
+sh tools/acceptance/run.sh all --path upgrade --prev-binary /root/nf-prev/nodeferry --dry-run --confirm
+```

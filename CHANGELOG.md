@@ -20,6 +20,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- 全流程真机验收手册 [`docs/acceptance-full-flow.md`](docs/acceptance-full-flow.md)：清零基线 + 两条入口
+  （默认升级、明确要求时从零）+ P0–P10 阶段判据，长期复用、每轮另写一份记录。
+- 采集壳 [`tools/acceptance/run.sh`](tools/acceptance/run.sh)：按阶段跑命令、留证据、机械判退出码与
+  关键串、末尾汇总；判不了的标 `未判定`，动节点的阶段要显式 `--confirm`。
+
 ## [0.7.6] - 2026-11-15
 
 ### Fixed

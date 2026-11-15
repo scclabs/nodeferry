@@ -1,0 +1,920 @@
+#!/bin/sh
+# nodeferry 全流程真机验收脚本（采集壳）
+#
+# 它是 [docs/acceptance-full-flow.md](../../docs/acceptance-full-flow.md) 里那套阶段的执行体：
+# **在执行机上运行**（hub、kubeconfig、到节点的 SSH 都在这台机器上），按阶段跑命令、留原始输出、
+# 机械判"退出码 + 关键串"，末尾汇总。
+#
+# 它**不代替人判**：界面说清不清楚、理由能不能照着做，这类主观项一律记成"未判定"，由人写进记录。
+# 判据改动改在手册里，本脚本只跟着改命令与期望码。
+#
+# 为什么是 POSIX sh（与仓库根的 install.sh 同一种写法）：执行机是干净的服务器，能少一个依赖就少一个。
+# 因此这里不用数组、不用进程替换、不依赖 bash。
+#
+# 用法：
+#   sh tools/acceptance/run.sh <阶段> [选项]
+#
+# 阶段：p0 | p1-zero | p1-prev | p2-upgrade | p3-views | p4-single | p5-move | p6-guards
+#       | p7-recovery | p8-lifecycle | p9-identity | p10-restore | selftest | all
+#
+# 常用选项：
+#   --path upgrade|zero   all 走哪条入口（默认 upgrade：先装上一发布版，再用待测版升级）
+#   --prev-binary <文件>  上一发布版二进制（--path upgrade 必需）
+#   --new-binary <文件>   待测二进制（默认 /root/nodeferry-linux-amd64，同名 .sha256 存在即校验）
+#   --install-sh <文件>   install.sh（默认 /root/install.sh；执行机上与产物放同一目录）
+#   --run-id <id>         证据目录名（默认 <UTC 时间戳>-<版本>）
+#   --nodes "a b c"       节点清单（默认本环境的 192.168.3.50-54）
+#   --clusters "A B"      两套集群短名（默认 maas mlops；kubeconfig 取 <kube-dir>/<短名>.yaml）
+#   --kube-dir <目录>     kubeconfig 目录（默认 /root/.kube）
+#   --evidence-root <目录> 证据根目录（默认 /root/nodeferry-accept）
+#   --ssh-user/-port/-key 透传给 agent 命令（默认交给 ssh 自己决定）
+#   --confirm             允许动节点：p0 / p5 / p6 / p9 / p10 必需
+#   --purge               清零时直接删除而不是改名备份（默认改名成 .bak-<run-id>）
+#   --dry-run             只打印要跑的命令，不做任何改动
+#
+# 退出码：0 全部通过 ｜ 1 有步骤不过 ｜ 2 用法错误。
+#
+# 为什么退出码只有这三种：它要能被 CI 或人一眼看懂（"有没有不过的"），而不是复述 nodeferry 的
+# 那一套退出码——每一步的实际退出码都记在摘要里，逐条可查。
+set -u
+LC_ALL=C
+export LC_ALL
+
+# ---------------------------------------------------------------------------
+# 参数
+# ---------------------------------------------------------------------------
+NF=/root/.nodeferry/bin/nodeferry
+PATH_MODE=upgrade
+PREV_BINARY=
+NEW_BINARY=/root/nodeferry-linux-amd64
+INSTALL_SH=/root/install.sh
+RUN_ID=
+EVIDENCE_ROOT=/root/nodeferry-accept
+NODES="cn-192-168-3-50 cn-192-168-3-51 cn-192-168-3-52 cn-192-168-3-53 cn-192-168-3-54"
+CLUSTERS="maas mlops"
+KUBE_DIR=/root/.kube
+SSH_USER=
+SSH_PORT=
+SSH_KEY=
+CONFIRM=0
+PURGE=0
+DRY_RUN=0
+PHASE=
+
+usage() {
+	cat <<'EOF'
+nodeferry 全流程真机验收（采集壳）
+
+用法: sh tools/acceptance/run.sh <阶段> [选项]
+
+阶段:
+  p0            清零与基线（动本机与节点，需 --confirm）
+  p1-zero       从零部署（待测版 + hub init + agent install）
+  p1-prev       升级入口第一步（装上一发布版并接入）
+  p2-upgrade    升级入口第二步（换待测版、走升级、看版本门禁）
+  p3-views      视图与只读子命令（status/nodes/--report）
+  p4-single     单动作下发（facts/prep/verify + 幂等 + 用法错）
+  p5-move       完整迁移（maas→mlops，逐台/并发/--detach）
+  p6-guards     护栏与失败面（冷却/推断/退出码）
+  p7-recovery   恢复演练（hub/agent 重启、recover、停机窗口）
+  p8-lifecycle  生命周期（doctor/service/upgrade/uninstall/重装）
+  p9-identity   本轮专项：归属快照不再停在搬之前
+  p10-restore   复位（搬回 P0 基线）与汇总
+  selftest      脚本自身的判定逻辑自检（不碰 nodeferry、不碰节点）
+  all           按 --path 决定的顺序全跑
+
+选项见文件头注释（--path / --prev-binary / --new-binary / --run-id / --nodes / --clusters /
+--kube-dir / --evidence-root / --ssh-user / --ssh-port / --ssh-key / --confirm / --purge /
+--dry-run）。
+EOF
+}
+
+die() {
+	echo "run.sh: $*" >&2
+	exit 2
+}
+
+need_value() { # need_value <选项> <值>
+	[ -n "${2:-}" ] || die "$1 需要值"
+}
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	--path)
+		need_value "$1" "${2:-}"
+		PATH_MODE=$2
+		shift 2
+		;;
+	--prev-binary)
+		need_value "$1" "${2:-}"
+		PREV_BINARY=$2
+		shift 2
+		;;
+	--new-binary)
+		need_value "$1" "${2:-}"
+		NEW_BINARY=$2
+		shift 2
+		;;
+	--install-sh)
+		need_value "$1" "${2:-}"
+		INSTALL_SH=$2
+		shift 2
+		;;
+	--run-id)
+		need_value "$1" "${2:-}"
+		RUN_ID=$2
+		shift 2
+		;;
+	--evidence-root)
+		need_value "$1" "${2:-}"
+		EVIDENCE_ROOT=$2
+		shift 2
+		;;
+	--nodes)
+		need_value "$1" "${2:-}"
+		NODES=$2
+		shift 2
+		;;
+	--clusters)
+		need_value "$1" "${2:-}"
+		CLUSTERS=$2
+		shift 2
+		;;
+	--kube-dir)
+		need_value "$1" "${2:-}"
+		KUBE_DIR=$2
+		shift 2
+		;;
+	--ssh-user)
+		need_value "$1" "${2:-}"
+		SSH_USER=$2
+		shift 2
+		;;
+	--ssh-port)
+		need_value "$1" "${2:-}"
+		SSH_PORT=$2
+		shift 2
+		;;
+	--ssh-key)
+		need_value "$1" "${2:-}"
+		SSH_KEY=$2
+		shift 2
+		;;
+	--confirm)
+		CONFIRM=1
+		shift
+		;;
+	--purge)
+		PURGE=1
+		shift
+		;;
+	--dry-run)
+		DRY_RUN=1
+		shift
+		;;
+	-*)
+		echo "run.sh: 不认识的选项 $1" >&2
+		usage >&2
+		exit 2
+		;;
+	*)
+		[ -z "$PHASE" ] || die "只接受一个阶段（给了 $PHASE 与 $1）"
+		PHASE=$1
+		shift
+		;;
+	esac
+done
+
+[ -n "$PHASE" ] || {
+	usage >&2
+	exit 2
+}
+case $PATH_MODE in
+upgrade | zero) ;;
+*) die "--path 只能是 upgrade 或 zero（给了 $PATH_MODE）" ;;
+esac
+
+# ---------------------------------------------------------------------------
+# 证据目录与摘要
+# ---------------------------------------------------------------------------
+[ "$DRY_RUN" = 1 ] || mkdir -p "$EVIDENCE_ROOT" || die "建不了证据根目录 $EVIDENCE_ROOT"
+if [ -z "$RUN_ID" ]; then
+	ver=$([ -x "$NF" ] && "$NF" version 2>/dev/null | head -1 | tr -dc '0-9.' || echo unknown)
+	RUN_ID=$(date -u +%Y%m%dT%H%M)-v${ver:-unknown}
+fi
+RUN_DIR=$EVIDENCE_ROOT/$RUN_ID
+SUMMARY=$RUN_DIR/summary.tsv
+BASELINE=$RUN_DIR/baseline.tsv
+
+if [ "$DRY_RUN" = 0 ]; then
+	mkdir -p "$RUN_DIR" || die "建不了证据目录 $RUN_DIR"
+	[ -f "$SUMMARY" ] || printf 'phase\tstep\texpect\trc\tverdict\n' >"$SUMMARY"
+	[ -f "$BASELINE" ] || printf 'node\tcluster\n' >"$BASELINE"
+fi
+
+say() { printf '%s\n' "$*"; }
+hdr() { printf '\n=== %s ===\n' "$*"; }
+
+FAILED=0
+STEPS=0
+MANUAL=0
+
+# run_step <阶段> <步骤名> <期望退出码> [--want <串>]... [--reject <串>]... -- <命令...>
+#
+# 期望码写 exact 或 any（any = 只看它跑没跑完，不判码；用于"记录下来给人看"的命令）。
+#
+# 期望/禁止的关键串先落到临时文件再逐条读：POSIX sh 里 `while read < 文件` 不进子 shell，
+# 判定结果才能带回外面（用管道就丢了）。
+run_step() {
+	_rs_phase=$1
+	_rs_name=$2
+	_rs_expect=$3
+	shift 3
+	# 期望/禁止的关键串先攒在变量里，判定时再落到临时文件：dry-run 下连临时文件都不该建
+	#（那时证据目录还不存在，而 `:` 是特殊内建——重定向失败会直接终止整个脚本。这个坑踩过一次）。
+	_rs_want_text=
+	_rs_reject_text=
+	while [ $# -gt 0 ] && [ "$1" != "--" ]; do
+		case $1 in
+		--want)
+			_rs_want_text="$_rs_want_text${2:-}
+"
+			shift 2
+			;;
+		--reject)
+			_rs_reject_text="$_rs_reject_text${2:-}
+"
+			shift 2
+			;;
+		*) die "run_step: 不认识的参数 $1" ;;
+		esac
+	done
+	[ "${1:-}" = "--" ] || die "run_step: 缺少 -- 分隔符"
+	shift
+
+	STEPS=$((STEPS + 1))
+	_rs_idx=$(printf '%03d' "$STEPS")
+	_rs_out=$RUN_DIR/$_rs_phase-$_rs_idx-$_rs_name.out
+	_rs_err=$RUN_DIR/$_rs_phase-$_rs_idx-$_rs_name.err
+
+	if [ "$DRY_RUN" = 1 ]; then
+		say "[dry] $_rs_phase/$_rs_name: $*"
+		return 0
+	fi
+	_rs_want=$RUN_DIR/.want-$
+	_rs_reject=$RUN_DIR/.reject-$
+	printf '%s' "$_rs_want_text" >"$_rs_want"
+	printf '%s' "$_rs_reject_text" >"$_rs_reject"
+
+	"$@" >"$_rs_out" 2>"$_rs_err"
+	_rs_rc=$?
+	_rs_all=$RUN_DIR/$_rs_phase-$_rs_idx-$_rs_name.all
+	cat "$_rs_out" "$_rs_err" >"$_rs_all"
+
+	_rs_verdict=PASS
+	if [ "$_rs_expect" != any ] && [ "$_rs_rc" != "$_rs_expect" ]; then
+		_rs_verdict=FAIL
+	fi
+	while IFS= read -r _rs_s; do
+		[ -n "$_rs_s" ] || continue
+		grep -qF -- "$_rs_s" "$_rs_all" || _rs_verdict=FAIL
+	done <"$_rs_want"
+	while IFS= read -r _rs_s; do
+		[ -n "$_rs_s" ] || continue
+		grep -qF -- "$_rs_s" "$_rs_all" && _rs_verdict=FAIL
+	done <"$_rs_reject"
+	rm -f "$_rs_want" "$_rs_reject"
+
+	printf '%s\t%s\t%s\t%s\t%s\n' "$_rs_phase" "$_rs_name" "$_rs_expect" "$_rs_rc" "$_rs_verdict" >>"$SUMMARY"
+	if [ "$_rs_verdict" = PASS ]; then
+		say "  [过] $_rs_phase/$_rs_name（退 $_rs_rc）"
+	else
+		FAILED=$((FAILED + 1))
+		say "  [不过] $_rs_phase/$_rs_name：期望退 $_rs_expect，实际退 $_rs_rc"
+		sed -n '1,6p' "$_rs_out" | sed 's/^/        out| /'
+		sed -n '1,6p' "$_rs_err" | sed 's/^/        err| /'
+	fi
+	return 0
+}
+
+# manual_step <阶段> <步骤名> <给人看的做法>
+#
+# 主观项与需要人盯着屏幕的项（窗口内中断、界面是否说得清）：记成"未判定"，不假装判过。
+manual_step() {
+	MANUAL=$((MANUAL + 1))
+	if [ "$DRY_RUN" = 0 ]; then
+		printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "-" "-" "未判定" >>"$SUMMARY"
+	fi
+	say "  [未判定] $1/$2：$3"
+}
+
+# run_any 是"记录下来给人看、不判码"的薄封装。
+run_any() {
+	_ms_phase=$1
+	_ms_name=$2
+	shift 2
+	run_step "$_ms_phase" "$_ms_name" any -- "$@"
+}
+
+# ---------------------------------------------------------------------------
+# 常用封装
+# ---------------------------------------------------------------------------
+KUBECTL=${KUBECTL:-kubectl}
+
+kcfg() { printf '%s/%s.yaml' "$KUBE_DIR" "$1"; }
+
+# kubectl 对某套集群跑一条命令（cluster 是短名）。
+kc() {
+	_kc_cluster=$1
+	shift
+	"$KUBECTL" --kubeconfig "$(kcfg "$_kc_cluster")" "$@"
+}
+
+# nf_ssh：给需要 SSH 的 nodeferry 子命令补上 --ssh-*（只补设置过的那几个）。
+#
+# 用 set -- 往位置参数上追加，是 POSIX sh 里"条件追加参数"的干净写法：不用数组，也不用 eval。
+nf_ssh() {
+	_nf_ssh_bin=$NF
+	if [ -n "$SSH_USER" ]; then set -- "$@" --ssh-user "$SSH_USER"; fi
+	if [ -n "$SSH_PORT" ]; then set -- "$@" --ssh-port "$SSH_PORT"; fi
+	if [ -n "$SSH_KEY" ]; then set -- "$@" --ssh-key "$SSH_KEY"; fi
+	"$_nf_ssh_bin" "$@"
+}
+
+# ssh_node <节点> <远端命令字符串>：脚本自己开 SSH（清节点、演练用）。
+ssh_node() {
+	_sn_node=$1
+	_sn_cmd=$2
+	if [ -n "$SSH_KEY" ]; then
+		set -- -i "$SSH_KEY"
+	else
+		set --
+	fi
+	if [ -n "$SSH_PORT" ]; then set -- "$@" -p "$SSH_PORT"; fi
+	ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$@" "${SSH_USER:-root}@$_sn_node" "$_sn_cmd"
+}
+
+# run_nf <参数...>：跑执行机上的 nodeferry。
+run_nf() { "$NF" "$@"; }
+
+# NODE_COUNT 是节点台数："5 台都报新版本"这类断言要用它，不能把台数写死。
+NODE_COUNT=$(printf '%s\n' $NODES | grep -c .)
+
+# node_list 逐行打印节点。
+node_list() { printf '%s\n' $NODES; }
+first_node() { node_list | head -1; }
+second_node() { node_list | sed -n 2p; }
+third_node() { node_list | sed -n 3p; }
+cluster_a() { printf '%s' "$CLUSTERS" | awk '{print $1}'; }
+cluster_b() { printf '%s' "$CLUSTERS" | awk '{print $2}'; }
+
+# stage_bin <源二进制> <暂存目录>：把产物与 install.sh 摆成 install.sh 认的形态。
+stage_bin() {
+	_sb_src=$1
+	_sb_dir=$2
+	[ -f "$_sb_src" ] || die "找不到二进制 $_sb_src"
+	mkdir -p "$_sb_dir"
+	cp -f "$_sb_src" "$_sb_dir/nodeferry-linux-amd64"
+	if [ -f "$_sb_src.sha256" ]; then
+		cp -f "$_sb_src.sha256" "$_sb_dir/nodeferry-linux-amd64.sha256"
+	else
+		(cd "$_sb_dir" && sha256sum nodeferry-linux-amd64 >nodeferry-linux-amd64.sha256 2>/dev/null) || true
+	fi
+	cp -f "$INSTALL_SH" "$_sb_dir/install.sh"
+}
+
+# 本机 hub 的当前在线视图（JSON），供解析用；解析走 python3（执行机上一定有）。
+STATUS_JSON=$RUN_DIR/status-report.json
+refresh_status() {
+	[ "$DRY_RUN" = 1 ] && return 0
+	run_nf status --report "$STATUS_JSON" >/dev/null 2>&1
+}
+
+# hub_cluster_of <node 名>：hub 视图里这台的归属集群（查不到打印 ?）。
+hub_cluster_of() {
+	[ -f "$STATUS_JSON" ] || {
+		printf '?'
+		return
+	}
+	python3 - "$1" "$STATUS_JSON" <<'PY'
+import json, sys
+name, path = sys.argv[1], sys.argv[2]
+try:
+    doc = json.load(open(path, encoding="utf-8"))
+except Exception:
+    print("?"); raise SystemExit
+for n in doc.get("nodes", []) or []:
+    keys = {str(n.get(k, "")) for k in ("name", "machineId", "nodeName", "address")}
+    if name in keys or any(name and name in k for k in keys):
+        print(n.get("cluster", "") or "?")
+        raise SystemExit
+print("?")
+PY
+}
+
+# baseline_cluster_of <node 名>：P0 记下来的起始归属。
+baseline_cluster_of() {
+	awk -v n="$1" -F'\t' '$1==n{print $2}' "$BASELINE" 2>/dev/null | head -1
+}
+
+# require_confirm <阶段>：动节点的阶段必须先说清楚。
+require_confirm() {
+	[ "$CONFIRM" = 1 ] || die "$1 会改动真机（清装/搬机器）：确认可以动这批机器后加 --confirm"
+}
+
+# ---------------------------------------------------------------------------
+# P0 清零与基线
+# ---------------------------------------------------------------------------
+phase_p0() {
+	require_confirm p0
+	hdr "P0 清零与基线"
+	if [ "$DRY_RUN" = 0 ]; then
+		printf 'node\tcluster\n' >"$BASELINE"
+	fi
+
+	# 1) 先记基线：两台集群里各有哪些 Node（这一步必须在清理之前做）。
+	_p0_c=
+	_p0_n=
+	for _p0_c in $CLUSTERS; do
+		run_any p0 "kubectl-$_p0_c-get-nodes" kc "$_p0_c" get nodes -o wide
+		for _p0_n in $(kc "$_p0_c" get nodes -o name 2>/dev/null | sed 's|^node/||'); do
+			[ "$DRY_RUN" = 1 ] || printf '%s\t%s\n' "$_p0_n" "$_p0_c" >>"$BASELINE"
+		done
+	done
+	if [ -S /root/.nodeferry/hub.sock ]; then
+		run_any p0 hub-status-before-wipe run_nf status
+		run_any p0 hub-nodes-before-wipe run_nf nodes
+	fi
+
+	# 2) 停本机 hub 并移走它的整份目录（改名而不是删除：验收要可回溯，--purge 才真删）。
+	# 基线现场 hub 可能根本没装，所以"停"只记录不判码。
+	run_any p0 stop-hub systemctl stop nodeferry-hub
+	run_any p0 disable-hub-unit systemctl disable nodeferry-hub
+	run_any p0 hub-service-status systemctl status nodeferry-hub --no-pager
+	# 移走目录不够：单元文件还在系统里，会留下一个指向不存在二进制的服务——清零要连单元一起卸掉。
+	run_any p0 remove-hub-unit rm -f /etc/systemd/system/nodeferry-hub.service
+	run_any p0 reload-systemd systemctl daemon-reload
+	if [ "$PURGE" = 1 ]; then
+		run_step p0 purge-executor-dir 0 -- rm -rf /root/.nodeferry
+	else
+		run_step p0 move-executor-dir 0 -- mv /root/.nodeferry "/root/.nodeferry.bak-$RUN_ID"
+	fi
+	run_step p0 no-executor-dir 1 -- test -d /root/.nodeferry
+	run_step p0 no-nodeferry-proc 1 -- pgrep -a nodeferry
+
+	# 3) 逐台清节点：停单元、删单元文件、移走节点目录。
+	# 节点此刻可能压根没接进来（连不上、没装）：这一步一律只记录，真正的判据是后面 install 能不能装上。
+	_p0_rc=0
+	for _p0_n in $(node_list); do
+		if [ "$DRY_RUN" = 1 ]; then
+			say "[dry] p0/clean-node-$_p0_n: 停 nodeferry-agent、删单元、移走 ~/.nodeferry"
+			continue
+		fi
+		_p0_rc=0
+		ssh_node "$_p0_n" 'systemctl stop nodeferry-agent 2>/dev/null; systemctl disable nodeferry-agent 2>/dev/null; rm -f /etc/systemd/system/nodeferry-agent.service; systemctl daemon-reload 2>/dev/null; true' >"$RUN_DIR/p0-ssh-stop-$_p0_n.out" 2>&1 || _p0_rc=$?
+		say "  节点 $_p0_n 停服务与删单元：退 $_p0_rc"
+		_p0_rc=0
+		if [ "$PURGE" = 1 ]; then
+			ssh_node "$_p0_n" 'rm -rf /root/.nodeferry; true' >>"$RUN_DIR/p0-ssh-stop-$_p0_n.out" 2>&1 || _p0_rc=$?
+		else
+			ssh_node "$_p0_n" "mv /root/.nodeferry /root/.nodeferry.bak-$RUN_ID 2>/dev/null; true" >>"$RUN_DIR/p0-ssh-stop-$_p0_n.out" 2>&1 || _p0_rc=$?
+		fi
+		say "  节点 $_p0_n 清理目录：退 $_p0_rc（0 = 已清或本来就没有）"
+	done
+	run_step p0 baseline-recorded 0 -- test -s "$BASELINE"
+	manual_step p0 old-mechanisms "确认执行机与节点上没有第二套动这批机器的机制（旧 crontab / 旧守护进程），有则先停掉再继续"
+	say "基线（起始归属）写在 $BASELINE，请与现场核对后再往下跑"
+}
+
+# ---------------------------------------------------------------------------
+# P1a 从零部署 / P1b 装上一发布版
+# ---------------------------------------------------------------------------
+# install_and_enroll <阶段> <二进制源>：本机落地 + hub init + 发现候选 + 逐台接入。
+install_and_enroll() {
+	_ie_phase=$1
+	_ie_src=$2
+	_ie_stage=/root/nf-stage-$_ie_phase
+	run_step "$_ie_phase" stage-binary 0 -- stage_bin "$_ie_src" "$_ie_stage"
+	run_step "$_ie_phase" install-binary 0 -- sh "$_ie_stage/install.sh" install
+	run_step "$_ie_phase" version 0 -- "$NF" version
+	run_step "$_ie_phase" hub-init 0 -- run_nf hub init --kubeconfig "$(kcfg "$(cluster_a)")" --kubeconfig "$(kcfg "$(cluster_b)")"
+	run_step "$_ie_phase" config-check-hub 0 -- run_nf config check --role hub
+	# 幂等复跑：内容一致时逐项回"已是最新（未改动）"，不重启在跑的 hub。
+	run_step "$_ie_phase" hub-init-idempotent 0 --want "已是最新" -- run_nf hub init --kubeconfig "$(kcfg "$(cluster_a)")" --kubeconfig "$(kcfg "$(cluster_b)")"
+	# 装机候选来自**两台集群的 API Node 列表**（每个集群各发现一次，合并去重）：
+	# 只看一台会把起始归属在另一台的机器漏在门外——那台机器 hub 就永远看不见。
+	_ie_cand=$RUN_DIR/$_ie_phase-candidates.txt
+	run_step "$_ie_phase" nodes-discover-a 0 -- sh -c "'$NF' nodes --discover --in '$(cluster_a)' --plain > '$_ie_cand.a'"
+	run_step "$_ie_phase" nodes-discover-b 0 -- sh -c "'$NF' nodes --discover --in '$(cluster_b)' --plain > '$_ie_cand.b'"
+	run_step "$_ie_phase" candidates-merged 0 -- sh -c "cat '$_ie_cand.a' '$_ie_cand.b' | sort -u > '$_ie_cand'"
+	run_step "$_ie_phase" candidates-nonempty 0 -- test -s "$_ie_cand"
+	run_step "$_ie_phase" agent-install 0 -- nf_ssh agent install --from-file "$_ie_cand"
+	run_step "$_ie_phase" agent-install-idempotent 0 -- nf_ssh agent install --from-file "$_ie_cand"
+	run_step "$_ie_phase" doctor-all 0 -- nf_ssh agent doctor --from-file "$_ie_cand"
+	run_step "$_ie_phase" status-online 0 --want "在线" -- run_nf status
+}
+
+phase_p1_zero() {
+	hdr "P1a 从零部署（待测版）"
+	install_and_enroll p1-zero "$NEW_BINARY"
+}
+
+phase_p1_prev() {
+	hdr "P1b 装上一发布版（升级起点）"
+	[ -n "$PREV_BINARY" ] || die "--path upgrade 需要 --prev-binary <上一发布版二进制>"
+	install_and_enroll p1-prev "$PREV_BINARY"
+	run_step p1-prev prev-version-recorded 0 -- sh -c "'$NF' version | tee '$RUN_DIR/p1-prev-version.txt'"
+}
+
+# ---------------------------------------------------------------------------
+# P2 升级
+# ---------------------------------------------------------------------------
+phase_p2_upgrade() {
+	hdr "P2 升级（待测版替换上一发布版）"
+	_p2_stage=/root/nf-stage-p2
+	_p2_old=$("$NF" version 2>/dev/null | head -1 | awk '{print $2}')
+	_p2_new=
+
+	run_step p2 stage-binary 0 -- stage_bin "$NEW_BINARY" "$_p2_stage"
+	run_step p2 install-update 0 -- sh "$_p2_stage/install.sh" update
+	_p2_new=$("$NF" version 2>/dev/null | head -1 | awk '{print $2}')
+	run_step p2 binary-swapped 0 -- sh -c "test -n '$_p2_new' && test '$_p2_new' != '$_p2_old'"
+	run_step p2 bak-exists 0 -- test -x /root/.nodeferry/bin/nodeferry.bak
+	run_any p2 old-version-bak /root/.nodeferry/bin/nodeferry.bak version
+
+	# 新 hub 起来时"最低支持版本"默认是它自己：旧 agent 会被拒（视图里会空）。
+	run_step p2 hub-init-restart 0 -- run_nf hub init --kubeconfig "$(kcfg "$(cluster_a)")" --kubeconfig "$(kcfg "$(cluster_b)")"
+	run_any p2 hub-log-gate systemctl status nodeferry-hub --no-pager -n 40
+	run_any p2 status-after-new-hub run_nf status
+
+	# 压回旧版本这一步按运行手册 §0.1 由人确认（脚本只提醒，不代改配置）。
+	manual_step p2 lower-min-agent-version "编辑 ~/.nodeferry/nodeferry.yaml 把 minAgentVersion 写成旧版 $_p2_old，然后 nodeferry service restart；随后 status 应重新看到全部节点"
+	run_any p2 status-after-lowering run_nf status
+
+	run_step p2 agent-upgrade-a 0 -- nf_ssh agent upgrade --in "$(cluster_a)" --report "$RUN_DIR/p2-upgrade-a.json"
+	run_step p2 agent-upgrade-b 0 -- nf_ssh agent upgrade --in "$(cluster_b)" --report "$RUN_DIR/p2-upgrade-b.json"
+	run_step p2 doctor-after-upgrade 0 -- nf_ssh agent doctor --from-file "$RUN_DIR/p1-prev-candidates.txt"
+	refresh_status
+	run_step p2 all-nodes-report-new-version 0 -- python3 -c "
+import json,sys
+doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
+got=[n for n in doc.get('nodes',[]) or [] if (n.get('agentVersion') or '')=='$_p2_new']
+sys.exit(0 if len(got)>=$NODE_COUNT else 1)"
+	run_any p2 status-after-upgrade run_nf status
+
+	manual_step p2 raise-min-agent-version "把 minAgentVersion 收回成 \"\"（跟随 hub）并重启 hub——这是人的决定，不是升级的副作用"
+	manual_step p2 rollback-drill "回滚演练：把 /root/.nodeferry/bin/nodeferry.bak 换回去 + service restart，确认旧版能起、视图仍在；确认后换回新版"
+}
+
+# ---------------------------------------------------------------------------
+# P3 视图与只读
+# ---------------------------------------------------------------------------
+phase_p3_views() {
+	hdr "P3 视图与只读子命令"
+	_p3_a=$(cluster_a)
+	_p3_b=$(cluster_b)
+
+	run_step p3 status 0 -- run_nf status
+	run_step p3 status-report 0 -- run_nf status --report "$RUN_DIR/p3-status.json"
+	run_step p3 nodes 0 -- run_nf nodes
+	run_step p3 nodes-why 0 -- run_nf nodes --why
+	run_step p3 nodes-in-a 0 -- run_nf nodes --in "$_p3_a"
+	run_step p3 nodes-in-b 0 -- run_nf nodes --in "$_p3_b"
+	run_step p3 nodes-movable 0 -- run_nf nodes --movable
+	run_step p3 nodes-plain 0 -- run_nf nodes --plain
+	run_step p3 nodes-one 0 -- run_nf nodes "$(first_node)"
+	run_step p3 nodes-unknown-name 1 -- run_nf nodes cn-not-exist
+	run_step p3 nodes-discover-a 0 -- run_nf nodes --discover --in "$_p3_a"
+	run_step p3 config-check-hub 0 -- run_nf config check --role hub
+	run_step p3 config-check-move 0 -- run_nf config check --role move
+	run_step p3 version 0 -- run_nf version
+	run_step p3 reports-parse 0 -- python3 -c "import json;json.load(open('$RUN_DIR/p3-status.json', encoding='utf-8'))"
+
+	# 归属三方对照：hub 视图 vs P0 记下来的集群侧登记。
+	refresh_status
+	for _p3_n in $(node_list); do
+		say "  归属对照：$_p3_n hub=$(hub_cluster_of "$_p3_n") baseline(kubectl)=$(baseline_cluster_of "$_p3_n")"
+	done
+}
+
+# ---------------------------------------------------------------------------
+# P4 单动作下发
+# ---------------------------------------------------------------------------
+phase_p4_single() {
+	hdr "P4 单动作下发（facts / prep / verify + 幂等 + 用法错）"
+	_p4_a=$(cluster_a)
+	_p4_b=$(cluster_b)
+	_p4_n=$(first_node)
+
+	run_step p4 dispatch-facts 0 -- run_nf hub dispatch --node "$_p4_n" --action facts --from "$_p4_a" --to "$_p4_b" --wait
+	run_step p4 dispatch-facts-report 0 -- run_nf hub dispatch --node "$_p4_n" --action facts --from "$_p4_a" --to "$_p4_b" --wait --report "$RUN_DIR/p4-facts.json"
+	run_step p4 dispatch-prep 0 -- run_nf hub dispatch --node "$_p4_n" --action prep --from "$_p4_a" --to "$_p4_b" --wait
+	run_step p4 dispatch-verify 0 -- run_nf hub dispatch --node "$_p4_n" --action verify --from "$_p4_a" --to "$_p4_b" --wait
+	run_step p4 dispatch-usage-error 2 -- run_nf hub dispatch --node "$_p4_n" --action facts --actions prep --to "$_p4_b"
+	run_step p4 dispatch-unknown-target 3 -- run_nf hub dispatch --node cn-not-exist --action facts --from "$_p4_a" --to "$_p4_b" --wait
+	run_any p4 status-after-single run_nf status
+}
+
+# ---------------------------------------------------------------------------
+# P5 完整迁移
+# ---------------------------------------------------------------------------
+phase_p5_move() {
+	require_confirm p5
+	hdr "P5 完整迁移（$(cluster_a) → $(cluster_b)）"
+	_p5_a=$(cluster_a)
+	_p5_b=$(cluster_b)
+	_p5_n1=$(first_node)
+	_p5_n2=$(second_node)
+
+	run_step p5 move-one 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n1" --report "$RUN_DIR/p5-move-one.json"
+	run_step p5 move-detach 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n2" --detach --report "$RUN_DIR/p5-move-detach.json"
+
+	# 成批 + 收窄窗口：用清单文件一次搬两台，--concurrency 2（窗口只影响 cutover）。
+	if [ "$NODE_COUNT" -ge 4 ]; then
+		_p5_list=$RUN_DIR/p5-batch-nodes.txt
+		if [ "$DRY_RUN" = 0 ]; then
+			printf '%s\n' "$(node_list | sed -n 4p)" "$(node_list | tail -1)" >"$_p5_list"
+		fi
+		run_step p5 move-batch-concurrency 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --nodes "$_p5_list" --concurrency 2 --report "$RUN_DIR/p5-move-batch.json"
+	fi
+
+	# 搬完立刻看：hub 的归属必须已经跟到 b（2026-11-15 那个坑的回归点）。
+	run_step p5 nodes-now 0 -- run_nf nodes
+	refresh_status
+	for _p5_n in "$_p5_n1" "$_p5_n2"; do
+		if [ "$DRY_RUN" = 1 ]; then
+			say "[dry] p5/membership-immediate-$_p5_n"
+			continue
+		fi
+		_p5_got=$(hub_cluster_of "$_p5_n")
+		if [ "$_p5_got" = "$_p5_b" ]; then
+			printf 'p5\tmembership-immediate-%s\t-\t-\tPASS\n' "$_p5_n" >>"$SUMMARY"
+			say "  [过] p5/归属立刻跟到 $_p5_b：$_p5_n"
+		else
+			printf 'p5\tmembership-immediate-%s\t-\t-\tFAIL\n' "$_p5_n" >>"$SUMMARY"
+			FAILED=$((FAILED + 1))
+			say "  [不过] p5/归属没跟上：$_p5_n 在 hub 视图里是 $_p5_got（期望 $_p5_b）"
+		fi
+	done
+
+	run_step p5 kubectl-b-has-nodes 0 -- sh -c "'$KUBECTL' --kubeconfig '$(kcfg "$_p5_b")' get nodes -o wide | grep -E '$(first_node)|$(second_node)'"
+	run_step p5 nodes-movable-after-move 0 -- run_nf nodes --in "$_p5_b" --movable
+	run_step p5 report-parses 0 -- python3 -c "import json;json.load(open('$RUN_DIR/p5-move-one.json',encoding='utf-8'))"
+	run_step p5 batch-recorded 0 --want "batch" -- python3 -c "import json;print(json.load(open('$RUN_DIR/p5-move-one.json',encoding='utf-8')).get('batches',''))"
+}
+
+# ---------------------------------------------------------------------------
+# P6 护栏与失败面
+# ---------------------------------------------------------------------------
+phase_p6_guards() {
+	require_confirm p6
+	hdr "P6 护栏与失败面"
+	_p6_a=$(cluster_a)
+	_p6_b=$(cluster_b)
+	_p6_n1=$(first_node)
+
+	# 刚搬进 b 的机器：b 里那个 Node 是新的 → 冷却应当拦下再搬。
+	run_step p6 cooldown-blocks 3 --want "冷却" -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1"
+	run_step p6 nodes-says-not-movable 0 -- run_nf nodes --in "$_p6_b" --movable "$_p6_n1"
+	run_step p6 force-cooling-passes 0 -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1" --force-cooling
+	run_step p6 back-in-a 0 -- run_nf nodes --in "$_p6_a" "$_p6_n1"
+
+	# 推断路径：缺 --from 时按归属推断；其余错误面只记录退出码（由人对着 CLI 契约核）。
+	run_step p6 inferred-from 0 -- run_nf move --to "$_p6_a" --node "$(second_node)" --detach
+	run_step p6 unknown-name 1 -- run_nf nodes cn-not-exist
+	run_step p6 move-unknown-name 3 -- run_nf move --from "$_p6_a" --to "$_p6_b" --node cn-not-exist
+	run_any p6 bad-cluster-name run_nf move --from "$_p6_a" --to no-such-cluster --node "$_p6_n1"
+	run_any p6 same-node-twice run_nf move --from "$_p6_a" --to "$_p6_b" --node "$_p6_n1" --node "$_p6_n1"
+	manual_step p6 exit-codes-vs-contract "人工核对：坏集群名 / 同机重复给两次 / 不存在的名字，退出码与理由逐条对上 CLI 契约（本脚本只把码记进摘要，不替契约判）"
+	manual_step p6 nodes-vs-move-same-judgment "人工核对：nodes --movable 判\"能搬\"的机器，move 必须受理；判\"否/未知\"的，move 必须拒绝并给同一句理由（两边同判）"
+}
+
+# ---------------------------------------------------------------------------
+# P7 恢复演练
+# ---------------------------------------------------------------------------
+phase_p7_recovery() {
+	hdr "P7 恢复演练"
+	_p7_a=$(cluster_a)
+	_p7_n1=$(first_node)
+
+	run_step p7 hub-service-status 0 -- run_nf service status
+	run_step p7 hub-restart 0 -- run_nf service restart
+	sleep 3
+	run_step p7 status-after-hub-restart 0 --want "在线" -- run_nf status
+	run_step p7 agent-service-status 0 -- run_nf service status --node "$_p7_n1"
+	run_step p7 agent-restart 0 -- run_nf service restart --node "$_p7_n1"
+	run_step p7 agent-logs 0 -- run_nf service logs --node "$_p7_n1" --lines 20
+	run_step p7 nodes-in-cluster-service 0 -- run_nf service status --in "$_p7_a"
+
+	# 节点上把 agent 杀掉：单元是 Restart=always，应当自己回来（"断开 → 重连 → 补报"的现场）。
+	run_any p7 kill-agent ssh_node "$_p7_n1" "pkill -f 'nodeferry agent run'; true"
+	sleep 20
+	run_step p7 status-after-kill 0 --want "在线" -- run_nf status
+
+	run_any p7 recover-dry-run ssh_node "$_p7_n1" "'$NF' agent recover --dry-run"
+	manual_step p7 recover-forward-only "人工核对：agent recover 只向前收尾，不替 hub 做决定（它不该删源集群登记、不该改批次结论）"
+
+	# hub 停机窗口内提交：应当明确报"连不上 hub"（退 4），而不是假装受理。
+	run_step p7 hub-stop 0 -- systemctl stop nodeferry-hub
+	run_step p7 submit-while-down 4 -- run_nf move --from "$_p7_a" --to "$(cluster_b)" --node "$(third_node)"
+	run_step p7 hub-start 0 -- systemctl start nodeferry-hub
+	sleep 5
+	run_step p7 status-after-window 0 --want "在线" -- run_nf status
+	manual_step p7 disconnect-reconcile "人工核对：hub 重启后源集群里的孤儿 Node 登记被补删（kubectl 里看不到已搬走的那台）"
+}
+
+# ---------------------------------------------------------------------------
+# P8 生命周期
+# ---------------------------------------------------------------------------
+phase_p8_lifecycle() {
+	hdr "P8 生命周期子命令"
+	_p8_a=$(cluster_a)
+	_p8_n5=$(node_list | tail -1)
+	_p8_cand=$RUN_DIR/p1-prev-candidates.txt
+	[ -f "$_p8_cand" ] || _p8_cand=$RUN_DIR/p1-zero-candidates.txt
+
+	run_step p8 doctor-all 0 -- nf_ssh agent doctor --from-file "$_p8_cand"
+	run_step p8 doctor-report 0 -- nf_ssh agent doctor --from-file "$_p8_cand" --report "$RUN_DIR/p8-doctor.json"
+	run_step p8 service-logs-in-cluster 0 -- run_nf service logs --in "$_p8_a" --lines 20
+	run_step p8 upgrade-already-latest 0 -- nf_ssh agent upgrade --in "$_p8_a" --report "$RUN_DIR/p8-upgrade.json"
+	run_step p8 uninstall-keep-registry 0 -- nf_ssh agent uninstall --node "$_p8_n5" --keep-registry
+	run_step p8 nodes-after-uninstall 0 -- run_nf nodes
+	run_step p8 reinstall 0 -- nf_ssh agent install --node "$_p8_n5"
+	run_step p8 status-after-reinstall 0 --want "在线" -- run_nf status
+	manual_step p8 uninstall-removes-registry "人工核对：不带 --keep-registry 的 agent uninstall 会把预登记名单里的条目一并撤掉（名单是权威，不该留幽灵）"
+}
+
+# ---------------------------------------------------------------------------
+# P9 本轮专项：归属快照不再停在搬之前
+# ---------------------------------------------------------------------------
+phase_p9_identity() {
+	require_confirm p9
+	hdr "P9 专项：归属刷新、冷却、同判"
+	_p9_a=$(cluster_a)
+	_p9_b=$(cluster_b)
+	_p9_n3=$(third_node)
+
+	# 1) 搬一台，**不重启 hub、不重连**，归属必须立刻跟过去。
+	run_step p9 move-and-check 0 -- run_nf move --from "$_p9_a" --to "$_p9_b" --node "$_p9_n3"
+	refresh_status
+	run_step p9 nodes-with-identity-column 0 -- run_nf nodes "$_p9_n3" --why
+	_p9_got=$(hub_cluster_of "$_p9_n3")
+	if [ "$DRY_RUN" = 1 ]; then
+		say "[dry] p9/membership-immediate（当前视图 $_p9_got，期望 $_p9_b）"
+	elif [ "$_p9_got" = "$_p9_b" ]; then
+		printf 'p9\tmembership-immediate\t-\t-\tPASS\n' >>"$SUMMARY"
+		say "  [过] p9/搬完不重启 hub 归属就跟到 $_p9_b"
+	else
+		printf 'p9\tmembership-immediate\t-\t-\tFAIL\n' >>"$SUMMARY"
+		FAILED=$((FAILED + 1))
+		say "  [不过] p9/搬完归属还是 $_p9_got（期望 $_p9_b）"
+	fi
+
+	# 2) 冷却随后必须成立，且资产视图与提交面说法一致。
+	run_step p9 cooldown-blocks-move 3 --want "冷却" -- run_nf move --from "$_p9_b" --to "$_p9_a" --node "$_p9_n3"
+	run_step p9 movable-says-no 0 -- run_nf nodes --in "$_p9_b" --movable --why
+
+	# 3) 窗口内中断：这一步要人在跟前盯着（脚本不替你制造半途状态）。
+	manual_step p9 cutover-interrupted "人工：在 cutover 进行中打断（断电/杀 agent），随后 nodes 应显示 搬家中/未知**而不是**旧集群；恢复后按 runbook 收尾"
+
+	# 4) facts 手动刷新：回执里的身份并进视图（单调合并，旧摘要不会把它拉回去）。
+	run_step p9 facts-refresh 0 -- run_nf hub dispatch --node "$_p9_n3" --action facts --from "$_p9_b" --to "$_p9_a" --wait
+	refresh_status
+	say "  facts 刷新后 $_p9_n3 的归属：$(hub_cluster_of "$_p9_n3")（应为 $_p9_b；单调合并的乱序用例在单元测试里）"
+
+	# 5) 升级本身不改写归属、时刻不倒流。
+	run_any p9 nodes-identity-column run_nf nodes
+	manual_step p9 upgrade-keeps-identity "人工核对：agent upgrade 前后 归属采集 列不倒流（升级本身不改身份）"
+}
+
+# ---------------------------------------------------------------------------
+# P10 复位
+# ---------------------------------------------------------------------------
+phase_p10_restore() {
+	require_confirm p10
+	hdr "P10 复位（搬回 P0 基线）"
+	_p10_a=$(cluster_a)
+	_p10_b=$(cluster_b)
+
+	refresh_status
+	for _p10_n in $(node_list); do
+		_p10_want=$(baseline_cluster_of "$_p10_n")
+		_p10_got=$(hub_cluster_of "$_p10_n")
+		if [ -z "$_p10_want" ]; then
+			say "  $_p10_n：P0 基线里没有记录，跳过（请人工确认它该在哪）"
+			continue
+		fi
+		if [ "$_p10_got" = "$_p10_want" ]; then
+			say "  $_p10_n：已在 $_p10_want，无需搬回"
+			continue
+		fi
+		if [ "$_p10_got" = "?" ]; then
+			say "  $_p10_n：hub 视图里认不出（可能不在线），请人工处置"
+			continue
+		fi
+		say "  $_p10_n：$_p10_got → $_p10_want"
+		if [ "$DRY_RUN" = 1 ]; then
+			say "[dry] p10/move-back-$_p10_n: $NF move --from $_p10_got --to $_p10_want --node $_p10_n --force-cooling"
+			continue
+		fi
+		_p10_rc=0
+		# 复位必然撞冷却（刚搬过），所以显式 --force-cooling：这是"人决定搬回去"，
+		# 与 P6 里那条"冷却就该拦下"的判据不冲突。
+		run_nf move --from "$_p10_got" --to "$_p10_want" --node "$_p10_n" --force-cooling >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1 || _p10_rc=$?
+		if [ "$_p10_rc" = 0 ]; then
+			printf 'p10\tmove-back-%s\t0\t0\tPASS\n' "$_p10_n" >>"$SUMMARY"
+		else
+			printf 'p10\tmove-back-%s\t0\t%s\tFAIL\n' "$_p10_n" "$_p10_rc" >>"$SUMMARY"
+			FAILED=$((FAILED + 1))
+			say "  [不过] $_p10_n 搬回 $_p10_want 失败（退 $_p10_rc），见 p10-move-$_p10_n.out"
+		fi
+	done
+
+	run_step p10 status 0 -- run_nf status
+	run_step p10 nodes 0 -- run_nf nodes
+	run_any p10 kubectl-a kc "$_p10_a" get nodes -o wide
+	run_any p10 kubectl-b kc "$_p10_b" get nodes -o wide
+	manual_step p10 record "照手册 §7 的模板写本轮记录（只写跑过的段落），证据在本目录：$RUN_DIR"
+}
+
+# ---------------------------------------------------------------------------
+# 自检：判定逻辑本身还对不对
+# ---------------------------------------------------------------------------
+# 为什么要它：这个脚本的产出就是判据，而判定逻辑坏了最不容易发现——它会把"不过"记成"过"。
+# 自检只用 true/false/echo，不碰 nodeferry、不碰节点，几秒钟就能证明判定与汇总都还在工作。
+phase_selftest() {
+	hdr "自检：判定逻辑（不碰 nodeferry、不碰节点）"
+	run_step selftest ok-true 0 -- true
+	run_step selftest ok-false 1 -- false
+	run_step selftest ok-exit2 2 -- sh -c "echo boom >&2; exit 2"
+	run_step selftest ok-want 0 --want "hello" -- sh -c "echo hello"
+	run_step selftest ok-reject 0 --reject "oops" -- sh -c "echo fine"
+	# 下面三条**故意**不过：期望码不对 / 缺关键串 / 出现禁止串。它们必须记 FAIL，而且不能让脚本退出。
+	run_step selftest intentional-wrong-rc 0 -- false
+	run_step selftest intentional-missing-want 0 --want "绝不会出现的串" -- true
+	run_step selftest intentional-reject-hit 0 --reject "bad" -- sh -c "echo bad"
+	say "自检说明：前 5 条应为 [过]、后 3 条应为 [不过]；结论都进了 $SUMMARY。"
+	say "自检结束（故意制造的 3 条不过不计入退出码）。"
+	FAILED=0
+}
+
+# ---------------------------------------------------------------------------
+# 汇总与分发
+# ---------------------------------------------------------------------------
+print_summary() {
+	hdr "汇总"
+	if [ "$DRY_RUN" = 1 ]; then
+		say "dry-run：没有执行任何命令"
+		return
+	fi
+	say "证据目录：$RUN_DIR"
+	say "步骤数：$STEPS，未判定（人工）：$MANUAL，不过：$FAILED"
+	awk -F'\t' 'NR>1 && $5!="PASS" {printf "  %s/%s：期望 %s 实际 %s（%s）\n", $1, $2, $3, $4, $5}' "$SUMMARY"
+}
+
+case $PHASE in
+p0) phase_p0 ;;
+p1-zero) phase_p1_zero ;;
+p1-prev) phase_p1_prev ;;
+p2-upgrade) phase_p2_upgrade ;;
+p3-views) phase_p3_views ;;
+p4-single) phase_p4_single ;;
+p5-move) phase_p5_move ;;
+p6-guards) phase_p6_guards ;;
+p7-recovery) phase_p7_recovery ;;
+p8-lifecycle) phase_p8_lifecycle ;;
+p9-identity) phase_p9_identity ;;
+p10-restore) phase_p10_restore ;;
+selftest) phase_selftest ;;
+all)
+	if [ "$PATH_MODE" = zero ]; then
+		phase_p0
+		phase_p1_zero
+	else
+		phase_p0
+		phase_p1_prev
+		phase_p2_upgrade
+	fi
+	phase_p3_views
+	phase_p4_single
+	phase_p5_move
+	phase_p9_identity
+	phase_p6_guards
+	phase_p7_recovery
+	phase_p8_lifecycle
+	phase_p10_restore
+	;;
+*)
+	echo "run.sh: 不认识的阶段 $PHASE" >&2
+	usage >&2
+	exit 2
+	;;
+esac
+
+print_summary
+[ "$FAILED" = 0 ] || exit 1
+exit 0

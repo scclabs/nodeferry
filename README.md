@@ -283,7 +283,9 @@ make help    # 查看全部目标
 当前设计与契约在 `docs/refactor/`：[总体计划与边界](docs/refactor/dev-plan-by-boundary.md) ·
 [身份与协议](docs/refactor/contract-identity-protocol.md) · [提交面](docs/refactor/contract-submit.md) ·
 [动作与门禁](docs/refactor/contract-actions.md) · [CLI 与退出码](docs/refactor/contract-cli-errors.md) ·
-[机器可读报告](docs/refactor/contract-report.md) · [真机验收手册](docs/refactor/agent-acceptance-runbook.md)。
+[机器可读报告](docs/refactor/contract-report.md) · [真机验收手册](docs/refactor/agent-acceptance-runbook.md) ·
+[全流程真机验收](docs/acceptance-full-flow.md)（清零基线 + P0–P10，长期复用；采集壳在
+`tools/acceptance/run.sh`）。
 兼容范围（含唯一支持的部署形态）见 [docs/compatibility.md](docs/compatibility.md)。
 
 页头三个徽章（版本 / Go / 许可证）是**静态**的（值写在 URL 里）：本仓库是私有仓库，shields.io 的

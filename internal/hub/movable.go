@@ -66,7 +66,7 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 	// 一套慢 API 拖到超时（readiness 那边由提交方自己控制 ctx）。
 	coolCtx, cancel := context.WithTimeout(ctx, movableCoolingTimeout)
 	defer cancel()
-	skip, note := s.checkCooling(coolCtx, entry, v, srcCli, srcErr, false)
+	skip, note := s.checkCooling(coolCtx, entry, v, srcCli, false)
 	if skip == nil {
 		// note 非空 = 冷却这条判据不适用（源集群里已经没有这台机器的登记，
 		// 那正是上一次搬离成功的正常结果）。照抄 note，不要编一句"冷却通过"——

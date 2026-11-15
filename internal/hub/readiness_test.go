@@ -88,7 +88,7 @@ func TestReadinessResolvesEntriesByAllFourWays(t *testing.T) {
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return fck, nil }
 
 	for _, entry := range []string{testMachineID, testName, "198.51.100.7", "gpu-a1"} {
-		res := f.srv.readiness(context.Background(), []string{entry}, "cluster-a", []contract.Action{contract.ActionFacts}, false)
+		res := f.srv.readiness(context.Background(), []string{entry}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 		if len(res.reject) != 0 || len(res.skip) != 0 || len(res.ready) != 1 {
 			t.Fatalf("条目 %q 应当解析成功：reject=%v skip=%v ready=%v", entry, res.reject, res.skip, res.ready)
 		}
@@ -104,16 +104,16 @@ func TestReadinessRejectsUnresolvableAndDuplicates(t *testing.T) {
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("没有登记 kubeconfig") }
 
 	// 重复条目：整批拒绝（去重是调用方的责任）。
-	res := f.srv.readiness(context.Background(), []string{testName, testName}, "cluster-a", []contract.Action{contract.ActionFacts}, false)
+	res := f.srv.readiness(context.Background(), []string{testName, testName}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 	if len(res.reject) != 1 || len(res.ready) != 0 {
 		t.Fatalf("重复条目应当整批拒绝：%+v", res)
 	}
 	// 空清单。
-	if res := f.srv.readiness(context.Background(), nil, "cluster-a", nil, false); len(res.reject) != 1 {
+	if res := f.srv.readiness(context.Background(), nil, "cluster-a", false, nil, false); len(res.reject) != 1 {
 		t.Fatalf("空清单应当整批拒绝: %+v", res.reject)
 	}
 	// 解析不出来的条目（既不是 id/名字/IP，也没有集群可查）：整批拒绝。
-	res = f.srv.readiness(context.Background(), []string{"gpu-a1"}, "cluster-a", []contract.Action{contract.ActionFacts}, false)
+	res = f.srv.readiness(context.Background(), []string{"gpu-a1"}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 	if len(res.reject) != 1 || len(res.ready) != 0 {
 		t.Fatalf("读不到地址时应当整批拒绝：%+v", res)
 	}
@@ -142,12 +142,51 @@ func TestCoolingTreatsAbsentSourceRegistrationAsNotApplicable(t *testing.T) {
 	window := []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin, contract.ActionVerify}
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
 
-	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, false)
+	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
 	if len(res.ready) != 1 || len(res.skip) != 0 || len(res.reject) != 0 {
 		t.Fatalf("源集群里没有这台机器的登记时应当继续（冷却不适用）：%+v", res)
 	}
 	if len(res.notes) != 1 || !contains(res.notes[0], "冷却不适用") {
 		t.Fatalf("冷却不适用这件事要留痕（审计里要能看出为什么没判冷却）：%+v", res.notes)
+	}
+}
+
+// TestInferredFromRefusesWhenSourceHasNoRegistration 钉住推断值专属的那道核对（2026-11-15 真机）。
+//
+// 现场：cn-192-168-3-54 刚从 mlops 搬进 maas，agent 还没重连，于是 hub 手里的身份摘要仍是
+// **旧**的 mlops。此时不带 `--from` 再搬它，推断给出 mlops，而 mlops 里那条登记早在搬离时
+// 就被清掉了 → 冷却判据走"冷却不适用"（那条本是为"窗口内中断后重跑同一条命令"设计的）→
+// "刚搬来的机器不马上再搬走"这条护栏被静默摘掉。真机就是这么发现的。
+//
+// 处置：**推断值**在这一步被拒（连同一条身份快照的采集时刻），显式 `--from` 不受影响——
+// 那条路径上"源集群里没有登记"正是重跑的正常现场（见上一个测试）。
+func TestInferredFromRefusesWhenSourceHasNoRegistration(t *testing.T) {
+	f := newFixture(t)
+	f.onlineWithIdentity(t, nil) // 身份摘要说它是 cluster-a 的完整成员
+	window := []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin, contract.ActionVerify}
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
+
+	// 推断路径：拒绝，且理由要能照做（说清快照采集时刻与下一步）。
+	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", true, window, false)
+	if len(res.reject) != 1 || len(res.ready) != 0 {
+		t.Fatalf("推断出来的源集群里没有登记时应当整批拒绝：%+v", res)
+	}
+	reason := res.reject[0].GetReason()
+	for _, want := range []string{"没有这台机器的 Node 登记", "身份摘要", "--from", "nodes --why"} {
+		if !contains(reason, want) {
+			t.Errorf("拒绝理由里应含 %q，实际：%s", want, reason)
+		}
+	}
+	// 显式路径：同一条机器、同一个空集群，仍然按"冷却不适用"继续（重跑承诺不变）。
+	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
+	if len(res.ready) != 1 || len(res.reject) != 0 {
+		t.Fatalf("显式 --from 时这条登记缺失仍应继续：%+v", res)
+	}
+	// 只读批次不判冷却，因此也不做这道核对：排障要看现状时不该被挡住。
+	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", true,
+		[]contract.Action{contract.ActionFacts}, false)
+	if len(res.ready) != 1 || len(res.reject) != 0 {
+		t.Fatalf("只读批次不该被这道核对挡住：%+v", res)
 	}
 }
 
@@ -167,7 +206,7 @@ func TestCoolingJudgement(t *testing.T) {
 	f.srv.sourceNodes = func(string) (nodeReader, error) {
 		return fakeNodes{nodes: map[string]*corev1.Node{"gpu-a1": nodeAt("gpu-a1", "198.51.100.7", f.now, 10*time.Minute)}}, nil
 	}
-	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, false)
+	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
 	if len(res.skip) != 1 || len(res.reject) != 0 || len(res.ready) != 0 {
 		t.Fatalf("冷却拦截应当是「按台跳过」：%+v", res)
 	}
@@ -176,7 +215,7 @@ func TestCoolingJudgement(t *testing.T) {
 	}
 
 	// 2) force_cooling 放行，但**实测值必须留痕**。
-	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, true)
+	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, true)
 	if len(res.ready) != 1 || len(res.skip) != 0 {
 		t.Fatalf("force_cooling 应当放行：%+v", res)
 	}
@@ -188,19 +227,19 @@ func TestCoolingJudgement(t *testing.T) {
 	f.srv.sourceNodes = func(string) (nodeReader, error) {
 		return fakeNodes{nodes: map[string]*corev1.Node{"gpu-a1": nodeAt("gpu-a1", "198.51.100.7", f.now, 5*time.Hour)}}, nil
 	}
-	if res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, false); len(res.ready) != 1 {
+	if res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false); len(res.ready) != 1 {
 		t.Fatalf("年龄超过冷却期应当通过：%+v", res)
 	}
 
 	// 4) 只读批次不判冷却：即使节点刚搬来、即使集群读不到，facts 也该能跑。
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("没有登记 kubeconfig") }
-	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", []contract.Action{contract.ActionFacts}, false)
+	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 	if len(res.ready) != 1 || len(res.skip) != 0 {
 		t.Fatalf("只读批次不该被冷却拦住：%+v", res)
 	}
 
 	// 5) 判据读不到 + 窗口动作 → 按台跳过（读不到不能当通过）。
-	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, false)
+	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
 	if len(res.skip) != 1 || len(res.ready) != 0 {
 		t.Fatalf("判据读不到应当按台跳过：%+v", res)
 	}
@@ -213,7 +252,7 @@ func TestCoolingJudgement(t *testing.T) {
 	f2 := newFixtureWith(t, func(h *rolecfg.Hub) { h.Limits.Cooldown = rolecfg.Duration(0) })
 	f2.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678")
 	f2.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("冷却关掉后不该读集群") }
-	if res := f2.srv.readiness(context.Background(), []string{testName}, "cluster-a", window, false); len(res.ready) != 1 {
+	if res := f2.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false); len(res.ready) != 1 {
 		t.Fatalf("冷却为 0 时应当直接通过：%+v", res)
 	}
 }

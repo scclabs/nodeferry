@@ -197,7 +197,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	//
 	// 为什么是"整批拒绝"而不是"能跑的先跑"：一次提交的退出码必须能回答"这次动了几台"。
 	// 部分执行会让 0 与 1 之间多出一种状态，而运维拿到的只有那个数字。
-	ready := s.readiness(ctx, req.GetNodes(), fromCluster, actions, req.GetForceCooling())
+	ready := s.readiness(ctx, req.GetNodes(), fromCluster, fromInferred, actions, req.GetForceCooling())
 	if len(ready.reject) > 0 {
 		resp.Skipped = ready.reject
 		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, ready.reject, "就绪核对未通过，整批拒绝（未执行任何动作）")
@@ -326,7 +326,8 @@ type readinessResult struct {
 // 源集群成员的——刚搬来的节点不该马上再被搬走（运行示例场景 3）。
 // 读不到（源集群里没有这个 Node / kubeconfig 不可用）同样按台跳过：**判据读不到时
 // 不能当通过**，但也不该因此把别的台一起拦下。
-func (s *Server) readiness(ctx context.Context, entries []string, fromCluster string, actions []contract.Action, forceCooling bool) readinessResult {
+func (s *Server) readiness(ctx context.Context, entries []string, fromCluster string, fromInferred bool,
+	actions []contract.Action, forceCooling bool) readinessResult {
 	var res readinessResult
 	if err := resolveEntries(entries); err != nil {
 		res.reject = append(res.reject, &wire.NodeSkip{Reason: err.Error()})
@@ -336,7 +337,10 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 	// 源集群客户端按需构造：只有清单里出现"node 名"或需要读冷却判据时才用到它。
 	// 取不到客户端时**不整批拒绝**：machine-id 写法的清单完全不需要集群 API，
 	// 把"没有 kubeconfig"变成"连 facts 都跑不了"是没道理的（那一台会被按台跳过）。
-	srcCli, srcErr := s.sourceClient(fromCluster)
+	//
+	// 构造本身失败**不当成"这台没问题"**：sourceNode 在 srcCli 为 nil 时给出
+	// "源集群的登记 kubeconfig 不可用"，冷却判据照旧按"读不到 ≠ 通过"跳过这一台。
+	srcCli, _ := s.sourceClient(fromCluster)
 
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
@@ -376,7 +380,28 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 			res.ready = append(res.ready, batchNode{Entry: key, MachineID: machineID, Name: view.Name})
 			continue
 		}
-		if skip, note := s.checkCooling(ctx, key, view, srcCli, srcErr, forceCooling); skip != nil {
+		// 源集群的 Node 只读一次：下面两件事（"推断出来的源集群里有这台机器的登记吗"与冷却判据）
+		// 读的是同一个对象——读两遍不只浪费一次集群 API，还会让两件事看到不同的时刻。
+		srcNode, srcNodeErr := s.sourceNode(ctx, key, view, srcCli)
+		if fromInferred && errors.Is(srcNodeErr, errSourceNodeAbsent) {
+			// **推断值专属的一道核对**（2026-11-15 真机）：身份摘要是节点在**连接/重连时**上报的
+			// 快照，因此一台刚搬完的机器在 agent 重连之前，hub 手里的归属仍然是**旧**集群
+			// （`nodes` 那列也会这么显示）。这时冷却判据读的是旧集群，而旧集群那条登记早在
+			// 上一次搬离时就被清掉了 → 判据没有输入，`errSourceNodeAbsent` 那条"冷却不适用"
+			// 本是为"窗口内中断后重跑同一条命令"设计的，于是变成"刚搬来的机器可以马上再搬走"。
+			//
+			// 显式 `--from` 不走这条判据：那是人写下的方向，而"源集群里没有登记"在那种情况下
+			// 正是重跑的正常现场（cutover 之后登记就被清掉，而那台机器此时也已没有集群身份，
+			// 推断根本不会走到这里）。拒的是"拿一个可能过期的归属去空读冷却判据"。
+			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
+				Reason: fmt.Sprintf("推断出的源集群 %s 里没有这台机器的 Node 登记：hub 手里的身份摘要是 %s 采集的"+
+					"（agent 只在连接/重连时上报），这是一次刚完成的搬运留下的旧快照的概率很大——"+
+					"先 `nodeferry nodes --why %s` 核实它现在到底属于哪套集群，确认后显式写 --from <真实源集群>；"+
+					"不拿可能过期的归属去空读冷却判据（那等于把「刚搬来的不马上再搬走」这条护栏静默摘掉）",
+					fromCluster, identityAgeText(view, s.now()), key)})
+			continue
+		}
+		if skip, note := s.checkCoolingNode(key, view, srcNode, srcNodeErr, forceCooling); skip != nil {
 			res.skip = append(res.skip, skip)
 			continue
 		} else if note != "" {
@@ -399,6 +424,18 @@ func needsCooling(actions []contract.Action) bool {
 		}
 	}
 	return false
+}
+
+// identityAgeText 把"这份身份摘要是多久以前采的"写成一句人话。
+//
+// 拒绝/提示里要带它：归属判据读的是一个**快照**，而"快照有多旧"正是运维判断
+// "是不是刚搬完、agent 还没重连"的唯一线索（也是这套判据唯一会失准的地方）。
+func identityAgeText(view NodeView, now time.Time) string {
+	at := view.Identity.CollectedAt
+	if at.IsZero() {
+		return "未知时刻（这台没有上报过身份摘要）"
+	}
+	return fmt.Sprintf("%s（%s 前）", at.UTC().Format(time.RFC3339), roundDuration(now.Sub(at)))
 }
 
 // inferFromCluster 由每台机器的**当前归属**推断源集群（`--from` 缺省时）。
@@ -480,13 +517,20 @@ func resolveEntries(entries []string) error {
 // 判据的读法：源集群里这个 Node 对象**存在了多久**。刚搬来的节点在那个集群里是新的，
 // 因此"年龄 < 冷却期"正好等于"刚搬来，别马上再搬走"。
 // 不需要任何记账：年龄由集群自己维护（计划 §4 的"护栏先找无状态解"）。
-func (s *Server) checkCooling(ctx context.Context, entry string, view NodeView, srcCli nodeReader, srcErr error, force bool) (*wire.NodeSkip, string) {
+// checkCooling 取源集群的 Node 再判（资产视图 `nodes` 用；就绪核对走 checkCoolingNode，
+// 因为那边同一个 Node 还要先用来核对"推断出来的源集群里有没有这台机器的登记"）。
+func (s *Server) checkCooling(ctx context.Context, entry string, view NodeView, srcCli nodeReader, force bool) (*wire.NodeSkip, string) {
+	// sourceNode 保证 err == nil 时 node 一定非 nil（那条不变式写在那里）。
+	node, err := s.sourceNode(ctx, entry, view, srcCli)
+	return s.checkCoolingNode(entry, view, node, err, force)
+}
+
+// checkCoolingNode 是冷却判据的判定部分（Node 已经取好了）。
+func (s *Server) checkCoolingNode(entry string, view NodeView, node *corev1.Node, err error, force bool) (*wire.NodeSkip, string) {
 	cooldown := s.cfg.Limits.Cooldown.Std()
 	if cooldown <= 0 {
 		return nil, ""
 	}
-	// sourceNode 保证 err == nil 时 node 一定非 nil（那条不变式写在那里）。
-	node, err := s.sourceNode(ctx, entry, view, srcCli)
 	if errors.Is(err, errSourceNodeAbsent) {
 		// 源集群里**没有这台机器的登记** → 冷却这条判据没有输入，也就无从"适用"：
 		// 一个在源集群里没有登记的节点不可能是"刚搬来源集群的"。

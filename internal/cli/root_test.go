@@ -238,7 +238,7 @@ func TestArgValidators(t *testing.T) {
 	}
 }
 
-// TestMoveRequiresUsageErrors 锁住三件事：漏写 --to/--from 与"没给机器"都必须是**用法错误**
+// TestMoveRequiresUsageErrors 锁住用法错误的口径：漏写 --to 与"没给机器"都必须是**用法错误**
 // （走 isUsageErr，退出码 2），发生在加载配置、连 hub 之前——写错参数的人不该先撞上
 // "连不上 hub"，那会让人以为是环境问题。
 func TestMoveRequiresUsageErrors(t *testing.T) {
@@ -250,10 +250,10 @@ func TestMoveRequiresUsageErrors(t *testing.T) {
 		args []string
 	}{
 		{"漏写 --to", []string{"move", "--from", "cluster-a", "--node", "1.2.3.4"}},
-		{"漏写 --from", []string{"move", "--to", "cluster-b", "--node", "1.2.3.4"}},
 		{"没给机器", []string{"move", "--to", "cluster-b", "--from", "cluster-a"}},
 		{"--node 与 --nodes 同时给", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--nodes", "f.txt"}},
 		{"并发度为负", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--concurrency", "-1"}},
+		{"dispatch 漏写 --to", []string{"hub", "dispatch", "--node", "1.2.3.4", "--action", "facts", "--from", "cluster-a"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -268,6 +268,37 @@ func TestMoveRequiresUsageErrors(t *testing.T) {
 				t.Fatalf("应当是用法错误（退出码 2），实际 %v", err)
 			}
 		})
+	}
+}
+
+// TestMoveFromIsOptional 钉住 `--from` 可省（2026-11-17 拍板）：缺省时源集群由 hub 按
+// 每台机器的**当前归属**推断（CA 指纹命中注册表）。客户端因此不得再把它当用法错误拦下——
+// 它也说不出"推不出来"：在线视图只有 hub 有。
+//
+// 这里的配置是故意解析不了的：报错必须来自"读配置"，那正是参数校验**已经通过**的证据。
+func TestMoveFromIsOptional(t *testing.T) {
+	writeHomeConfig(t, "sokcet: ~/.nodeferry/hub.sock\n")
+
+	root := NewApp().NewRootCmd()
+	root.SetArgs([]string{"move", "--to", "cluster-b", "--node", "1.2.3.4"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("这份配置解析不了，应当在读配置时失败")
+	}
+	if isUsageErr(err) {
+		t.Fatalf("--from 可省，不该是用法错误: %v", err)
+	}
+	// `hub dispatch` 同一条规则。
+	root = NewApp().NewRootCmd()
+	root.SetArgs([]string{"hub", "dispatch", "--node", "1.2.3.4", "--action", "facts", "--to", "cluster-b"})
+	if err := root.Execute(); isUsageErr(err) {
+		t.Fatalf("hub dispatch 的 --from 也可省，不该是用法错误: %v", err)
+	}
+	// 而 --to 仍是必填：目标不是可推断的东西。
+	root = NewApp().NewRootCmd()
+	root.SetArgs([]string{"move", "--from", "cluster-a", "--node", "1.2.3.4"})
+	if err := root.Execute(); !isUsageErr(err) {
+		t.Fatalf("缺 --to 必须仍是用法错误，实际 %v", err)
 	}
 }
 

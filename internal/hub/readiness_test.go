@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scclabs/nodeferry/internal/version"
+	"github.com/scclabs/nodeferry/internal/wire"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -236,3 +239,186 @@ func TestNeedsCoolingOnlyForWindowActions(t *testing.T) {
 
 // contains 是 strings.Contains 的短名：本文件里到处都是"原因里必须提到判据"的断言。
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
+
+// TestSubmitInfersFromClusterWhenOmitted 钉住 `--from` 缺省时的推断（2026-11-17 拍板）：
+// 方向由**每台机器的当前归属**给出（CA 指纹命中注册表，与 `nodes` 的"身份="同一份判据），
+// 并且必须落进批次、回给调用方——报告与审计都以它为准。
+func TestSubmitInfersFromClusterWhenOmitted(t *testing.T) {
+	f := newFixture(t)
+	f.onlineRealAgent(t, nil) // cluster-a 的完整成员，且动作流可用（批次要真跑）
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
+
+	resp, err := f.srv.Submit(context.Background(), &wire.SubmitRequest{
+		ToCluster: "cluster-b", Nodes: []string{testName}, Actions: []wire.Action{wire.Action_FACTS},
+		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
+	})
+	if err != nil {
+		t.Fatalf("Submit 不该以 RPC 错误失败: %v", err)
+	}
+	if resp.GetAccepted() != 1 {
+		t.Fatalf("应当受理这一台：%+v", resp)
+	}
+	if got := resp.GetFromCluster(); got != "cluster-a" {
+		t.Errorf("推断出来的源集群应当是 cluster-a，得到 %q", got)
+	}
+	b, ok := f.srv.batches.get(resp.GetBatchId())
+	if !ok {
+		t.Fatalf("批次没登记: %s", resp.GetBatchId())
+	}
+	if b.spec.FromCluster != "cluster-a" {
+		t.Errorf("批次里记的方向必须是推断值（冷却判据读的就是它）：%q", b.spec.FromCluster)
+	}
+}
+
+// TestSubmitExplicitFromWinsOverInference：写清楚了就用写的（孤儿机器、窗口内中断、
+// 跨集群分批都靠它）——推断只是缺省路径，不能反过来把人的话吞掉。
+func TestSubmitExplicitFromWinsOverInference(t *testing.T) {
+	f := newFixture(t)
+	f.onlineRealAgent(t, nil) // 归属是 cluster-a
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
+
+	resp, err := f.srv.Submit(context.Background(), &wire.SubmitRequest{
+		FromCluster: "cluster-b", ToCluster: "cluster-a", Nodes: []string{testName},
+		Actions:       []wire.Action{wire.Action_FACTS},
+		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
+	})
+	if err != nil {
+		t.Fatalf("Submit 不该以 RPC 错误失败: %v", err)
+	}
+	if resp.GetAccepted() != 1 || resp.GetFromCluster() != "cluster-b" {
+		t.Fatalf("显式 --from 必须优先：%+v", resp)
+	}
+}
+
+// TestSubmitRefusesWhenFromCannotBeInferred 钉住"推不出来就整批拒绝，不猜方向"：
+// 猜错的代价是把批次记到别的集群上——日志、报告与冷却判据都会跟着错。
+func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, f *fixture)
+		entry string
+		want  string
+	}{
+		{
+			name:  "归属未知（没有身份摘要）",
+			setup: func(t *testing.T, f *fixture) { f.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678") },
+			entry: testName,
+			want:  "推不出源集群",
+		},
+		{
+			name: "未接入（CA 不属于任何登记集群）",
+			setup: func(t *testing.T, f *fixture) {
+				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.CAFingerprint = strings.Repeat("f", 64) })
+			},
+			entry: testName,
+			want:  "推不出源集群",
+		},
+		{
+			name: "身份不齐（join 半途）",
+			setup: func(t *testing.T, f *fixture) {
+				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.ClientCertCN = "" })
+			},
+			entry: testName,
+			want:  "推不出源集群",
+		},
+		{
+			name:  "在线视图里找不到的 node 名",
+			setup: func(t *testing.T, f *fixture) { f.onlineWithIdentity(t, nil) },
+			entry: "gpu-zzz",
+			want:  "在线视图里找不到",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.onlineWithIdentity(t, nil)
+			c.setup(t, f)
+			f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
+
+			resp, err := f.srv.Submit(context.Background(), &wire.SubmitRequest{
+				ToCluster: "cluster-b", Nodes: []string{c.entry}, Actions: []wire.Action{wire.Action_FACTS},
+				ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
+			})
+			if err != nil {
+				t.Fatalf("推不出来是「整批拒绝」，不该是 RPC 错误: %v", err)
+			}
+			if resp.GetAccepted() != 0 || len(resp.GetSkipped()) == 0 {
+				t.Fatalf("应当整批拒绝：%+v", resp)
+			}
+			if !strings.Contains(resp.GetSkipped()[0].GetReason(), c.want) {
+				t.Errorf("原因要能照做（缺 %q）：%s", c.want, resp.GetSkipped()[0].GetReason())
+			}
+			if resp.GetBatchId() != "" || len(f.srv.batches.list()) != 0 {
+				t.Error("整批拒绝不该产生批次")
+			}
+		})
+	}
+}
+
+// TestSubmitRefusesMixedClustersWithoutFrom：一次提交只记一个方向。
+// 一批分属两套集群时推断不出唯一答案——要人按集群分批，或显式写 --from。
+func TestSubmitRefusesMixedClustersWithoutFrom(t *testing.T) {
+	const otherID = "ffffffffffffffffffffffffffffffff"
+	f := newFixtureWith(t, func(cfg *rolecfg.Hub) {
+		cfg.Identity.Enrolled = append(cfg.Identity.Enrolled, rolecfg.Node{MachineID: otherID, Name: "gpu-b1"})
+	})
+	f.onlineWithIdentity(t, nil) // cluster-a
+	f.srv.sessions.hello(otherID, "gpu-b1", "198.51.100.8:45678", "0.0.0-test", f.member(func(id *nodefacts.Identity) {
+		id.CAFingerprint = strings.Repeat("b", 64) // cluster-b
+		id.ProxyUpstreams = []string{"192.0.2.2"}  // 且代理也指着 cluster-b：完整成员，不是搬家中
+	}))
+	f.srv.sessions.heartbeat(otherID)
+	f.srv.sessions.attachChannel(otherID, contract.NewGRPCChannel(nil, "b-placeholder"))
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
+
+	resp, err := f.srv.Submit(context.Background(), &wire.SubmitRequest{
+		ToCluster: "cluster-a", Nodes: []string{testName, "gpu-b1"}, Actions: []wire.Action{wire.Action_FACTS},
+		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
+	})
+	if err != nil {
+		t.Fatalf("Submit 不该以 RPC 错误失败: %v", err)
+	}
+	if resp.GetAccepted() != 0 {
+		t.Fatalf("跨集群的一批必须整批拒绝：%+v", resp)
+	}
+	if len(resp.GetSkipped()) == 0 || !strings.Contains(resp.GetSkipped()[0].GetReason(), "分属") {
+		t.Fatalf("原因要说清「分属两个集群」：%+v", resp.GetSkipped())
+	}
+}
+
+// onlineRealAgent 用**真实拨号**那条路径把一台 agent 摆上来（身份随 Hello 上报），
+// 动作流由 fakeHandlers 服务——受理后的批次会真的跑，因此推断的测试必须走这一条，
+// 占位流一被派发就崩（那是刻意的：占位流只用于"只看受理"的测试）。
+func (f *fixture) onlineRealAgent(t *testing.T, mut func(*nodefacts.Identity)) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	kp, certPEM := f.enrolled(t, ctx)
+	conn, err := f.dialWithCert(ctx, certPEM, kp)
+	if err != nil {
+		t.Fatalf("拨号失败: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := wire.NewNodeAgentClient(conn)
+	id := f.member(mut)
+	req := helloRequest()
+	req.Identity = &wire.NodeIdentity{
+		CollectedAtUnix: id.CollectedAt.Unix(),
+		CaFingerprint:   id.CAFingerprint,
+		KubeletConf:     id.KubeletConf,
+		ClientCertCn:    id.ClientCertCN,
+		ProxyUpstreams:  id.ProxyUpstreams,
+	}
+	if _, err := client.Hello(ctx, req); err != nil {
+		t.Fatalf("Hello 失败: %v", err)
+	}
+	stream, err := client.ActionChannel(ctx)
+	if err != nil {
+		t.Fatalf("开动作流失败: %v", err)
+	}
+	go func() { _ = contract.ServeActionChannel(ctx, stream, fakeHandlers{}) }()
+	waitFor(t, func() bool {
+		v, ok := f.srv.NodeView(testMachineID)
+		return ok && v.HasChannel && contract.DeriveMembership(v.Identity, f.srv.reg).Known()
+	}, "等待动作流与身份就绪")
+}

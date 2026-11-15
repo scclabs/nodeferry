@@ -219,7 +219,16 @@ nodeferry status --batch <批次 id>                          # 看进度
 nodeferry move --from A --to B --node 192.0.2.54          # 一台
 nodeferry move --from A --to B --nodes nodes.txt          # 一批（默认等它跑完）
 nodeferry move --from A --to B --nodes nodes.txt --detach # 提交即返回
+nodeferry move --to B --node 192.0.2.54                   # --from 可省：按这台的当前归属推断
 ```
+
+- `--from` **可省**：缺省时 hub 按每台机器上报的 CA 指纹在注册表里查它现在属于谁（就是 `nodes` 里
+  "身份=A"那一列的判据），用它当源集群。省掉它不影响任何护栏——冷却判据读的仍是这台机器**真正**
+  所在的集群，反而不会因为手抄错一个名字而空读。显式写下的 `--from` 优先。
+- 推断不出来时整批**拒绝**（退 3）并逐条说明原因，常见三种：这批机器分属两套集群（一次提交只能记
+  一个方向，请分批）；有机器归属未知/不完整/搬家中/未接入（`nodeferry nodes --why` 看得到）；清单里
+  写的是在线视图不认识的 node 名（按 node 名解析要读源集群的 Node 对象，而源集群正是要推断的东西）。
+  这三种场景**明确写出 `--from`** 即可继续（孤儿机器、窗口内中断、跨集群分批都靠它）。
 
 - 正常耗时**约 40 秒**/台（0.4.0 真机实测 38.4–43.2 秒/台，含当时的 Ready 等待，非 GPU 环境，见[原始记录](archive/verification.md)。
   该数字来自身份平移本身，与客户端形态无关；当前实现的 `verify` 只等本机 API 入口，不等集群侧 Ready）；

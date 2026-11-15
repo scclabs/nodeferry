@@ -36,6 +36,12 @@ type SubmitRequest struct {
 	// 批次 ID；空 = hub 生成。生成规则由 hub 定，调用方只当它是不透明标识。
 	BatchId string `protobuf:"bytes,1,opt,name=batch_id,json=batchId,proto3" json:"batch_id,omitempty"`
 	// 源集群名（冷却判据要从源集群读 Node 年龄）。
+	//
+	// **空 = 按节点当前归属推断**：hub 用节点上报的 kubelet CA 指纹命中注册表得出答案
+	// （与 `nodes` 里"身份=<集群>"是同一份判据）。推不出来时**整批拒绝**并逐条说明——
+	// 归属未知/不齐/搬家中/未接入、清单里写的是在线视图不认识的 node 名（按 node 名解析
+	// 要读源集群的 Node 对象，而源集群正是要推断的东西）、或一批分属两个集群，
+	// 这些情况都要人来写清楚，工具不猜方向。
 	FromCluster string `protobuf:"bytes,2,opt,name=from_cluster,json=fromCluster,proto3" json:"from_cluster,omitempty"`
 	// 目标集群名。
 	ToCluster string `protobuf:"bytes,3,opt,name=to_cluster,json=toCluster,proto3" json:"to_cluster,omitempty"`
@@ -171,8 +177,12 @@ type SubmitResponse struct {
 	// 受理的节点数（进入调度的台数）。
 	Accepted int32 `protobuf:"varint,2,opt,name=accepted,proto3" json:"accepted,omitempty"`
 	// 被跳过的节点与原因（就绪核对 / 冷却 / 拒绝名单）。跳过不计入失败。
-	Skipped       []*NodeSkip `protobuf:"bytes,3,rep,name=skipped,proto3" json:"skipped,omitempty"`
-	HubVersion    string      `protobuf:"bytes,4,opt,name=hub_version,json=hubVersion,proto3" json:"hub_version,omitempty"`
+	Skipped    []*NodeSkip `protobuf:"bytes,3,rep,name=skipped,proto3" json:"skipped,omitempty"`
+	HubVersion string      `protobuf:"bytes,4,opt,name=hub_version,json=hubVersion,proto3" json:"hub_version,omitempty"`
+	// 本批最终记下的源集群名。请求里没写 from_cluster 时，这里是 hub 推断出来的值。
+	//
+	// 调用方（报告、进度、审计）一律以它为准：推断值才是批次真正的方向。
+	FromCluster   string `protobuf:"bytes,5,opt,name=from_cluster,json=fromCluster,proto3" json:"from_cluster,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -231,6 +241,13 @@ func (x *SubmitResponse) GetSkipped() []*NodeSkip {
 func (x *SubmitResponse) GetHubVersion() string {
 	if x != nil {
 		return x.HubVersion
+	}
+	return ""
+}
+
+func (x *SubmitResponse) GetFromCluster() string {
+	if x != nil {
+		return x.FromCluster
 	}
 	return ""
 }
@@ -873,13 +890,14 @@ const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"\x0eclient_version\x18\b \x01(\tR\rclientVersion\x12)\n" +
 	"\x10protocol_version\x18\t \x01(\tR\x0fprotocolVersion\x12(\n" +
 	"\x10keep_source_node\x18\n" +
-	" \x01(\bR\x0ekeepSourceNode\"\x9a\x01\n" +
+	" \x01(\bR\x0ekeepSourceNode\"\xbd\x01\n" +
 	"\x0eSubmitResponse\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12\x1a\n" +
 	"\baccepted\x18\x02 \x01(\x05R\baccepted\x120\n" +
 	"\askipped\x18\x03 \x03(\v2\x16.nodeferry.v1.NodeSkipR\askipped\x12\x1f\n" +
 	"\vhub_version\x18\x04 \x01(\tR\n" +
-	"hubVersion\"U\n" +
+	"hubVersion\x12!\n" +
+	"\ffrom_cluster\x18\x05 \x01(\tR\vfromCluster\"U\n" +
 	"\bNodeSkip\x12\x12\n" +
 	"\x04node\x18\x01 \x01(\tR\x04node\x12\x1d\n" +
 	"\n" +

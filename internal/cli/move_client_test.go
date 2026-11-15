@@ -323,3 +323,36 @@ func TestMoveFollowPrintsOnlyContractStates(t *testing.T) {
 		t.Errorf("耗时应当从进行中那一刻算起（30s）:\n%s", got)
 	}
 }
+
+// TestMoveWithOmitsFromAndEchoesTheInferredOne 钉住 `--from` 缺省时的两件事：
+//
+//   - 请求里 `from_cluster` **留空**：推断是 hub 的判断（在线视图在它那边，客户端看不到），
+//     客户端自己猜一个就等于把"推不出来"变成一句编出来的方向；
+//   - 打印与报告里的方向用 **hub 回答的那个值**并标明是推断——推断值才是批次真正的方向，
+//     而冷却判据读的正是它。
+func TestMoveWithOmitsFromAndEchoesTheInferredOne(t *testing.T) {
+	app, out, _ := moveApp()
+	report := filepath.Join(t.TempDir(), "move.json")
+	hub := &fakeSubmitHub{
+		submitResp: &wire.SubmitResponse{BatchId: "b-9", Accepted: 1, FromCluster: "cluster-a"},
+		watchErr:   errors.New("--detach 不该订阅事件流"),
+	}
+	if err := app.moveWith(context.Background(), hub, moveRequest{
+		nodes: []string{"cn-1"}, to: "cluster-b", detach: true, reportFile: report,
+	}, 0); err != nil {
+		t.Fatalf("--detach 应当成功返回: %v", err)
+	}
+	if got := hub.gotRequest.GetFromCluster(); got != "" {
+		t.Errorf("--from 缺省时请求里必须留空（推断在 hub 侧），实际 %q", got)
+	}
+	if !strings.Contains(out.String(), "方向：cluster-a → cluster-b（源集群按机器归属推断）") {
+		t.Errorf("方向要用 hub 推断出来的值并标明是推断，实际:\n%s", out.String())
+	}
+	raw, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatalf("读报告失败: %v", err)
+	}
+	if !strings.Contains(string(raw), `"from": "cluster-a"`) {
+		t.Errorf("报告里记的方向必须是推断值，实际:\n%s", raw)
+	}
+}

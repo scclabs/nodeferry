@@ -171,31 +171,53 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	uid, addr := peerUnixInfo(ctx)
 	resp := &wire.SubmitResponse{HubVersion: version.Version}
 
+	// —— 源集群：写清楚就用写的，没写就按归属推断 ——
+	//
+	// `--from` 曾经是必填（理由：批次要记方向，冷却判据读的正是源集群里 Node 的年龄）。
+	// 但那个答案 hub 本来就有：每台机器的归属由它上报的 kubelet CA 指纹命中注册表得出
+	// （`nodes` 里"身份=<集群>"那一列，同一份判据在 `movableOf` 里也在用）。让操作者
+	// 抄一遍不只是多余——冷却判据读的就是他抄的那个名字，抄成一个存在但不相干的集群时，
+	// 判据会以"源集群里没有这台机器的登记"空读通过（见 checkCooling 的 errSourceNodeAbsent），
+	// 护栏被静默旁路。改成推断后这个输入变成 hub 自己核对过的答案。
+	fromCluster := strings.TrimSpace(req.GetFromCluster())
+	fromInferred := false
+	if fromCluster == "" {
+		var inferSkips []*wire.NodeSkip
+		fromCluster, inferSkips = s.inferFromCluster(ctx, req.GetNodes())
+		if len(inferSkips) > 0 {
+			resp.Skipped = inferSkips
+			s.auditSubmit(req, uid, addr, fromCluster, false, 0, inferSkips, "源集群推不出来，整批拒绝（未执行任何动作）")
+			return resp, nil
+		}
+		fromInferred = true
+	}
+	resp.FromCluster = fromCluster
+
 	// —— 就绪核对：任一节点不通过即整批拒绝（契约 §3.2）——
 	//
 	// 为什么是"整批拒绝"而不是"能跑的先跑"：一次提交的退出码必须能回答"这次动了几台"。
 	// 部分执行会让 0 与 1 之间多出一种状态，而运维拿到的只有那个数字。
-	ready := s.readiness(ctx, req.GetNodes(), req.GetFromCluster(), actions, req.GetForceCooling())
+	ready := s.readiness(ctx, req.GetNodes(), fromCluster, actions, req.GetForceCooling())
 	if len(ready.reject) > 0 {
 		resp.Skipped = ready.reject
-		s.auditSubmit(req, uid, addr, 0, ready.reject, "就绪核对未通过，整批拒绝（未执行任何动作）")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, ready.reject, "就绪核对未通过，整批拒绝（未执行任何动作）")
 		return resp, nil
 	}
 	nodes := ready.ready
 	if len(nodes) == 0 {
 		// 全被冷却拦下：与整批拒绝一样"什么都没做"，但原因逐条在 skipped 里。
 		resp.Skipped = ready.skip
-		s.auditSubmit(req, uid, addr, 0, ready.skip, "全部节点被冷却拦下（未执行任何动作）")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, ready.skip, "全部节点被冷却拦下（未执行任何动作）")
 		return resp, nil
 	}
-	if _, err := s.reg.Get(req.GetFromCluster()); err != nil {
-		resp.Skipped = []*wire.NodeSkip{{Reason: fmt.Sprintf("源集群 %q 不在注册表里：%v", req.GetFromCluster(), err)}}
-		s.auditSubmit(req, uid, addr, 0, resp.Skipped, "源集群未知，整批拒绝")
+	if _, err := s.reg.Get(fromCluster); err != nil {
+		resp.Skipped = []*wire.NodeSkip{{Reason: fmt.Sprintf("源集群 %q 不在注册表里：%v", fromCluster, err)}}
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "源集群未知，整批拒绝")
 		return resp, nil
 	}
 	if _, err := s.reg.Get(req.GetToCluster()); err != nil {
 		resp.Skipped = []*wire.NodeSkip{{Reason: fmt.Sprintf("目标集群 %q 不在注册表里：%v", req.GetToCluster(), err)}}
-		s.auditSubmit(req, uid, addr, 0, resp.Skipped, "目标集群未知，整批拒绝")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "目标集群未知，整批拒绝")
 		return resp, nil
 	}
 
@@ -205,7 +227,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	}
 	spec := BatchSpec{
 		ID:           batchID,
-		FromCluster:  req.GetFromCluster(),
+		FromCluster:  fromCluster,
 		ToCluster:    req.GetToCluster(),
 		Nodes:        nodes,
 		Actions:      actions,
@@ -217,7 +239,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	b, err := s.batches.create(spec)
 	if err != nil {
 		resp.Skipped = []*wire.NodeSkip{{Reason: err.Error()}}
-		s.auditSubmit(req, uid, addr, 0, resp.Skipped, "批次登记失败，整批拒绝")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "批次登记失败，整批拒绝")
 		return resp, nil
 	}
 	if !s.acquireBatch() {
@@ -226,7 +248,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		s.batches.discard(batchID)
 		reason := fmt.Sprintf("已有批次在运行（%s）：一次迁移同一时刻只允许一个批次，请等它结束或先查 `status`", s.runningBatchID())
 		resp.Skipped = []*wire.NodeSkip{{Reason: reason}}
-		s.auditSubmit(req, uid, addr, 0, resp.Skipped, "批次锁争用，整批拒绝")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "批次锁争用，整批拒绝")
 		return resp, nil
 	}
 
@@ -240,7 +262,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	if len(ready.notes) > 0 {
 		verdict += "；" + strings.Join(ready.notes, "；")
 	}
-	s.auditSubmit(req, uid, addr, len(nodes), ready.skip, verdict)
+	s.auditSubmit(req, uid, addr, fromCluster, fromInferred, len(nodes), ready.skip, verdict)
 	go s.runBatch(b, actions)
 	return resp, nil
 }
@@ -377,6 +399,58 @@ func needsCooling(actions []contract.Action) bool {
 		}
 	}
 	return false
+}
+
+// inferFromCluster 由每台机器的**当前归属**推断源集群（`--from` 缺省时）。
+//
+// 判据与 `nodes` 的"身份=<集群>"、`movableOf` 的归属完全同源：
+// `contract.DeriveMembership` 用节点上报的 kubelet CA 指纹命中注册表。
+//
+// 刻意**不要源集群客户端**：要推断的正是源集群，而按 node 名解析要读源集群的 Node 对象——
+// 那就是先有鸡还是先有蛋。machine-id / 已登记名字 / IP 三种写法在在线视图里就能定下来；
+// 只有"在线视图不认识的 node 名"推不出来，那时让人显式写 `--from` 才是诚实的。
+//
+// 推不出来整批拒绝（与"源集群不在注册表里"同一处置）：一次提交只记一个方向，
+// 而猜错方向的代价是把批次记到别的集群上——日志与冷却判据都会跟着错。
+func (s *Server) inferFromCluster(ctx context.Context, entries []string) (string, []*wire.NodeSkip) {
+	if err := resolveEntries(entries); err != nil {
+		return "", []*wire.NodeSkip{{Reason: err.Error()}}
+	}
+	cluster := ""
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		key := strings.TrimSpace(entry)
+		if seen[key] {
+			continue // 重复已由 resolveEntries 判为整批拒绝
+		}
+		seen[key] = true
+
+		machineID, view, ok := s.lookupEntry(ctx, key, nil)
+		if !ok {
+			return "", []*wire.NodeSkip{{Node: entry, Reason: fmt.Sprintf(
+				"推不出源集群：%q 在在线视图里找不到（按 node 名解析要读源集群的 Node 对象，而源集群正是要推断的东西）——"+
+					"请显式写 --from <这些机器现在属于的集群>", key)}}
+		}
+		m := contract.DeriveMembership(view.Identity, s.reg)
+		if !m.Known() {
+			return "", []*wire.NodeSkip{{Node: entry, MachineId: machineID, Reason: fmt.Sprintf(
+				"推不出源集群：这台机器的归属是「%s」（%s）——请显式写 --from <这些机器现在属于的集群>；"+
+					"先看清现状可用 `nodeferry nodes --why`", membershipWord(m), m.Reason)}}
+		}
+		if cluster == "" {
+			cluster = m.Cluster
+			continue
+		}
+		if cluster != m.Cluster {
+			return "", []*wire.NodeSkip{{Node: entry, MachineId: machineID, Reason: fmt.Sprintf(
+				"推不出唯一方向：这一批分属 %s 与 %s——一次提交只能记一个方向，请按集群分批，或显式写 --from", cluster, m.Cluster)}}
+		}
+	}
+	if cluster == "" {
+		// 清单全空/重复的场景已在 resolveEntries 挡下；这里只是兜底。
+		return "", []*wire.NodeSkip{{Reason: "推不出源集群：清单里没有可用的机器"}}
+	}
+	return cluster, nil
 }
 
 // resolveEntries 做清单的语法核对：非空、无空行、无重复。
@@ -684,13 +758,14 @@ func (s *Server) nodeStatusOf(ctx context.Context, v NodeView, withMovable bool)
 //
 // 为什么审计只记决策、不记全量动作：动作的事实源在节点；hub 这边"谁在什么时候提交了
 // 什么、受理了几台、为什么拒绝"才是它独有的信息。把它全记下来是排障与复盘的最小必要集。
-func (s *Server) auditSubmit(req *wire.SubmitRequest, uid, addr string, accepted int, skipped []*wire.NodeSkip, verdict string) {
+func (s *Server) auditSubmit(req *wire.SubmitRequest, uid, addr, fromCluster string, fromInferred bool,
+	accepted int, skipped []*wire.NodeSkip, verdict string) {
 	reasons := make([]string, 0, len(skipped))
 	for _, sk := range skipped {
 		reasons = append(reasons, fmt.Sprintf("%s(%s): %s", sk.GetNode(), sk.GetMachineId(), sk.GetReason()))
 	}
 	s.log.Info("提交受理", "verdict", verdict, "callerUid", uid, "callerAddr", addr,
-		"from", req.GetFromCluster(), "to", req.GetToCluster(), "nodes", len(req.GetNodes()),
+		"from", fromCluster, "fromInferred", fromInferred, "to", req.GetToCluster(), "nodes", len(req.GetNodes()),
 		"accepted", accepted, "forceCooling", req.GetForceCooling(),
 		"clientVersion", req.GetClientVersion(), "protocol", req.GetProtocolVersion(),
 		"skipped", strings.Join(reasons, "; "))

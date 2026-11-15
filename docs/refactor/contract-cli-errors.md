@@ -47,8 +47,8 @@
 | `hub serve` | hub 常驻：节点面 mTLS + 本机提交面 unix socket（唯一监听方） | 只读 `nodeferry.yaml` | 0 / 1 |
 | `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `nodeferry.yaml` | 0 / 1 / 2 |
 | `hub token list` | 列出已签出凭据的 machine-id（**不打印 token 本身**） | 只读 `nodeferry.yaml` | 0 / 1 |
-| `move --to <目标集群> --from <源集群> (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度） | 只读 `nodeferry.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
-| `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] --from <源> --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态） | 只读 `nodeferry.yaml`（提交面 + hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
+| `move --to <目标集群> [--from <源集群>] (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度）。`--from` 可省：缺省时 hub 按每台的**当前归属**推断（CA 指纹命中注册表），同一批必须同属一个集群且都是完整成员，否则整批拒绝（退 3）并逐条说明；显式写下的 `--from` 始终优先 | 只读 `nodeferry.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
+| `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] [--from <源>] --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态）。`--from` 与 `move` 同一条规则（可省、缺省按归属推断、推不出来整批拒绝） | 只读 `nodeferry.yaml`（提交面 + hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
 | `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `nodeferry.yaml`（允许"还没填完"） | 0 / 1 |
 | `hub init --kubeconfig <文件>... [--listen <IP>] [--dry-run] [--report <文件\|->]` | 执行机：登记集群 → 定 `listen.address` → 建 CA 与服务端证书 → 成文并安装单元 → 起服务 → 自检（**组合命令**，调用 `config init` / `ca init` 的同一份实现） | 读写 `nodeferry.yaml`（可以还不存在） | 0 / 1 / 2 / 4 |
 | `agent install (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 逐台：SSH 推二进制（sha256 校验）并探测 machine-id → **一批一次**登记 `identity.enrolled` 并重启 hub（名单不重启不生效）→ 逐台取/签凭据（经 stdin 投放，不落节点磁盘）→ 节点本机装二进制、写 `agent.yaml`、装单元 → `agent run --once` 接入自检 → 起服务；一台失败不停，末尾汇总（端口默认交给 `ssh`，即 22 或 `~/.ssh/config`） | `nodeferry.yaml`（写 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |

@@ -47,13 +47,15 @@ func (a *App) newMoveCmd() *cobra.Command {
 		nodes []string
 	)
 	cmd := &cobra.Command{
-		Use:   "move --to <目标集群> --from <源集群> (--node <机器> | --nodes <文件>)",
+		Use:   "move --to <目标集群> [--from <源集群>] (--node <机器> | --nodes <文件>)",
 		Short: "把节点搬到目标集群（提交给 hub，并跟着看进度）",
 		Long: `把一台或多台节点搬到 --to 指定的集群：提交给 hub，然后跟着看进度。
 
   --node          可重复给多台；一台也是一批（护栏照常生效）
   --nodes         清单文件，每行一台，# 注释（不是逗号列表）
-  --from / --to   必填：批次记录方向，冷却判据读源集群里 Node 的年龄
+  --to            必填：要搬到哪个集群
+  --from          可省：缺省按每台机器的当前归属推断（CA 指纹命中注册表），同一批必须同属一个集群；
+                  推不出来时整批拒绝并逐条说明（归属未知/不齐/搬家中/未接入、node 名认不出、跨集群一批）
 
 默认流水线 prep → cutover → join → verify，由 hub 按现场决定；重跑安全（已搬完的只做验收）。
 --detach 只提交不跟随；--report 把机器可读结论写成 JSON（给 - 则进 stdout，进度改走 stderr）。
@@ -77,10 +79,6 @@ func (a *App) newMoveCmd() *cobra.Command {
 			if strings.TrimSpace(to) == "" {
 				return usagef("缺 --to：要搬到哪个集群（用注册表里的集群名；`nodeferry config check` 能看到有哪些）")
 			}
-			if strings.TrimSpace(from) == "" {
-				return usagef("缺 --from：这些机器现在属于哪个集群。批次要记录方向，冷却判据读的也正是源集群里 Node 的年龄" +
-					"（不确定就先跑 `nodeferry hub dispatch --node <机器> --action facts` 看现状）")
-			}
 			if concurrency < 0 {
 				return usagef("--concurrency 不能为负（0 = 用 hub 配置里的窗口宽度）")
 			}
@@ -98,7 +96,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&to, "to", "", "目标集群名（注册表里的名字）（必填）")
-	f.StringVar(&from, "from", "", "源集群名（这些机器现在属于的集群）（必填）")
+	f.StringVar(&from, "from", "", "源集群名；缺省按每台机器的当前归属推断（推不出来时会整批拒绝并说明）")
 	f.StringArrayVar(&nodeFlag, "node", nil, "要搬的机器（machine-id / 预登记名字 / IP / node 名），可重复给多台")
 	f.StringVar(&nodesFile, "nodes", "", "节点清单文件（每行一台，# 注释）；不是逗号列表（逗号列表是 hub dispatch --nodes）")
 	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度：只影响 cutover；0 = 用 hub 配置值，只能收窄")
@@ -228,6 +226,17 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**（照上面的逐条原因处理后重跑）"))
 	}
 	batchID := resp.GetBatchId()
+	// 方向以 **hub 记下的**为准：`--from` 缺省时那个值是 hub 按归属推断出来的，
+	// 报告与进度都得用它——用调用方的输入会在推断场景下写出一个空方向。
+	direction := resp.GetFromCluster()
+	if strings.TrimSpace(direction) == "" {
+		direction = req.from
+	}
+	inferredNote := ""
+	if req.from == "" {
+		inferredNote = "（源集群按机器归属推断）"
+	}
+	fmt.Fprintf(out, "方向：%s → %s%s\n", direction, req.to, inferredNote)
 	fmt.Fprintf(out, "已受理：批次 %s，节点 %d 台，动作 %s\n",
 		batchID, resp.GetAccepted(), actionsTextOf(nil))
 	// 被按台跳过的（冷却）打在 stderr：受理了但没跑的那几台，正是事后最容易被误读的地方。
@@ -238,7 +247,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		fmt.Fprintf(out, "已提交（未跟随）：nodeferry status --batch %s\n", batchID)
 		// detach 时报告只能写"已受理"这一刻的快照：批次还在跑，结论未定。
 		a.emitReport(req.reportFile, newMoveReport(version.Version,
-			&wire.BatchStatus{BatchId: batchID, FromCluster: req.from, ToCluster: req.to, State: "running"},
+			&wire.BatchStatus{BatchId: batchID, FromCluster: direction, ToCluster: req.to, State: "running"},
 			resp.GetSkipped()))
 		return nil
 	}
@@ -254,7 +263,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		// 不得当成失败，也不得盲目重发）。
 		// "结果未知"正是最需要留痕的现场：报告照样落一份，state 写 unknown。
 		a.emitReport(req.reportFile, newMoveReport(version.Version,
-			&wire.BatchStatus{BatchId: batchID, FromCluster: req.from, ToCluster: req.to, State: "unknown"},
+			&wire.BatchStatus{BatchId: batchID, FromCluster: direction, ToCluster: req.to, State: "unknown"},
 			resp.GetSkipped()))
 		return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
 			"批次 %s 的最终状态取不到（%v；跟随过程: %v）：结果未知，先 `nodeferry status --batch %s` 看，再决定下一步",

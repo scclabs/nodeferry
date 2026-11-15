@@ -218,7 +218,7 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&nodeList, "nodes", "", "目标机器列表（逗号分隔，中英文逗号都认；等价于重复写 --node）")
 	cmd.Flags().StringVar(&action, "action", "", "单个动作（facts / prep / cutover / join / verify / reset）；与 --actions 二选一")
 	cmd.Flags().StringVar(&actionsText, "actions", "", "动作序列（逗号分隔，按给定顺序执行），例如 prep,cutover,join,verify")
-	cmd.Flags().StringVar(&from, "from", "", "源集群名（注册表里的短名）（必填）")
+	cmd.Flags().StringVar(&from, "from", "", "源集群名（注册表里的短名）；缺省按每台机器的当前归属推断（推不出来时会整批拒绝并说明）")
 	cmd.Flags().StringVar(&to, "to", "", "目标集群名（注册表里的短名）（必填）")
 	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只影响 cutover；0 = 用 hub 配置值，只能收窄）")
 	cmd.Flags().BoolVar(&forceCooling, "force-cooling", false, "一次性放行被冷却拦下的节点（审计里会记下实测年龄）")
@@ -266,9 +266,11 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(req.from) == "" || strings.TrimSpace(req.to) == "" {
-		return usagef("缺 --from/--to：批次记录方向（冷却判据要读源集群）；先写清楚，别让日志留下一个不知道从哪搬到哪的批次")
+	if strings.TrimSpace(req.to) == "" {
+		return usagef("缺 --to：要下发到哪个集群（批次记录方向；`nodeferry config check` 能看到有哪些）")
 	}
+	// --from 可省：与 `move` 同一条规则（hub 按机器归属推断；推不出来整批拒绝并说明）。
+	// 这里不再拦"缺 --from"——那是**服务端的**判断，客户端说不了（它看不到在线视图）。
 
 	loadedMove, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
@@ -305,6 +307,15 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 		}
 		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**"))
 	}
+	direction := resp.GetFromCluster()
+	if strings.TrimSpace(direction) == "" {
+		direction = req.from
+	}
+	inferredNote := ""
+	if strings.TrimSpace(req.from) == "" {
+		inferredNote = "（源集群按机器归属推断）"
+	}
+	fmt.Fprintf(a.Out, "方向: %s → %s%s\n", direction, req.to, inferredNote)
 	fmt.Fprintf(a.Out, "已受理: 批次 %s，节点 %s，动作 %s\n",
 		resp.GetBatchId(), strings.Join(req.nodes, ","), actionsTextOf(actions))
 	// 被按台跳过的（冷却）也要打出来：受理了但没跑的那几台，正是事后最容易被误读的地方。

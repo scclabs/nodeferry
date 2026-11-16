@@ -105,7 +105,7 @@ type MoveClient struct {
 // validate 校验客户端设置：超时要么不限（0），要么是个像样的等待时长。
 func (m MoveClient) validate() error {
 	if t := m.Timeout.Std(); t != 0 && t < time.Second {
-		return fmt.Errorf("move.timeout = %s 太小（要么不写 = 不限制，要么给个像样的时长，例如 30m）", m.Timeout)
+		return fmt.Errorf("move.timeout = %s is too small (leave it unset for no limit, or give a reasonable duration, e.g. 30m)", m.Timeout)
 	}
 	return nil
 }
@@ -126,14 +126,14 @@ func (l Listen) validate() error {
 	ip := net.ParseIP(addr)
 	switch {
 	case addr == "":
-		errs = append(errs, errors.New("listen.address 不能为空：hub 必须绑一个节点能连到的具体 IP（契约 §4）；"+
-			"绑 0.0.0.0 会让「绑在哪块网卡」取决于机器，节点连不上时也看不出原因"))
+		errs = append(errs, errors.New("listen.address must not be empty: the hub must bind a concrete IP the nodes can reach (contract §4); "+
+			"binding 0.0.0.0 makes the bound interface depend on the machine, and when nodes cannot connect the cause is not visible"))
 	case ip == nil:
-		errs = append(errs, fmt.Errorf("listen.address %q 不是 IP：域名由各台机器各自解析，"+
-			"等于把「绑哪块网卡」交给解析结果，因此这里只收 IP 字面量（示例 192.0.2.10）", l.Address))
+		errs = append(errs, fmt.Errorf("listen.address %q is not an IP: each machine resolves a name on its own, "+
+			"which hands the choice of bound interface to resolution; so only literal IPs are accepted here (example 192.0.2.10)", l.Address))
 	case ip.IsUnspecified():
-		errs = append(errs, fmt.Errorf("listen.address %q 是未指定地址：绑 0.0.0.0/:: 会让证书 SAN 与"+
-			"「节点该连哪里」都失去确定的判断对象", l.Address))
+		errs = append(errs, fmt.Errorf("listen.address %q is an unspecified address: binding 0.0.0.0/:: leaves the certificate SAN and "+
+			"'where nodes should connect' without a definite target", l.Address))
 	}
 	if err := validatePort("listen.port", l.Port); err != nil {
 		errs = append(errs, err)
@@ -146,17 +146,17 @@ func (l Listen) validate() error {
 func validatePort(field string, port int) error {
 	switch {
 	case port < 1 || port > 65535:
-		return fmt.Errorf("%s = %d 越界（1-65535）", field, port)
+		return fmt.Errorf("%s = %d is out of range (1-65535)", field, port)
 	case port < 1024:
-		return fmt.Errorf("%s = %d 是特权端口：hub 不该以 root 运行", field, port)
+		return fmt.Errorf("%s = %d is a privileged port: the hub should not run as root", field, port)
 	case port >= nodePortRange[0] && port <= nodePortRange[1]:
-		return fmt.Errorf("%s = %d 落在 NodePort 段 %d-%d：登记集群里任何一个 NodePort 服务都可能占着它（契约 §4）",
+		return fmt.Errorf("%s = %d is inside the NodePort range %d-%d: any NodePort service in a registered cluster may be using it (contract §4)",
 			field, port, nodePortRange[0], nodePortRange[1])
 	case port >= ephemeralRange[0] && port <= ephemeralRange[1]:
-		return fmt.Errorf("%s = %d 落在 Linux 临时端口段 %d-%d：hub 主动连节点时内核分配的源端口就在这里，"+
-			"监听它等于跟内核抢（契约 §4）", field, port, ephemeralRange[0], ephemeralRange[1])
+		return fmt.Errorf("%s = %d is inside the Linux ephemeral port range %d-%d: the source ports the kernel assigns when the hub connects out to nodes are here, "+
+			"so listening on it competes with the kernel (contract §4)", field, port, ephemeralRange[0], ephemeralRange[1])
 	case slices.Contains(k8sFixedPorts, port):
-		return fmt.Errorf("%s = %d 是 Kubernetes 组件的固定端口：hub 与组件同机时会撞", field, port)
+		return fmt.Errorf("%s = %d is a fixed Kubernetes component port: it collides when the hub runs on the same machine as the component", field, port)
 	}
 	return nil
 }
@@ -185,27 +185,27 @@ type Limits struct {
 func (l Limits) validate() error {
 	var errs []error
 	if l.CutoverConcurrency < 1 || l.CutoverConcurrency > MaxCutoverConcurrency {
-		errs = append(errs, fmt.Errorf("limits.cutoverConcurrency = %d 越界（1-%d）：并发是不可逆窗口的真实宽度，"+
-			"0 或负数不是「不限」而是永远拿不到槽位，超过 %d 则是笔误", l.CutoverConcurrency, MaxCutoverConcurrency, MaxCutoverConcurrency))
+		errs = append(errs, fmt.Errorf("limits.cutoverConcurrency = %d is out of range (1-%d): concurrency is the real width of the irreversible window; "+
+			"0 or negative does not mean unlimited but means never acquiring a slot, and above %d is a typo", l.CutoverConcurrency, MaxCutoverConcurrency, MaxCutoverConcurrency))
 	}
 	if l.PrepConcurrency < 1 || l.PrepConcurrency > MaxPrepConcurrency {
-		errs = append(errs, fmt.Errorf("limits.prepConcurrency = %d 越界（1-%d）", l.PrepConcurrency, MaxPrepConcurrency))
+		errs = append(errs, fmt.Errorf("limits.prepConcurrency = %d is out of range (1-%d)", l.PrepConcurrency, MaxPrepConcurrency))
 	}
 	if l.Cooldown.Std() < 0 {
-		errs = append(errs, fmt.Errorf("limits.cooldown = %s 不能为负", l.Cooldown))
+		errs = append(errs, fmt.Errorf("limits.cooldown = %s must not be negative", l.Cooldown))
 	}
 	if l.APIQPS < 1 || l.APIQPS > MaxAPIQPS {
-		errs = append(errs, fmt.Errorf("limits.apiQPS = %d 越界（1-%d）：%d 与 client-go 的默认值一样低，"+
-			"会让批次看起来像卡住；超过 %d 则是在拿 apiserver 的稳定性换速度", l.APIQPS, MaxAPIQPS, 5, MaxAPIQPS))
+		errs = append(errs, fmt.Errorf("limits.apiQPS = %d is out of range (1-%d): %d is as low as the client-go default, "+
+			"which makes batches look stuck; above %d trades apiserver stability for speed", l.APIQPS, MaxAPIQPS, 5, MaxAPIQPS))
 	}
 	if l.APIBurst < 1 || l.APIBurst > MaxAPIBurst {
-		errs = append(errs, fmt.Errorf("limits.apiBurst = %d 越界（1-%d）", l.APIBurst, MaxAPIBurst))
+		errs = append(errs, fmt.Errorf("limits.apiBurst = %d is out of range (1-%d)", l.APIBurst, MaxAPIBurst))
 	}
 	if l.APIBurst < l.APIQPS {
 		// Burst < QPS 是可以跑的，但意味着"瞬时只能放 QPS 里的一小部分"，
 		// 与"给突发留余量"的意图相反，几乎总是配置写颠倒了。
-		errs = append(errs, fmt.Errorf("limits.apiBurst = %d 小于 limits.apiQPS = %d：突发额度应当不小于稳态速率"+
-			"（写反了会让每个请求都排队）", l.APIBurst, l.APIQPS))
+		errs = append(errs, fmt.Errorf("limits.apiBurst = %d is less than limits.apiQPS = %d: the burst allowance should not be below the steady rate "+
+			"(reversed, every request would queue)", l.APIBurst, l.APIQPS))
 	}
 	return errors.Join(errs...)
 }
@@ -241,7 +241,7 @@ func (in Identity) Validate() error {
 	var errs []error
 	for i, c := range in.AllowedCIDRs {
 		if _, _, err := net.ParseCIDR(strings.TrimSpace(c)); err != nil {
-			errs = append(errs, fmt.Errorf("identity.allowedCIDRs[%d] 的 %q 不是合法网段: %w（要写成 CIDR，例如 192.0.2.0/24；写成单个 IP 或主机名都会被拒绝）", i, c, err))
+			errs = append(errs, fmt.Errorf("identity.allowedCIDRs[%d] %q is not a valid network: %w (write it as CIDR, e.g. 192.0.2.0/24; a single IP or a hostname is rejected)", i, c, err))
 		}
 	}
 	enrolled := make(map[string]string, len(in.Enrolled))
@@ -250,11 +250,11 @@ func (in Identity) Validate() error {
 			where := fmt.Sprintf("%s[%d]", field, i)
 			id, err := identity.CanonicalMachineID(n.MachineID)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("%s 的 machineId %q 非法: %w", where, n.MachineID, err))
+				errs = append(errs, fmt.Errorf("%s machineId %q is invalid: %w", where, n.MachineID, err))
 				continue
 			}
 			if prev, dup := out[id]; dup {
-				errs = append(errs, fmt.Errorf("%s 与 %s 重复登记同一台机器（machine-id %s）", where, prev, id))
+				errs = append(errs, fmt.Errorf("%s and %s register the same machine twice (machine-id %s)", where, prev, id))
 				continue
 			}
 			out[id] = where
@@ -272,8 +272,8 @@ func (in Identity) Validate() error {
 			continue // 合法性已在上面报过，这里不重复报
 		}
 		if where, both := enrolled[id]; both {
-			errs = append(errs, fmt.Errorf("identity.revoked[%d] 的 machine-id %s 也出现在 %s："+
-				"同一台机器不能既被预登记又被拒绝，请删掉其中一条", i, id, where))
+			errs = append(errs, fmt.Errorf("identity.revoked[%d] machine-id %s also appears in %s: "+
+				"the same machine cannot be both pre-registered and revoked; remove one of them", i, id, where))
 		}
 	}
 	return errors.Join(errs...)
@@ -327,11 +327,11 @@ func (in Identity) CanAccept(machineID string) (Node, bool) {
 func (h *Hub) Enroll(machineID, name, note string) (changed bool, err error) {
 	id, err := identity.CanonicalMachineID(machineID)
 	if err != nil {
-		return false, fmt.Errorf("machine-id %q 非法: %w", machineID, err)
+		return false, fmt.Errorf("machine-id %q is invalid: %w", machineID, err)
 	}
 	if _, revoked := h.Identity.IsRevoked(id); revoked {
-		return false, fmt.Errorf("machine-id %s 在 identity.revoked 名单里：同一台机器不能既被预登记又被拒绝。"+
-			"要重新接入请先从 revoked 里删掉它（那是人的决定，不是工具的决定）", id)
+		return false, fmt.Errorf("machine-id %s is in the identity.revoked list: the same machine cannot be both pre-registered and revoked. "+
+			"to re-admit it, first remove it from revoked (that is a human decision, not the tool's)", id)
 	}
 	for i := range h.Identity.Enrolled {
 		cur, cerr := identity.CanonicalMachineID(h.Identity.Enrolled[i].MachineID)
@@ -369,7 +369,7 @@ func (h *Hub) Enroll(machineID, name, note string) (changed bool, err error) {
 func (h *Hub) Revoke(machineID string) (changed bool, err error) {
 	id, err := identity.CanonicalMachineID(machineID)
 	if err != nil {
-		return false, fmt.Errorf("machine-id %q 非法: %w", machineID, err)
+		return false, fmt.Errorf("machine-id %q is invalid: %w", machineID, err)
 	}
 	kept := make([]Node, 0, len(h.Identity.Enrolled))
 	for i := range h.Identity.Enrolled {
@@ -477,7 +477,7 @@ func (h Hub) Validate() error {
 	}
 	if v := strings.TrimSpace(h.MinAgentVersion); v != "" {
 		if _, err := version.Parse(v); err != nil {
-			errs = append(errs, fmt.Errorf("minAgentVersion %q 不是版本号（留空表示跟随 hub 自身版本）: %w", h.MinAgentVersion, err))
+			errs = append(errs, fmt.Errorf("minAgentVersion %q is not a version number (leave empty to follow the hub's own version): %w", h.MinAgentVersion, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -487,7 +487,7 @@ func (h Hub) Validate() error {
 func (h Hub) Registry() (*registry.Registry, error) {
 	r, err := registry.New(h.Clusters)
 	if err != nil {
-		return nil, fmt.Errorf("clusters 配置非法: %w", err)
+		return nil, fmt.Errorf("clusters configuration is invalid: %w", err)
 	}
 	return r, nil
 }
@@ -512,10 +512,10 @@ func (h Hub) Cluster(name string) (registry.Cluster, bool) {
 func (h Hub) KubeconfigPath(cluster string) (string, error) {
 	name := strings.TrimSpace(cluster)
 	if name == "" {
-		return "", errors.New("集群名为空：kubeconfig 的落点是「目录 + 集群名 + .conf」，名字不能省")
+		return "", errors.New("cluster name is empty: the kubeconfig location is 'directory + cluster name + .conf', so the name cannot be omitted")
 	}
 	if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
-		return "", fmt.Errorf("集群名 %q 不能包含路径分隔符（它是文件名的一部分）", cluster)
+		return "", fmt.Errorf("cluster name %q must not contain a path separator (it is part of a file name)", cluster)
 	}
 	dir := strings.TrimSpace(h.KubeconfigDir)
 	if dir == "" {
@@ -537,7 +537,7 @@ func (h Hub) EffectiveMinAgentVersion(self string) (string, error) {
 		v = strings.TrimSpace(self)
 	}
 	if _, err := version.Parse(v); err != nil {
-		return "", fmt.Errorf("最低 agent 版本 %q 不是 x.y.z 版本号（配置留空时取 hub 自身版本 %q）: %w",
+		return "", fmt.Errorf("minimum agent version %q is not an x.y.z version number (when left empty the hub's own version %q is used): %w",
 			v, self, err)
 	}
 	return v, nil

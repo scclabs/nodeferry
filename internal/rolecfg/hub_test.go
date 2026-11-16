@@ -68,15 +68,15 @@ func TestListenValidation(t *testing.T) {
 		wantErr string // 空串 = 期望通过
 	}{
 		{"默认端口 + 具体 IP", "192.0.2.10", 27443, ""},
-		{"空地址", "", 27443, "listen.address 不能为空"},
-		{"0.0.0.0", "0.0.0.0", 27443, "未指定地址"},
-		{"域名", "exec-01.example.invalid", 27443, "不是 IP"},
-		{"特权端口", "192.0.2.10", 80, "特权端口"},
+		{"空地址", "", 27443, "listen.address must not be empty"},
+		{"0.0.0.0", "0.0.0.0", 27443, "is an unspecified address"},
+		{"域名", "exec-01.example.invalid", 27443, "is not an IP"},
+		{"特权端口", "192.0.2.10", 80, "privileged port"},
 		{"NodePort 段", "192.0.2.10", 31000, "NodePort"},
-		{"临时端口段", "192.0.2.10", 40000, "临时端口段"},
-		{"k8s 固定端口", "192.0.2.10", 6443, "Kubernetes 组件"},
-		{"越界", "192.0.2.10", 70000, "越界"},
-		{"显式写 0", "192.0.2.10", 0, "越界"},
+		{"临时端口段", "192.0.2.10", 40000, "ephemeral port range"},
+		{"k8s 固定端口", "192.0.2.10", 6443, "Kubernetes component port"},
+		{"越界", "192.0.2.10", 70000, "out of range"},
+		{"显式写 0", "192.0.2.10", 0, "out of range"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,7 +172,7 @@ func TestRosterValidation(t *testing.T) {
 				{MachineID: testMachineA},
 				{MachineID: "01234567-89ab-cdef-0123-456789abcdef"}, // 归一化后与上一条相同
 			}},
-			want: "重复登记",
+			want: "register the same machine twice",
 		},
 		{
 			name: "同时在两份名单",
@@ -180,12 +180,12 @@ func TestRosterValidation(t *testing.T) {
 				Enrolled: []rolecfg.Node{{MachineID: testMachineA}},
 				Revoked:  []rolecfg.Node{{MachineID: testMachineA}},
 			},
-			want: "不能既被预登记又被拒绝",
+			want: "cannot be both pre-registered and revoked",
 		},
 		{
 			name: "非法 machine-id",
 			in:   rolecfg.Identity{Enrolled: []rolecfg.Node{{MachineID: "gpu-a1"}}},
-			want: "非法",
+			want: "is invalid",
 		},
 		{
 			name: "空名单合法",
@@ -303,7 +303,7 @@ func TestHubValidateReportsAllProblemsAtOnce(t *testing.T) {
 	if err == nil {
 		t.Fatal("应当报错")
 	}
-	for _, want := range []string{"listen.address", "临时端口段", "log.level", "cutoverConcurrency"} {
+	for _, want := range []string{"listen.address", "ephemeral port range", "log.level", "cutoverConcurrency"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("一次应当报出所有问题，缺少 %q：%v", want, err)
 		}
@@ -331,10 +331,10 @@ func TestLimitsRateLimitsValidation(t *testing.T) {
 		burst   int
 		wantErr string
 	}{
-		{"QPS 为 0（错误信息要解释为什么 5 也算低）", 0, 100, "看起来像卡住"},
-		{"写反了", 200, 50, "写反"},
-		{"QPS 越界", rolecfg.MaxAPIQPS + 1, 100, "越界"},
-		{"Burst 越界", 50, rolecfg.MaxAPIBurst + 1, "越界"},
+		{"QPS 为 0（错误信息要解释为什么 5 也算低）", 0, 100, "look stuck"},
+		{"写反了", 200, 50, "reversed"},
+		{"QPS 越界", rolecfg.MaxAPIQPS + 1, 100, "out of range"},
+		{"Burst 越界", 50, rolecfg.MaxAPIBurst + 1, "out of range"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

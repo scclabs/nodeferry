@@ -178,7 +178,7 @@ func TestReadMachineID(t *testing.T) {
 			t.Fatal("两个来源都缺失时必须报错（契约：绝不生成随机值）")
 		}
 		msg := err.Error()
-		for _, want := range []string{midPath, uuidPath, "拒绝启动"} {
+		for _, want := range []string{midPath, uuidPath, "refuse to start"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("错误信息里应包含 %q，便于照着排查；实际: %s", want, msg)
 			}

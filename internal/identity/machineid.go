@@ -44,14 +44,14 @@ func CanonicalMachineID(raw string) (string, error) {
 	}, strings.ToLower(raw))
 
 	if cleaned == "" {
-		return "", fmt.Errorf("machine-id %q 去掉空白与 '-' 后为空：容器镜像里 /etc/machine-id 常是空文件，此时应由 ReadMachineID 回退 product_uuid，而不是把空串当作身份", raw)
+		return "", fmt.Errorf("machine-id %q is empty after removing whitespace and '-': in container images /etc/machine-id is often an empty file, in which case ReadMachineID should fall back to product_uuid instead of treating the empty string as the identity", raw)
 	}
 	if len(cleaned) != machineIDHexLen {
-		return "", fmt.Errorf("machine-id %q 规范化后是 %d 位，应为 %d 位十六进制（16 字节，形如 0123456789abcdef0123456789abcdef）：请确认读的是 /etc/machine-id 或 /sys/class/dmi/id/product_uuid，而不是 hostname 之类的文件", raw, len(cleaned), machineIDHexLen)
+		return "", fmt.Errorf("machine-id %q is %d digits after normalization, but must be %d hex digits (16 bytes, e.g. 0123456789abcdef0123456789abcdef): confirm it was read from /etc/machine-id or /sys/class/dmi/id/product_uuid, not a file such as the hostname", raw, len(cleaned), machineIDHexLen)
 	}
 	for i := 0; i < len(cleaned); i++ {
 		if !isHexDigit(cleaned[i]) {
-			return "", fmt.Errorf("machine-id %q 规范化后在位置 %d 出现非十六进制字符 %q：16 字节的值只可能由 0-9a-f 组成，出现别的字符说明文件内容不是 machine-id", raw, i, string(cleaned[i]))
+			return "", fmt.Errorf("machine-id %q has a non-hex character %q at position %d after normalization: a 16-byte value can only consist of 0-9a-f, so another character means the file is not a machine-id", raw, string(cleaned[i]), i)
 		}
 	}
 	return cleaned, nil
@@ -107,22 +107,22 @@ func (p Paths) ReadMachineID() (string, error) {
 
 	for _, src := range sources {
 		if src.path == "" {
-			reasons = append(reasons, fmt.Sprintf("%s: 路径未配置（Paths 里该字段为空，未配置的路径不会被当作默认路径去读）", src.kind))
+			reasons = append(reasons, fmt.Sprintf("%s: path not configured (the field is empty in Paths; an unconfigured path is not read as a default path)", src.kind))
 			continue
 		}
 		raw, err := os.ReadFile(src.path)
 		if err != nil {
-			reasons = append(reasons, fmt.Sprintf("%s（%s）: 读取失败: %v", src.kind, src.path, err))
+			reasons = append(reasons, fmt.Sprintf("%s (%s): read failed: %v", src.kind, src.path, err))
 			continue
 		}
 		id, err := CanonicalMachineID(string(raw))
 		if err != nil {
-			reasons = append(reasons, fmt.Sprintf("%s（%s）: 内容不可用: %v", src.kind, src.path, err))
+			reasons = append(reasons, fmt.Sprintf("%s (%s): content unusable: %v", src.kind, src.path, err))
 			continue
 		}
 		return id, nil
 	}
 
-	return "", fmt.Errorf("拿不到本机 machine-id，agent 应拒绝启动（契约 §2.1：绝不生成随机值）。逐个来源的结果：%s。下一步：在节点上确认 `cat %s` 有 32 位十六进制内容（空的就执行 systemd-machine-id-setup），或确认 `cat %s` 可读（DMI 通常需要 root，容器里可能没挂载 /sys/class/dmi/id）；补齐后重启 agent，若该机器是预先登记过的，还要保证 hub 侧预登记名单里的值与这里读出来的一致",
+	return "", fmt.Errorf("cannot obtain the local machine-id, so the agent must refuse to start (contract §2.1: never generate a random value). Result per source: %s. Next step: on the node, confirm `cat %s` has 32 hex characters (if empty, run systemd-machine-id-setup), or confirm `cat %s` is readable (DMI usually needs root, and containers may not mount /sys/class/dmi/id); after fixing, restart the agent, and if this machine was pre-registered, also make sure the value in the hub pre-registration list matches the one read here",
 		strings.Join(reasons, "；"), defaultMachineIDFile, defaultProductUUIDFile)
 }

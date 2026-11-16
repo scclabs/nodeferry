@@ -72,10 +72,10 @@ func (v Semver) String() string {
 func Parse(s string) (Semver, error) {
 	raw := strings.TrimSpace(s)
 	if raw == "" {
-		return Semver{}, fmt.Errorf("版本号为空")
+		return Semver{}, fmt.Errorf("version is empty")
 	}
 	if strings.HasPrefix(raw, "v") || strings.HasPrefix(raw, "V") {
-		return Semver{}, fmt.Errorf("版本号 %q 带了 v 前缀：v 只属于 git tag，版本号本身写 x.y.z（例如 0.6.1）", s)
+		return Semver{}, fmt.Errorf("version %q has a v prefix: v belongs only to git tags; write the version itself as x.y.z (e.g. 0.6.1)", s)
 	}
 
 	var v Semver
@@ -83,27 +83,27 @@ func Parse(s string) (Semver, error) {
 	if i := strings.IndexByte(body, '+'); i >= 0 {
 		v.Meta = body[i+1:]
 		body = body[:i]
-		if err := validIdentifiers("构建元数据", v.Meta); err != nil {
+		if err := validIdentifiers("build metadata", v.Meta); err != nil {
 			return Semver{}, err
 		}
 	}
 	if i := strings.IndexByte(body, '-'); i >= 0 {
 		v.Pre = body[i+1:]
 		body = body[:i]
-		if err := validIdentifiers("预发布标识", v.Pre); err != nil {
+		if err := validIdentifiers("pre-release identifier", v.Pre); err != nil {
 			return Semver{}, err
 		}
 	}
 
 	parts := strings.Split(body, ".")
 	if len(parts) != 3 {
-		return Semver{}, fmt.Errorf("版本号 %q 不是三段（要 x.y.z，例如 0.6.1）", s)
+		return Semver{}, fmt.Errorf("version %q is not three parts (need x.y.z, e.g. 0.6.1)", s)
 	}
 	dst := []*int{&v.Major, &v.Minor, &v.Patch}
 	for i, p := range parts {
 		n, err := parseNum(p)
 		if err != nil {
-			return Semver{}, fmt.Errorf("版本号 %q 的第 %d 段「%s」非法：%w", s, i+1, p, err)
+			return Semver{}, fmt.Errorf("version %q part %d '%s' is invalid: %w", s, i+1, p, err)
 		}
 		*dst[i] = n
 	}
@@ -113,19 +113,19 @@ func Parse(s string) (Semver, error) {
 // parseNum 只接受十进制数字，且拒绝前导零（语义版本的硬要求：`01` 与 `1` 会给出两种写法）。
 func parseNum(s string) (int, error) {
 	if s == "" {
-		return 0, fmt.Errorf("为空")
+		return 0, fmt.Errorf("is empty")
 	}
 	for _, r := range s {
 		if r < '0' || r > '9' {
-			return 0, fmt.Errorf("只能是十进制数字")
+			return 0, fmt.Errorf("must be decimal digits only")
 		}
 	}
 	if len(s) > 1 && s[0] == '0' {
-		return 0, fmt.Errorf("不能有前导零")
+		return 0, fmt.Errorf("must not have leading zeros")
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
-		return 0, fmt.Errorf("超出可表示范围")
+		return 0, fmt.Errorf("out of representable range")
 	}
 	return n, nil
 }
@@ -133,17 +133,17 @@ func parseNum(s string) (int, error) {
 // validIdentifiers 校验 `-`/`+` 之后的部分：由 `.` 分隔的非空标识符，字符限 [0-9A-Za-z-]。
 func validIdentifiers(what, s string) error {
 	if s == "" {
-		return fmt.Errorf("%s为空（`-`/`+` 之后必须有内容）", what)
+		return fmt.Errorf("%s is empty (`-`/`+` must be followed by content)", what)
 	}
 	for _, id := range strings.Split(s, ".") {
 		if id == "" {
-			return fmt.Errorf("%s %q 里有空的标识符（连续两个 `.`）", what, s)
+			return fmt.Errorf("%s %q has an empty identifier (two consecutive `.`)", what, s)
 		}
 		for _, r := range id {
 			switch {
 			case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-':
 			default:
-				return fmt.Errorf("%s %q 里出现非法字符 %q（只允许 [0-9A-Za-z-] 与 `.` 分隔）", what, s, string(r))
+				return fmt.Errorf("%s %q contains illegal character %q (only [0-9A-Za-z-] and `.` as separator are allowed)", what, s, string(r))
 			}
 		}
 	}
@@ -249,18 +249,18 @@ type ProtocolVersion struct {
 func ParseProtocol(s string) (ProtocolVersion, error) {
 	raw := strings.TrimSpace(s)
 	if raw == "" {
-		return ProtocolVersion{}, fmt.Errorf("协议版本为空")
+		return ProtocolVersion{}, fmt.Errorf("protocol version is empty")
 	}
 	parts := strings.Split(raw, ".")
 	if len(parts) != 2 {
-		return ProtocolVersion{}, fmt.Errorf("协议版本 %q 必须是 major.minor 两段（例如 1.0）：patch 不参与协议协商", s)
+		return ProtocolVersion{}, fmt.Errorf("protocol version %q must have two parts major.minor (e.g. 1.0): patch does not take part in protocol negotiation", s)
 	}
 	var v ProtocolVersion
 	dst := []*int{&v.Major, &v.Minor}
 	for i, p := range parts {
 		n, err := parseNum(p)
 		if err != nil {
-			return ProtocolVersion{}, fmt.Errorf("协议版本 %q 的第 %d 段「%s」非法：%w", s, i+1, p, err)
+			return ProtocolVersion{}, fmt.Errorf("protocol version %q part %d '%s' is invalid: %w", s, i+1, p, err)
 		}
 		*dst[i] = n
 	}
@@ -280,7 +280,7 @@ func (v ProtocolVersion) Compatible(o ProtocolVersion) bool { return v.Major == 
 func CurrentProtocol() ProtocolVersion {
 	v, err := ParseProtocol(Protocol)
 	if err != nil {
-		panic(fmt.Sprintf("version.Protocol 常量非法（%q）：%v", Protocol, err))
+		panic(fmt.Sprintf("version.Protocol constant is invalid (%q): %v", Protocol, err))
 	}
 	return v
 }

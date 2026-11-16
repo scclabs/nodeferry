@@ -41,27 +41,27 @@ func TestDiscoverRowsAlignsByIPThenName(t *testing.T) {
 	}
 	rows := discoverRows(nodes, online, "maas")
 	if len(rows) != 4 {
-		t.Fatalf("每台集群 Node 都要出现在表里：%+v", rows)
+		t.Fatalf("every cluster Node must appear in the table: %+v", rows)
 	}
 	byName := map[string]discoverRow{}
 	for _, r := range rows {
 		byName[r.Name] = r
 	}
 	if got := byName["cn-1"].State; got != discoverEnrolled {
-		t.Errorf("cn-1 按 IP 对上，应当已接入，得到 %q", got)
+		t.Errorf("cn-1 matches by IP, should be enrolled, got %q", got)
 	}
 	if got := byName["cn-2"].State; got != discoverCandidate {
-		t.Errorf("cn-2 在线视图里没有，应当是候选，得到 %q", got)
+		t.Errorf("cn-2 is not in the online view, should be a candidate, got %q", got)
 	}
 	if got := byName["cn-3"].State; got != discoverEnrolled {
-		t.Errorf("没有 InternalIP 时按名字对齐：应当已接入，得到 %q", got)
+		t.Errorf("without InternalIP, match by name: should be enrolled, got %q", got)
 	}
 	if got := byName["cn-10"].State; got != discoverConflict {
-		t.Errorf("归属别的集群要单独一类（不能当成候选去装），得到 %q", got)
+		t.Errorf("belonging to another cluster must be its own class (not a candidate to install), got %q", got)
 	}
 	// 自然序：cn-2 要在 cn-10 前面（给人看的清单，顺序错了会被当成数据错了）。
 	if rows[1].Name != "cn-2" || rows[2].Name != "cn-3" {
-		t.Errorf("排序应当是自然序：%v", []string{rows[0].Name, rows[1].Name, rows[2].Name, rows[3].Name})
+		t.Errorf("sort should be natural order: %v", []string{rows[0].Name, rows[1].Name, rows[2].Name, rows[3].Name})
 	}
 }
 
@@ -72,7 +72,7 @@ func TestDiscoverRowsMachineIDNote(t *testing.T) {
 		"maas",
 	)
 	if !strings.Contains(rows[0].Note, "01234567") {
-		t.Errorf("已接入的机器要能看出是哪一台（machine-id 短号）：%q", rows[0].Note)
+		t.Errorf("an enrolled machine must show which one it is (short machine-id): %q", rows[0].Note)
 	}
 	// 在线但身份没上报：要提醒升级 agent，而不是含糊地说"已接入"。
 	rows = discoverRows(
@@ -81,7 +81,7 @@ func TestDiscoverRowsMachineIDNote(t *testing.T) {
 		"maas",
 	)
 	if !strings.Contains(rows[0].Note, "identity") {
-		t.Errorf("身份读不到要说出来：%q", rows[0].Note)
+		t.Errorf("an unreadable identity must be reported: %q", rows[0].Note)
 	}
 }
 
@@ -93,7 +93,7 @@ func TestDiscoverUnknownClusterIsUsageError(t *testing.T) {
 	err := root.ExecuteContext(context.Background())
 	// 本机没有配置时读不出集群名（那是 1），有配置时是用法错（2）：两种都不能"发现 0 台"。
 	if err == nil {
-		t.Fatal("未知集群名必须报错，不能静默发现 0 台")
+		t.Fatal("an unknown cluster name must error, not silently discover 0 machines")
 	}
 }
 
@@ -102,10 +102,10 @@ func TestDiscoverUsageErrors(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"没给 --in", []string{"nodes", "--discover"}},
-		{"和 --movable 一起用", []string{"nodes", "--discover", "--in", "maas", "--movable"}},
-		{"和 --why 一起用", []string{"nodes", "--discover", "--in", "maas", "--why"}},
-		{"带了位置参数", []string{"nodes", "--discover", "--in", "maas", "cn-1"}},
+		{"missing --in", []string{"nodes", "--discover"}},
+		{"combined with --movable", []string{"nodes", "--discover", "--in", "maas", "--movable"}},
+		{"combined with --why", []string{"nodes", "--discover", "--in", "maas", "--why"}},
+		{"with a positional argument", []string{"nodes", "--discover", "--in", "maas", "cn-1"}},
 	}
 	for _, c := range cases {
 		roleHome(t)
@@ -114,7 +114,7 @@ func TestDiscoverUsageErrors(t *testing.T) {
 		root.SetArgs(c.args)
 		err := root.ExecuteContext(context.Background())
 		if err == nil || !isUsageErr(err) {
-			t.Errorf("%s：应当是用法错误（退出码 2），实际 %v", c.name, err)
+			t.Errorf("%s: should be a usage error (exit code 2), got %v", c.name, err)
 		}
 	}
 }
@@ -131,13 +131,13 @@ func TestPrintDiscoverPlainOnlyPrintsCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := strings.TrimSpace(stdout.String()); got != "192.0.2.12\ncn-3" {
-		t.Errorf("stdout 应当是可直接喂 install 的候选清单：%q", got)
+		t.Errorf("stdout should be a candidate list that can be fed directly to install: %q", got)
 	}
 	if strings.Contains(stdout.String(), "192.0.2.11") || strings.Contains(stdout.String(), "192.0.2.20") {
-		t.Errorf("已接入与归属别的集群都不该进清单：%q", stdout.String())
+		t.Errorf("enrolled and other-cluster machines must not appear in the list: %q", stdout.String())
 	}
 	if !strings.Contains(stderr.String(), "2 candidate(s)") {
-		t.Errorf("汇总要走 stderr（否则 stdout 不是干净的清单）：%q", stderr.String())
+		t.Errorf("the summary must go to stderr (otherwise stdout is not a clean list): %q", stderr.String())
 	}
 }
 
@@ -152,7 +152,7 @@ func TestDiscoverRowsAgainstWireView(t *testing.T) {
 	online := nodeRows(nodes)
 	rows := discoverRows([]corev1.Node{k8sNode("cn-1", "192.0.2.11")}, online, "maas")
 	if rows[0].State != discoverEnrolled {
-		t.Errorf("在线视图里的机器应当被判为已接入：%+v（online=%+v）", rows[0], online)
+		t.Errorf("a machine in the online view should be judged enrolled: %+v (online=%+v)", rows[0], online)
 	}
 }
 
@@ -175,9 +175,9 @@ func TestDiscoverRowsAlignsByIPWhenAddressCarriesAgentPort(t *testing.T) {
 		state[r.Name] = r.State
 	}
 	if got := state["cn-1"]; got != discoverEnrolled {
-		t.Errorf("地址带端口时也必须按 IP 对齐，cn-1 应当已接入，得到 %q", got)
+		t.Errorf("with a port in the address, must still match by IP; cn-1 should be enrolled, got %q", got)
 	}
 	if got := state["cn-2"]; got != discoverCandidate {
-		t.Errorf("在线视图里没有的才是候选，得到 %q", got)
+		t.Errorf("only machines absent from the online view are candidates, got %q", got)
 	}
 }

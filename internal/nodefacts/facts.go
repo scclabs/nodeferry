@@ -88,12 +88,12 @@ func (f Facts) Identity() Identity {
 
 // EnvFacts 是节点的环境类事实，全部来自只读命令。
 type EnvFacts struct {
-	CgroupVersion  string            `json:"cgroupVersion"` // 期望 cgroup2fs
+	CgroupVersion  string            `json:"cgroupVersion"` // want cgroup2fs
 	KernelRelease  string            `json:"kernelRelease"` // uname -r
-	SwapOn         int               `json:"swapOn"`        // 开启 swap 的设备数，-1 表示无法判定
+	SwapOn         int               `json:"swapOn"`        // number of swap devices enabled; -1 means undetermined
 	NftOK          bool              `json:"nftOk"`
 	HostResolvable bool              `json:"hostResolvable"`
-	Sysctl         map[string]string `json:"sysctl"` // 关键内核参数的实际值
+	Sysctl         map[string]string `json:"sysctl"` // actual values of key kernel parameters
 
 	ContainerdActive        bool   `json:"containerdActive"`
 	ContainerdEnabled       bool   `json:"containerdEnabled"`
@@ -129,8 +129,8 @@ type EnvFacts struct {
 // GPUFacts 是节点的 GPU 相关事实，全部只读。
 // 它们回答的是“目标集群的 GPU Operator 会不会动这台机器的驱动”。
 type GPUFacts struct {
-	Devices    int `json:"devices"`    // /dev/nvidia* 的个数
-	PCIDevices int `json:"pciDevices"` // lspci 里 NVIDIA(10de) 设备的个数
+	Devices    int `json:"devices"`    // count of /dev/nvidia*
+	PCIDevices int `json:"pciDevices"` // count of NVIDIA (10de) devices in lspci
 	// NvidiaSMI 是 nvidia-smi 的路径；为空表示宿主上没有它。
 	// 这是分水岭：目标集群 operator 会在宿主上跑 nvidia-smi，成功就判 pre-installed 不碰驱动，
 	// 失败则会 cordon/drain 后 rmmod 并重装驱动。

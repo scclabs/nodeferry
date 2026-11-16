@@ -482,7 +482,7 @@ func wireActionOf(a contract.Action) wire.Action {
 func entryLabel(sk *wire.NodeSkip) string {
 	node := sk.GetNode()
 	if node == "" {
-		node = "(清单)"
+		node = "(manifest)"
 	}
 	if id := sk.GetMachineId(); id != "" {
 		return node + " (" + id + ")"

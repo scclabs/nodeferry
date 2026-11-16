@@ -23,11 +23,11 @@ func TestAgentInstallUsageErrors(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"没有给目标", []string{"agent", "install"}},
-		{"--node 与 --from-file 同时给", []string{"agent", "install", "--node", "cn-1", "--from-file", "nodes.txt"}},
-		{"--local 带 --node", []string{"agent", "install", "--local", "--node", "cn-1"}},
-		{"--local 带 --report", []string{"agent", "install", "--local", "--report", "r.json"}},
-		{"--local 带 --ssh-user", []string{"agent", "install", "--local", "--ssh-user", "ops"}},
+		{"no target given", []string{"agent", "install"}},
+		{"--node and --from-file together", []string{"agent", "install", "--node", "cn-1", "--from-file", "nodes.txt"}},
+		{"--local with --node", []string{"agent", "install", "--local", "--node", "cn-1"}},
+		{"--local with --report", []string{"agent", "install", "--local", "--report", "r.json"}},
+		{"--local with --ssh-user", []string{"agent", "install", "--local", "--ssh-user", "ops"}},
 	}
 	for _, c := range cases {
 		roleHome(t)
@@ -37,7 +37,7 @@ func TestAgentInstallUsageErrors(t *testing.T) {
 		root.SetArgs(c.args)
 		err := root.ExecuteContext(context.Background())
 		if err == nil || !isUsageErr(err) {
-			t.Errorf("%s：应当是用法错误（退出码 2），实际 %v", c.name, err)
+			t.Errorf("%s: should be a usage error (exit code 2), got %v", c.name, err)
 		}
 	}
 }
@@ -49,21 +49,21 @@ func TestAgentInstallLocalKeepsStdoutCleanOnFailure(t *testing.T) {
 	app := NewApp()
 	var out, errOut bytes.Buffer
 	app.Out, app.ErrOut = &out, &errOut
-	app.In = strings.NewReader("这不是一份凭据\n")
+	app.In = strings.NewReader("this is not a credential\\n")
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"agent", "install", "--local"})
 
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatal("凭据不可用时必须失败")
+		t.Fatal("must fail when the credential is unusable")
 	}
 	if out.Len() != 0 {
-		t.Errorf("stdout 必须留空（它是机器可读通道），得到：%q", out.String())
+		t.Errorf("stdout must stay empty (it is the machine-readable channel), got: %q", out.String())
 	}
 }
 
 func TestInstallErrMapsExitCodes(t *testing.T) {
 	if err := installErr(&lifecycle.InstallResult{Nodes: []lifecycle.NodeResult{{Host: "cn-1"}}}, nil); err != nil {
-		t.Errorf("全部成功应当返回 nil，得到 %v", err)
+		t.Errorf("all success should return nil, got %v", err)
 	}
 	// 只连不上：退 5（那些机器没有被碰过）。
 	unreachable := &lifecycle.InstallResult{Nodes: []lifecycle.NodeResult{
@@ -72,27 +72,27 @@ func TestInstallErrMapsExitCodes(t *testing.T) {
 	err := installErr(unreachable, nil)
 	code, ok := exitCodeOf(err)
 	if !ok || code != exitcode.NodeUnreachable {
-		t.Errorf("只有节点连不上时应当退 %d，得到 code=%d ok=%v err=%v", exitcode.NodeUnreachable, code, ok, err)
+		t.Errorf("only unreachable nodes should exit %d, got code=%d ok=%v err=%v", exitcode.NodeUnreachable, code, ok, err)
 	}
 	// hub 重启后提交面没回来：未执行 + 退 4（不能因为“节点有 Err”就算成 1）
 	hubDown := &lifecycle.InstallResult{Nodes: []lifecycle.NodeResult{
-		{Host: "cn-1", Err: exitcode.Wrap(exitcode.HubUnreachable, errors.New("重启后 hub 的提交面还没回来"))},
+		{Host: "cn-1", Err: exitcode.Wrap(exitcode.HubUnreachable, errors.New("the hub submit surface had not returned after restart"))},
 	}}
 	err = installErr(hubDown, nil)
 	if code, ok := exitCodeOf(err); !ok || code != exitcode.HubUnreachable {
-		t.Errorf("hub 没回来应当退 %d，得到 code=%d ok=%v err=%v", exitcode.HubUnreachable, code, ok, err)
+		t.Errorf("hub not back should exit %d, got code=%d ok=%v err=%v", exitcode.HubUnreachable, code, ok, err)
 	}
 	// 有人在节点上执行失败：退 1，**即使另有机器连不上**（有东西被碰过就该去现场看）。
 	both := &lifecycle.InstallResult{Nodes: []lifecycle.NodeResult{
 		{Host: "cn-1", Unreachable: true, Err: errors.New("ssh: no route to host")},
-		{Host: "cn-2", Err: errors.New("agent 服务起不来")},
+		{Host: "cn-2", Err: errors.New("agent service failed to start")},
 	}}
 	err = installErr(both, nil)
 	if code, ok := exitCodeOf(err); ok && code == exitcode.NodeUnreachable {
-		t.Errorf("混着失败时必须优先报 1（有机器被碰过）：得到 %d %v", code, err)
+		t.Errorf("mixed failures must report 1 first (a machine was touched): got %d %v", code, err)
 	}
 	if !strings.Contains(err.Error(), "failed while running") {
-		t.Errorf("错误文本要说清是哪一类失败：%v", err)
+		t.Errorf("the error text must say which kind of failure: %v", err)
 	}
 }
 
@@ -105,7 +105,7 @@ func TestAgentInstallReportCarriesPerNodeOperations(t *testing.T) {
 				Host: "cn-1", MachineID: "0123456789abcdef0123456789abcdef",
 				Changed: true, Enrolled: true, Service: lifecycle.ServiceActive,
 				Started: started, Finished: time.Now(),
-				Steps: []lifecycle.Step{{Name: "安装到节点本机", State: lifecycle.StepDone, Reason: "就位"}},
+				Steps: []lifecycle.Step{{Name: "install on the node", State: lifecycle.StepDone, Reason: "in place"}},
 			},
 			{
 				Host: "cn-2", Unreachable: true, Err: errors.New("ssh: connect to host cn-2: No route to host"),
@@ -115,31 +115,31 @@ func TestAgentInstallReportCarriesPerNodeOperations(t *testing.T) {
 	}
 	rep := newAgentInstallReport(res, nil, started)
 	if rep.Schema != ReportSchema || rep.Kind != ReportKindAgentInstall {
-		t.Fatalf("报告头不对：%+v", rep)
+		t.Fatalf("report header is wrong: %+v", rep)
 	}
 	if len(rep.Operations) != 2 {
-		t.Fatalf("每台一条 operations[]，得到 %d", len(rep.Operations))
+		t.Fatalf("one operations[] entry per machine, got %d", len(rep.Operations))
 	}
 	ok := rep.Operations[0]
 	if ok.Result != lifecycle.StepDone || !ok.Changed || ok.MachineID == "" || len(ok.Steps) != 1 {
-		t.Errorf("成功的机器要记全（result/changed/machineId/steps）：%+v", ok)
+		t.Errorf("successful machines must be fully recorded (result/changed/machineId/steps): %+v", ok)
 	}
 	if ok.Operator == "" {
-		t.Error("operator 不能为空：报告要能回溯到人")
+		t.Error("operator must not be empty: the report must trace back to a person")
 	}
 	if _, err := time.Parse(time.RFC3339, ok.StartedAt); err != nil {
-		t.Errorf("startedAt 必须是 RFC3339：%q", ok.StartedAt)
+		t.Errorf("startedAt must be RFC3339: %q", ok.StartedAt)
 	}
 	bad := rep.Operations[1]
 	if bad.Result != lifecycle.StepSkipped {
-		t.Errorf("连不上的机器记 skipped（=未执行，重跑即可），得到 %q", bad.Result)
+		t.Errorf("unreachable machines are recorded as skipped (= not run, rerun is safe), got %q", bad.Result)
 	}
 	if bad.Reason == "" {
-		t.Error("连不上也要写明原因")
+		t.Error("an unreachable machine must still state the reason")
 	}
 	// 报告必须能序列化（字段名由 docscheck 对着契约核对）。
 	if _, err := json.Marshal(rep); err != nil {
-		t.Fatalf("报告必须能序列化: %v", err)
+		t.Fatalf("the report must serialize: %v", err)
 	}
 }
 
@@ -152,7 +152,7 @@ func TestAgentInstallDryRunReportMarkedSkipped(t *testing.T) {
 	}
 	rep := newAgentInstallReport(res, nil, started)
 	if len(rep.Operations) != 1 || rep.Operations[0].Result != lifecycle.StepSkipped {
-		t.Errorf("dry-run 的 operations 必须记 skipped：%+v", rep.Operations)
+		t.Errorf("dry-run operations must be recorded as skipped: %+v", rep.Operations)
 	}
 }
 
@@ -164,12 +164,12 @@ func TestAgentInstallReportMarksHubDownAsSkipped(t *testing.T) {
 		RegistryChanged: true,
 		Nodes: []lifecycle.NodeResult{{
 			Host: "cn-1", MachineID: "0123456789abcdef0123456789abcdef",
-			Err:     exitcode.Wrap(exitcode.HubUnreachable, errors.New("重启后 hub 的提交面还没回来")),
+			Err:     exitcode.Wrap(exitcode.HubUnreachable, errors.New("the hub submit surface had not returned after restart")),
 			Started: started, Finished: time.Now(),
 		}},
 	}
 	rep := newAgentInstallReport(res, nil, started)
 	if rep.Operations[0].Result != lifecycle.StepSkipped {
-		t.Errorf("hub 没回来应当记 skipped：%+v", rep.Operations[0])
+		t.Errorf("hub not back should be recorded as skipped: %+v", rep.Operations[0])
 	}
 }

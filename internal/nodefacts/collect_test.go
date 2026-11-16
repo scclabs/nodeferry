@@ -42,7 +42,7 @@ func newFakeNode(t *testing.T) *fakeNode {
 	// 把 PkiLayout 之类的断言搞成"偶然带前缀"。
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatalf("解析临时根目录失败: %v", err)
+		t.Fatalf("failed to resolve temp root: %v", err)
 	}
 	return &fakeNode{t: t, root: root, cmds: map[string]cmdResult{}, paths: map[string]string{}}
 }
@@ -77,7 +77,7 @@ func (n *fakeNode) env() *Env {
 			if !ok {
 				// 没预置的命令一律当成"这台机器上没有它"：宁可让事实留空，
 				// 也不要让某个测试忘了预置命令、结果静默拿到空串而看起来一切正常。
-				return "", fmt.Errorf("fake node: 未预置的命令 %q", key)
+				return "", fmt.Errorf("fake node: command %q not preset", key)
 			}
 			return res.out, res.err
 		},
@@ -94,7 +94,7 @@ func (n *fakeNode) collect(opts Options) Facts {
 	n.t.Helper()
 	f, err := CollectFacts(context.Background(), n.env(), opts)
 	if err != nil {
-		n.t.Fatalf("CollectFacts 意外失败: %v", err)
+		n.t.Fatalf("CollectFacts failed unexpectedly: %v", err)
 	}
 	return f
 }
@@ -130,7 +130,7 @@ func buildFullGPUNode(t *testing.T) (*fakeNode, []byte) {
 	// --- 集群身份 ---
 	caPEM := selfSignedCA(t)
 	node.write("/etc/kubernetes/ssl/ca.crt", string(caPEM))
-	node.write("/etc/kubernetes/kubelet.conf", "# 由 kubeadm 写入\nserver: https://localhost:6443\n")
+	node.write("/etc/kubernetes/kubelet.conf", "# written by kubeadm\nserver: https://localhost:6443\n")
 	node.write("/etc/kubernetes/bootstrap-kubelet.conf", "apiVersion: v1\n")
 	node.write("/var/lib/kubelet/pki/kubelet-client-current.pem",
 		string(clientCertPEM(t, "system:node:gpu-1", time.Now().Truncate(time.Second).Add(30*24*time.Hour+time.Minute))))
@@ -262,197 +262,197 @@ func TestCollectFactsFullGPUNode(t *testing.T) {
 	f := node.collect(Options{Host: host, ToolsDir: "/opt/nodeferry/tools"})
 
 	if f.Host != host {
-		t.Fatalf("Host = %q，期望原样带上 opts.Host", f.Host)
+		t.Fatalf("Host = %q, want opts.Host passed through as-is", f.Host)
 	}
 	if f.CollectedAt.IsZero() {
-		t.Fatal("CollectedAt 不该是零值：报告要能看出是哪一刻采的")
+		t.Fatal("CollectedAt should not be zero: the report must show when it was collected")
 	}
 	if f.Hostname != "gpu-1" {
-		t.Fatalf("Hostname = %q，期望 gpu-1", f.Hostname)
+		t.Fatalf("Hostname = %q, want gpu-1", f.Hostname)
 	}
 	if f.KubeletState != "active" {
-		t.Fatalf("KubeletState = %q，期望 active", f.KubeletState)
+		t.Fatalf("KubeletState = %q, want active", f.KubeletState)
 	}
 	if f.DiskFreeMB != 62400 {
-		t.Fatalf("DiskFreeMB = %d，期望 df 第 4 列 62400", f.DiskFreeMB)
+		t.Fatalf("DiskFreeMB = %d, want df column 4 = 62400", f.DiskFreeMB)
 	}
 	if f.StagingMB != 512 {
-		t.Fatalf("StagingMB = %d，期望 du 第 1 列 512", f.StagingMB)
+		t.Fatalf("StagingMB = %d, want du column 1 = 512", f.StagingMB)
 	}
 	if got := strings.Join(sortedCopy(f.IdentityStores), ","); got != "extra,kubelet.kubeconfig" {
-		t.Fatalf("IdentityStores = %v，期望两个条目名", f.IdentityStores)
+		t.Fatalf("IdentityStores = %v, want two entry names", f.IdentityStores)
 	}
 
 	// CA 指纹独立算一遍：固定的是"读文件 → 解析 → 公钥 sha256"整条链路的结果。
 	wantFP, err := FingerprintFromCertPEM(caPEM)
 	if err != nil {
-		t.Fatalf("独立计算 CA 指纹失败: %v", err)
+		t.Fatalf("failed to compute CA fingerprint independently: %v", err)
 	}
 	if f.CAFingerprint != wantFP {
-		t.Fatalf("CAFingerprint = %q，期望 %q", f.CAFingerprint, wantFP)
+		t.Fatalf("CAFingerprint = %q, want %q", f.CAFingerprint, wantFP)
 	}
 
 	if !f.KubeletConf {
-		t.Fatal("KubeletConf 应为 true（kubelet.conf 在）")
+		t.Fatal("KubeletConf should be true (kubelet.conf present)")
 	}
 	if !f.BootstrapKubeletConf {
-		t.Fatal("BootstrapKubeletConf 应为 true（引导残留是重要信号，不能被漏掉）")
+		t.Fatal("BootstrapKubeletConf should be true (leftover bootstrap is an important signal and must not be missed)")
 	}
 	// 客户端证书：NotAfter/CN 来自证书本身，CertDaysLeft 由 NotAfter 推出。
 	// 造证书时多给了 1 分钟，避开"截断到秒后离 30 天差几纳秒、整数天数掉到 29"的边界。
 	if f.ClientCertCN != "system:node:gpu-1" {
-		t.Fatalf("ClientCertCN = %q，期望 system:node:gpu-1", f.ClientCertCN)
+		t.Fatalf("ClientCertCN = %q, want system:node:gpu-1", f.ClientCertCN)
 	}
 	if f.ClientCertNotAfter.IsZero() {
-		t.Fatal("ClientCertNotAfter 不该是零值")
+		t.Fatal("ClientCertNotAfter should not be zero")
 	}
 	if !f.ClientCertNotAfter.After(time.Now()) {
-		t.Fatalf("ClientCertNotAfter = %v，期望在未来", f.ClientCertNotAfter)
+		t.Fatalf("ClientCertNotAfter = %v, want a time in the future", f.ClientCertNotAfter)
 	}
 	if f.CertDaysLeft != 30 {
-		t.Fatalf("CertDaysLeft = %d，期望 30", f.CertDaysLeft)
+		t.Fatalf("CertDaysLeft = %d, want 30", f.CertDaysLeft)
 	}
 	if delta := f.ClientCertNotAfter.Sub(time.Now().Add(30 * 24 * time.Hour)); delta > 2*time.Minute || delta < -2*time.Minute {
-		t.Fatalf("ClientCertNotAfter 与预置的 30 天后相差 %v，证书内容可能没被正确读回", delta)
+		t.Fatalf("ClientCertNotAfter differs from the preset +30 days by %v; the certificate may not have been read back correctly", delta)
 	}
 
 	// 上游只认 6443：80/443 混进来会让"代理指向哪个集群"失去意义；重复项要去掉、结果要排序。
 	if got := strings.Join(f.ProxyUpstreams, ","); got != "10.0.0.4,10.0.0.5" {
-		t.Fatalf("ProxyUpstreams = %v，期望排序去重后的 [10.0.0.4 10.0.0.5]", f.ProxyUpstreams)
+		t.Fatalf("ProxyUpstreams = %v, want sorted and deduplicated [10.0.0.4 10.0.0.5]", f.ProxyUpstreams)
 	}
 	if f.KubeletServer != "https://localhost:6443" {
-		t.Fatalf("KubeletServer = %q，期望 https://localhost:6443", f.KubeletServer)
+		t.Fatalf("KubeletServer = %q, want https://localhost:6443", f.KubeletServer)
 	}
 	if f.KubeletVersion != "v1.36.4" {
-		t.Fatalf("KubeletVersion = %q，期望 v1.36.4", f.KubeletVersion)
+		t.Fatalf("KubeletVersion = %q, want v1.36.4", f.KubeletVersion)
 	}
 	if f.ContainerdVersion != "v1.7.20" {
-		t.Fatalf("ContainerdVersion = %q，期望 v1.7.20", f.ContainerdVersion)
+		t.Fatalf("ContainerdVersion = %q, want v1.7.20", f.ContainerdVersion)
 	}
 	if f.RuncVersion != "1.1.12" {
-		t.Fatalf("RuncVersion = %q，期望 1.1.12", f.RuncVersion)
+		t.Fatalf("RuncVersion = %q, want 1.1.12", f.RuncVersion)
 	}
 
 	// ---- EnvFacts ----
 	e := f.Env
 	if e.CgroupVersion != "cgroup2fs" {
-		t.Fatalf("CgroupVersion = %q，期望 cgroup2fs", e.CgroupVersion)
+		t.Fatalf("CgroupVersion = %q, want cgroup2fs", e.CgroupVersion)
 	}
 	if e.KernelRelease != "5.15.0-91-generic" {
-		t.Fatalf("KernelRelease = %q，期望 5.15.0-91-generic", e.KernelRelease)
+		t.Fatalf("KernelRelease = %q, want 5.15.0-91-generic", e.KernelRelease)
 	}
 	if e.SwapOn != 2 {
-		t.Fatalf("SwapOn = %d，期望数到 2 个非空行", e.SwapOn)
+		t.Fatalf("SwapOn = %d, want 2 non-empty lines counted", e.SwapOn)
 	}
 	if !e.NftOK {
-		t.Fatal("NftOK 应为 true（LookPath 命中 nft）")
+		t.Fatal("NftOK should be true (LookPath hits nft)")
 	}
 	if !e.HostResolvable {
-		t.Fatal("HostResolvable 应为 true（getent hosts 退出码为 0）")
+		t.Fatal("HostResolvable should be true (getent hosts exit code is 0)")
 	}
 	if len(e.Sysctl) != 10 {
-		t.Fatalf("Sysctl 有 %d 项，期望覆盖 10 个门禁内核参数", len(e.Sysctl))
+		t.Fatalf("Sysctl has %d entries, want the 10 gate kernel parameters covered", len(e.Sysctl))
 	}
 	if e.Sysctl["net.ipv4.ip_forward"] != "1" || e.Sysctl["vm.overcommit_memory"] != "1" {
-		t.Fatalf("Sysctl 取值不对: %v", e.Sysctl)
+		t.Fatalf("Sysctl values wrong: %v", e.Sysctl)
 	}
 	// 取不到的内核参数留空串（由上层按"期望 vs 实际"判 FAIL），不能悄悄变成某个默认值。
 	if got := e.Sysctl["kernel.panic"]; got != "" {
-		t.Fatalf("未被命令表覆盖的内核参数 = %q，期望空串", got)
+		t.Fatalf("uncovered kernel parameter = %q, want empty string", got)
 	}
 	if !e.ContainerdActive || !e.ContainerdEnabled {
-		t.Fatalf("ContainerdActive/Enabled = %v/%v，期望都 true", e.ContainerdActive, e.ContainerdEnabled)
+		t.Fatalf("ContainerdActive/Enabled = %v/%v, want both true", e.ContainerdActive, e.ContainerdEnabled)
 	}
 	if !e.ContainerdSystemdCgroup {
-		t.Fatal("ContainerdSystemdCgroup 应为 true（配置里 SystemdCgroup = true）")
+		t.Fatal("ContainerdSystemdCgroup should be true (SystemdCgroup = true in config)")
 	}
 	if e.ContainerdConfigPath != "/etc/containerd/certs.d" {
-		t.Fatalf("ContainerdConfigPath = %q，期望 /etc/containerd/certs.d", e.ContainerdConfigPath)
+		t.Fatalf("ContainerdConfigPath = %q, want /etc/containerd/certs.d", e.ContainerdConfigPath)
 	}
 	if e.ContainerdSandbox != "registry.k8s.io/pause:3.9" {
-		t.Fatalf("ContainerdSandbox = %q，期望 registry.k8s.io/pause:3.9", e.ContainerdSandbox)
+		t.Fatalf("ContainerdSandbox = %q, want registry.k8s.io/pause:3.9", e.ContainerdSandbox)
 	}
 	if e.ContainerdRunc != "/usr/local/bin/runc" {
-		t.Fatalf("ContainerdRunc = %q，期望 /usr/local/bin/runc", e.ContainerdRunc)
+		t.Fatalf("ContainerdRunc = %q, want /usr/local/bin/runc", e.ContainerdRunc)
 	}
 	// RuncOK 是"配置里写了 runc"和"runc 真的可执行"两件事的合取。
 	if !e.RuncOK {
-		t.Fatal("RuncOK 应为 true（BinaryName 指向的文件带执行位）")
+		t.Fatal("RuncOK should be true (the file BinaryName points to has the execute bit)")
 	}
 	if !e.RegistryMirror {
-		t.Fatal("RegistryMirror 应为 true（被引用的 registry.k8s.io 下 hosts.toml 在）")
+		t.Fatal("RegistryMirror should be true (hosts.toml present under the referenced registry.k8s.io)")
 	}
 	if got := strings.Join(sortedCopy(e.CNIBins), ","); got != "bridge,loopback" {
-		t.Fatalf("CNIBins = %v，期望 bridge 与 loopback", e.CNIBins)
+		t.Fatalf("CNIBins = %v, want bridge and loopback", e.CNIBins)
 	}
 	if !e.CNIConfDir {
-		t.Fatal("CNIConfDir 应为 true")
+		t.Fatal("CNIConfDir should be true")
 	}
 	if !e.ProxyManifest {
-		t.Fatal("ProxyManifest 应为 true")
+		t.Fatal("ProxyManifest should be true")
 	}
 	if e.ProxyImage != "registry.k8s.io/pause:3.9" {
-		t.Fatalf("ProxyImage = %q，期望从清单里取到 registry.k8s.io/pause:3.9", e.ProxyImage)
+		t.Fatalf("ProxyImage = %q, want registry.k8s.io/pause:3.9 read from the manifest", e.ProxyImage)
 	}
 	if e.ProxyImageLocal != "1" {
-		t.Fatalf("ProxyImageLocal = %q，期望 1（crictl inspecti 成功）", e.ProxyImageLocal)
+		t.Fatalf("ProxyImageLocal = %q, want 1 (crictl inspecti succeeded)", e.ProxyImageLocal)
 	}
 	if e.KubeadmVersion != "v1.36.4" {
-		t.Fatalf("KubeadmVersion = %q，期望 v1.36.4", e.KubeadmVersion)
+		t.Fatalf("KubeadmVersion = %q, want v1.36.4", e.KubeadmVersion)
 	}
 	if e.KubeletUnitBin != "/usr/bin/kubelet" {
-		t.Fatalf("KubeletUnitBin = %q，期望 /usr/bin/kubelet", e.KubeletUnitBin)
+		t.Fatalf("KubeletUnitBin = %q, want /usr/bin/kubelet", e.KubeletUnitBin)
 	}
 	if !e.KubeletEnv || !e.KubeletConfig {
-		t.Fatalf("KubeletEnv/KubeletConfig = %v/%v，期望都 true", e.KubeletEnv, e.KubeletConfig)
+		t.Fatalf("KubeletEnv/KubeletConfig = %v/%v, want both true", e.KubeletEnv, e.KubeletConfig)
 	}
 	if e.KubeletClientCAFile != "/etc/kubernetes/ssl/ca.crt" {
-		t.Fatalf("KubeletClientCAFile = %q，期望 /etc/kubernetes/ssl/ca.crt", e.KubeletClientCAFile)
+		t.Fatalf("KubeletClientCAFile = %q, want /etc/kubernetes/ssl/ca.crt", e.KubeletClientCAFile)
 	}
 	if e.KubeletCgroupDriver != "systemd" {
-		t.Fatalf("KubeletCgroupDriver = %q，期望 systemd", e.KubeletCgroupDriver)
+		t.Fatalf("KubeletCgroupDriver = %q, want systemd", e.KubeletCgroupDriver)
 	}
 	if !e.ProtectKernelDefaults {
-		t.Fatal("ProtectKernelDefaults 应为 true")
+		t.Fatal("ProtectKernelDefaults should be true")
 	}
 	if e.ServerTLSBootstrap {
-		t.Fatal("ServerTLSBootstrap 应为 false（配置里显式写了 false）")
+		t.Fatal("ServerTLSBootstrap should be false (explicitly set to false in config)")
 	}
 	if e.PkiLayout != "/etc/kubernetes/ssl" {
-		t.Fatalf("PkiLayout = %q，期望解析符号链接后得到 /etc/kubernetes/ssl", e.PkiLayout)
+		t.Fatalf("PkiLayout = %q, want /etc/kubernetes/ssl after resolving symlinks", e.PkiLayout)
 	}
 
 	// ---- GPUFacts ----
 	g := f.GPU
 	if g.Devices != 2 {
-		t.Fatalf("Devices = %d，期望 2（nvidiactl 不该被 nvidia[0-9]* 命中）", g.Devices)
+		t.Fatalf("Devices = %d, want 2 (nvidiactl should not match nvidia[0-9]*)", g.Devices)
 	}
 	if g.PCIDevices != 2 {
-		t.Fatalf("PCIDevices = %d，期望 2", g.PCIDevices)
+		t.Fatalf("PCIDevices = %d, want 2", g.PCIDevices)
 	}
 	if g.NvidiaSMI != "/usr/bin/nvidia-smi" {
-		t.Fatalf("NvidiaSMI = %q，期望 LookPath 给出的 /usr/bin/nvidia-smi", g.NvidiaSMI)
+		t.Fatalf("NvidiaSMI = %q, want /usr/bin/nvidia-smi from LookPath", g.NvidiaSMI)
 	}
 	if g.DriverVersion != "535.104.05" {
-		t.Fatalf("DriverVersion = %q，期望 535.104.05", g.DriverVersion)
+		t.Fatalf("DriverVersion = %q, want 535.104.05", g.DriverVersion)
 	}
 	if g.MIGInstances != 1 {
-		t.Fatalf("MIGInstances = %d，期望 1", g.MIGInstances)
+		t.Fatalf("MIGInstances = %d, want 1", g.MIGInstances)
 	}
 	if !g.DriverState {
-		t.Fatal("DriverState 应为 true（/run/nvidia/nvidia-driver.state 在）")
+		t.Fatal("DriverState should be true (/run/nvidia/nvidia-driver.state present)")
 	}
 	if g.DriverRefcnt != "3" {
-		t.Fatalf("DriverRefcnt = %q，期望 3", g.DriverRefcnt)
+		t.Fatalf("DriverRefcnt = %q, want 3", g.DriverRefcnt)
 	}
 	if got := strings.Join(sortedCopy(g.DeviceSockets), ","); got != "kubelet.sock,nvidia.sock" {
-		t.Fatalf("DeviceSockets = %v，期望两个 socket 名", g.DeviceSockets)
+		t.Fatalf("DeviceSockets = %v, want two socket names", g.DeviceSockets)
 	}
 	if !g.NvidiaDropin || !g.NvidiaRuntimeTOML {
-		t.Fatalf("NvidiaDropin/NvidiaRuntimeTOML = %v/%v，期望都 true", g.NvidiaDropin, g.NvidiaRuntimeTOML)
+		t.Fatalf("NvidiaDropin/NvidiaRuntimeTOML = %v/%v, want both true", g.NvidiaDropin, g.NvidiaRuntimeTOML)
 	}
 	if got := strings.Join(g.CDIDirs, ","); got != "/etc/cdi,/var/run/cdi" {
-		t.Fatalf("CDIDirs = %v，期望顺序固定的两个目录", g.CDIDirs)
+		t.Fatalf("CDIDirs = %v, want two directories in fixed order", g.CDIDirs)
 	}
 }
 
@@ -467,85 +467,85 @@ func TestCollectFactsPlainNodeWithoutGPU(t *testing.T) {
 	// 普通节点上这些"零值/空值"本身就是结论：没有 GPU、没有 kubelet 配置、没有镜像加速。
 	// 这里不 panic、不报错、也不许把"取不到"写成某个看似正常的默认值。
 	if f.Hostname != "plain-1" {
-		t.Fatalf("Hostname = %q，期望 plain-1", f.Hostname)
+		t.Fatalf("Hostname = %q, want plain-1", f.Hostname)
 	}
 	if f.KubeletState != "unknown" {
-		t.Fatalf("KubeletState = %q，期望 unknown（空 stdout 不能当成已确认的 inactive）", f.KubeletState)
+		t.Fatalf("KubeletState = %q, want unknown (empty stdout must not be taken as a confirmed inactive)", f.KubeletState)
 	}
 	// 量不到就是 -1（未知），不是 0：0 在报告里长得像"磁盘满了"，会把人往错误的方向引。
 	if f.DiskFreeMB != -1 || f.StagingMB != -1 {
-		t.Fatalf("DiskFreeMB/StagingMB = %d/%d，期望都为 -1（命令表里没有 df/du）", f.DiskFreeMB, f.StagingMB)
+		t.Fatalf("DiskFreeMB/StagingMB = %d/%d, want both -1 (no df/du in the command table)", f.DiskFreeMB, f.StagingMB)
 	}
 	if len(f.IdentityStores) != 0 {
-		t.Fatalf("IdentityStores = %v，期望空", f.IdentityStores)
+		t.Fatalf("IdentityStores = %v, want empty", f.IdentityStores)
 	}
 	if f.CAFingerprint != "" {
-		t.Fatalf("CAFingerprint = %q，期望空（没有 ca.crt 时留空，由上层报 FAIL）", f.CAFingerprint)
+		t.Fatalf("CAFingerprint = %q, want empty (left blank without ca.crt; the caller reports FAIL)", f.CAFingerprint)
 	}
 	if f.KubeletConf || f.BootstrapKubeletConf {
-		t.Fatal("KubeletConf/BootstrapKubeletConf 应为 false")
+		t.Fatal("KubeletConf/BootstrapKubeletConf should be false")
 	}
 	if !f.ClientCertNotAfter.IsZero() || f.ClientCertCN != "" || f.CertDaysLeft != 0 {
-		t.Fatalf("客户端证书字段应为零值，实际 %v/%q/%d", f.ClientCertNotAfter, f.ClientCertCN, f.CertDaysLeft)
+		t.Fatalf("client certificate fields should be zero, got %v/%q/%d", f.ClientCertNotAfter, f.ClientCertCN, f.CertDaysLeft)
 	}
 	if len(f.ProxyUpstreams) != 0 {
-		t.Fatalf("ProxyUpstreams = %v，期望空", f.ProxyUpstreams)
+		t.Fatalf("ProxyUpstreams = %v, want empty", f.ProxyUpstreams)
 	}
 	if f.KubeletServer != "" || f.KubeletVersion != "" || f.ContainerdVersion != "" || f.RuncVersion != "" {
-		t.Fatalf("版本/server 字段应为空串: %q %q %q %q",
+		t.Fatalf("version/server fields should be empty strings: %q %q %q %q",
 			f.KubeletServer, f.KubeletVersion, f.ContainerdVersion, f.RuncVersion)
 	}
 
 	e := f.Env
 	// 没有任何被引用的镜像 → 证明不了镜像加速就绪，必须是 false 而不是"恰好没有缺失的 hosts.toml"。
 	if e.RegistryMirror {
-		t.Fatal("RegistryMirror 应为 false（一个被引用的镜像都取不到）")
+		t.Fatal("RegistryMirror should be false (none of the referenced images can be read)")
 	}
 	if e.ContainerdActive || e.ContainerdEnabled || e.ContainerdSystemdCgroup {
-		t.Fatalf("containerd 三态应为 false: %v/%v/%v", e.ContainerdActive, e.ContainerdEnabled, e.ContainerdSystemdCgroup)
+		t.Fatalf("containerd tri-state should be false: %v/%v/%v", e.ContainerdActive, e.ContainerdEnabled, e.ContainerdSystemdCgroup)
 	}
 	if e.ContainerdConfigPath != "" || e.ContainerdSandbox != "" || e.ContainerdRunc != "" {
-		t.Fatalf("containerd 配置项应为空串: %q/%q/%q", e.ContainerdConfigPath, e.ContainerdSandbox, e.ContainerdRunc)
+		t.Fatalf("containerd config fields should be empty strings: %q/%q/%q", e.ContainerdConfigPath, e.ContainerdSandbox, e.ContainerdRunc)
 	}
 	if e.RuncOK {
-		t.Fatal("RuncOK 应为 false")
+		t.Fatal("RuncOK should be false")
 	}
 	if len(e.CNIBins) != 0 || e.CNIConfDir || e.ProxyManifest || e.ProxyImage != "" || e.ProxyImageLocal != "" {
-		t.Fatalf("CNI/代理字段应为零值: %v %v %v %q %q", e.CNIBins, e.CNIConfDir, e.ProxyManifest, e.ProxyImage, e.ProxyImageLocal)
+		t.Fatalf("CNI/proxy fields should be zero values: %v %v %v %q %q", e.CNIBins, e.CNIConfDir, e.ProxyManifest, e.ProxyImage, e.ProxyImageLocal)
 	}
 	if e.KubeletConfig || e.KubeletEnv || e.KubeletClientCAFile != "" || e.KubeletCgroupDriver != "" {
-		t.Fatalf("kubelet 配置字段应为零值: %v %v %q %q",
+		t.Fatalf("kubelet config fields should be zero values: %v %v %q %q",
 			e.KubeletConfig, e.KubeletEnv, e.KubeletClientCAFile, e.KubeletCgroupDriver)
 	}
 	if e.ProtectKernelDefaults || e.ServerTLSBootstrap {
-		t.Fatal("kubelet 布尔项应为 false")
+		t.Fatal("kubelet boolean fields should be false")
 	}
 	if e.PkiLayout != "" {
-		t.Fatalf("PkiLayout = %q，期望空串（符号链接不存在）", e.PkiLayout)
+		t.Fatalf("PkiLayout = %q, want empty string (symlink does not exist)", e.PkiLayout)
 	}
 	// 没有 swapon 命令时必须 -1：0 的含义是"确认没开 swap"，判不了不能伪装成没问题。
 	if e.SwapOn != -1 {
-		t.Fatalf("SwapOn = %d，期望 -1（无 swapon 命令 → 未知）", e.SwapOn)
+		t.Fatalf("SwapOn = %d, want -1 (no swapon command → unknown)", e.SwapOn)
 	}
 	if e.NftOK || e.HostResolvable {
-		t.Fatal("NftOK/HostResolvable 应为 false")
+		t.Fatal("NftOK/HostResolvable should be false")
 	}
 	if len(e.Sysctl) != 10 {
-		t.Fatalf("Sysctl 有 %d 项，期望仍然覆盖 10 个键（值可以为空）", len(e.Sysctl))
+		t.Fatalf("Sysctl has %d entries, want the 10 keys still covered (values may be empty)", len(e.Sysctl))
 	}
 
 	g := f.GPU
 	if g.Devices != 0 || g.PCIDevices != 0 || g.MIGInstances != 0 {
-		t.Fatalf("GPU 计数应为 0: %d/%d/%d", g.Devices, g.PCIDevices, g.MIGInstances)
+		t.Fatalf("GPU counts should be 0: %d/%d/%d", g.Devices, g.PCIDevices, g.MIGInstances)
 	}
 	if g.NvidiaSMI != "" || g.DriverVersion != "" || g.DriverRefcnt != "" {
-		t.Fatalf("GPU 字符串字段应为空串: %q/%q/%q", g.NvidiaSMI, g.DriverVersion, g.DriverRefcnt)
+		t.Fatalf("GPU string fields should be empty strings: %q/%q/%q", g.NvidiaSMI, g.DriverVersion, g.DriverRefcnt)
 	}
 	if g.DriverState || g.NvidiaDropin || g.NvidiaRuntimeTOML {
-		t.Fatal("GPU 布尔字段应为 false")
+		t.Fatal("GPU boolean fields should be false")
 	}
 	if len(g.DeviceSockets) != 0 || len(g.CDIDirs) != 0 {
-		t.Fatalf("DeviceSockets/CDIDirs = %v/%v，期望空", g.DeviceSockets, g.CDIDirs)
+		t.Fatalf("DeviceSockets/CDIDirs = %v/%v, want empty", g.DeviceSockets, g.CDIDirs)
 	}
 }
 
@@ -556,10 +556,10 @@ func TestSwapDevicesThreeState(t *testing.T) {
 		out       string
 		want      int
 	}{
-		{"没有 swapon 命令时判不了，必须是 -1 而不是 0", false, "/dev/sda2\n", -1},
-		{"有 swapon 时数非空行", true, "/dev/sda2\n/dev/sdb1\n", 2},
-		{"空行不算设备", true, "/dev/sda2\n\n\n", 1},
-		{"确认没开 swap 才是 0", true, "\n", 0},
+		{"without a swapon command the result is unknown, must be -1 not 0", false, "/dev/sda2\n", -1},
+		{"with swapon, count non-empty lines", true, "/dev/sda2\n/dev/sdb1\n", 2},
+		{"empty lines are not devices", true, "/dev/sda2\n\n\n", 1},
+		{"0 only when swap is confirmed off", true, "\n", 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -570,7 +570,7 @@ func TestSwapDevicesThreeState(t *testing.T) {
 				env.LookPath = func(string) (string, error) { return "/sbin/swapon", nil }
 			}
 			if got := swapDevices(context.Background(), env); got != tc.want {
-				t.Fatalf("swapDevices = %d，期望 %d", got, tc.want)
+				t.Fatalf("swapDevices = %d, want %d", got, tc.want)
 			}
 		})
 	}
@@ -604,18 +604,18 @@ func TestProxyImageLocal(t *testing.T) {
 		image string
 		want  string
 	}{
-		{"镜像都没读出来时留空串", newEnv(false, nil, ""), "", ""},
-		{"没有 crictl 时判不了，报 unknown 而不是 0", newEnv(false, errors.New("x"), ""), image, "unknown"},
-		{"inspecti 成功说明镜像在本地", newEnv(true, nil, ""), image, "1"},
+		{"empty string when no image could be read", newEnv(false, nil, ""), "", ""},
+		{"without crictl the result is unknown, not 0", newEnv(false, errors.New("x"), ""), image, "unknown"},
+		{"successful inspecti means the image is local", newEnv(true, nil, ""), image, "1"},
 		// 退一步的判据是在 `crictl images` 的整块文本里找镜像基名（含 tag），
 		// 所以这条输出必须真的含有 "pause:3.9" 这一段。
-		{"inspecti 挑食时退回按名字在 images 里找", newEnv(true, errors.New("x"), "IMAGE TAG SIZE\nregistry.k8s.io/pause:3.9 sha256:abc 3.9MB\n"), image, "1"},
-		{"images 里找不到就是不在本地", newEnv(true, errors.New("x"), "IMAGE TAG SIZE\nquay.io/foo/bar 1.0 zzz\n"), image, "0"},
+		{"when inspecti fails, fall back to searching images by name", newEnv(true, errors.New("x"), "IMAGE TAG SIZE\nregistry.k8s.io/pause:3.9 sha256:abc 3.9MB\n"), image, "1"},
+		{"not found in images means not local", newEnv(true, errors.New("x"), "IMAGE TAG SIZE\nquay.io/foo/bar 1.0 zzz\n"), image, "0"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := proxyImageLocal(ctx, tc.env, tc.image); got != tc.want {
-				t.Fatalf("proxyImageLocal = %q，期望 %q", got, tc.want)
+				t.Fatalf("proxyImageLocal = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -628,7 +628,7 @@ func TestNginxUpstreamsOnly6443SortedAndDeduped(t *testing.T) {
 		want string
 	}{
 		{
-			name: "只认 6443、去重并排序",
+			name: "only accept 6443, dedupe and sort",
 			conf: strings.Join([]string{
 				"upstream kube_apiserver {",
 				"    server 10.0.0.5:6443;",
@@ -648,11 +648,11 @@ func TestNginxUpstreamsOnly6443SortedAndDeduped(t *testing.T) {
 			want: "10.0.0.4,10.0.0.5",
 		},
 		{
-			name: "80/443 的 server 行不算上游",
+			name: "server lines on 80/443 are not upstreams",
 			conf: "server {\n    listen 80;\n    server 10.0.0.9:443;\n    server 10.0.0.9:80;\n}\n",
 			want: "",
 		},
-		{name: "配置文件不存在时为空", conf: "", want: ""},
+		{name: "empty when config file does not exist", conf: "", want: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -663,7 +663,7 @@ func TestNginxUpstreamsOnly6443SortedAndDeduped(t *testing.T) {
 			}
 			got := nginxUpstreams(node.env())
 			if strings.Join(got, ",") != tc.want {
-				t.Fatalf("nginxUpstreams = %v，期望 %q", got, tc.want)
+				t.Fatalf("nginxUpstreams = %v, want %q", got, tc.want)
 			}
 		})
 	}
@@ -688,7 +688,7 @@ func TestRegistryPrefix(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.image, func(t *testing.T) {
 			if got := registryPrefix(tc.image); got != tc.want {
-				t.Fatalf("registryPrefix(%q) = %q，期望 %q", tc.image, got, tc.want)
+				t.Fatalf("registryPrefix(%q) = %q, want %q", tc.image, got, tc.want)
 			}
 		})
 	}
@@ -698,53 +698,53 @@ func TestRegistryMirrorReady(t *testing.T) {
 	const sandbox = "registry.k8s.io/pause:3.9"
 
 	// 自定义 config_path 生效的正例：certs.d 根取自 config.toml。
-	t.Run("config_path 指向自定义根时认那个根", func(t *testing.T) {
+	t.Run("honor the custom root when config_path points to one", func(t *testing.T) {
 		node := newFakeNode(t)
 		node.write("/opt/containerd/certs.d/registry.k8s.io/hosts.toml", "server = \"https://mirror.example.com\"\n")
 		if !registryMirrorReady(node.env(), EnvFacts{ContainerdConfigPath: "/opt/containerd/certs.d", ContainerdSandbox: sandbox}, "") {
-			t.Fatal("自定义 config_path 下的 hosts.toml 在，应判就绪")
+			t.Fatal("hosts.toml under the custom config_path is present; should be ready")
 		}
 	})
 
 	// 反例：默认根下放着 hosts.toml，但 config_path 指的是别处——必须判不就绪，
 	// 否则"写死了 /etc/containerd/certs.d"这个旧毛病就会悄悄回来。
-	t.Run("config_path 非空时不回落到默认根", func(t *testing.T) {
+	t.Run("do not fall back to the default root when config_path is non-empty", func(t *testing.T) {
 		node := newFakeNode(t)
 		node.write("/etc/containerd/certs.d/registry.k8s.io/hosts.toml", "server = \"https://mirror.example.com\"\n")
 		if registryMirrorReady(node.env(), EnvFacts{ContainerdConfigPath: "/opt/containerd/certs.d", ContainerdSandbox: sandbox}, "") {
-			t.Fatal("config_path 指向 /opt/containerd/certs.d 时，不该去看默认根")
+			t.Fatal("when config_path points to /opt/containerd/certs.d, the default root should not be checked")
 		}
 	})
 
-	t.Run("缺任一被引用前缀的 hosts.toml 就不就绪", func(t *testing.T) {
+	t.Run("not ready if any referenced prefix lacks hosts.toml", func(t *testing.T) {
 		node := newFakeNode(t)
 		node.write("/etc/containerd/certs.d/registry.k8s.io/hosts.toml", "server = \"https://mirror.example.com\"\n")
 		facts := EnvFacts{ContainerdConfigPath: "/etc/containerd/certs.d", ContainerdSandbox: sandbox}
 		if registryMirrorReady(node.env(), facts, "nvcr.io/foo/pause:1") {
-			t.Fatal("代理镜像在 nvcr.io，但它下面没有 hosts.toml，应判不就绪")
+			t.Fatal("proxy image is on nvcr.io but has no hosts.toml under it; should be not ready")
 		}
 		// 补上第二个前缀后同样一份输入就该就绪：证明上一条失败的原因正是"缺了那个前缀"。
 		node.write("/etc/containerd/certs.d/nvcr.io/hosts.toml", "server = \"https://mirror.example.com\"\n")
 		if !registryMirrorReady(node.env(), facts, "nvcr.io/foo/pause:1") {
-			t.Fatal("两个被引用前缀都在时，应判就绪")
+			t.Fatal("ready when both referenced prefixes are present")
 		}
 	})
 
-	t.Run("config_path 为空时落到 containerd 默认的 /etc/containerd/certs.d", func(t *testing.T) {
+	t.Run("fall back to containerd default /etc/containerd/certs.d when config_path is empty", func(t *testing.T) {
 		node := newFakeNode(t)
 		node.write("/etc/containerd/certs.d/docker.io/hosts.toml", "server = \"https://mirror.example.com\"\n")
 		// 裸名与"首段没有 . 或 :"的私有前缀都算 docker.io：两个镜像只该产生一个待检查前缀。
 		facts := EnvFacts{ContainerdSandbox: "pause:3.9"}
 		if !registryMirrorReady(node.env(), facts, "myregistry/pause") {
-			t.Fatal("config_path 空时应按默认根找 docker.io/hosts.toml")
+			t.Fatal("with empty config_path, look for docker.io/hosts.toml under the default root")
 		}
 	})
 
-	t.Run("一个被引用镜像都取不到时不就绪", func(t *testing.T) {
+	t.Run("not ready when no referenced image can be read", func(t *testing.T) {
 		node := newFakeNode(t)
 		node.write("/etc/containerd/certs.d/docker.io/hosts.toml", "server = \"https://mirror.example.com\"\n")
 		if registryMirrorReady(node.env(), EnvFacts{}, "") {
-			t.Fatal("没有任何被引用镜像时证明不了就绪，必须是 false")
+			t.Fatal("without any referenced image readiness cannot be proven; must be false")
 		}
 	})
 }
@@ -754,10 +754,10 @@ func TestCollectFactsRejectsUnresolvedTildeToolsDir(t *testing.T) {
 
 	_, err := CollectFacts(context.Background(), node.env(), Options{Host: "10.0.0.3", ToolsDir: "~/.nodeferry/tools"})
 	if err == nil {
-		t.Fatal("ToolsDir 含未展开的 ~ 时必须报错（否则 staging 占用会静默变成 0，看不出异常）")
+		t.Fatal("ToolsDir with an unexpanded ~ must error (otherwise staging usage silently becomes 0 and the anomaly is hidden)")
 	}
 	if !strings.Contains(err.Error(), "~") {
-		t.Fatalf("错误信息应点明未展开的 ~: %v", err)
+		t.Fatalf("error should name the unexpanded ~: %v", err)
 	}
 }
 
@@ -770,19 +770,19 @@ func TestCollectFactsReportsLeftoverJoinSpec(t *testing.T) {
 
 	facts, err := CollectFacts(context.Background(), node.env(), Options{Host: "10.0.0.3", ToolsDir: tools})
 	if err != nil {
-		t.Fatalf("采集失败: %v", err)
+		t.Fatalf("collection failed: %v", err)
 	}
 	if facts.JoinSpecPresent {
-		t.Fatal("没有 join-spec.json 时必须是 false")
+		t.Fatal("must be false without join-spec.json")
 	}
 
 	node.write(tools+"/"+JoinSpecFileName, `{"URL":"192.0.2.10:6443","Token":"aaa.bbb"}`)
 	facts, err = CollectFacts(context.Background(), node.env(), Options{Host: "10.0.0.3", ToolsDir: tools})
 	if err != nil {
-		t.Fatalf("采集失败: %v", err)
+		t.Fatalf("collection failed: %v", err)
 	}
 	if !facts.JoinSpecPresent {
-		t.Fatal("join-spec.json 存在时必须是 true")
+		t.Fatal("must be true when join-spec.json exists")
 	}
 }
 
@@ -790,14 +790,14 @@ func TestCollectFactsRejectsInvalidCACert(t *testing.T) {
 	node := newFakeNode(t)
 	node.cmd("hostname", "bad-ca\n", nil)
 	// "文件在、内容不是合法 PEM"是真异常（区别于"文件不在"，那是正常状态）。
-	node.write("/etc/kubernetes/ssl/ca.crt", "这不是 PEM，只是一段普通文本\n")
+	node.write("/etc/kubernetes/ssl/ca.crt", "this is not PEM, just plain text\n")
 
 	_, err := CollectFacts(context.Background(), node.env(), Options{Host: "10.0.0.7", ToolsDir: "/opt/nodeferry/tools"})
 	if err == nil {
-		t.Fatal("ca.crt 存在但内容不是合法 PEM 时必须报错")
+		t.Fatal("must error when ca.crt exists but is not valid PEM")
 	}
 	if !strings.Contains(err.Error(), "10.0.0.7") {
-		t.Fatalf("错误信息应带 Host 以便定位是哪台节点: %v", err)
+		t.Fatalf("error should include Host to locate the node: %v", err)
 	}
 }
 
@@ -811,17 +811,17 @@ func TestCollectEnvFactsSandboxPrefixCoversBothContainerdForms(t *testing.T) {
 		want   string
 	}{
 		{
-			name:   "containerd 1.x 的 sandbox_image",
+			name:   "containerd 1.x sandbox_image",
 			config: "[plugins.\"io.containerd.grpc.v1.cri\"]\n  sandbox_image = \"registry.k8s.io/pause:3.6\"\n",
 			want:   "registry.k8s.io/pause:3.6",
 		},
 		{
-			name:   "containerd 2.x 的 sandbox",
+			name:   "containerd 2.x sandbox",
 			config: "[plugins.\"io.containerd.grpc.v1.cri\"]\n  sandbox = \"registry.k8s.io/pause:3.9\"\n",
 			want:   "registry.k8s.io/pause:3.9",
 		},
 		{
-			name:   "配置里根本没有这一项时留空串",
+			name:   "empty string when the config has no such entry",
 			config: "version = 2\n",
 			want:   "",
 		},
@@ -832,7 +832,7 @@ func TestCollectEnvFactsSandboxPrefixCoversBothContainerdForms(t *testing.T) {
 			node.write("/etc/containerd/config.toml", tc.config)
 			facts := collectEnvFacts(context.Background(), node.env(), "gpu-1", "")
 			if facts.ContainerdSandbox != tc.want {
-				t.Fatalf("ContainerdSandbox = %q，期望 %q", facts.ContainerdSandbox, tc.want)
+				t.Fatalf("ContainerdSandbox = %q, want %q", facts.ContainerdSandbox, tc.want)
 			}
 			if tc.want == "" {
 				return
@@ -841,7 +841,7 @@ func TestCollectEnvFactsSandboxPrefixCoversBothContainerdForms(t *testing.T) {
 			prefix := registryPrefix(tc.want)
 			node.write("/etc/containerd/certs.d/"+prefix+"/hosts.toml", "server = \"https://mirror.example.com\"\n")
 			if facts = collectEnvFacts(context.Background(), node.env(), "gpu-1", ""); !facts.RegistryMirror {
-				t.Fatalf("certs.d 里已有 %s/hosts.toml，RegistryMirror 应为 true", prefix)
+				t.Fatalf("certs.d already has %s/hosts.toml; RegistryMirror should be true", prefix)
 			}
 		})
 	}
@@ -863,6 +863,6 @@ spec:
 	node.write(proxyManifestPath, manifest)
 
 	if got := proxyImageFromManifest(node.env()); got != "nexus.internal:5000/proxy/nginx:1.30.1-alpine" {
-		t.Fatalf("列表写法下的代理镜像应取 image: 之后的值，实际 %q", got)
+		t.Fatalf("proxy image in list form should take the value after image:, got %q", got)
 	}
 }

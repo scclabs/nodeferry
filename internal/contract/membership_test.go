@@ -46,12 +46,12 @@ func TestDeriveMembership(t *testing.T) {
 		cluster, pointsTo, from, to string
 	}{
 		{
-			name:  "没上报：未知（不是未接入）",
+			name:  "not reported: unknown (not unjoined)",
 			in:    nodefacts.Identity{},
 			state: MembershipUnknown,
 		},
 		{
-			name:    "稳定成员：cluster-a",
+			name:    "stable member: cluster-a",
 			in:      stableMember(sampleClusterA, "system:node:gpu-a1"),
 			state:   MembershipAssigned,
 			cluster: sampleClusterA.Name, pointsTo: sampleClusterA.Name,
@@ -59,7 +59,7 @@ func TestDeriveMembership(t *testing.T) {
 		{
 			// kubelet 在跑就说明身份已经加载成功过：证书文件读不到不该判成"身份不齐"
 			// （真机上证书权限收紧时就是这个样子）。
-			name: "证书读不到但 kubelet 在跑：仍算完整成员",
+			name: "cert unreadable but kubelet running: still counts as a full member",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf, v.KubeletActive = sampleClusterA.CAFingerprint, true, true
 				v.ProxyUpstreams = sampleClusterA.ControlPlanes
@@ -68,7 +68,7 @@ func TestDeriveMembership(t *testing.T) {
 			cluster: sampleClusterA.Name, pointsTo: sampleClusterA.Name,
 		},
 		{
-			name: "CA 在、没有 kubelet.conf：join 半途",
+			name: "CA present, no kubelet.conf: join half-done",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint = sampleClusterA.CAFingerprint
 			}),
@@ -76,7 +76,7 @@ func TestDeriveMembership(t *testing.T) {
 			cluster: sampleClusterA.Name,
 		},
 		{
-			name: "有 kubelet.conf 但缺客户端证书、kubelet 不在跑：join 半途",
+			name: "kubelet.conf present but client cert missing, kubelet not running: join half-done",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf = sampleClusterA.CAFingerprint, true
 			}),
@@ -84,26 +84,26 @@ func TestDeriveMembership(t *testing.T) {
 			cluster: sampleClusterA.Name,
 		},
 		{
-			name: "完整身份 + 不认识的 CA：位置不明",
+			name: "full identity + unknown CA: location unknown",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf, v.ClientCertCN = unknownCA, true, "system:node:gpu-x9"
 			}),
 			state: MembershipUnconfirmed,
 		},
 		{
-			name:  "没有身份也没有窗口凭据：未接入",
+			name:  "no identity and no window credentials: not joined",
 			in:    membershipID(nil),
 			state: MembershipUnassigned,
 		},
 		{
-			name: "没有身份、代理指向某集群：仍然是未接入（不猜）",
+			name: "no identity, proxy points to some cluster: still not joined (no guessing)",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.ProxyUpstreams = sampleClusterA.ControlPlanes
 			}),
 			state: MembershipUnassigned, pointsTo: sampleClusterA.Name,
 		},
 		{
-			name: "没有身份但有窗口凭据：搬家中（窗口内）",
+			name: "no identity but window credentials present: migrating (within window)",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.JoinSpecPresent = true
 				v.ProxyUpstreams = sampleClusterB.ControlPlanes
@@ -113,7 +113,7 @@ func TestDeriveMembership(t *testing.T) {
 		{
 			// 收尾没走完（reset/清理失败）留下的形态：身份还是 A 的，窗口凭据还在。
 			// 两头都写 A：这是"在 A 的窗口里"而不是"A→B"。
-			name: "完整成员但留着窗口凭据：搬家中（join 未收尾）",
+			name: "full member but window credentials remain: migrating (join not finished)",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf, v.ClientCertCN = sampleClusterA.CAFingerprint, true, "system:node:gpu-a1"
 				v.ProxyUpstreams = sampleClusterA.ControlPlanes
@@ -123,7 +123,7 @@ func TestDeriveMembership(t *testing.T) {
 			from: sampleClusterA.Name, to: sampleClusterA.Name,
 		},
 		{
-			name: "身份在 A、代理已指向 B：搬了一半",
+			name: "identity on A, proxy points to B: migration half-done",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf, v.ClientCertCN = sampleClusterA.CAFingerprint, true, "system:node:gpu-a2"
 				v.ProxyUpstreams = sampleClusterB.ControlPlanes
@@ -133,7 +133,7 @@ func TestDeriveMembership(t *testing.T) {
 		},
 		{
 			// 集合完全一致才算"指向"：少一个控制面就是"半改"，不能算指向 A。
-			name: "代理 upstream 与注册表不完全一致：不算指向",
+			name: "proxy upstream does not fully match the registry: does not count as pointing",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf, v.ClientCertCN = sampleClusterA.CAFingerprint, true, "system:node:gpu-a3"
 				v.ProxyUpstreams = sampleClusterA.ControlPlanes[:1]
@@ -147,7 +147,7 @@ func TestDeriveMembership(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := DeriveMembership(tc.in, reg)
 			if got.State != tc.state {
-				t.Fatalf("State = %q，期望 %q（原因：%s）", got.State, tc.state, got.Reason)
+				t.Fatalf("State = %q, want %q (reason: %s)", got.State, tc.state, got.Reason)
 			}
 			for _, f := range []struct{ name, got, want string }{
 				{"Cluster", got.Cluster, tc.cluster},
@@ -156,15 +156,15 @@ func TestDeriveMembership(t *testing.T) {
 				{"MigratingTo", got.MigratingTo, tc.to},
 			} {
 				if f.got != f.want {
-					t.Errorf("%s = %q，期望 %q", f.name, f.got, f.want)
+					t.Errorf("%s = %q, want %q", f.name, f.got, f.want)
 				}
 			}
 			if strings.TrimSpace(got.Reason) == "" {
-				t.Error("每个结论都要有一句原因：展示层与日志都靠它说清\"为什么\"")
+				t.Error("every conclusion must have a reason: the display layer and logs rely on it to explain \"why\"")
 			}
 			// Known 只对"完整成员"成立：可迁移与"能下发动作"都以它为前提。
 			if want := tc.state == MembershipAssigned; got.Known() != want {
-				t.Errorf("Known() = %v，期望 %v", got.Known(), want)
+				t.Errorf("Known() = %v, want %v", got.Known(), want)
 			}
 		})
 	}
@@ -190,13 +190,13 @@ func TestMembershipAgreesWithLocate(t *testing.T) {
 		path Path
 	}{
 		{
-			name:  "完整成员（A）：开窗口搬走",
+			name:  "full member (A): open a window and move it",
 			in:    stableMember(sampleClusterA, "system:node:gpu-a1"),
 			state: MembershipAssigned,
 			path:  PathSource,
 		},
 		{
-			name:  "已是目标集群的完整成员：只做验收",
+			name:  "already a full member of the target cluster: acceptance check only",
 			in:    stableMember(sampleClusterB, "system:node:gpu-b1"),
 			state: MembershipAssigned,
 			path:  PathVerifyOnly,
@@ -204,7 +204,7 @@ func TestMembershipAgreesWithLocate(t *testing.T) {
 		{
 			// 身份不齐：归属说"不是完整成员"，Locate 说"按 CA 认源集群、要开窗口"。
 			// 两边都不把它当完整成员，这一点必须一致（当成完整成员就只剩只读验收，节点停在半途）。
-			name: "身份不齐（CA=A 无客户端证书）：两边都不算完整成员",
+			name: "identity incomplete (CA=A, no client cert): neither side counts as a full member",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf = sampleClusterA.CAFingerprint, true
 			}),
@@ -212,7 +212,7 @@ func TestMembershipAgreesWithLocate(t *testing.T) {
 			path:  PathSource,
 		},
 		{
-			name: "认不出的 CA：两边都停下问人",
+			name: "unrecognized CA: both sides stop and ask a human",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.CAFingerprint, v.KubeletConf, v.ClientCertCN = "ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00", true, "system:node:gpu-x9"
 			}),
@@ -220,13 +220,13 @@ func TestMembershipAgreesWithLocate(t *testing.T) {
 			path:  PathAmbiguous,
 		},
 		{
-			name:  "干净机器：可以直接向前",
+			name:  "clean machine: can proceed directly",
 			in:    membershipID(nil),
 			state: MembershipUnassigned,
 			path:  PathNoSource,
 		},
 		{
-			name: "窗口内（没有身份、留着窗口凭据）：只能向前走完",
+			name: "within window (no identity, window credentials remain): can only proceed to finish",
 			in: membershipID(func(v *nodefacts.Identity) {
 				v.JoinSpecPresent = true
 				v.ProxyUpstreams = to.ControlPlanes
@@ -240,7 +240,7 @@ func TestMembershipAgreesWithLocate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := DeriveMembership(tc.in, reg)
 			if m.State != tc.state {
-				t.Fatalf("DeriveMembership = %q，期望 %q", m.State, tc.state)
+				t.Fatalf("DeriveMembership = %q, want %q", m.State, tc.state)
 			}
 			// Locate 吃 Facts：把同一份摘要映射回它读的那几个字段（映射关系本身也是契约）。
 			facts := nodefacts.Facts{
@@ -254,14 +254,14 @@ func TestMembershipAgreesWithLocate(t *testing.T) {
 			}
 			dec := Locate(facts, reg, to)
 			if dec.Path != tc.path {
-				t.Errorf("Locate.Path = %q，期望 %q（归属结论是 %q）", dec.Path, tc.path, m.State)
+				t.Errorf("Locate.Path = %q, want %q (ownership conclusion is %q)", dec.Path, tc.path, m.State)
 			}
 			// 方向一致性（不依赖词汇映射的两条硬不变式）。
 			if m.Known() && dec.Path == PathAmbiguous {
-				t.Error("归属认得出（完整成员），却要人工确认：清单会说它在 A，提交却认不出——两边必须同源")
+				t.Error("ownership is recognized (full member) but requires manual confirmation: the inventory says it is on A, but commit does not recognize it — both sides must share the same source")
 			}
 			if !m.Known() && dec.Path == PathVerifyOnly {
-				t.Error("归属认不出，却给出「只做验收」的路：那会对一台位置不明的机器当没事一样放过")
+				t.Error("ownership is not recognized, yet it offers the 'acceptance only' path: that would wave through a machine of unknown location as if nothing were wrong")
 			}
 		})
 	}
@@ -282,7 +282,7 @@ func activeIf(active bool) string {
 func TestDeriveMembershipWithoutRegistry(t *testing.T) {
 	m := DeriveMembership(stableMember(sampleClusterA, "system:node:gpu-a1"), nil)
 	if m.State != MembershipUnconfirmed {
-		t.Fatalf("没有注册表时 State = %q，期望 unconfirmed（有身份但认不出归属）", m.State)
+		t.Fatalf("without a registry, State = %q, want unconfirmed (has identity but ownership not recognized)", m.State)
 	}
 }
 
@@ -293,19 +293,19 @@ func TestDeriveMembershipWithoutRegistry(t *testing.T) {
 func TestRegistryLookupsAreFunctions(t *testing.T) {
 	reg := testRegistry(t)
 	if c, ok := reg.ClusterByFingerprint(sampleClusterB.CAFingerprint); !ok || c.Name != sampleClusterB.Name {
-		t.Fatalf("按指纹查 %s 失败: %q %v", sampleClusterB.Name, c.Name, ok)
+		t.Fatalf("looking up %s by fingerprint failed: %q %v", sampleClusterB.Name, c.Name, ok)
 	}
 	if _, ok := reg.ClusterByFingerprint(strings.Repeat("ff", 32)); ok {
-		t.Error("不认识的指纹不该命中任何集群")
+		t.Error("an unknown fingerprint should not match any cluster")
 	}
 	// 形态归一化：kubeadm 的 `sha256:` 前缀与大写不该导致查不到。
 	if c, ok := reg.ClusterByFingerprint("SHA256:" + strings.ToUpper(sampleClusterA.CAFingerprint)); !ok || c.Name != sampleClusterA.Name {
-		t.Errorf("带前缀/大写的指纹应当归一化后命中 %s，实际 %q %v", sampleClusterA.Name, c.Name, ok)
+		t.Errorf("a prefixed/uppercase fingerprint should normalize and match %s; got %q %v", sampleClusterA.Name, c.Name, ok)
 	}
 	if c, ok := reg.ClusterByControlPlane(sampleClusterA.ControlPlanes[1]); !ok || c.Name != sampleClusterA.Name {
-		t.Errorf("按控制面 IP 查 %s 失败: %q %v", sampleClusterA.Name, c.Name, ok)
+		t.Errorf("looking up %s by control-plane IP failed: %q %v", sampleClusterA.Name, c.Name, ok)
 	}
 	if _, ok := reg.ClusterByControlPlane("192.0.2.99"); ok {
-		t.Error("未登记的控制面 IP 不该命中任何集群")
+		t.Error("an unregistered control-plane IP should not match any cluster")
 	}
 }

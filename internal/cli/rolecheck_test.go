@@ -35,7 +35,7 @@ func shortSock(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "nd")
 	if err != nil {
-		t.Fatalf("建临时目录失败: %v", err)
+		t.Fatalf("failed to create temp dir: %v", err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return filepath.Join(dir, "hub.sock")
@@ -58,7 +58,7 @@ func startSubmitFaceWith(t *testing.T, sock string, face wire.HubSubmitServer) f
 	t.Helper()
 	lis, err := net.Listen("unix", sock)
 	if err != nil {
-		t.Fatalf("监听 %s 失败: %v", sock, err)
+		t.Fatalf("listen on %s failed: %v", sock, err)
 	}
 	gs := grpc.NewServer()
 	wire.RegisterHubSubmitServer(gs, face)
@@ -116,16 +116,16 @@ func TestConfigCheckBothMachinesUsable(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"config", "check"})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("两台机器的配置都可用时不该报错: %v\n%s", err, out.String())
+		t.Fatalf("should not error when both machines' config is usable: %v\n%s", err, out.String())
 	}
 	for _, want := range []string{"hub:", "agent:", "→ usable"} {
 		if !strings.Contains(out.String(), want) {
-			t.Errorf("输出里应当有 %q：\n%s", want, out.String())
+			t.Errorf("output should contain %q:\n%s", want, out.String())
 		}
 	}
 	// 没有第三个角色：move / status / hub dispatch 读的就是 nodeferry.yaml 那一份。
 	if strings.Contains(out.String(), "move:") {
-		t.Errorf("不该再有独立的 move 角色：\n%s", out.String())
+		t.Errorf("there should no longer be a separate move role:\n%s", out.String())
 	}
 }
 
@@ -142,17 +142,17 @@ func TestConfigCheckMissingFileSaysDefaults(t *testing.T) {
 	root.SetArgs([]string{"config", "check"})
 	// agent.yaml 不存在时用默认值：默认值凑不出一个能入网的 agent，因此整体是"不可用"。
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatal("agent.yaml 缺失时默认值不可用，应当报错")
+		t.Fatal("when agent.yaml is missing the defaults are unusable and it should error")
 	}
 	got := out.String()
 	if !strings.Contains(got, "nodeferry.yaml (file present)") {
-		t.Errorf("执行机那一行应当说明文件存在：\n%s", got)
+		t.Errorf("the executor line should state the file exists:\n%s", got)
 	}
 	if !strings.Contains(got, "agent.yaml (file missing, using defaults)") {
-		t.Errorf("节点那一行应当说明用的是默认值：\n%s", got)
+		t.Errorf("the node line should state the default is in use:\n%s", got)
 	}
-	if !strings.Contains(got, "还不存在：可以手写") {
-		t.Errorf("缺文件时要给出下一步（该写哪个文件）：\n%s", got)
+	if !strings.Contains(got, "does not exist yet: write it by hand") {
+		t.Errorf("when a file is missing, give the next step (which file to write):\n%s", got)
 	}
 }
 
@@ -169,16 +169,16 @@ func TestConfigCheckReportsProblemsAndFails(t *testing.T) {
 	root.SetArgs([]string{"config", "check"})
 	err := root.ExecuteContext(context.Background())
 	if err == nil {
-		t.Fatal("有角色不可用时必须报错（退出码 1）")
+		t.Fatal("an unusable role must error (exit code 1)")
 	}
 	got := out.String()
 	for _, want := range []string{"listen.address", "listen"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("输出里应当指出 %q：\n%s", want, got)
+			t.Errorf("output should point out %q:\n%s", want, got)
 		}
 	}
 	if !strings.Contains(got, "not usable") {
-		t.Errorf("应当明确说不可用：\n%s", got)
+		t.Errorf("should clearly say unusable:\n%s", got)
 	}
 }
 
@@ -192,10 +192,10 @@ func TestConfigCheckRoleFlag(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"config", "check", "--role", "hub"})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("只查 hub 时应当通过: %v\n%s", err, out.String())
+		t.Fatalf("checking only hub should pass: %v\n%s", err, out.String())
 	}
 	if strings.Contains(out.String(), "agent:") {
-		t.Errorf("--role hub 不该顺带检查别的角色：\n%s", out.String())
+		t.Errorf("--role hub should not also check other roles:\n%s", out.String())
 	}
 
 	// 角色名写错 = 用法错误（退出码 2），不是"检查失败"（1）。
@@ -203,7 +203,7 @@ func TestConfigCheckRoleFlag(t *testing.T) {
 	root.SetArgs([]string{"config", "check", "--role", "hubb"})
 	err := root.ExecuteContext(context.Background())
 	if err == nil || !isUsageErr(err) {
-		t.Fatalf("--role 写错应当是用法错误，实际 %v", err)
+		t.Fatalf("a wrong --role should be a usage error, got %v", err)
 	}
 }
 
@@ -219,10 +219,10 @@ func TestConfigCheckNeedsNothingElseAndReportsMissingHome(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"config", "check", "--role", "hub"})
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatalf("缺 listen.address 时必须报不可用: %v", err)
+		t.Fatalf("missing listen.address must report unusable: %v", err)
 	}
 	if !strings.Contains(out.String(), "hub:") {
-		t.Errorf("应当报告 hub 的检查结果：\n%s", out.String())
+		t.Errorf("should report the hub check result:\n%s", out.String())
 	}
 
 	// 连 $HOME 都没有（容器/systemd 里常见）：必须明确失败，而不是静默换个位置。
@@ -233,11 +233,11 @@ func TestConfigCheckNeedsNothingElseAndReportsMissingHome(t *testing.T) {
 	root = app2.NewRootCmd()
 	root.SetArgs([]string{"config", "check", "--role", "hub"})
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatal("取不到主目录时必须报错")
+		t.Fatal("when the home directory cannot be found it must error")
 	}
 	// 失败原因打在逐项结果里（那是一行总账做不到的信息），因此断言输出而不是错误文本。
-	if !strings.Contains(out2.String(), "主目录") {
-		t.Errorf("报错应当说清是找不到主目录：\n%s", out2.String())
+	if !strings.Contains(out2.String(), "home directory") {
+		t.Errorf("the error should say the home directory cannot be found:\n%s", out2.String())
 	}
 }
 
@@ -253,14 +253,14 @@ func TestStatusUnreachableIsExitCodeFour(t *testing.T) {
 	root.SetArgs([]string{"status"})
 	err := root.ExecuteContext(context.Background())
 	if err == nil {
-		t.Fatal("hub 没监听时必须报错")
+		t.Fatal("hub not listening must error")
 	}
 	code, ok := exitCodeOf(err)
 	if !ok || code != 4 {
-		t.Fatalf("连不上 hub 必须退 4（与节点执行失败分开），实际 (%d, %v): %v", code, ok, err)
+		t.Fatalf("cannot reach hub must exit 4 (distinct from node execution failure), got (%d, %v): %v", code, ok, err)
 	}
 	if !strings.Contains(err.Error(), "no task was submitted") {
-		t.Errorf("错误信息要说清「什么都没做」：%v", err)
+		t.Errorf("the error must say nothing was done: %v", err)
 	}
 }
 
@@ -278,10 +278,10 @@ func TestStatusReachable(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"status"})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("hub 在监听时应当通过: %v", err)
+		t.Fatalf("hub listening should pass: %v", err)
 	}
 	if !strings.Contains(out.String(), "reachable") {
-		t.Errorf("应当报告可达：\n%s", out.String())
+		t.Errorf("should report reachable:\n%s", out.String())
 	}
 }
 
@@ -301,7 +301,7 @@ func TestStatusIgnoresUnusableHubHalf(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"status"})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("hub 那一半配置不完整时 status 也该能查: %v", err)
+		t.Fatalf("status should still work when the hub half of the config is incomplete: %v", err)
 	}
 }
 
@@ -315,7 +315,7 @@ func TestCAInitCreatesCertificates(t *testing.T) {
 	root := app.NewRootCmd()
 	root.SetArgs([]string{"ca", "init"})
 	if err := root.ExecuteContext(context.Background()); err != nil {
-		t.Fatalf("ca init 应当成功: %v\n%s", err, out.String())
+		t.Fatalf("ca init should succeed: %v\n%s", err, out.String())
 	}
 
 	loaded, err := rolecfg.LoadHub(rolecfg.Options{})
@@ -334,10 +334,10 @@ func TestCAInitCreatesCertificates(t *testing.T) {
 	} {
 		fi, err := os.Stat(tc.path)
 		if err != nil {
-			t.Fatalf("应当生成 %s: %v", tc.path, err)
+			t.Fatalf("should generate %s: %v", tc.path, err)
 		}
 		if fi.Mode().Perm() != tc.perm {
-			t.Errorf("%s 权限 = %o，期望 %o", tc.path, fi.Mode().Perm(), tc.perm)
+			t.Errorf("%s permissions = %o, want %o", tc.path, fi.Mode().Perm(), tc.perm)
 		}
 	}
 
@@ -351,14 +351,14 @@ func TestCAInitCreatesCertificates(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), fp) {
-		t.Errorf("输出里的 CA 指纹应当等于实际证书的指纹 %s：\n%s", fp, out.String())
+		t.Errorf("the CA fingerprint in the output should equal the actual certificate fingerprint %s:\n%s", fp, out.String())
 	}
 
 	// 第二次必须拒绝：换 CA 会让所有已签发证书立即失效，必须是人的决定。
 	root = NewApp().NewRootCmd()
 	root.SetArgs([]string{"ca", "init"})
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatal("已存在时必须拒绝覆盖")
+		t.Fatal("an existing file must not be overwritten")
 	}
 }
 
@@ -371,9 +371,9 @@ func TestCAInitNeedsListenAddress(t *testing.T) {
 	root.SetArgs([]string{"ca", "init"})
 	err := root.ExecuteContext(context.Background())
 	if err == nil {
-		t.Fatal("缺 listen.address 时必须报错")
+		t.Fatal("missing listen.address must error")
 	}
 	if !strings.Contains(err.Error(), "listen.address") {
-		t.Errorf("报错要指出缺的是 listen.address：%v", err)
+		t.Errorf("the error must name the missing listen.address: %v", err)
 	}
 }

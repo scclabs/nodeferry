@@ -17,7 +17,7 @@ import (
 func peerUID(conn net.Conn) (int, error) {
 	uc, ok := conn.(*net.UnixConn)
 	if !ok {
-		return 0, fmt.Errorf("连接不是 unix socket（%T）：提交面只能通过 unix socket 到达", conn)
+		return 0, fmt.Errorf("connection is not a unix socket (%T): the submit plane is only reachable via unix socket", conn)
 	}
 	raw, err := uc.SyscallConn()
 	if err != nil {

@@ -19,39 +19,39 @@ import (
 func TestLocalHubEnsureTokenWithNilLog(t *testing.T) {
 	fx := newInitFixture(t)
 	if _, err := HubInit(context.Background(), fx.options(writeKubeconfig(t, newFakeAPI(t)))); err != nil {
-		t.Fatalf("hub init 应当成功: %v", err)
+		t.Fatalf("hub init should succeed: %v", err)
 	}
 
 	// 预登记一台机器：EnsureToken 的前提是"在名单里"（不在名单里会走不到写日志那一步）。
 	const machineID = "0123456789abcdef0123456789abcdef"
 	loaded, err := rolecfg.LoadHub(rolecfg.Options{})
 	if err != nil {
-		t.Fatalf("读 hub 配置失败: %v", err)
+		t.Fatalf("failed to read hub config: %v", err)
 	}
 	loaded.Config.Identity.Enrolled = append(loaded.Config.Identity.Enrolled,
 		rolecfg.Node{MachineID: machineID, Name: "self-node"})
 	if err := loaded.Config.Validate(); err != nil {
-		t.Fatalf("补登记后的配置应当合法: %v", err)
+		t.Fatalf("config should be valid after adding the enrollment: %v", err)
 	}
 	if err := loaded.Config.Save(loaded.Path); err != nil {
-		t.Fatalf("写回配置失败: %v", err)
+		t.Fatalf("failed to write back config: %v", err)
 	}
 
 	// Log 故意留 nil：这正是崩溃的现场条件。
 	tok, err := LocalHub{}.EnsureToken(machineID)
 	if err != nil {
-		t.Fatalf("签发凭据应当成功（带类型的 nil 日志器不该让它崩）: %v", err)
+		t.Fatalf("credential issuance should succeed (a typed-nil logger must not crash it): %v", err)
 	}
 	if len(tok) == 0 {
-		t.Fatal("应当拿到凭据内容")
+		t.Fatal("should get the credential content")
 	}
 
 	// 幂等：第二次拿的是同一枚（沿用，不重签）。
 	again, err := LocalHub{}.EnsureToken(machineID)
 	if err != nil {
-		t.Fatalf("重复取凭据应当成功: %v", err)
+		t.Fatalf("repeated credential fetch should succeed: %v", err)
 	}
 	if string(again) != string(tok) {
-		t.Error("已存在的凭据应当沿用，不该重签")
+		t.Error("an existing credential should be reused, not reissued")
 	}
 }

@@ -59,17 +59,17 @@ func TestFieldParity(t *testing.T) {
 			df := exportedFields(dt)
 			wf := exportedFields(wt)
 			if len(df) != len(wf) {
-				t.Fatalf("字段数不一致：领域 %d 个（%s），线格式 %d 个（%s）——加字段时必须两边一起加",
+				t.Fatalf("field count mismatch: domain has %d (%s), wire format has %d (%s) — fields must be added on both sides together",
 					len(df), fieldNames(df), len(wf), fieldNames(wf))
 			}
 			for i := range df {
 				d, w := df[i], wf[i]
 				if normName(d.Name) != normName(w.Name) {
-					t.Errorf("第 %d 个字段对不上：领域 %s vs 线格式 %s", i+1, d.Name, w.Name)
+					t.Errorf("field %d does not match: domain %s vs wire format %s", i+1, d.Name, w.Name)
 					continue
 				}
 				if err := compatibleField(d.Type, w.Type); err != nil {
-					t.Errorf("字段 %s：%v", d.Name, err)
+					t.Errorf("field %s: %v", d.Name, err)
 				}
 			}
 		})
@@ -86,11 +86,11 @@ func TestFieldParityCoversEveryAction(t *testing.T) {
 	for _, a := range AllActions {
 		args := reflect.TypeOf(sampleArgs(a))
 		if args == nil || !covered[args] {
-			t.Errorf("动作 %s 的参数类型 %v 不在并行性校验表里", a, args)
+			t.Errorf("action %s: argument type %v is not in the parallelism check table", a, args)
 		}
 		res := reflect.TypeOf(sampleResult(a))
 		if res == nil || !covered[res] {
-			t.Errorf("动作 %s 的结果类型 %v 不在并行性校验表里", a, res)
+			t.Errorf("action %s: result type %v is not in the parallelism check table", a, res)
 		}
 	}
 }
@@ -130,49 +130,49 @@ func compatibleField(dt, wt reflect.Type) error {
 			return nil
 		}
 		if wt.Kind() != reflect.String {
-			return fmt.Errorf("领域是 string，线格式是 %s", wt)
+			return fmt.Errorf("domain is string, wire format is %s", wt)
 		}
 	case reflect.Bool:
 		if wt.Kind() != reflect.Bool {
-			return fmt.Errorf("领域是 bool，线格式是 %s", wt)
+			return fmt.Errorf("domain is bool, wire format is %s", wt)
 		}
 	case reflect.Int:
 		if wt.Kind() != reflect.Int64 {
-			return fmt.Errorf("领域是 int，线格式是 %s（proto 侧统一用 int64）", wt)
+			return fmt.Errorf("domain is int, wire format is %s (proto side uses int64 uniformly)", wt)
 		}
 	case reflect.Slice:
 		if wt.Kind() != reflect.Slice {
-			return fmt.Errorf("领域是切片，线格式是 %s", wt)
+			return fmt.Errorf("domain is a slice, wire format is %s", wt)
 		}
 		return compatibleElem(dt.Elem(), wt.Elem())
 	case reflect.Map:
 		if wt.Kind() != reflect.Map {
-			return fmt.Errorf("领域是 map，线格式是 %s", wt)
+			return fmt.Errorf("domain is a map, wire format is %s", wt)
 		}
 		if dt.Key().Kind() != reflect.String || wt.Key().Kind() != reflect.String {
-			return fmt.Errorf("map 的键两边都必须是 string（领域 %s，线格式 %s）", dt.Key(), wt.Key())
+			return fmt.Errorf("map keys must be string on both sides (domain %s, wire format %s)", dt.Key(), wt.Key())
 		}
 		return compatibleElem(dt.Elem(), wt.Elem())
 	case reflect.Ptr:
 		if dt.Elem().Kind() != reflect.Struct {
-			return fmt.Errorf("领域是指针但指向 %s（契约里只有「可空的结构体」用指针）", dt.Elem())
+			return fmt.Errorf("domain is a pointer to %s (the contract only uses pointers for 'nullable structs')", dt.Elem())
 		}
 		if wt.Kind() != reflect.Ptr || wt.Elem().Kind() != reflect.Struct {
-			return fmt.Errorf("领域是结构体指针，线格式是 %s", wt)
+			return fmt.Errorf("domain is a struct pointer, wire format is %s", wt)
 		}
 	case reflect.Struct:
 		if dt == timeType {
 			if wt != reflect.TypeOf(&timestamppb.Timestamp{}) {
-				return fmt.Errorf("领域是 time.Time，线格式是 %s（期望 *timestamppb.Timestamp）", wt)
+				return fmt.Errorf("domain is time.Time, wire format is %s (expected *timestamppb.Timestamp)", wt)
 			}
 			return nil
 		}
 		// 嵌套的结构体在线格式里一律是指针（proto3 的 message 语义）。
 		if wt.Kind() != reflect.Ptr || wt.Elem().Kind() != reflect.Struct {
-			return fmt.Errorf("领域是嵌套结构体，线格式是 %s（期望指向结构体的指针）", wt)
+			return fmt.Errorf("domain is a nested struct, wire format is %s (expected a pointer to a struct)", wt)
 		}
 	default:
-		return fmt.Errorf("未覆盖的领域类型 %s", dt)
+		return fmt.Errorf("uncovered domain type %s", dt)
 	}
 	return nil
 }
@@ -181,27 +181,27 @@ func compatibleElem(de, we reflect.Type) error {
 	switch de.Kind() {
 	case reflect.String:
 		if we.Kind() != reflect.String {
-			return fmt.Errorf("元素：领域是 string，线格式是 %s", we)
+			return fmt.Errorf("element: domain is string, wire format is %s", we)
 		}
 	case reflect.Uint8: // []byte
 		if we.Kind() != reflect.Uint8 {
-			return fmt.Errorf("元素：领域是 byte，线格式是 %s", we)
+			return fmt.Errorf("element: domain is byte, wire format is %s", we)
 		}
 	case reflect.Slice: // map[string][]byte 这类嵌套切片
 		if we.Kind() != reflect.Slice {
-			return fmt.Errorf("元素：领域是切片，线格式是 %s", we)
+			return fmt.Errorf("element: domain is a slice, wire format is %s", we)
 		}
 		return compatibleElem(de.Elem(), we.Elem())
 	case reflect.Struct:
 		if we.Kind() != reflect.Ptr || we.Elem().Kind() != reflect.Struct {
-			return fmt.Errorf("元素：领域是结构体，线格式是 %s（期望结构体指针）", we)
+			return fmt.Errorf("element: domain is a struct, wire format is %s (expected struct pointer)", we)
 		}
 	case reflect.Ptr:
 		if we.Kind() != reflect.Ptr {
-			return fmt.Errorf("元素：领域是指针，线格式是 %s", we)
+			return fmt.Errorf("element: domain is a pointer, wire format is %s", we)
 		}
 	default:
-		return fmt.Errorf("未覆盖的元素类型 %s", de)
+		return fmt.Errorf("uncovered element type %s", de)
 	}
 	return nil
 }

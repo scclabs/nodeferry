@@ -45,21 +45,21 @@ func TestResolveDerivesEverything(t *testing.T) {
 		t.Fatalf("Resolve: %v", err)
 	}
 	if len(resolved) != 1 {
-		t.Fatalf("应得到 1 套集群，实际 %d", len(resolved))
+		t.Fatalf("expected 1 cluster, got %d", len(resolved))
 	}
 	got := resolved[0].Cluster
 	if got.Name != "cluster-a" {
-		t.Fatalf("集群名应取自 kubeconfig，得到 %q", got.Name)
+		t.Fatalf("cluster name should come from kubeconfig, got %q", got.Name)
 	}
 	if strings.Join(got.ControlPlanes, ",") != "192.0.2.31,192.0.2.32,192.0.2.33" {
-		t.Fatalf("控制面 = %v，期望 3 台控制面（工作节点不该进来）", got.ControlPlanes)
+		t.Fatalf("control planes = %v, expected 3 control-plane nodes (worker nodes must not be included)", got.ControlPlanes)
 	}
 	if got.CAFingerprint != fingerprintOf(t, api.caPEM) {
-		t.Fatalf("指纹应来自 kubeconfig 的 CA，得到 %q", got.CAFingerprint)
+		t.Fatalf("fingerprint should come from the kubeconfig CA, got %q", got.CAFingerprint)
 	}
 	// apiServer 不写进生成文件：运行期会默认成控制面列表的第一个
 	if got.APIServer != "" {
-		t.Fatalf("apiServer 不该由生成器决定，得到 %q", got.APIServer)
+		t.Fatalf("apiServer should not be decided by the generator, got %q", got.APIServer)
 	}
 }
 
@@ -86,7 +86,7 @@ func TestNameFallsBackToPath(t *testing.T) {
 	}
 	names := []string{resolved[0].Cluster.Name, resolved[1].Cluster.Name}
 	if strings.Join(names, ",") != "maas,mlops" {
-		t.Fatalf("应从路径推出 maas/mlops，实际 %v", names)
+		t.Fatalf("should derive maas/mlops from the path, got %v", names)
 	}
 }
 
@@ -101,18 +101,18 @@ func TestNameFallsBackWhenClusterNameUnusable(t *testing.T) {
 		path    string
 		want    string
 	}{
-		{"空串（name: \"\"）", "", "/root/.nodeferry/sd1-maas.yaml", "sd1-maas"},
-		{"单空格", " ", "/inv/mlops/artifacts/admin.conf", "mlops"},
-		{"纯制表符", "\t", "/inv/mlops/artifacts/admin.conf", "mlops"},
-		{"含空格（运行期校验本来也会拒绝）", "bad name", "/x/sd1-dev1.yaml", "sd1-dev1"},
+		{"empty string (name: \"\")", "", "/root/.nodeferry/sd1-maas.yaml", "sd1-maas"},
+		{"single space", " ", "/inv/mlops/artifacts/admin.conf", "mlops"},
+		{"tab only", "\t", "/inv/mlops/artifacts/admin.conf", "mlops"},
+		{"contains a space (runtime validation would reject it anyway)", "bad name", "/x/sd1-dev1.yaml", "sd1-dev1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.why, func(t *testing.T) {
 			// 每条用例一个取名器：名字都会被登记，共用一个会算成"重复"。
 			p := newNamePicker(slog.New(slog.DiscardHandler))
 			got, how := p.take(tc.cluster, tc.path)
-			if got != tc.want || how != "文件路径" {
-				t.Fatalf("take(%q, %q) = (%q, %q)，期望 (%q, 文件路径)", tc.cluster, tc.path, got, how, tc.want)
+			if got != tc.want || how != "file path" {
+				t.Fatalf("take(%q, %q) = (%q, %q), expected (%q, file path)", tc.cluster, tc.path, got, how, tc.want)
 			}
 		})
 	}
@@ -127,18 +127,18 @@ func TestResolveEmptyClusterNameFallsBackToPath(t *testing.T) {
 
 	resolved, err := Resolve(context.Background(), Options{Timeout: 5 * time.Second}, []string{path})
 	if err != nil {
-		t.Fatalf("cluster 没有名字时应回退到路径推导，而不是走到校验才报错: %v", err)
+		t.Fatalf("without a cluster name, should fall back to path derivation instead of failing at validation: %v", err)
 	}
 	got := resolved[0]
 	if got.Cluster.Name != "sd1-maas" {
-		t.Fatalf("应从文件名推出 sd1-maas，得到 %q", got.Cluster.Name)
+		t.Fatalf("should derive sd1-maas from the file name, got %q", got.Cluster.Name)
 	}
 	// 抬头是排查时的第一现场：既要写清"从路径推的"，也不能留一个空的"（cluster ）"。
-	if !strings.Contains(got.From, "用文件路径") || !strings.Contains(got.From, "没有名字") {
-		t.Fatalf("身份来源应写明名字是从路径推的、且原名缺失，得到 %q", got.From)
+	if !strings.Contains(got.From, "using file path") || !strings.Contains(got.From, "no name") {
+		t.Fatalf("identity source should state that the name was derived from the path and the original name is missing; got %q", got.From)
 	}
 	if strings.Join(got.Cluster.ControlPlanes, ",") != "192.0.2.31" {
-		t.Fatalf("控制面 = %v", got.Cluster.ControlPlanes)
+		t.Fatalf("control planes = %v", got.Cluster.ControlPlanes)
 	}
 }
 
@@ -174,14 +174,14 @@ current-context: maas
 		t.Fatalf("Resolve: %v", err)
 	}
 	if len(resolved) != 2 {
-		t.Fatalf("一个文件里的两套集群都应登记，实际 %d", len(resolved))
+		t.Fatalf("both clusters in one file should be registered; got %d", len(resolved))
 	}
 	// 排序按 cluster 名：maas 在前
 	if resolved[0].Cluster.Name != "maas" || strings.Join(resolved[0].Cluster.ControlPlanes, ",") != "192.0.2.31" {
-		t.Fatalf("maas 推导错误: %#v", resolved[0].Cluster)
+		t.Fatalf("maas derivation error: %#v", resolved[0].Cluster)
 	}
 	if resolved[1].Cluster.Name != "mlops" || strings.Join(resolved[1].Cluster.ControlPlanes, ",") != "192.0.2.41" {
-		t.Fatalf("mlops 推导错误（每套集群必须用各自的 server）: %#v", resolved[1].Cluster)
+		t.Fatalf("mlops derivation error (each cluster must use its own server): %#v", resolved[1].Cluster)
 	}
 }
 
@@ -193,18 +193,18 @@ func TestResolveRejectsSharedCA(t *testing.T) {
 	pathB := writeKubeconfig(t, "b.conf", "cluster-b", api)
 
 	_, err := Resolve(context.Background(), Options{Timeout: 5 * time.Second}, []string{pathA, pathB})
-	if err == nil || !strings.Contains(err.Error(), "不能共用 CA") {
-		t.Fatalf("共用 CA 应被拦下，实际 %v", err)
+	if err == nil || !strings.Contains(err.Error(), "must not share a CA") {
+		t.Fatalf("shared CA should be rejected; got %v", err)
 	}
 	// 校验错误按配置下标点名，得同时把下标对回文件——否则还得自己去数 clusters[0] 是哪个文件。
-	if !strings.Contains(err.Error(), "集群身份来源") || !strings.Contains(err.Error(), pathA) {
-		t.Fatalf("校验错误应把 clusters[i] 对回来源文件，实际 %v", err)
+	if !strings.Contains(err.Error(), "identity source") || !strings.Contains(err.Error(), pathA) {
+		t.Fatalf("validation error should map clusters[i] back to its source file; got %v", err)
 	}
 }
 
 func TestResolveNeedsAtLeastOneKubeconfig(t *testing.T) {
 	if _, err := Resolve(context.Background(), Options{}, nil); err == nil {
-		t.Fatal("没有输入应当报错")
+		t.Fatal("no input should return an error")
 	}
 }
 
@@ -218,7 +218,7 @@ func TestFromPath(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := fromPath(tc.path); got != tc.want {
-			t.Errorf("fromPath(%q) = %q，期望 %q", tc.path, got, tc.want)
+			t.Errorf("fromPath(%q) = %q, expected %q", tc.path, got, tc.want)
 		}
 	}
 }

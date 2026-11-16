@@ -15,33 +15,33 @@ jobs:
     name: fmt / vet / test / build
     runs-on: ubuntu-latest
     steps:
-      - name: 检出
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: 安装 Go（版本以 go.mod 为准）
+      - name: Install Go (version from go.mod)
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           check-latest: false
           cache: true
 
-      - name: 校验依赖未被篡改
+      - name: Verify dependencies are unmodified
         run: go mod verify
 
       - name: make ci
         run: make ci
 
-      - name: 交叉编译（linux/amd64 + arm64）
+      - name: Cross-compile (linux/amd64 + arm64)
         run: make build-linux
 
-      - name: 冒烟测试（--help 与配置校验失败路径）
+      - name: Smoke test (--help and config validation failure path)
         run: |
           ./bin/nodeferry version
           # 版本号必须是 x.y.z：注入的串一旦跑偏（例如又变成 git SHA），CI 必须红。
           # 只取第一行：第二行是"支持形态"，它的第二个字段不是版本号（见 release.yml 同处注释）。
           ver=$(./bin/nodeferry version | awk 'NR==1 {print $2}')
           if ! printf '%s' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "version 输出的版本号不是 x.y.z：$ver" >&2
+            echo "version output is not x.y.z: $ver" >&2
             exit 1
           fi
           ./bin/nodeferry --help >/dev/null
@@ -51,24 +51,24 @@ jobs:
           #  那条断言拿到的是"未知命令"的退出码 2，于是永远假通过。）
           empty=$(mktemp -d)
           if out=$(HOME="$empty" ./bin/nodeferry move --node 192.0.2.1 --to x 2>&1); then
-            echo "没有配置时不应成功：$out" >&2
+            echo "should not succeed without a config: $out" >&2
             exit 1
           fi
           printf '%s' "$out" | grep -q '.nodeferry/config.yaml' || {
-            echo "没有配置时的报错应点名配置位置，实际：$out" >&2
+            echo "the error without a config should name the config location, got: $out" >&2
             exit 1
           }
           # --config 是"显式逃生门"：路径必须存在，拼错了要当场失败，而不是继续往下跑。
           if out=$(./bin/nodeferry move --node 192.0.2.1 --to x --config /nonexistent.yaml 2>&1); then
-            echo "--config 指向不存在的文件时不应成功：$out" >&2
+            echo "--config pointing to a nonexistent file should not succeed: $out" >&2
             exit 1
           fi
           printf '%s' "$out" | grep -q 'no such file' || {
-            echo "配置路径不存在时应报出读取失败，实际：$out" >&2
+            echo "a nonexistent config path should report a read failure, got: $out" >&2
             exit 1
           }
 
-      - name: 归档二进制
+      - name: Archive binary
         uses: actions/upload-artifact@v4
         with:
           name: nodeferry-linux

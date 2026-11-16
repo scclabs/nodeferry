@@ -39,27 +39,27 @@ help:
 .PHONY: verify-version
 verify-version:
 	@if [ -z "$(VERSION)" ]; then \
-		echo "读不到版本号：仓库根应有 VERSION 文件，内容为 x.y.z（例如 0.2.0）" >&2; exit 1; fi
+		echo "cannot read version: the repo root must contain a VERSION file with x.y.z (e.g. 0.2.0)" >&2; exit 1; fi
 	@if ! printf '%s' "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$'; then \
-		echo "版本号必须是 x.y.z 三段数字（不带 v 前缀），当前为 \"$(VERSION)\"" >&2; exit 1; fi
+		echo "version must be three numeric parts x.y.z (no v prefix), currently \"$(VERSION)\"" >&2; exit 1; fi
 
 .PHONY: version
-version: verify-version ## 打印当前版本号（x.y.z）
+version: verify-version ## print the current version (x.y.z)
 	@echo "$(VERSION)"
 
 .PHONY: tag
-tag: verify-version ## 给当前提交打注释标签（发版用，不自动推送）
+tag: verify-version ## create an annotated tag for the current commit (for releases; does not push)
 	@if git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null; then \
-		echo "标签 v$(VERSION) 已存在，未做任何改动" >&2; exit 1; fi
+		echo "tag v$(VERSION) already exists; no changes made" >&2; exit 1; fi
 	@# 只允许给"发版提交"打标签：CHANGELOG 顶部必须已经出现 [$(VERSION)] 发布标题。
 	@# 否则标签指向的提交里还写着 [Unreleased]，而且从它构建出的二进制报的版本号
 	@# 会与 tag 对不上——那正是这套版本规则要防的事。
 	@if ! grep -Eq '^## \[$(VERSION)\]' CHANGELOG.md; then \
-		echo "CHANGELOG 里没有 [$(VERSION)] 发布标题，不能打标签 v$(VERSION)" >&2; \
-		echo "请先做发版提交：把 [Unreleased] 改名为 [$(VERSION)] - <日期>，并新开一个空的 [Unreleased] 段" >&2; \
+		echo "CHANGELOG has no [$(VERSION)] release heading; cannot tag v$(VERSION)" >&2; \
+		echo "first make the release commit: rename [Unreleased] to [$(VERSION)] - <date> and open a new empty [Unreleased] section" >&2; \
 		exit 1; fi
 	git tag -a "v$(VERSION)" -m "nodeferry v$(VERSION)"
-	@echo "已打标签 v$(VERSION)；推送：git push origin v$(VERSION)"
+	@echo "tagged v$(VERSION); push with: git push origin v$(VERSION)"
 
 # 工具链自检：`go` 与它实际使用的 GOROOT 必须来自同一套安装。
 #
@@ -75,34 +75,34 @@ verify-toolchain:
 	@gov=$$($(GO) version 2>/dev/null | awk '{print $$3}'); \
 	root=$$($(GO) env GOROOT 2>/dev/null); \
 	if [ -z "$${gov}" ] || [ -z "$${root}" ]; then \
-		echo "工具链自检失败：读不到 $(GO) 的版本或 GOROOT" >&2; exit 1; fi; \
+		echo "toolchain check failed: cannot read the version or GOROOT of $(GO)" >&2; exit 1; fi; \
 	tv=$$(head -1 "$${root}/VERSION" 2>/dev/null); \
 	if [ -n "$${tv}" ] && [ "$${tv}" != "$${gov}" ]; then \
-		echo "工具链自检失败：go 是 [$${gov}]，但它使用的 GOROOT=$${root} 是 [$${tv}]（两套 Go 混用）" >&2; \
-		echo "  修法一：unset GOROOT（推荐；持久化请删掉 shell 配置里的 export GOROOT 那一行）" >&2; \
-		echo "  修法二：让 GOROOT 与 go 同源：ls -l \$$(command -v go) 看它属于哪套安装，再指向同一棵树的根" >&2; \
+		echo "toolchain check failed: go is [$${gov}], but the GOROOT it uses, $${root}, is [$${tv}] (two Go installs mixed)" >&2; \
+		echo "  fix 1: unset GOROOT (recommended; to make it permanent, remove the export GOROOT line from your shell config)" >&2; \
+		echo "  fix 2: make GOROOT match go: run ls -l \$$(command -v go) to see which install it belongs to, then point GOROOT at that tree's root" >&2; \
 		exit 1; fi
 
 .PHONY: build
-build: verify-version verify-toolchain ## 构建本机二进制
+build: verify-version verify-toolchain ## build the native binary
 	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/nodeferry
 .PHONY: build-linux
-build-linux: build-linux-amd64 build-linux-arm64 ## 交叉编译 linux/amd64 与 arm64
+build-linux: build-linux-amd64 build-linux-arm64 ## cross-compile linux/amd64 and arm64
 
 .PHONY: build-linux-amd64
-build-linux-amd64: verify-version verify-toolchain ## 交叉编译 linux/amd64（发布产物，release 工作流用它）
+build-linux-amd64: verify-version verify-toolchain ## cross-compile linux/amd64 (release artifact, used by the release workflow)
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-amd64 ./cmd/nodeferry
 
 .PHONY: build-linux-arm64
-build-linux-arm64: verify-version verify-toolchain ## 交叉编译 linux/arm64
+build-linux-arm64: verify-version verify-toolchain ## cross-compile linux/arm64
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN)-linux-arm64 ./cmd/nodeferry
 
 .PHONY: test
-test: ## 单元测试
+test: ## unit tests
 	$(GO) test ./...
 
 .PHONY: test-race
-test-race: ## 单元测试（竞态检测）
+test-race: ## unit tests (race detector)
 	$(GO) test -race -count=1 ./...
 
 .PHONY: vet
@@ -110,12 +110,12 @@ vet: ## go vet
 	$(GO) vet ./...
 
 .PHONY: fmt
-fmt: ## 格式化
+fmt: ## format
 	$(GOFMT) -w cmd internal tools
 
 .PHONY: fmt-check
-fmt-check: ## 检查格式（有差异即失败）
-	@out=$$($(GOFMT) -l cmd internal tools); if [ -n "$$out" ]; then echo "以下文件未格式化:"; echo "$$out"; exit 1; fi
+fmt-check: ## check formatting (fails on any diff)
+	@out=$$($(GOFMT) -l cmd internal tools); if [ -n "$$out" ]; then echo "the following files are not formatted:"; echo "$$out"; exit 1; fi
 
 # proto 代码生成。
 #
@@ -129,53 +129,53 @@ PROTOC_GEN_GO_GRPC_VERSION ?= v1.5.1
 PROTO_PLUGIN_DIR ?= $(shell $(GO) env GOPATH)/bin
 
 .PHONY: proto-tools
-proto-tools: ## 安装生成 proto 代码所需的插件（版本钉在这里）
+proto-tools: ## install the plugins needed to generate proto code (versions pinned here)
 	$(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 	$(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 
 .PHONY: proto
-proto: ## 由 proto/ 生成 internal/wire 下的 Go 代码（生成物入库，改完请一并提交）
+proto: ## generate Go code under internal/wire from proto/ (generated files are committed; commit them with proto changes)
 	@command -v $(PROTOC) >/dev/null 2>&1 || { \
-		echo "找不到 $(PROTOC)：改 proto 才需要它（本项目用 24.x）；生成物已入库，只是构建/测试不必装" >&2; exit 1; }
-	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go" || { echo "缺少 $(PROTO_PLUGIN_DIR)/protoc-gen-go：先跑 make proto-tools" >&2; exit 1; }
-	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc" || { echo "缺少 $(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc：先跑 make proto-tools" >&2; exit 1; }
+		echo "cannot find $(PROTOC): it is only needed when changing proto (this project uses 24.x); generated code is committed, so building/testing does not require it" >&2; exit 1; }
+	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go" || { echo "missing $(PROTO_PLUGIN_DIR)/protoc-gen-go: run make proto-tools first" >&2; exit 1; }
+	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc" || { echo "missing $(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc: run make proto-tools first" >&2; exit 1; }
 	$(PROTOC) --proto_path=proto \
 		--plugin=protoc-gen-go=$(PROTO_PLUGIN_DIR)/protoc-gen-go \
 		--plugin=protoc-gen-go-grpc=$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc \
 		--go_out=. --go_opt=module=$(PKG) \
 		--go-grpc_out=. --go-grpc_opt=module=$(PKG) \
 		proto/nodeferry/v1/*.proto
-	@echo "已由 proto/ 生成 internal/wire；生成物请与 proto 改动一起提交"
+	@echo "generated internal/wire from proto/; commit the generated files together with the proto changes"
 
 .PHONY: docs-check
-docs-check: ## 一致性（链接可达 / 表格列数 / 报告字段 / 页头徽章 / 台账列契约）
+docs-check: ## consistency checks (reachable links / table columns / report fields / header badges / ledger column contract)
 	$(GO) run ./tools/docscheck
 
 # README 页头那三个徽章是**静态**的：私有仓库里 shields 的 github/* 动态徽章取不到数据，
 # 页面上只会渲染成红色的 repo not found，所以值直接写在 URL 里——也就不会自己更新。
 # 改完 VERSION / go.mod 跑一次这里；漏跑不会静默：docs-check（已并入 make ci）会拦下不一致。
 .PHONY: badges
-badges: verify-version ## 按 VERSION / go.mod 重写 README 页头的静态徽章
+badges: verify-version ## rewrite the static README header badges from VERSION / go.mod
 	@set -e; \
 	tmp="$$(mktemp)"; trap 'rm -f "$$tmp"' EXIT; \
 	awk -v ver="v$(VERSION)" -v gover="$(GOVER)" '{ if (sub(/badge\/版本-v[0-9]+\.[0-9]+\.[0-9]+-/, "badge/版本-" ver "-")) nv++; if (sub(/badge\/Go-[0-9][0-9.]*-/, "badge/Go-" gover "-")) ng++; print } END { if (nv == 0 || ng == 0) { print "README 页头里找不到版本号徽章或 Go 徽章（期望出现 badge/版本-v… 与 badge/Go-… 两段）：没有可重写的位置" > "/dev/stderr"; exit 1 } }' README.md > "$$tmp"; \
-	if cmp -s README.md "$$tmp"; then echo "README 页头徽章已是最新：v$(VERSION) / Go $(GOVER)"; \
-	else mv "$$tmp" README.md; echo "已重写 README 页头徽章：v$(VERSION) / Go $(GOVER)"; fi
+	if cmp -s README.md "$$tmp"; then echo "README header badges are already up to date: v$(VERSION) / Go $(GOVER)"; \
+	else mv "$$tmp" README.md; echo "rewrote README header badges: v$(VERSION) / Go $(GOVER)"; fi
 
 .PHONY: ci
-ci: verify-version fmt-check vet test-race docs-check build ## 本地即 CI
-	@echo "CI 通过：$(VERSION) ($(COMMIT))"
+ci: verify-version fmt-check vet test-race docs-check build ## run CI locally
+	@echo "CI passed: $(VERSION) ($(COMMIT))"
 
 .PHONY: install
-install: build ## 安装到 /root/.nodeferry/bin（项目约定：所有相关内容都在该目录下）
+install: build ## install to /root/.nodeferry/bin (project convention: everything lives under that directory)
 	install -d /root/.nodeferry/bin
 	install -m 0755 $(BIN) /root/.nodeferry/bin/nodeferry
 
 .PHONY: clean
-clean: ## 清理构建产物
+clean: ## remove build artifacts
 	$(RM) -r -- bin dist
 
 .PHONY: probe
-probe: ## 只读查看单台节点现状（NODE=<ip|name> FROM=<源集群> TO=<目标集群>，走 hub 提交面）
-	@test -n "$(NODE)" && test -n "$(FROM)" && test -n "$(TO)" || { echo "用法: make probe NODE=<ip|name> FROM=<源集群> TO=<目标集群>"; exit 2; }
+probe: ## read-only view of one node's current state (NODE=<ip|name> FROM=<source cluster> TO=<target cluster>; goes through the hub submit surface)
+	@test -n "$(NODE)" && test -n "$(FROM)" && test -n "$(TO)" || { echo "usage: make probe NODE=<ip|name> FROM=<source cluster> TO=<target cluster>"; exit 2; }
 	$(BIN) hub dispatch --node $(NODE) --action facts --from $(FROM) --to $(TO) --wait

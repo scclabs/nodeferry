@@ -121,7 +121,7 @@ func verifyTestCert(t *testing.T, cn string) (pemBytes []byte, fingerprint strin
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("生成测试私钥失败: %v", err)
+		t.Fatalf("generate test private key failed: %v", err)
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
@@ -131,12 +131,12 @@ func verifyTestCert(t *testing.T, cn string) (pemBytes []byte, fingerprint strin
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		t.Fatalf("生成测试证书 %s 失败: %v", cn, err)
+		t.Fatalf("generate test certificate %s failed: %v", cn, err)
 	}
 	pemBytes = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	fingerprint, err = nodefacts.FingerprintFromCertPEM(pemBytes)
 	if err != nil {
-		t.Fatalf("算测试证书 %s 的指纹失败: %v", cn, err)
+		t.Fatalf("compute fingerprint of test certificate %s failed: %v", cn, err)
 	}
 	return pemBytes, fingerprint
 }
@@ -150,7 +150,7 @@ func TestVerifyHealthyTreeReportsEveryCheckOK(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err != nil {
-		t.Fatalf("验收不通过不该是 error（OK=false 是数据）: %v", err)
+		t.Fatalf("a failed verification should not be an error (OK=false is data): %v", err)
 	}
 	want := []contract.CheckResult{
 		{Name: verifyCheckKubeletActive, OK: true,
@@ -183,18 +183,18 @@ func TestVerifyKubeletServerAcceptsEndpointAndURLForms(t *testing.T) {
 		expect    string
 		wantOK    bool
 	}{
-		{"hub 给端点、节点写 URL（真机形态）", "https://localhost:6443", "localhost:6443", true},
-		{"两边都是端点", "localhost:6443", "localhost:6443", true},
-		{"两边都是 URL", "https://10.0.0.1:6443", "https://10.0.0.1:6443", true},
-		{"入口真的不同：必须报不通过", "https://10.0.0.1:6443", "localhost:6443", false},
-		{"端口不同：必须报不通过", "https://localhost:6444", "localhost:6443", false},
+		{"hub gives endpoint, node writes URL (real-world form)", "https://localhost:6443", "localhost:6443", true},
+		{"both sides are endpoints", "localhost:6443", "localhost:6443", true},
+		{"both sides are URLs", "https://10.0.0.1:6443", "https://10.0.0.1:6443", true},
+		{"entry points really differ: must report failure", "https://10.0.0.1:6443", "localhost:6443", false},
+		{"ports differ: must report failure", "https://localhost:6444", "localhost:6443", false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			res := verifyKubeletServerCheck(nodefacts.Facts{KubeletServer: tc.nodeValue},
 				contract.VerifyExpect{APIServer: tc.expect})
 			if res.OK != tc.wantOK {
-				t.Fatalf("OK = %v，期望 %v（detail: %s）", res.OK, tc.wantOK, res.Detail)
+				t.Fatalf("OK = %v, want %v (detail: %s)", res.OK, tc.wantOK, res.Detail)
 			}
 		})
 	}
@@ -230,18 +230,18 @@ func TestVerifyHealthzWaitsForAFreshlyStartedEntry(t *testing.T) {
 
 	res := verifyAPIHealthzCheck(context.Background(), deps, contract.VerifyExpect{APIServer: "localhost:6443"})
 	if !res.OK {
-		t.Fatalf("第二次探通了就该算通过（第一次失败只是刚起来而已），实际 %+v", res)
+		t.Fatalf("if the second probe succeeds it should pass (the first failure was just startup timing), got %+v", res)
 	}
 	if fails != 2 {
 		// 两次 = 第一次失败后重试了一次：这正是"刚起来"该有的行为。
-		t.Fatalf("应当探两次（第一次失败、第二次成功），实际探了 %d 次", fails)
+		t.Fatalf("should probe twice (first fails, second succeeds), probed %d times", fails)
 	}
 
 	// 预算为零时不再重试：一次不通就是不通。
 	verifyHealthzWait, alwaysFail = 0, true
 	res = verifyAPIHealthzCheck(context.Background(), deps, contract.VerifyExpect{APIServer: "localhost:6443"})
 	if res.OK || !strings.Contains(res.Detail, "unreachable") {
-		t.Fatalf("预算用完仍不通必须报 FAIL，实际 %+v", res)
+		t.Fatalf("still unreachable after the budget is spent must report FAIL, got %+v", res)
 	}
 }
 
@@ -262,7 +262,7 @@ func TestVerifyMissingTreeReportsEveryCheckFailed(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err != nil {
-		t.Fatalf("一条都没过也不该是 error（OK=false 是数据）: %v", err)
+		t.Fatalf("even when no check passes it should not be an error (OK=false is data): %v", err)
 	}
 	want := []contract.CheckResult{
 		{Name: verifyCheckKubeletActive,
@@ -294,21 +294,21 @@ func TestVerifyCAFingerprintMustMatchHubExpectation(t *testing.T) {
 	n, deps, expect, nodeFP := verifyHealthyTree(t)
 	_, otherFP := verifyTestCert(t, "kubernetes-ca")
 	if otherFP == nodeFP {
-		t.Fatal("两张测试证书的公钥指纹不该相同")
+		t.Fatal("the two test certificates must have different public-key fingerprints")
 	}
 
 	deps.Node = n.node()
 	expect.CAFingerprint = otherFP
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err != nil {
-		t.Fatalf("指纹不符是验收不通过（数据），不是 error: %v", err)
+		t.Fatalf("a fingerprint mismatch is a failed verification (data), not an error: %v", err)
 	}
 	got := verifyFindCheck(t, res, verifyCheckCAFingerprint)
 	if got.OK {
-		t.Fatalf("节点 CA 与 hub 期望不符时必须 OK=false，实际: %+v", got)
+		t.Fatalf("node CA differing from hub expectation must give OK=false, got: %+v", got)
 	}
 	if !strings.Contains(got.Detail, nodeFP) || !strings.Contains(got.Detail, otherFP) {
-		t.Fatalf("Detail 要同时给出节点实际指纹与 hub 期望指纹，实际: %s", got.Detail)
+		t.Fatalf("Detail must give both the node's actual fingerprint and hub's expected fingerprint, got: %s", got.Detail)
 	}
 }
 
@@ -320,11 +320,11 @@ func TestVerifyCAFingerprintToleratesKubeadmHashPrefix(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err != nil {
-		t.Fatalf("不该失败: %v", err)
+		t.Fatalf("should not fail: %v", err)
 	}
 	got := verifyFindCheck(t, res, verifyCheckCAFingerprint)
 	if !got.OK {
-		t.Fatalf("同一个 CA 只是带了 sha256: 前缀，必须判通过，实际: %+v", got)
+		t.Fatalf("the same CA with only a sha256: prefix must pass, got: %+v", got)
 	}
 }
 
@@ -337,14 +337,14 @@ func TestVerifySSMissingIsAFailedCheckNotAnError(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err != nil {
-		t.Fatalf("缺工具不是动作失败: %v", err)
+		t.Fatalf("a missing tool is not an action failure: %v", err)
 	}
 	got := verifyFindCheck(t, res, verifyCheckKubeletPort)
 	if got.OK {
-		t.Fatalf("没有 ss 时不能判通过: %+v", got)
+		t.Fatalf("cannot pass without ss: %+v", got)
 	}
 	if got.Detail != "no ss tool on the node, cannot determine whether 10250 is listening" {
-		t.Fatalf("Detail 要说清是工具缺失导致判不了，实际: %s", got.Detail)
+		t.Fatalf("Detail must state that the check could not be made because the tool is missing, got: %s", got.Detail)
 	}
 }
 
@@ -358,18 +358,18 @@ func TestVerifyPullImagesOffSkipsCrictl(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err != nil {
-		t.Fatalf("不该失败: %v", err)
+		t.Fatalf("should not fail: %v", err)
 	}
 	// 注意：CollectFacts 自己会用 `crictl inspecti/images` 探"代理镜像在不在本地"（只读探测），
 	// 所以这里断言的是**没有 pull**，而不是"没碰过 crictl"。
 	for _, c := range n.calls {
 		if strings.Contains(c, "pull") {
-			t.Fatalf("PullImages=false 时不许拉镜像，实际调了: %s", c)
+			t.Fatalf("PullImages=false must not pull images, but called: %s", c)
 		}
 	}
 	for _, c := range res.Checks {
 		if c.Name == verifyCheckImagesPulled {
-			t.Fatal("PullImages=false 时不该产出镜像拉取结论")
+			t.Fatal("PullImages=false must not produce an image pull result")
 		}
 	}
 }
@@ -387,18 +387,18 @@ func TestVerifyPullImagesOnPullsSandboxAndProxy(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect, PullImages: true})
 	if err != nil {
-		t.Fatalf("不该失败: %v", err)
+		t.Fatalf("should not fail: %v", err)
 	}
 	got := verifyFindCheck(t, res, verifyCheckImagesPulled)
 	if !got.OK {
-		t.Fatalf("两个镜像都能拉时必须通过，实际: %+v", got)
+		t.Fatalf("must pass when both images can be pulled, got: %+v", got)
 	}
 	wantDetail := "image pull completed (" + verifyTestSandboxImage + ", " + verifyTestProxyImage + ")"
 	if got.Detail != wantDetail {
-		t.Fatalf("Detail 不对:\n got=%s\nwant=%s", got.Detail, wantDetail)
+		t.Fatalf("Detail wrong:\n got=%s\nwant=%s", got.Detail, wantDetail)
 	}
 	if calls := n.callsContaining("pull"); !reflect.DeepEqual(calls, []string{sandboxPull, proxyPull}) {
-		t.Fatalf("拉取命令表不对:\n got=%v\nwant=%v", calls, []string{sandboxPull, proxyPull})
+		t.Fatalf("pull command table wrong:\n got=%v\nwant=%v", calls, []string{sandboxPull, proxyPull})
 	}
 }
 
@@ -408,16 +408,16 @@ func TestVerifyPullImagesWithoutCrictlIsAFailedCheck(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect, PullImages: true})
 	if err != nil {
-		t.Fatalf("缺 crictl 不是动作失败: %v", err)
+		t.Fatalf("missing crictl is not an action failure: %v", err)
 	}
 	got := verifyFindCheck(t, res, verifyCheckImagesPulled)
 	if got.OK {
-		t.Fatalf("没有 crictl 时不能判通过: %+v", got)
+		t.Fatalf("cannot pass without crictl: %+v", got)
 	}
 	wantDetail := "no crictl tool on the node, cannot complete the image pull check (images to pull: " +
 		verifyTestSandboxImage + ", " + verifyTestProxyImage + ")"
 	if got.Detail != wantDetail {
-		t.Fatalf("Detail 不对:\n got=%s\nwant=%s", got.Detail, wantDetail)
+		t.Fatalf("Detail wrong:\n got=%s\nwant=%s", got.Detail, wantDetail)
 	}
 }
 
@@ -425,18 +425,18 @@ func TestVerifyPullImagesWithoutCrictlIsAFailedCheck(t *testing.T) {
 // 采集本身失败（文件在、但不是合法 PEM）才是动作没跑起来，这时必须返回 error 且不带结论。
 func TestVerifyReturnsErrorOnlyWhenFactsCollectionFails(t *testing.T) {
 	n, deps, expect, _ := verifyHealthyTree(t)
-	n.write(verifyCACertPath, "这不是 PEM\n")
+	n.write(verifyCACertPath, "this is not PEM\n")
 	deps.Node = n.node()
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err == nil {
-		t.Fatal("事实采集失败（ca.crt 不是合法 PEM）必须返回 error")
+		t.Fatal("fact collection failure (ca.crt is not valid PEM) must return an error")
 	}
 	if !strings.Contains(err.Error(), "verify could not collect node facts") {
-		t.Fatalf("错误要说清采集为什么失败，实际: %v", err)
+		t.Fatalf("error must state why collection failed, got: %v", err)
 	}
 	if len(res.Checks) != 0 {
-		t.Fatalf("动作没跑起来时不该带任何逐条结论，实际: %+v", res.Checks)
+		t.Fatalf("no per-check results should be returned when the action did not run, got: %+v", res.Checks)
 	}
 }
 
@@ -447,14 +447,14 @@ func TestVerifyIsReadOnly(t *testing.T) {
 
 	res, err := Verify(context.Background(), deps, contract.VerifyArgs{Expect: expect})
 	if err != nil {
-		t.Fatalf("不该失败: %v", err)
+		t.Fatalf("should not fail: %v", err)
 	}
 	if len(res.Checks) == 0 {
-		t.Fatal("应该给出结论")
+		t.Fatal("should return a conclusion")
 	}
 	after := verifySnapshotTree(t, n.root)
 	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("verify 改了节点上的文件:\n before=%v\n after=%v", before, after)
+		t.Fatalf("verify changed files on the node:\n before=%v\n after=%v", before, after)
 	}
 }
 
@@ -462,11 +462,11 @@ func TestVerifyIsReadOnly(t *testing.T) {
 func verifyAssertChecks(t *testing.T, res contract.VerifyResult, want []contract.CheckResult) {
 	t.Helper()
 	if len(res.Checks) != len(want) {
-		t.Fatalf("结论条数不对: got=%d want=%d\n%+v", len(res.Checks), len(want), res.Checks)
+		t.Fatalf("wrong number of results: got=%d want=%d\n%+v", len(res.Checks), len(want), res.Checks)
 	}
 	for i := range want {
 		if res.Checks[i] != want[i] {
-			t.Fatalf("第 %d 条结论不对:\n got=%+v\nwant=%+v", i, res.Checks[i], want[i])
+			t.Fatalf("result %d wrong:\n got=%+v\nwant=%+v", i, res.Checks[i], want[i])
 		}
 	}
 }
@@ -479,7 +479,7 @@ func verifyFindCheck(t *testing.T, res contract.VerifyResult, name string) contr
 			return c
 		}
 	}
-	t.Fatalf("结论里没有检查项 %q：%+v", name, res.Checks)
+	t.Fatalf("no check named %q in results: %+v", name, res.Checks)
 	return contract.CheckResult{}
 }
 
@@ -506,7 +506,7 @@ func verifySnapshotTree(t *testing.T, root string) map[string]string {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("遍历 %s 失败: %v", root, err)
+		t.Fatalf("walking %s failed: %v", root, err)
 	}
 	return out
 }

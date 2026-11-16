@@ -37,7 +37,7 @@ func DeriveListen(ctx context.Context, apiServers []string, override string, opt
 	}
 
 	if len(apiServers) == 0 {
-		return "", errors.New("推不出 listen.address：手上没有可用的集群 apiserver（--kubeconfig 没给到推导阶段）")
+		return "", errors.New("cannot derive listen.address: no usable cluster apiserver is available (--kubeconfig was not passed to the derivation step)")
 	}
 
 	type pick struct{ apiServer, ip string }
@@ -46,7 +46,7 @@ func DeriveListen(ctx context.Context, apiServers []string, override string, opt
 	for _, as := range apiServers {
 		ip, err := routeSourceIP(ctx, as, opts)
 		if err != nil {
-			return "", fmt.Errorf("推 listen.address 失败：%w（也可以显式给 --listen <节点能连到的那个 IP>）", err)
+			return "", fmt.Errorf("failed to derive listen.address: %w (or pass --listen <the IP nodes can reach> explicitly)", err)
 		}
 		picks = append(picks, pick{apiServer: as, ip: ip})
 		distinct[ip] = struct{}{}
@@ -57,13 +57,13 @@ func DeriveListen(ctx context.Context, apiServers []string, override string, opt
 		for _, p := range picks {
 			fmt.Fprintf(&b, "\n  %s → %s", p.apiServer, p.ip)
 		}
-		return "", fmt.Errorf("到各集群 apiserver 的路由源地址不一致，不替你猜哪张网卡是节点能连到的：%s\n"+
-			"用 --listen <IP> 显式指定", b.String())
+		return "", fmt.Errorf("route source addresses to the cluster apiservers are inconsistent; not guessing which NIC nodes can reach: %s\n"+
+			"specify it explicitly with --listen <IP>", b.String())
 	}
 
 	ip := picks[0].ip
-	if err := validateListenIP(ip, "路由推导出的地址"); err != nil {
-		return "", fmt.Errorf("%w；用 --listen <IP> 覆盖", err)
+	if err := validateListenIP(ip, "address derived from routing"); err != nil {
+		return "", fmt.Errorf("%w; override with --listen <IP>", err)
 	}
 	opts.logf("listen.address derived as %s (local source address of the route to %s)", ip, picks[0].apiServer)
 	return ip, nil
@@ -83,7 +83,7 @@ func routeSourceIP(ctx context.Context, apiServer string, opts Options) (string,
 	}
 	host = strings.TrimSpace(host)
 	if host == "" {
-		return "", fmt.Errorf("apiserver 地址 %q 里没有主机名", apiServer)
+		return "", fmt.Errorf("apiserver address %q has no hostname", apiServer)
 	}
 
 	dial := opts.Dial
@@ -96,13 +96,13 @@ func routeSourceIP(ctx context.Context, apiServer string, opts Options) (string,
 
 	conn, err := dial(ctx, "udp", net.JoinHostPort(host, port))
 	if err != nil {
-		return "", fmt.Errorf("路由探测 %s: %w", apiServer, err)
+		return "", fmt.Errorf("route probe %s: %w", apiServer, err)
 	}
 	defer func() { _ = conn.Close() }()
 
 	addr, ok := conn.LocalAddr().(*net.UDPAddr)
 	if !ok || addr == nil || addr.IP == nil {
-		return "", fmt.Errorf("路由探测 %s 没拿到本机源地址", apiServer)
+		return "", fmt.Errorf("route probe %s did not obtain a local source address", apiServer)
 	}
 	return addr.IP.String(), nil
 }
@@ -122,13 +122,13 @@ func validateListenIP(ip, how string) error {
 	parsed := net.ParseIP(strings.TrimSpace(ip))
 	switch {
 	case ip == "" || strings.TrimSpace(ip) == "":
-		return fmt.Errorf("%s 是空的：hub 必须绑一个节点能连到的具体 IP（契约 §4）", how)
+		return fmt.Errorf("%s is empty: the hub must bind a specific IP that nodes can reach (contract §4)", how)
 	case parsed == nil:
-		return fmt.Errorf("%s = %q 不是 IP 字面量：域名由各台机器各自解析，等于把\"绑哪块网卡\"交给解析结果（契约 §4）", how, ip)
+		return fmt.Errorf("%s = %q is not an IP literal: a hostname is resolved separately on each machine, which leaves \"which NIC to bind\" to the resolver (contract §4)", how, ip)
 	case parsed.IsUnspecified():
-		return fmt.Errorf("%s = %q 是未指定地址（0.0.0.0 / ::）：绑它会让\"节点该连哪里\"失去确定的判断对象（契约 §4）", how, ip)
+		return fmt.Errorf("%s = %q is an unspecified address (0.0.0.0 / ::): binding to it leaves \"where nodes should connect\" without a definite target (contract §4)", how, ip)
 	case parsed.IsLoopback():
-		return fmt.Errorf("%s = %q 是回环地址：hub 绑它只有本机能连（apiserver 也在本机时会出现这种推导结果）", how, ip)
+		return fmt.Errorf("%s = %q is a loopback address: a hub bound to it is reachable only from this machine (this result appears when the apiserver is also local)", how, ip)
 	}
 	return nil
 }

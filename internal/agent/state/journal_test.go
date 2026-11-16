@@ -15,7 +15,7 @@ func newJournal(t *testing.T) *Journal {
 	dir := filepath.Join(t.TempDir(), "state")
 	j, err := Open(dir)
 	if err != nil {
-		t.Fatalf("打开进度账失败: %v", err)
+		t.Fatalf("open progress ledger failed: %v", err)
 	}
 	t.Cleanup(func() { _ = j.Close() })
 	return j
@@ -32,28 +32,28 @@ func TestJournalRecordIsDurableAcrossReopen(t *testing.T) {
 	dir := filepath.Dir(j.Path())
 
 	if err := j.Record(context.Background(), st("batch-1/gpu-a1/prep", contract.ActionPrep, contract.StateRunning, 100, nil)); err != nil {
-		t.Fatalf("记录失败: %v", err)
+		t.Fatalf("record failed: %v", err)
 	}
 	if err := j.Close(); err != nil {
-		t.Fatalf("关闭失败: %v", err)
+		t.Fatalf("close failed: %v", err)
 	}
 
 	again, err := Open(dir)
 	if err != nil {
-		t.Fatalf("重新打开失败: %v", err)
+		t.Fatalf("reopen failed: %v", err)
 	}
 	defer again.Close()
 
 	got, ok, err := again.Lookup(context.Background(), "batch-1/gpu-a1/prep")
 	if err != nil || !ok {
-		t.Fatalf("重开后应能查到记录: ok=%v err=%v", ok, err)
+		t.Fatalf("record should be found after reopening: ok=%v err=%v", ok, err)
 	}
 	if got.State != contract.StateRunning {
-		t.Fatalf("状态不对: %q", got.State)
+		t.Fatalf("wrong state: %q", got.State)
 	}
 	pending, err := again.Pending(context.Background())
 	if err != nil || len(pending) != 1 {
-		t.Fatalf("未完成的动作应被补报: %v (err=%v)", pending, err)
+		t.Fatalf("unfinished action should be reported on recovery: %v (err=%v)", pending, err)
 	}
 }
 
@@ -66,19 +66,19 @@ func TestJournalOverwritesSameActionID(t *testing.T) {
 
 	for _, s := range []contract.State{contract.StatePending, contract.StateRunning, contract.StateSucceeded} {
 		if err := j.Record(ctx, st(id, contract.ActionCutover, s, 100, nil)); err != nil {
-			t.Fatalf("记录 %s 失败: %v", s, err)
+			t.Fatalf("record %s failed: %v", s, err)
 		}
 	}
 	if j.Len() != 1 {
-		t.Fatalf("同一个 actionId 应只占一条，实际 %d", j.Len())
+		t.Fatalf("the same actionId should occupy only one entry, got %d", j.Len())
 	}
 	got, _, _ := j.Lookup(ctx, id)
 	if got.State != contract.StateSucceeded {
-		t.Fatalf("应留下最新状态 succeeded，实际 %q", got.State)
+		t.Fatalf("should keep the latest state succeeded, got %q", got.State)
 	}
 	pending, _ := j.Pending(ctx)
 	if len(pending) != 0 {
-		t.Fatalf("终态不该出现在 Pending 里: %v", pending)
+		t.Fatalf("terminal state should not appear in Pending: %v", pending)
 	}
 	// 历史行仍然保留在文件里（排查用），只是读的时候取最新那条。
 	lines, err := os.ReadFile(j.Path())
@@ -86,7 +86,7 @@ func TestJournalOverwritesSameActionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := strings.Count(string(lines), "\n"); n != 3 {
-		t.Fatalf("文件里应留有 3 行历史，实际 %d", n)
+		t.Fatalf("file should keep 3 lines of history, got %d", n)
 	}
 }
 
@@ -101,14 +101,14 @@ func TestJournalIgnoresOlderRecord(t *testing.T) {
 	}
 	// 一次迟到的定时落盘（时间戳更旧）试图把它写成 running。
 	if err := j.Record(ctx, st(id, contract.ActionJoin, contract.StateRunning, 999, nil)); err != nil {
-		t.Fatalf("更旧的记录应被当成无操作而不是报错: %v", err)
+		t.Fatalf("an older record should be treated as a no-op rather than an error: %v", err)
 	}
 	got, _, _ := j.Lookup(ctx, id)
 	if got.State != contract.StateSucceeded || string(got.Result) != "ok" {
-		t.Fatalf("旧记录不该覆盖新结果: state=%q result=%q", got.State, got.Result)
+		t.Fatalf("an old record must not overwrite the new result: state=%q result=%q", got.State, got.Result)
 	}
 	if pending, _ := j.Pending(ctx); len(pending) != 0 {
-		t.Fatalf("更旧的 running 不该把已完成的动作重新变回未完成: %v", pending)
+		t.Fatalf("an older running record must not turn a completed action back into unfinished: %v", pending)
 	}
 }
 
@@ -120,10 +120,10 @@ func TestJournalEqualTimestampWins(t *testing.T) {
 	id := "batch-1/gpu-a1/verify"
 
 	_ = j.Record(ctx, st(id, contract.ActionVerify, contract.StateRunning, 500, nil))
-	_ = j.Record(ctx, st(id, contract.ActionVerify, contract.StateFailed, 500, []byte("证书过期")))
+	_ = j.Record(ctx, st(id, contract.ActionVerify, contract.StateFailed, 500, []byte("certificate expired")))
 	got, _, _ := j.Lookup(ctx, id)
-	if got.State != contract.StateFailed || string(got.Result) != "证书过期" {
-		t.Fatalf("同一时间戳的后一条应生效: state=%q result=%q", got.State, got.Result)
+	if got.State != contract.StateFailed || string(got.Result) != "certificate expired" {
+		t.Fatalf("the later record with the same timestamp should take effect: state=%q result=%q", got.State, got.Result)
 	}
 }
 
@@ -132,7 +132,7 @@ func TestJournalPendingKeepsInsertOrderAndSkipsTerminal(t *testing.T) {
 	ctx := context.Background()
 	_ = j.Record(ctx, st("b/n/prep", contract.ActionPrep, contract.StateRunning, 10, nil))
 	_ = j.Record(ctx, st("b/n/cutover", contract.ActionCutover, contract.StateSucceeded, 11, nil))
-	_ = j.Record(ctx, st("b/n/join", contract.ActionJoin, contract.StateFailed, 12, []byte("kubeadm 失败")))
+	_ = j.Record(ctx, st("b/n/join", contract.ActionJoin, contract.StateFailed, 12, []byte("kubeadm failed")))
 	_ = j.Record(ctx, st("b/n/reset", contract.ActionReset, contract.StateUnknown, 13, nil))
 
 	pending, err := j.Pending(ctx)
@@ -140,7 +140,7 @@ func TestJournalPendingKeepsInsertOrderAndSkipsTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(pending) != 1 || pending[0].ActionID != "b/n/prep" {
-		t.Fatalf("Pending 应只含未完成的 prep，实际 %+v", pending)
+		t.Fatalf("Pending should only contain unfinished prep, got %+v", pending)
 	}
 }
 
@@ -159,22 +159,22 @@ func TestJournalToleratesTruncatedLastLine(t *testing.T) {
 
 	j, err := Open(dir)
 	if err != nil {
-		t.Fatalf("半行不该让整本账打不开: %v", err)
+		t.Fatalf("a partial line must not make the whole ledger unopenable: %v", err)
 	}
 	defer j.Close()
 
 	if _, ok, _ := j.Lookup(context.Background(), "b/n/prep"); !ok {
-		t.Fatal("完整的那一行必须保留")
+		t.Fatal("the complete line must be kept")
 	}
 	if got, ok, _ := j.Lookup(context.Background(), "b/n/join"); ok {
-		t.Fatalf("被截断的行不该被当成有效记录: %+v", got)
+		t.Fatalf("a truncated line must not be treated as a valid record: %+v", got)
 	}
 	if j.Corrupt() != 1 {
-		t.Fatalf("坏行数应为 1（用于提示上次异常退出），实际 %d", j.Corrupt())
+		t.Fatalf("corrupt line count should be 1 (used to hint at an abnormal exit last time), got %d", j.Corrupt())
 	}
 	// 还能继续记账，且新记录能被下一次打开读到。
 	if err := j.Record(context.Background(), st("b/n/join", contract.ActionJoin, contract.StateRunning, 8, nil)); err != nil {
-		t.Fatalf("坏行之后仍应能记账: %v", err)
+		t.Fatalf("recording should still work after a corrupt line: %v", err)
 	}
 }
 
@@ -183,13 +183,13 @@ func TestJournalRejectsBadRecords(t *testing.T) {
 	ctx := context.Background()
 
 	if err := j.Record(ctx, contract.ActionState{Action: contract.ActionPrep, State: contract.StateRunning}); err == nil {
-		t.Fatal("缺 actionId 必须报错：它既是幂等键也是上报去重键")
+		t.Fatal("missing actionId must return an error: it is both the idempotency key and the report dedup key")
 	}
-	if err := j.Record(ctx, st("b/n/prep", contract.ActionPrep, contract.State("已完成"), 1, nil)); err == nil {
-		t.Fatal("非法状态必须报错，不能落进账本")
+	if err := j.Record(ctx, st("b/n/prep", contract.ActionPrep, contract.State("done"), 1, nil)); err == nil {
+		t.Fatal("invalid state must return an error and must not enter the ledger")
 	}
 	if j.Len() != 0 {
-		t.Fatalf("被拒绝的记录不该进账，实际 %d 条", j.Len())
+		t.Fatalf("rejected records should not be stored, got %d", j.Len())
 	}
 }
 
@@ -204,22 +204,22 @@ func TestJournalReadOnlyRefusesWrites(t *testing.T) {
 
 	ro, err := OpenReadOnly(dir)
 	if err != nil {
-		t.Fatalf("只读打开失败: %v", err)
+		t.Fatalf("read-only open failed: %v", err)
 	}
 	defer ro.Close()
 	if _, ok, _ := ro.Lookup(ctx, "b/n/prep"); !ok {
-		t.Fatal("只读打开应能读到已有记录")
+		t.Fatal("read-only open should read existing records")
 	}
 	if err := ro.Record(ctx, st("b/n/prep", contract.ActionPrep, contract.StateSucceeded, 2, nil)); err == nil {
-		t.Fatal("只读模式下 Record 必须报错，而不是静默不写")
+		t.Fatal("Record must return an error in read-only mode, not silently skip the write")
 	}
 	if err := ro.Compact(ctx); err == nil {
-		t.Fatal("只读模式下不该允许整理")
+		t.Fatal("compaction should not be allowed in read-only mode")
 	}
 
 	// 只读打开不该创建目录：对着一个不存在的目录只读打开，应报错而不是新建。
 	if _, err := OpenReadOnly(filepath.Join(dir, "nope")); err != nil {
-		t.Fatalf("不存在的目录只读打开应返回空账而不是错误（load 视缺失为正常）: %v", err)
+		t.Fatalf("read-only open of a missing directory should return an empty ledger, not an error (load treats missing as normal): %v", err)
 	}
 }
 
@@ -240,7 +240,7 @@ func TestJournalCompactionShrinksHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := j.Compact(ctx); err != nil {
-		t.Fatalf("整理失败: %v", err)
+		t.Fatalf("compaction failed: %v", err)
 	}
 
 	data, err := os.ReadFile(j.Path())
@@ -248,27 +248,27 @@ func TestJournalCompactionShrinksHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := strings.Count(string(data), "\n"); n != 2 {
-		t.Fatalf("整理后每个 actionId 应只剩一行，实际 %d 行", n)
+		t.Fatalf("after compaction each actionId should have only one line, got %d lines", n)
 	}
 	if j.Len() != 2 {
-		t.Fatalf("整理不该丢记录: %d", j.Len())
+		t.Fatalf("compaction must not drop records: %d", j.Len())
 	}
 	got, _, _ := j.Lookup(ctx, id)
 	if got.State != contract.StateRunning || got.UpdatedAtUnix != 100+compactThreshold+49 {
-		t.Fatalf("整理后应保留最新一条: %+v", got)
+		t.Fatalf("compaction should keep the latest entry: %+v", got)
 	}
 	// 整理后写句柄必须仍然可用。
 	if err := j.Record(ctx, st(id, contract.ActionPrep, contract.StateSucceeded, 20000, nil)); err != nil {
-		t.Fatalf("整理后应能继续记账: %v", err)
+		t.Fatalf("recording should continue to work after compaction: %v", err)
 	}
 	if _, err := os.Stat(j.Path()); err != nil {
-		t.Fatalf("进度账文件必须还在: %v", err)
+		t.Fatalf("progress ledger file must still exist: %v", err)
 	}
 	// 整理用的临时文件不该留在目录里。
 	entries, _ := os.ReadDir(filepath.Dir(j.Path()))
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".actions-compact-") {
-			t.Fatalf("整理不该留下临时文件: %s", e.Name())
+			t.Fatalf("compaction must not leave temp files: %s", e.Name())
 		}
 	}
 }
@@ -280,15 +280,15 @@ func TestJournalClonesResult(t *testing.T) {
 	ctx := context.Background()
 	id := "b/n/facts"
 
-	if err := j.Record(ctx, st(id, contract.ActionFacts, contract.StateSucceeded, 1, []byte("原始结果"))); err != nil {
+	if err := j.Record(ctx, st(id, contract.ActionFacts, contract.StateSucceeded, 1, []byte("original result"))); err != nil {
 		t.Fatal(err)
 	}
 	got, _, _ := j.Lookup(ctx, id)
 	got.Result[0] = 'X'
 
 	again, _, _ := j.Lookup(ctx, id)
-	if string(again.Result) != "原始结果" {
-		t.Fatalf("账本里的结果被调用方改掉了: %q", again.Result)
+	if string(again.Result) != "original result" {
+		t.Fatalf("the result in the ledger was modified by the caller: %q", again.Result)
 	}
 	pending := []contract.ActionState{st("b/n/prep", contract.ActionPrep, contract.StateRunning, 2, []byte("abc"))}
 	_ = j.Record(ctx, pending[0])
@@ -296,7 +296,7 @@ func TestJournalClonesResult(t *testing.T) {
 	list[0].Result[0] = 'Y'
 	list2, _ := j.Pending(ctx)
 	if string(list2[0].Result) != "abc" {
-		t.Fatalf("Pending 返回的副本被改后影响了账本: %q", list2[0].Result)
+		t.Fatalf("a copy returned by Pending, once modified, affected the ledger: %q", list2[0].Result)
 	}
 }
 
@@ -313,19 +313,19 @@ func TestJournalPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if dst.Mode().Perm() != dirMode {
-		t.Fatalf("目录权限应为 %v，实际 %v", dirMode, dst.Mode().Perm())
+		t.Fatalf("directory permission should be %v, got %v", dirMode, dst.Mode().Perm())
 	}
 	fst, err := os.Stat(j.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fst.Mode().Perm() != fileMode {
-		t.Fatalf("文件权限应为 %v，实际 %v", fileMode, fst.Mode().Perm())
+		t.Fatalf("file permission should be %v, got %v", fileMode, fst.Mode().Perm())
 	}
 }
 
 func TestJournalEmptyStateDirRejected(t *testing.T) {
 	if _, err := Open("   "); err == nil {
-		t.Fatal("StateDir 为空必须报错：猜一个目录去写进度账是更糟的选择")
+		t.Fatal("empty StateDir must return an error: guessing a directory to write the progress ledger is the worse choice")
 	}
 }

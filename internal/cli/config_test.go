@@ -16,10 +16,10 @@ func TestConfigInitHasExactlyOneInputForm(t *testing.T) {
 		root.SetArgs([]string{"config", "init", flag, "x"})
 		err := root.Execute()
 		if err == nil || !isUsageErr(err) {
-			t.Fatalf("%s 不该再被接受，实际 %v", flag, err)
+			t.Fatalf("%s should no longer be accepted, got %v", flag, err)
 		}
 		if err != nil && !strings.Contains(err.Error(), "unknown flag") {
-			t.Fatalf("%s 应当是 unknown flag，实际 %v", flag, err)
+			t.Fatalf("%s should be an unknown flag, got %v", flag, err)
 		}
 	}
 }
@@ -31,10 +31,10 @@ func TestConfigInitRequiresKubeconfig(t *testing.T) {
 	root.SetArgs([]string{"config", "init"})
 	err := root.Execute()
 	if err == nil || !isUsageErr(err) {
-		t.Fatalf("没有输入应当是用法错误，实际 %v", err)
+		t.Fatalf("no input should be a usage error, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "kubeconfig") {
-		t.Fatalf("报错要说清需要 kubeconfig：%v", err)
+		t.Fatalf("the error must say a kubeconfig is required: %v", err)
 	}
 }
 
@@ -43,16 +43,16 @@ func TestConfigCommandIsDocumented(t *testing.T) {
 	root := NewApp().NewRootCmd()
 	cmd, _, err := root.Find([]string{"config", "init"})
 	if err != nil {
-		t.Fatalf("config init 应当存在: %v", err)
+		t.Fatalf("config init should exist: %v", err)
 	}
 	if cmd.Short == "" || cmd.Long == "" {
-		t.Fatalf("config init 缺少说明")
+		t.Fatalf("config init is missing a description")
 	}
 	if !strings.HasPrefix(cmd.Use, "init <kubeconfig>") {
-		t.Fatalf("用法行应当体现唯一的输入形式，实际 %q", cmd.Use)
+		t.Fatalf("the usage line should show the single input form, got %q", cmd.Use)
 	}
 	if !strings.Contains(root.Long, "config") {
-		t.Fatalf("根命令说明里应列出 config：%s", root.Long)
+		t.Fatalf("the root command description should list config: %s", root.Long)
 	}
 }
 
@@ -93,9 +93,9 @@ func TestVersionNeedsNoConfig(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"version"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("没有 $HOME 时 version 也必须能跑: %v", err)
+		t.Fatalf("version must run even without $HOME: %v", err)
 	}
 	if !strings.Contains(out.String(), "nodeferry") {
-		t.Fatalf("version 应当打印版本，实际 %q", out.String())
+		t.Fatalf("version should print the version, got %q", out.String())
 	}
 }

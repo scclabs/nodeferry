@@ -31,19 +31,19 @@ type unixCreds struct{}
 
 func (unixCreds) ClientHandshake(context.Context, string, net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	// 本进程只用服务端一侧；客户端（move）有自己的实现路径（U4）。
-	return nil, nil, fmt.Errorf("提交面服务端不做客户端握手")
+	return nil, nil, fmt.Errorf("submit-plane server does not perform client-side handshake")
 }
 
 func (unixCreds) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	uid, err := peerUID(rawConn)
 	if err != nil {
 		_ = rawConn.Close()
-		return nil, nil, fmt.Errorf("取提交面对端 uid 失败，拒绝连接（无法确认调用方身份时不能放行）: %w", err)
+		return nil, nil, fmt.Errorf("failed to get peer uid of submit plane; rejecting connection (cannot allow when the caller identity cannot be confirmed): %w", err)
 	}
 	self := os.Getuid()
 	if uid != self {
 		_ = rawConn.Close()
-		return nil, nil, fmt.Errorf("提交面只接受本进程同一个 uid 的调用方：对端 uid=%d，hub uid=%d（对端地址 %s）",
+		return nil, nil, fmt.Errorf("submit plane only accepts callers with the same uid as this process: peer uid=%d, hub uid=%d (peer address %s)",
 			uid, self, rawConn.RemoteAddr())
 	}
 	return rawConn, unixAuthInfo{uid: uid, addr: rawConn.RemoteAddr().String()}, nil

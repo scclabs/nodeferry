@@ -30,7 +30,7 @@ func newFakeNode(t *testing.T) *fakeNode {
 	// 去前缀的断言出现"偶尔带前缀"的假失败。
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatalf("解析临时根目录失败: %v", err)
+		t.Fatalf("resolve temp root: %v", err)
 	}
 	n := &fakeNode{t: t, root: root, cmds: map[string]string{}, paths: map[string]string{}}
 	// 版本类命令预登记成"支持区间内的健康节点"：kubelet 版本读不到是**硬失败**
@@ -50,7 +50,7 @@ func (n *fakeNode) write(path, content string) {
 	n.t.Helper()
 	env := n.node()
 	if err := env.WriteFile(path, []byte(content), 0o644); err != nil {
-		n.t.Fatalf("造现场失败: %v", err)
+		n.t.Fatalf("set up fixture failed: %v", err)
 	}
 }
 
@@ -100,32 +100,32 @@ func TestFactsActionCollectsFromNode(t *testing.T) {
 
 	facts, err := Facts(context.Background(), Deps{Node: node.node(), Host: "192.0.2.31", ToolsDir: "/var/lib/nodeferry/tools"})
 	if err != nil {
-		t.Fatalf("facts 动作不该失败: %v", err)
+		t.Fatalf("facts action should not fail: %v", err)
 	}
 	if facts.Host != "192.0.2.31" || facts.Hostname != "gpu-a1" {
-		t.Fatalf("Host/Hostname 不对: %+v", facts)
+		t.Fatalf("Host/Hostname wrong: %+v", facts)
 	}
 	if facts.KubeletState != "inactive" {
-		t.Fatalf("KubeletState 应取 systemctl 输出，实际 %q", facts.KubeletState)
+		t.Fatalf("KubeletState should come from systemctl output, got %q", facts.KubeletState)
 	}
 	if facts.DiskFreeMB != 96000 || facts.StagingMB != 1234 {
-		t.Fatalf("磁盘事实不对: free=%d staging=%d", facts.DiskFreeMB, facts.StagingMB)
+		t.Fatalf("disk facts wrong: free=%d staging=%d", facts.DiskFreeMB, facts.StagingMB)
 	}
 	if !facts.KubeletConf {
-		t.Fatal("kubelet.conf 存在，应记为已就位")
+		t.Fatal("kubelet.conf exists, should be recorded as in place")
 	}
 	if facts.KubeletServer != "https://localhost:6443" {
-		t.Fatalf("KubeletServer 不对: %q", facts.KubeletServer)
+		t.Fatalf("KubeletServer wrong: %q", facts.KubeletServer)
 	}
 	// 未登记的命令等同于"工具不存在"：不能把它当成"已就绪"。
 	if facts.Env.ContainerdActive {
-		t.Fatal("systemctl is-active containerd 没登记，不该判成 active")
+		t.Fatal("systemctl is-active containerd not registered, must not be reported as active")
 	}
 	if facts.GPU.NvidiaSMI != "/usr/bin/nvidia-smi" {
-		t.Fatalf("NvidiaSMI 应走注入的 LookPath 表，实际 %q", facts.GPU.NvidiaSMI)
+		t.Fatalf("NvidiaSMI should use the injected LookPath table, got %q", facts.GPU.NvidiaSMI)
 	}
 	if facts.Env.ProxyImageLocal != "" {
-		t.Fatal("没有代理清单时 ProxyImageLocal 应为空（不是 unknown，也不是 0）")
+		t.Fatal("without a proxy manifest ProxyImageLocal should be empty (not unknown, not 0)")
 	}
 }
 
@@ -134,6 +134,6 @@ func TestFactsActionRejectsUnresolvedToolsDir(t *testing.T) {
 	// 未展开的 ~ 必须被拦：`du -sm '~/...'` 只是量不到目录，那种静默 0 会让人以为磁盘没被占。
 	_, err := Facts(context.Background(), Deps{Node: node.node(), Host: "192.0.2.31", ToolsDir: "~/.nodeferry/tools"})
 	if err == nil || !strings.Contains(err.Error(), "~") {
-		t.Fatalf("ToolsDir 含未展开的 ~ 时必须报错并点明原因，实际: %v", err)
+		t.Fatalf("ToolsDir containing an unexpanded ~ must error and state the reason, got: %v", err)
 	}
 }

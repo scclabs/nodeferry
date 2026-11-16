@@ -24,7 +24,7 @@ listen:
   # 它同时是服务端证书的 SAN（`nodeferry ca init` 取这个值签发），agent 拨号时
   # 拿它核对"连的是不是真 hub"，因此写错等于所有节点都入不了网。
   address: 192.0.2.10
-  port: 27443                # 默认 27443；特权段/NodePort 段/临时端口段都会被拒绝
+  port: 27443                # default 27443; privileged, NodePort and ephemeral port ranges are all rejected
 
 clusters:
   # 每个集群三件事：名字、全部控制面 IP、CA 指纹。集群名只用于 --from/--to 与日志；
@@ -51,8 +51,8 @@ identity:
   # machineId 是节点 /etc/machine-id 的内容（32 位小写十六进制）。
   enrolled:
     - machineId: 0123456789abcdef0123456789abcdef
-      name: gpu-a1            # 只是给人看的，不参与准入
-      note: 2026-01 从 cluster-b 搬来
+      name: gpu-a1            # for humans only, does not take part in admission
+      note: moved from cluster-b in 2026-01
   # revoked:                  # 拒绝名单：优先于预登记名单（踢一台机器只需写这里）
   #   - machineId: fedcba9876543210fedcba9876543210
   #     name: gpu-old

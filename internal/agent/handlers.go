@@ -63,7 +63,7 @@ func (d ActionDeps) Resolve() (actions.Deps, error) {
 	if host == "" {
 		h, err := os.Hostname()
 		if err != nil {
-			return actions.Deps{}, fmt.Errorf("取本机 hostname 失败（它是 facts 报告里的节点标识）: %w", err)
+			return actions.Deps{}, fmt.Errorf("failed to get local hostname (it is the node identifier in the facts report): %w", err)
 		}
 		host = h
 	}
@@ -101,14 +101,14 @@ func resolveLogsDir(dir string) (string, error) {
 func ExpandToolsDir(dir string) (string, error) {
 	trimmed := strings.TrimSpace(dir)
 	if trimmed == "" {
-		return "", fmt.Errorf("节点工作目录为空：它必须是一个确定的目录（默认 %s）", DefaultToolsDir)
+		return "", fmt.Errorf("node work directory is empty: it must be a definite directory (default %s)", DefaultToolsDir)
 	}
 	if trimmed != "~" && !strings.HasPrefix(trimmed, "~/") {
 		return trimmed, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("展开节点工作目录 %q 失败（取本机 $HOME）: %w", dir, err)
+		return "", fmt.Errorf("failed to expand node work directory %q (using local $HOME): %w", dir, err)
 	}
 	rest := strings.TrimPrefix(strings.TrimPrefix(trimmed, "~"), "/")
 	if rest == "" {
@@ -133,35 +133,35 @@ func NewActionHandlers(deps actions.Deps) map[contract.Action]ActionFunc {
 		contract.ActionPrep: func(ctx context.Context, args any) (any, error) {
 			a, ok := args.(contract.PrepArgs)
 			if !ok {
-				return nil, fmt.Errorf("prep 的参数类型是 %T，期望 %T", args, contract.PrepArgs{})
+				return nil, fmt.Errorf("prep argument type is %T, expected %T", args, contract.PrepArgs{})
 			}
 			return actions.Prep(ctx, deps, a)
 		},
 		contract.ActionCutover: func(ctx context.Context, args any) (any, error) {
 			a, ok := args.(contract.CutoverArgs)
 			if !ok {
-				return nil, fmt.Errorf("cutover 的参数类型是 %T，期望 %T", args, contract.CutoverArgs{})
+				return nil, fmt.Errorf("cutover argument type is %T, expected %T", args, contract.CutoverArgs{})
 			}
 			return actions.Cutover(ctx, deps, a)
 		},
 		contract.ActionJoin: func(ctx context.Context, args any) (any, error) {
 			a, ok := args.(contract.JoinArgs)
 			if !ok {
-				return nil, fmt.Errorf("join 的参数类型是 %T，期望 %T", args, contract.JoinArgs{})
+				return nil, fmt.Errorf("join argument type is %T, expected %T", args, contract.JoinArgs{})
 			}
 			return actions.Join(ctx, deps, a)
 		},
 		contract.ActionVerify: func(ctx context.Context, args any) (any, error) {
 			a, ok := args.(contract.VerifyArgs)
 			if !ok {
-				return nil, fmt.Errorf("verify 的参数类型是 %T，期望 %T", args, contract.VerifyArgs{})
+				return nil, fmt.Errorf("verify argument type is %T, expected %T", args, contract.VerifyArgs{})
 			}
 			return actions.Verify(ctx, deps, a)
 		},
 		contract.ActionReset: func(ctx context.Context, args any) (any, error) {
 			a, ok := args.(contract.ResetArgs)
 			if !ok {
-				return nil, fmt.Errorf("reset 的参数类型是 %T，期望 %T", args, contract.ResetArgs{})
+				return nil, fmt.Errorf("reset argument type is %T, expected %T", args, contract.ResetArgs{})
 			}
 			return actions.Reset(ctx, deps, a)
 		},
@@ -185,7 +185,7 @@ func MissingActionHandlers(handlers map[contract.Action]ActionFunc) []contract.A
 // describeActions 把动作清单写成一行，供错误信息照抄。
 func describeActions(list []contract.Action) string {
 	if len(list) == 0 {
-		return "（无）"
+		return "(none)"
 	}
 	parts := make([]string, 0, len(list))
 	for _, a := range list {

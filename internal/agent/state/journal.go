@@ -71,7 +71,7 @@ func OpenReadOnly(dir string) (*Journal, error) {
 
 func open(dir string, readOnly bool) (*Journal, error) {
 	if strings.TrimSpace(dir) == "" {
-		return nil, fmt.Errorf("进度账目录为空：StateDir 必须有值（agent 角色配置里的 stateDir）")
+		return nil, fmt.Errorf("progress ledger directory is empty: StateDir must be set (stateDir in the agent role config)")
 	}
 	j := &Journal{dir: dir, path: filepath.Join(dir, journalFileName), readOnly: readOnly, states: map[string]contract.ActionState{}}
 
@@ -81,20 +81,20 @@ func open(dir string, readOnly bool) (*Journal, error) {
 
 	if !readOnly {
 		if err := os.MkdirAll(dir, dirMode); err != nil {
-			return nil, fmt.Errorf("建进度账目录 %s: %w", dir, err)
+			return nil, fmt.Errorf("create progress ledger directory %s: %w", dir, err)
 		}
 		// 首次创建文件时同步目录项，否则"文件建了但目录项没落盘"会让记录在掉电后消失。
 		if _, err := os.Stat(j.path); os.IsNotExist(err) {
 			f, err := os.OpenFile(j.path, os.O_CREATE|os.O_WRONLY, fileMode)
 			if err != nil {
-				return nil, fmt.Errorf("创建进度账 %s: %w", j.path, err)
+				return nil, fmt.Errorf("create progress ledger %s: %w", j.path, err)
 			}
 			_ = f.Close()
 			syncDir(dir)
 		}
 		f, err := os.OpenFile(j.path, os.O_APPEND|os.O_WRONLY, fileMode)
 		if err != nil {
-			return nil, fmt.Errorf("打开进度账 %s: %w", j.path, err)
+			return nil, fmt.Errorf("open progress ledger %s: %w", j.path, err)
 		}
 		j.file = f
 		if j.lines > compactThreshold && j.lines > 2*len(j.states) {
@@ -113,7 +113,7 @@ func (j *Journal) load() error {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("读进度账 %s: %w", j.path, err)
+		return fmt.Errorf("read progress ledger %s: %w", j.path, err)
 	}
 	for _, raw := range bytes.Split(data, []byte("\n")) {
 		if len(bytes.TrimSpace(raw)) == 0 {
@@ -152,13 +152,13 @@ func (j *Journal) mergeLocked(st contract.ActionState) {
 func (j *Journal) Record(_ context.Context, st contract.ActionState) error {
 	if st.ActionID == "" {
 		// 没有幂等键的记录既不能被上报（hub 对不上号），也不能被幂等回放。
-		return fmt.Errorf("动作进度缺少 actionId：它既是幂等键也是上报的去重键，不能记账")
+		return fmt.Errorf("action progress is missing actionId: it is both the idempotency key and the report dedup key, so it cannot be recorded")
 	}
 	if !st.State.Valid() {
-		return fmt.Errorf("动作进度 %s 的状态 %q 不在 pending/running/succeeded/failed/unknown 之内", st.ActionID, st.State)
+		return fmt.Errorf("action progress %s has state %q, which is not one of pending/running/succeeded/failed/unknown", st.ActionID, st.State)
 	}
 	if j.readOnly {
-		return fmt.Errorf("进度账以只读方式打开，不能记录 %s/%s", st.ActionID, st.State)
+		return fmt.Errorf("progress ledger was opened read-only; cannot record %s/%s", st.ActionID, st.State)
 	}
 
 	j.mu.Lock()
@@ -167,7 +167,7 @@ func (j *Journal) Record(_ context.Context, st contract.ActionState) error {
 	if j.file == nil {
 		// 走到这里说明写句柄在整理过程中丢了。宁可明确报错（外层表现为动作失败），
 		// 也不能让"以为记账了"变成现实——那会直接破坏契约 §3.3 的"先落盘、后回执"。
-		return fmt.Errorf("进度账 %s 的写句柄不可用（上次整理可能失败）", j.path)
+		return fmt.Errorf("write handle for progress ledger %s is unavailable (the last compaction may have failed)", j.path)
 	}
 
 	// 更旧的记录直接当无操作：连磁盘都不必写，它本来就会被读的时候过滤掉。
@@ -177,17 +177,17 @@ func (j *Journal) Record(_ context.Context, st contract.ActionState) error {
 
 	line, err := json.Marshal(st)
 	if err != nil {
-		return fmt.Errorf("编码进度 %s: %w", st.ActionID, err)
+		return fmt.Errorf("encode progress %s: %w", st.ActionID, err)
 	}
 	line = append(line, '\n')
 
 	if _, err := j.file.Write(line); err != nil {
-		return fmt.Errorf("写进度账 %s: %w", j.path, err)
+		return fmt.Errorf("write progress ledger %s: %w", j.path, err)
 	}
 	if err := j.file.Sync(); err != nil {
 		// 写成功但同步失败：这条的持久性是未知的，因此**不更新内存索引**，让调用方看到一个错误
 		// 而不是"以为已经落盘"。下次 Open 读文件时会看到它，届时才算数。
-		return fmt.Errorf("同步进度账 %s: %w", j.path, err)
+		return fmt.Errorf("sync progress ledger %s: %w", j.path, err)
 	}
 
 	j.lines++
@@ -259,7 +259,7 @@ func (j *Journal) Close() error {
 // 读到的要么是完整旧账、要么是完整新账，不存在"整理到一半"的中间态。
 func (j *Journal) Compact(_ context.Context) error {
 	if j.readOnly {
-		return fmt.Errorf("进度账以只读方式打开，不能整理")
+		return fmt.Errorf("progress ledger was opened read-only; cannot compact")
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -269,7 +269,7 @@ func (j *Journal) Compact(_ context.Context) error {
 func (j *Journal) compactLocked() error {
 	tmp, err := os.CreateTemp(j.dir, ".actions-compact-*")
 	if err != nil {
-		return fmt.Errorf("在 %s 建整理用临时文件: %w", j.dir, err)
+		return fmt.Errorf("create compaction temp file in %s: %w", j.dir, err)
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -283,30 +283,30 @@ func (j *Journal) compactLocked() error {
 		line, err := json.Marshal(j.states[id])
 		if err != nil {
 			tmp.Close()
-			return fmt.Errorf("编码进度 %s: %w", id, err)
+			return fmt.Errorf("encode progress %s: %w", id, err)
 		}
 		if _, err := tmp.Write(append(line, '\n')); err != nil {
 			tmp.Close()
-			return fmt.Errorf("写整理结果: %w", err)
+			return fmt.Errorf("write compacted result: %w", err)
 		}
 		lines++
 	}
 	if err := tmp.Chmod(fileMode); err != nil {
 		tmp.Close()
-		return fmt.Errorf("设整理结果权限: %w", err)
+		return fmt.Errorf("set permissions on compacted result: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return fmt.Errorf("同步整理结果: %w", err)
+		return fmt.Errorf("sync compacted result: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关整理结果: %w", err)
+		return fmt.Errorf("close compacted result: %w", err)
 	}
 
 	// 先关旧句柄再改名，避免继续往已被替换的文件里追加。
 	if j.file != nil {
 		if err := j.file.Close(); err != nil {
-			return fmt.Errorf("整理前关旧进度账: %w", err)
+			return fmt.Errorf("close old progress ledger before compaction: %w", err)
 		}
 		j.file = nil
 	}
@@ -315,13 +315,13 @@ func (j *Journal) compactLocked() error {
 		if f, reopenErr := os.OpenFile(j.path, os.O_APPEND|os.O_WRONLY, fileMode); reopenErr == nil {
 			j.file = f
 		}
-		return fmt.Errorf("替换进度账 %s: %w", j.path, err)
+		return fmt.Errorf("replace progress ledger %s: %w", j.path, err)
 	}
 	syncDir(j.dir)
 
 	f, err := os.OpenFile(j.path, os.O_APPEND|os.O_WRONLY, fileMode)
 	if err != nil {
-		return fmt.Errorf("重新打开进度账 %s: %w", j.path, err)
+		return fmt.Errorf("reopen progress ledger %s: %w", j.path, err)
 	}
 	j.file = f
 	j.lines = lines

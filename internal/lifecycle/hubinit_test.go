@@ -49,7 +49,7 @@ func (f *fakeRunner) Run(_ context.Context, argv []string) (string, error) {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]string(nil), argv...))
 	if len(argv) == 0 {
-		return "", errors.New("空命令")
+		return "", errors.New("empty command")
 	}
 	switch {
 	case argv[0] == "systemctl" && len(argv) > 1 && argv[1] == "--version":
@@ -212,13 +212,13 @@ func newInitFixture(t *testing.T) *initFixture {
 		t.Fatal(err)
 	}
 	self := filepath.Join(t.TempDir(), "nodeferry")
-	if err := os.WriteFile(self, []byte("#!/bin/sh\n# 假二进制：只要内容可辨识就够\n"), 0o755); err != nil {
+	if err := os.WriteFile(self, []byte("#!/bin/sh\n# fake binary: identifiable content is enough\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// 一个真的 unix 监听：自检要求"提交面真的连得上"。
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
-		t.Fatalf("起测试用 unix 监听失败: %v", err)
+		t.Fatalf("failed to start test unix listener: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	return &initFixture{
@@ -245,25 +245,25 @@ func TestHubInitEndToEnd(t *testing.T) {
 
 	res, err := HubInit(context.Background(), fx.options(kubeconfig))
 	if err != nil {
-		t.Fatalf("hub init 应当成功: %v", err)
+		t.Fatalf("hub init should succeed: %v", err)
 	}
 	if !res.Changed() {
-		t.Error("首次初始化必定有改动")
+		t.Error("first initialization must have changes")
 	}
 	if res.Listen != "192.0.2.5" {
-		t.Errorf("listen.address 应当是 --listen 给的值，实际 %q", res.Listen)
+		t.Errorf("listen.address should be the --listen value, actual %q", res.Listen)
 	}
 	if res.CAReused {
-		t.Error("首次初始化应当是新建 CA")
+		t.Error("first initialization should create a new CA")
 	}
 	if len(res.CAFingerprint) != 64 {
-		t.Errorf("CA 指纹应当是 sha256（64 位 hex），实际 %q", res.CAFingerprint)
+		t.Errorf("CA fingerprint should be sha256 (64-digit hex), actual %q", res.CAFingerprint)
 	}
 	if res.Service != ServiceActive {
-		t.Errorf("服务应当是 active，实际 %q（%s）", res.Service, res.ServiceReason)
+		t.Errorf("service should be active, actual %q（%s）", res.Service, res.ServiceReason)
 	}
 	if !res.SocketProbed {
-		t.Error("自检必须真的连过一次提交面")
+		t.Error("self-check must have actually connected to the submit surface once")
 	}
 
 	// 配置文件：listen.address 与集群都写进去了。
@@ -273,12 +273,12 @@ func TestHubInitEndToEnd(t *testing.T) {
 	}
 	for _, want := range []string{"192.0.2.5", "cluster-a"} {
 		if !strings.Contains(string(cfg), want) {
-			t.Errorf("配置里应当有 %q：\n%s", want, cfg)
+			t.Errorf("config should contain %q：\n%s", want, cfg)
 		}
 	}
 	// 登记凭据落到了约定位置。
 	if _, err := os.Stat(filepath.Join(fx.root, "kubeconfig", "cluster-a.conf")); err != nil {
-		t.Errorf("登记凭据应当被复制到约定位置: %v", err)
+		t.Errorf("enrollment credential should be copied to the agreed location: %v", err)
 	}
 
 	// 四件套齐全，且私钥 0600。
@@ -288,10 +288,10 @@ func TestHubInitEndToEnd(t *testing.T) {
 		p := filepath.Join(fx.root, "pki", name)
 		fi, err := os.Stat(p)
 		if err != nil {
-			t.Fatalf("%s 应当存在: %v", name, err)
+			t.Fatalf("%s should exist: %v", name, err)
 		}
 		if fi.Mode().Perm() != mode {
-			t.Errorf("%s 权限应当是 %o，实际 %o", name, mode, fi.Mode().Perm())
+			t.Errorf("%s permission should be %o, actual %o", name, mode, fi.Mode().Perm())
 		}
 	}
 
@@ -299,20 +299,20 @@ func TestHubInitEndToEnd(t *testing.T) {
 	binPath := filepath.Join(fx.root, "bin", "nodeferry")
 	got, err := os.ReadFile(binPath)
 	if err != nil {
-		t.Fatalf("二进制应当被安装: %v", err)
+		t.Fatalf("binary should be installed: %v", err)
 	}
 	want, _ := os.ReadFile(fx.self)
 	if string(got) != string(want) {
-		t.Error("装上去的应当就是给的那份二进制（推的永远是本机这一份）")
+		t.Error("the installed one should be exactly the given binary (what's pushed is always the local copy)")
 	}
 	if fi, err := os.Stat(binPath); err != nil || fi.Mode().Perm() != 0o755 {
-		t.Errorf("二进制权限应当是 0755，实际 %v", fi.Mode().Perm())
+		t.Errorf("binary permission should be 0755, actual %v", fi.Mode().Perm())
 	}
 
 	// 单元：路径、HOME、ExecStart 都写对。
 	unit, err := os.ReadFile(filepath.Join(fx.unitDir, "nodeferry-hub.service"))
 	if err != nil {
-		t.Fatalf("单元应当被安装: %v", err)
+		t.Fatalf("unit should be installed: %v", err)
 	}
 	for _, want := range []string{
 		"Environment=HOME=" + fx.home,
@@ -320,7 +320,7 @@ func TestHubInitEndToEnd(t *testing.T) {
 		"Restart=always",
 	} {
 		if !strings.Contains(string(unit), want) {
-			t.Errorf("单元里应当有 %q：\n%s", want, unit)
+			t.Errorf("unit should contain %q：\n%s", want, unit)
 		}
 	}
 
@@ -332,7 +332,7 @@ func TestHubInitEndToEnd(t *testing.T) {
 		{"systemctl", "is-active", "nodeferry-hub.service"},
 	} {
 		if !fx.runner.has(want...) {
-			t.Errorf("应当执行过 %v", want)
+			t.Errorf("should have executed %v", want)
 		}
 	}
 }
@@ -342,7 +342,7 @@ func TestHubInitRerunIsIdempotent(t *testing.T) {
 	kubeconfig := writeKubeconfig(t, newFakeAPI(t))
 
 	if _, err := HubInit(context.Background(), fx.options(kubeconfig)); err != nil {
-		t.Fatalf("首次初始化应当成功: %v", err)
+		t.Fatalf("first initialization should succeed: %v", err)
 	}
 	cfgPath := filepath.Join(fx.root, "nodeferry.yaml")
 	before, err := os.ReadFile(cfgPath)
@@ -360,30 +360,30 @@ func TestHubInitRerunIsIdempotent(t *testing.T) {
 
 	res, err := HubInit(context.Background(), fx.options(kubeconfig))
 	if err != nil {
-		t.Fatalf("重跑应当成功（幂等）: %v", err)
+		t.Fatalf("rerun should succeed (idempotent): %v", err)
 	}
 	if res.Changed() {
-		t.Errorf("重跑不该产生改动：%+v", res)
+		t.Errorf("rerun should produce no changes：%+v", res)
 	}
 	if !res.CAReused {
-		t.Error("重跑必须复用既有 CA（重建 CA 会让所有已签发证书失效）")
+		t.Error("rerun must reuse the existing CA (rebuilding it would invalidate all issued certs)")
 	}
 	if res.Service != ServiceActive {
-		t.Errorf("重跑时服务应当仍是 active，实际 %q（%s）", res.Service, res.ServiceReason)
+		t.Errorf("service should still be active on rerun, actual %q（%s）", res.Service, res.ServiceReason)
 	}
 	if !strings.Contains(res.ServiceReason, "not restarted") {
-		t.Errorf("重跑且无改动时不该重启服务，实际说明：%q", res.ServiceReason)
+		t.Errorf("on rerun without changes the service should not restart, actual note：%q", res.ServiceReason)
 	}
 	if fx.runner.has("systemctl", "restart") {
-		t.Error("重跑无改动时不该重启服务（会打断在跑的 hub）")
+		t.Error("rerun without changes should not restart the service (it would interrupt the running hub)")
 	}
 	after, _ := os.ReadFile(cfgPath)
 	if string(before) != string(after) {
-		t.Error("重跑不该改动配置文件内容")
+		t.Error("rerun should not change the config file content")
 	}
 	caAfter, _ := os.ReadFile(filepath.Join(fx.root, "pki", "ca.crt"))
 	if string(caBefore) != string(caAfter) {
-		t.Error("重跑不该重建 CA")
+		t.Error("rerun should not rebuild the CA")
 	}
 }
 
@@ -395,13 +395,13 @@ func TestHubInitDryRunWritesNothing(t *testing.T) {
 
 	res, err := HubInit(context.Background(), opts)
 	if err != nil {
-		t.Fatalf("dry-run 应当成功: %v", err)
+		t.Fatalf("dry-run should succeed: %v", err)
 	}
 	if !res.DryRun {
-		t.Error("结果应当标明是 dry-run")
+		t.Error("the result should be marked as dry-run")
 	}
 	if res.Listen != "192.0.2.5" {
-		t.Errorf("dry-run 也要把推导结果报出来，实际 %q", res.Listen)
+		t.Errorf("dry-run must also report the derived result, actual %q", res.Listen)
 	}
 	for _, p := range []string{
 		filepath.Join(fx.root, "bin"),
@@ -409,11 +409,11 @@ func TestHubInitDryRunWritesNothing(t *testing.T) {
 		filepath.Join(fx.unitDir, "nodeferry-hub.service"),
 	} {
 		if _, err := os.Stat(p); err == nil {
-			t.Errorf("dry-run 不该创建 %s", p)
+			t.Errorf("dry-run should not create %s", p)
 		}
 	}
 	if fx.runner.has("systemctl", "restart") {
-		t.Error("dry-run 不该动服务")
+		t.Error("dry-run should not touch the service")
 	}
 }
 
@@ -424,16 +424,16 @@ func TestHubInitWithoutSystemdStillInstalls(t *testing.T) {
 
 	res, err := HubInit(context.Background(), fx.options(kubeconfig))
 	if err != nil {
-		t.Fatalf("没有 systemd 时仍应完成安装: %v", err)
+		t.Fatalf("install should still complete without systemd: %v", err)
 	}
 	if res.Service != ServiceSkipped {
-		t.Errorf("没有 systemctl 时服务状态应当是 skipped，实际 %q", res.Service)
+		t.Errorf("without systemctl the service state should be skipped, actual %q", res.Service)
 	}
 	if res.ServiceReason == "" {
-		t.Error("跳过必须说明为什么（否则现场只能猜）")
+		t.Error("skipping must explain why (otherwise the field can only guess)")
 	}
 	if _, err := os.Stat(filepath.Join(fx.unitDir, "nodeferry-hub.service")); err != nil {
-		t.Errorf("单元仍应就位（下次有 systemd 时直接可用）: %v", err)
+		t.Errorf("the unit should still be in place (usable directly next time systemd is available): %v", err)
 	}
 }
 
@@ -445,18 +445,18 @@ func TestHubInitAmbiguousListenNeedsDecision(t *testing.T) {
 
 	_, err := HubInit(context.Background(), opts)
 	if err == nil {
-		t.Fatal("推导出回环地址时必须报错并指路 --listen")
+		t.Fatal("when the derived address is loopback it must error and point to --listen")
 	}
 	if !strings.Contains(err.Error(), "--listen") {
-		t.Errorf("错误里应当给出下一步（--listen）：%v", err)
+		t.Errorf("the error should give the next step (--listen)：%v", err)
 	}
 	if _, err := os.Stat(filepath.Join(fx.root, "nodeferry.yaml")); err != nil {
-		t.Errorf("推导失败发生在写文件之前，配置文件应当还在: %v", err)
+		t.Errorf("derivation failure happens before writing files, so the config file should still exist: %v", err)
 	}
 }
 
 func TestHubInitNeedsKubeconfig(t *testing.T) {
 	if _, err := HubInit(context.Background(), HubOptions{}); err == nil {
-		t.Fatal("没有 kubeconfig 时必须报错")
+		t.Fatal("without kubeconfig it must error")
 	}
 }

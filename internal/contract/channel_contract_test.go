@@ -137,7 +137,7 @@ func newStreamFixture(t *testing.T, batchID string, loop agentLoop) (*GRPCChanne
 		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		t.Fatalf("建立 bufconn 连接失败: %v", err)
+		t.Fatalf("failed to establish bufconn connection: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
@@ -146,7 +146,7 @@ func newStreamFixture(t *testing.T, batchID string, loop agentLoop) (*GRPCChanne
 
 	stream, err := wire.NewNodeAgentClient(conn).ActionChannel(agentCtx)
 	if err != nil {
-		t.Fatalf("打开 ActionChannel 失败: %v", err)
+		t.Fatalf("failed to open ActionChannel: %v", err)
 	}
 	go func() { _ = loop(agentCtx, stream) }()
 
@@ -154,7 +154,7 @@ func newStreamFixture(t *testing.T, batchID string, loop agentLoop) (*GRPCChanne
 	case ch := <-stub.ready:
 		return ch, cancelAgent
 	case <-time.After(5 * time.Second):
-		t.Fatal("5s 内没有等到 agent 的动作流")
+		t.Fatal("no agent action stream within 5s")
 		return nil, nil
 	}
 }
@@ -212,7 +212,7 @@ func runChannelContract(t *testing.T, mk func(t *testing.T) fixture) {
 	ctx := context.Background()
 	node := sampleNode()
 
-	t.Run("参数原样到达节点侧、结果原样返回", func(t *testing.T) {
+	t.Run("arguments reach the node side unchanged, results returned unchanged", func(t *testing.T) {
 		for _, a := range AllActions {
 			t.Run(string(a), func(t *testing.T) {
 				f := mk(t)
@@ -221,53 +221,53 @@ func runChannelContract(t *testing.T, mk func(t *testing.T) fixture) {
 
 				got, err := callAction(ctx, f.Channel(), node, a, args)
 				if err != nil {
-					t.Fatalf("动作 %s 调用失败: %v", a, err)
+					t.Fatalf("action %s call failed: %v", a, err)
 				}
-				assertSame(t, "结果", want, got)
+				assertSame(t, "result", want, got)
 
 				rec := f.Received(a)
 				if len(rec) != 1 {
-					t.Fatalf("动作 %s 应当在节点侧被收到 1 次，实际 %d 次", a, len(rec))
+					t.Fatalf("action %s should be received once on the node side, got %d", a, len(rec))
 				}
-				assertSame(t, "到达节点侧的参数", args, rec[0].Args)
+				assertSame(t, "arguments received on the node side", args, rec[0].Args)
 
 				if wantID := ActionID(testBatchID, node, a); rec[0].ActionID != wantID {
-					t.Errorf("actionId 是 %q，期望 %q（两端必须同源派生）", rec[0].ActionID, wantID)
+					t.Errorf("actionId is %q, want %q (both ends must derive it from the same source)", rec[0].ActionID, wantID)
 				}
 			})
 		}
 	})
 
-	t.Run("节点侧没配置结果时返回该动作的零值", func(t *testing.T) {
+	t.Run("when the node side has no configured result, return the action's zero value", func(t *testing.T) {
 		for _, a := range AllActions {
 			t.Run(string(a), func(t *testing.T) {
 				f := mk(t)
 				got, err := callAction(ctx, f.Channel(), node, a, sampleArgs(a))
 				if err != nil {
-					t.Fatalf("动作 %s 调用失败: %v", a, err)
+					t.Fatalf("action %s call failed: %v", a, err)
 				}
-				assertSame(t, "零值结果", ZeroResult(a), got)
+				assertSame(t, "zero-value result", ZeroResult(a), got)
 			})
 		}
 	})
 
-	t.Run("节点侧失败会变成调用错误、并且带上原因", func(t *testing.T) {
+	t.Run("node-side failure becomes a call error, including the cause", func(t *testing.T) {
 		f := mk(t)
-		f.ExpectErr(ActionPrep, errors.New("boom: containerd 起不来"))
+		f.ExpectErr(ActionPrep, errors.New("boom: containerd failed to start"))
 		if _, err := f.Channel().Prep(ctx, node, PrepArgs{}); err == nil {
-			t.Fatal("节点侧失败时应当返回错误")
+			t.Fatal("should return an error when the node side fails")
 		} else if !strings.Contains(err.Error(), "boom") {
-			t.Errorf("错误信息里应当带上节点侧原因，便于直接照抄：%v", err)
+			t.Errorf("the error should include the node-side cause so it can be copied directly: %v", err)
 		}
 	})
 
-	t.Run("上下文取消后不再把成功交回去", func(t *testing.T) {
+	t.Run("after context cancellation, no longer hand back success", func(t *testing.T) {
 		f := mk(t)
 		f.Expect(ActionJoin, sampleResult(ActionJoin))
 		canceled, cancel := context.WithCancel(ctx)
 		cancel()
 		if _, err := f.Channel().Join(canceled, node, JoinArgs{}); err == nil {
-			t.Error("上下文已取消时应当返回错误，而不是一个成功的结果")
+			t.Error("should return an error when the context is cancelled, not a successful result")
 		}
 	})
 }
@@ -289,7 +289,7 @@ func callAction(ctx context.Context, ch NodeChannel, node Node, a Action, args a
 	case ActionReset:
 		return ch.Reset(ctx, node, args.(ResetArgs))
 	default:
-		return nil, errors.New("未知动作: " + string(a))
+		return nil, errors.New("unknown action: " + string(a))
 	}
 }
 
@@ -300,10 +300,10 @@ func callAction(ctx context.Context, ch NodeChannel, node Node, a Action, args a
 // 唯一安全的动作是丢弃（契约：绝不按"这个节点刚回过一个结果"来认领）。
 func TestGRPCChannelDropsUnmatchedEcho(t *testing.T) {
 	cases := map[string]func(env *wire.Envelope) *wire.Envelope{
-		"actionId 被改": func(env *wire.Envelope) *wire.Envelope {
+		"actionId modified": func(env *wire.Envelope) *wire.Envelope {
 			return &wire.Envelope{ActionId: "batch-x/other-node/prep", Action: env.GetAction(), Payload: env.GetPayload()}
 		},
-		"空外壳": func(*wire.Envelope) *wire.Envelope { return &wire.Envelope{} },
+		"empty envelope": func(*wire.Envelope) *wire.Envelope { return &wire.Envelope{} },
 	}
 
 	for name, mutate := range cases {
@@ -313,13 +313,13 @@ func TestGRPCChannelDropsUnmatchedEcho(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			if _, err := ch.Prep(ctx, sampleNode(), PrepArgs{}); err == nil {
-				t.Fatal("回执对不上号时应当等不到结果，而不是把它当成结果")
+				t.Fatal("when the receipt does not match, no result should arrive, and it must not be treated as one")
 			} else if !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("对不上号的回执应当被丢弃、由调用方超时收场，实际错误是 %v", err)
+				t.Errorf("a mismatched receipt should be dropped and end with a caller timeout; actual error: %v", err)
 			}
 
 			if got := ch.Unmatched(); got != 1 {
-				t.Errorf("对不上号的回执被丢弃了 %d 条，期望 1 条（丢弃必须可观测）", got)
+				t.Errorf("%d mismatched receipts were dropped, want 1 (drops must be observable)", got)
 			}
 		})
 	}
@@ -332,9 +332,9 @@ func TestGRPCChannelRejectsWrongAction(t *testing.T) {
 	}))
 
 	if _, err := ch.Prep(context.Background(), sampleNode(), PrepArgs{}); err == nil {
-		t.Fatal("回执动作对不上时应当报错，而不是把它当成结果")
+		t.Fatal("a receipt with a mismatched action should return an error, not be treated as a result")
 	} else if !strings.Contains(err.Error(), "receipt action") {
-		t.Errorf("错误信息应当说清是动作对不上：%v", err)
+		t.Errorf("the error should clearly state that the action does not match: %v", err)
 	}
 }
 
@@ -363,20 +363,20 @@ func TestGRPCChannelClosedMeansUnknown(t *testing.T) {
 	select {
 	case <-delivered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("5s 内 agent 侧没有收到指令")
+		t.Fatal("agent side did not receive the command within 5s")
 	}
 	cancelAgent()
 
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, ErrChannelClosed) {
-			t.Fatalf("断连时在途动作应当报 ErrChannelClosed（结果未知），实际是 %v", err)
+			t.Fatalf("in-flight actions on disconnect should report ErrChannelClosed (result unknown), got %v", err)
 		}
 		if _, isFail := err.(*ActionFailedError); isFail {
-			t.Error("断连不能被当成动作失败：那会让报告把「没跑」写成「搬坏一半」")
+			t.Error("a disconnect must not be treated as an action failure: that would make the report write 'did not run' as 'half-moved'")
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("5s 内没有等到断连带来的失败")
+		t.Fatal("no failure from the disconnect within 5s")
 	}
 }
 
@@ -405,53 +405,53 @@ func replyingLoop(a Action, mutate func(*wire.Envelope) *wire.Envelope) agentLoo
 
 // TestFakeChannelBehaviour 是替身自身的行为约定（真实现没有这些开关，所以不放进共享用例）。
 func TestFakeChannelBehaviour(t *testing.T) {
-	t.Run("SetFacts 是 SetResult 的糖", func(t *testing.T) {
+	t.Run("SetFacts is sugar for SetResult", func(t *testing.T) {
 		ch := NewFakeChannel(testBatchID)
 		want := sampleFacts()
 		ch.SetFacts(want)
 		got, err := ch.Facts(context.Background(), sampleNode())
 		if err != nil {
-			t.Fatalf("facts 失败: %v", err)
+			t.Fatalf("facts failed: %v", err)
 		}
 		assertSame(t, "facts", want, got)
 	})
 
-	t.Run("调用被如实记录", func(t *testing.T) {
+	t.Run("calls are recorded faithfully", func(t *testing.T) {
 		ch := NewFakeChannel(testBatchID)
 		node := sampleNode()
 		if _, err := ch.Prep(context.Background(), node, PrepArgs{}); err != nil {
-			t.Fatalf("prep 失败: %v", err)
+			t.Fatalf("prep failed: %v", err)
 		}
 		if _, err := ch.Prep(context.Background(), node, PrepArgs{}); err != nil {
-			t.Fatalf("prep 失败: %v", err)
+			t.Fatalf("prep failed: %v", err)
 		}
 		if got := ch.CountOf(ActionPrep); got != 2 {
-			t.Errorf("prep 被调用 %d 次，期望 2 次", got)
+			t.Errorf("prep was called %d times, want 2", got)
 		}
 		if got := ch.CountOf(ActionFacts); got != 0 {
-			t.Errorf("facts 不该被调用，实际 %d 次", got)
+			t.Errorf("facts should not be called, got %d times", got)
 		}
 	})
 
-	t.Run("配置错类型时以调用失败的形式暴露", func(t *testing.T) {
+	t.Run("a wrongly typed configured result is exposed as a call failure", func(t *testing.T) {
 		ch := NewFakeChannel(testBatchID)
 		ch.SetResult(ActionPrep, ResetResult{})
 		if _, err := ch.Prep(context.Background(), sampleNode(), PrepArgs{}); err == nil {
-			t.Error("替身配置了错类型的结果时应当报错，而不是硬塞给调用方")
+			t.Error("when the double is configured with a result of the wrong type, it should error rather than force it on the caller")
 		}
 	})
 
-	t.Run("延迟会被上下文打断", func(t *testing.T) {
+	t.Run("delays are interrupted by the context", func(t *testing.T) {
 		ch := NewFakeChannel(testBatchID)
 		ch.SetDelay(2 * time.Second)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
 		start := time.Now()
 		if _, err := ch.Prep(ctx, sampleNode(), PrepArgs{}); err == nil {
-			t.Error("上下文超时后应当返回错误")
+			t.Error("should return an error after context timeout")
 		}
 		if elapsed := time.Since(start); elapsed > time.Second {
-			t.Errorf("超时后仍等了 %v，说明没有跟随上下文", elapsed)
+			t.Errorf("still waited %v after timeout, meaning it did not follow the context", elapsed)
 		}
 	})
 }

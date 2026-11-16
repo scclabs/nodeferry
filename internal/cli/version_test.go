@@ -27,7 +27,7 @@ func repoFile(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile("../../" + name)
 	if err != nil {
-		t.Fatalf("读取 %s 失败: %v", name, err)
+		t.Fatalf("failed to read %s: %v", name, err)
 	}
 	return string(data)
 }
@@ -37,13 +37,13 @@ func parseSemver(t *testing.T, v string) [3]int {
 	t.Helper()
 	parts := strings.Split(v, ".")
 	if len(parts) != 3 {
-		t.Fatalf("版本号 %q 不是 x.y.z 三段", v)
+		t.Fatalf("version %q is not three x.y.z segments", v)
 	}
 	var out [3]int
 	for i, p := range parts {
 		n, err := strconv.Atoi(p)
 		if err != nil {
-			t.Fatalf("版本号 %q 的第 %d 段不是数字: %v", v, i+1, err)
+			t.Fatalf("version %q segment %d is not a number: %v", v, i+1, err)
 		}
 		out[i] = n
 	}
@@ -62,7 +62,7 @@ func less(a, b [3]int) bool {
 func TestVersionFileIsSemver(t *testing.T) {
 	v := strings.TrimSpace(repoFile(t, "VERSION"))
 	if !semverRe.MatchString(v) {
-		t.Fatalf("VERSION 必须是 x.y.z 三段数字（不带 v 前缀、不带后缀），当前为 %q", v)
+		t.Fatalf("VERSION must be three x.y.z numeric segments (no v prefix, no suffix), currently %q", v)
 	}
 }
 
@@ -73,10 +73,10 @@ func TestInjectedVersionComesFromVersionFile(t *testing.T) {
 	fileVer := strings.TrimSpace(repoFile(t, "VERSION"))
 	const devDefault = "0.0.0-dev"
 	if version.Version != devDefault && version.Version != fileVer {
-		t.Fatalf("Version = %q：既不是 %q（未注入的默认值），也不是 VERSION 文件里的 %q", version.Version, devDefault, fileVer)
+		t.Fatalf("Version = %q: neither %q (the uninjected default) nor the %q in the VERSION file", version.Version, devDefault, fileVer)
 	}
 	if devDefault == fileVer {
-		t.Fatalf("VERSION 文件不该是 %q（它专用于表示未注入的本地构建）", devDefault)
+		t.Fatalf("the VERSION file should not be %q (it is reserved for an uninjected local build)", devDefault)
 	}
 }
 
@@ -91,12 +91,12 @@ func TestVersionNotBehindChangelog(t *testing.T) {
 	changelog := repoFile(t, "CHANGELOG.md")
 
 	if !strings.Contains(changelog, "## [Unreleased]") {
-		t.Fatal("CHANGELOG 缺少 [Unreleased] 段：它是 VERSION 指向的那个待发布版本")
+		t.Fatal("CHANGELOG is missing the [Unreleased] section: it is the unreleased version VERSION points to")
 	}
 
 	matches := releasedRe.FindAllStringSubmatch(changelog, -1)
 	if len(matches) == 0 {
-		t.Fatal("CHANGELOG 里找不到任何已发布版本标题（形如 ## [0.1.0] - 2026-10-24）")
+		t.Fatal("no released version heading found in CHANGELOG (e.g. ## [0.1.0] - 2026-10-24)")
 	}
 	newest := parseSemver(t, matches[0][1])
 	for _, m := range matches[1:] {
@@ -106,8 +106,8 @@ func TestVersionNotBehindChangelog(t *testing.T) {
 	}
 
 	if less(ver, newest) {
-		t.Fatalf("VERSION=%d.%d.%d 落后于 CHANGELOG 里最新的已发布版本 %d.%d.%d："+
-			"版本号与变更日志脱节了，请把 VERSION 提到不小于该版本号", ver[0], ver[1], ver[2], newest[0], newest[1], newest[2])
+		t.Fatalf("VERSION=%d.%d.%d is behind the newest released version %d.%d.%d in CHANGELOG: "+
+			"version and changelog are out of sync; raise VERSION to at least that version", ver[0], ver[1], ver[2], newest[0], newest[1], newest[2])
 	}
 }
 
@@ -124,22 +124,22 @@ func TestVersionOutputFirstLineIsMachineReadable(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"version"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("version 命令失败: %v", err)
+		t.Fatalf("version command failed: %v", err)
 	}
 	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
-		t.Fatalf("version 至少要有一行输出，实际:\n%s", out.String())
+		t.Fatalf("version must print at least one line, got:\\n%s", out.String())
 	}
 	fields := strings.Fields(lines[0])
 	if len(fields) < 2 || fields[0] != "nodeferry" {
-		t.Fatalf("第一行应当是 `nodeferry <版本> (commit …)`，实际 %q", lines[0])
+		t.Fatalf("the first line should be `nodeferry <version> (commit …)`, got %q", lines[0])
 	}
 	if fields[1] != version.Version {
-		t.Fatalf("第一行的第二个字段应当是注入进来的版本号 %q，实际 %q", version.Version, fields[1])
+		t.Fatalf("the second field of the first line should be the injected version %q, got %q", version.Version, fields[1])
 	}
 	// 测试二进制没有经过 Makefile 注入，此时是文档化的 0.0.0-dev；发布工作流跑的是注入后的构建，
 	// 那个场合必须是 x.y.z（TestInjectedVersionComesFromVersionFile 守着"只有两个合法来源"）。
 	if fields[1] != "0.0.0-dev" && !semverRe.MatchString(fields[1]) {
-		t.Fatalf("第一行的第二个字段必须是 x.y.z（发布工作流就取它），实际 %q", fields[1])
+		t.Fatalf("the second field of the first line must be x.y.z (the release workflow reads it), got %q", fields[1])
 	}
 }

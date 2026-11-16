@@ -25,7 +25,7 @@ func fileEnv(t *testing.T) (*Env, string) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatalf("解析临时根目录失败: %v", err)
+		t.Fatalf("failed to resolve temp root: %v", err)
 	}
 	return &Env{Root: root}, root
 }
@@ -35,10 +35,10 @@ func mustWrite(t *testing.T, root, path, content string) {
 	t.Helper()
 	full := filepath.Join(root, path)
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatalf("创建 %s 的父目录失败: %v", path, err)
+		t.Fatalf("failed to create parent dir of %s: %v", path, err)
 	}
 	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatalf("写 %s 失败: %v", path, err)
+		t.Fatalf("failed to write %s: %v", path, err)
 	}
 }
 
@@ -46,7 +46,7 @@ func mustWrite(t *testing.T, root, path, content string) {
 func mustMkdir(t *testing.T, root, path string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(root, path), 0o755); err != nil {
-		t.Fatalf("建目录 %s 失败: %v", path, err)
+		t.Fatalf("failed to create dir %s: %v", path, err)
 	}
 }
 
@@ -54,7 +54,7 @@ func mustMkdir(t *testing.T, root, path string) {
 func mustChmod(t *testing.T, root, path string, mode os.FileMode) {
 	t.Helper()
 	if err := os.Chmod(filepath.Join(root, path), mode); err != nil {
-		t.Fatalf("chmod %s 失败: %v", path, err)
+		t.Fatalf("chmod %s failed: %v", path, err)
 	}
 }
 
@@ -63,10 +63,10 @@ func mustChmod(t *testing.T, root, path string, mode os.FileMode) {
 func mustSymlink(t *testing.T, root, target, link string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, link)), 0o755); err != nil {
-		t.Fatalf("创建 %s 的父目录失败: %v", link, err)
+		t.Fatalf("failed to create parent dir of %s: %v", link, err)
 	}
 	if err := os.Symlink(filepath.Join(root, target), filepath.Join(root, link)); err != nil {
-		t.Fatalf("建符号链接 %s -> %s 失败: %v", link, target, err)
+		t.Fatalf("failed to create symlink %s -> %s: %v", link, target, err)
 	}
 }
 
@@ -83,61 +83,61 @@ func TestEnvRootPrefixMapping(t *testing.T) {
 	mustWrite(t, root, "/etc/kubernetes/ssl/ca.crt", "PEM-DATA\n")
 	mustWrite(t, root, "/usr/local/bin/runc", "#!/bin/sh\n")
 	mustChmod(t, root, "/usr/local/bin/runc", 0o755)
-	mustWrite(t, root, "/etc/kubernetes/kubelet.env", "  被空白包围  \n")
-	mustWrite(t, root, "/etc/nginx/nginx.conf", "普通文件\n")
+	mustWrite(t, root, "/etc/kubernetes/kubelet.env", "  surrounded by blanks  \n")
+	mustWrite(t, root, "/etc/nginx/nginx.conf", "regular file\n")
 	mustMkdir(t, root, "/etc/kubernetes-identities")
 
 	// 读写都必须落在 Root 之下：内容来自虚拟根里的那份，而不是真实根。
 	if got, ok := env.ReadFile("/etc/kubernetes/ssl/ca.crt"); !ok || string(got) != "PEM-DATA\n" {
-		t.Fatalf("ReadFile = (%q, %v)，期望读到 Root 之下的 ca.crt", got, ok)
+		t.Fatalf("ReadFile = (%q, %v), want ca.crt under Root", got, ok)
 	}
 	// ReadText 去首尾空白：事实会进报告与比较，夹带缩进/换行没有意义。
-	if got := env.ReadText("/etc/kubernetes/kubelet.env"); got != "被空白包围" {
-		t.Fatalf("ReadText = %q，期望去掉首尾空白", got)
+	if got := env.ReadText("/etc/kubernetes/kubelet.env"); got != "surrounded by blanks" {
+		t.Fatalf("ReadText = %q, want surrounding whitespace trimmed", got)
 	}
 	// 目录不是文件：ReadFile 对目录必须 ok=false，否则"读目录失败"会被当成"内容为空"而静默通过。
 	if _, ok := env.ReadFile("/etc/kubernetes-identities"); ok {
-		t.Fatal("ReadFile 对目录应返回 ok=false")
+		t.Fatal("ReadFile on a directory should return ok=false")
 	}
 	if _, ok := env.ReadFile("/nonexistent"); ok {
-		t.Fatal("ReadFile 对不存在的文件应返回 ok=false")
+		t.Fatal("ReadFile on a missing file should return ok=false")
 	}
 	if got := env.ReadText("/nonexistent"); got != "" {
-		t.Fatalf("ReadText 对缺失文件 = %q，期望空串", got)
+		t.Fatalf("ReadText on a missing file = %q, want empty string", got)
 	}
 
 	// 存在性：文件与目录是两个判据，谁也不能冒充谁（certs.d 的判据是目录，kubelet.conf 是文件）。
 	if !env.FileExists("/etc/nginx/nginx.conf") {
-		t.Fatal("FileExists 对普通文件应为 true")
+		t.Fatal("FileExists on a regular file should be true")
 	}
 	if env.FileExists("/etc/kubernetes-identities") {
-		t.Fatal("FileExists 对目录应为 false")
+		t.Fatal("FileExists on a directory should be false")
 	}
 	if env.FileExists("/nonexistent") {
-		t.Fatal("FileExists 对缺失路径应为 false")
+		t.Fatal("FileExists on a missing path should be false")
 	}
 	if !env.DirExists("/etc/kubernetes-identities") {
-		t.Fatal("DirExists 对目录应为 true")
+		t.Fatal("DirExists on a directory should be true")
 	}
 	if env.DirExists("/etc/nginx/nginx.conf") {
-		t.Fatal("DirExists 对普通文件应为 false")
+		t.Fatal("DirExists on a regular file should be false")
 	}
 	if env.DirExists("/nonexistent") {
-		t.Fatal("DirExists 对缺失路径应为 false")
+		t.Fatal("DirExists on a missing path should be false")
 	}
 
 	// 执行位是"能不能起容器"的分界线：同一类文件，只差一个权限位。
 	if !env.Executable("/usr/local/bin/runc") {
-		t.Fatal("Executable 对 0755 文件应为 true")
+		t.Fatal("Executable on a 0755 file should be true")
 	}
 	if env.Executable("/etc/nginx/nginx.conf") {
-		t.Fatal("Executable 对 0644 文件应为 false")
+		t.Fatal("Executable on a 0644 file should be false")
 	}
 	if env.Executable("/etc/kubernetes-identities") {
-		t.Fatal("Executable 对目录应为 false（目录不是可执行程序）")
+		t.Fatal("Executable on a directory should be false (a directory is not an executable program)")
 	}
 	if env.Executable("/nonexistent") {
-		t.Fatal("Executable 对缺失路径应为 false")
+		t.Fatal("Executable on a missing path should be false")
 	}
 }
 
@@ -152,29 +152,29 @@ func TestEnvListDirAndGlobReturnNamesNotPaths(t *testing.T) {
 
 	devices := env.Glob("/dev/nvidia[0-9]*")
 	if got := strings.Join(sortedCopy(devices), ","); got != "nvidia0,nvidia1" {
-		t.Fatalf("Glob(/dev/nvidia[0-9]*) = %v，期望只有 nvidia0 与 nvidia1", devices)
+		t.Fatalf("Glob(/dev/nvidia[0-9]*) = %v, want only nvidia0 and nvidia1", devices)
 	}
 	// 只返回名字：这些名字会进事实与报告，带上临时目录前缀既无意义、又让断言随 TMPDIR 变化。
 	for _, name := range devices {
 		if strings.Contains(name, root) || strings.Contains(name, "/") {
-			t.Fatalf("Glob 结果 %q 带上了路径，期望只有条目名", name)
+			t.Fatalf("Glob result %q contains a path, want only entry names", name)
 		}
 	}
 	if got := env.Glob("/dev/nvidia9*"); len(got) != 0 {
-		t.Fatalf("无匹配时 Glob = %v，期望一个都匹配不到", got)
+		t.Fatalf("Glob with no match = %v, want no matches", got)
 	}
 
 	names := env.ListDir("/etc/kubernetes-identities")
 	if got := strings.Join(sortedCopy(names), ","); got != "extra,kubelet.kubeconfig" {
-		t.Fatalf("ListDir = %v，期望 extra 与 kubelet.kubeconfig 两个条目名", names)
+		t.Fatalf("ListDir = %v, want entry names extra and kubelet.kubeconfig", names)
 	}
 	for _, name := range names {
 		if strings.Contains(name, root) || strings.Contains(name, "/") {
-			t.Fatalf("ListDir 结果 %q 带上了路径，期望只有条目名", name)
+			t.Fatalf("ListDir result %q contains a path, want only entry names", name)
 		}
 	}
 	if got := env.ListDir("/nonexistent"); got != nil {
-		t.Fatalf("ListDir 对缺失目录 = %v，期望 nil", got)
+		t.Fatalf("ListDir on a missing dir = %v, want nil", got)
 	}
 }
 
@@ -188,13 +188,13 @@ func TestEnvEvalSymlinksResolvesThenStripsRoot(t *testing.T) {
 	// 而不是链接自己——否则"布局对不对"这个判断就被链接骗过去了。
 	got := env.EvalSymlinks("/etc/kubernetes/pki")
 	if got != "/etc/kubernetes/ssl" {
-		t.Fatalf("EvalSymlinks = %q，期望解析后去掉 Root 前缀得到 /etc/kubernetes/ssl", got)
+		t.Fatalf("EvalSymlinks = %q, want /etc/kubernetes/ssl after stripping the Root prefix", got)
 	}
 	if strings.Contains(got, root) {
-		t.Fatalf("EvalSymlinks 结果不该带 Root 前缀: %q", got)
+		t.Fatalf("EvalSymlinks result should not carry the Root prefix: %q", got)
 	}
 	if got := env.EvalSymlinks("/nonexistent"); got != "" {
-		t.Fatalf("EvalSymlinks 对缺失路径 = %q，期望空串", got)
+		t.Fatalf("EvalSymlinks on a missing path = %q, want empty string", got)
 	}
 }
 
@@ -215,24 +215,24 @@ func TestEnvOutputIgnoresExitCodeRunOKKeepsIt(t *testing.T) {
 	ctx := context.Background()
 
 	if got := env.Output(ctx, "systemctl", "is-active", "kubelet"); got != "inactive" {
-		t.Fatalf("Output 在退出码非零时 = %q，期望仍然拿到 stdout", got)
+		t.Fatalf("Output on non-zero exit = %q, want stdout still returned", got)
 	}
 	got, err := env.RunOK(ctx, "systemctl", "is-active", "kubelet")
 	if err == nil {
-		t.Fatal("RunOK 必须保留非零退出的 error")
+		t.Fatal("RunOK must keep the error for non-zero exit")
 	}
 	if got != "inactive" {
-		t.Fatalf("RunOK 的 stdout = %q，期望 inactive", got)
+		t.Fatalf("RunOK stdout = %q, want inactive", got)
 	}
 
 	if got := env.Output(ctx, "missing"); got != "" {
-		t.Fatalf("命令失败且无输出时 Output = %q，期望空串", got)
+		t.Fatalf("Output = %q on failure with no output, want empty string", got)
 	}
 	if _, err := env.RunOK(ctx, "missing"); err == nil {
-		t.Fatal("命令失败时 RunOK 必须返回 error")
+		t.Fatal("RunOK must return an error when the command fails")
 	}
 	if got := env.Output(ctx, "hostname"); got != "spaced" {
-		t.Fatalf("Output 未去空白: %q", got)
+		t.Fatalf("Output not trimmed: %q", got)
 	}
 }
 
@@ -241,30 +241,30 @@ func TestRunLocalCombinedKeepsStderrRunLocalDropsIt(t *testing.T) {
 	// 这条判据不是洁癖——真机上 kubeadm join 的失败结论全在 stderr，用 RunLocal 收
 	// 的结果是"exit status 1 + 一份空日志"，一次排障就此被耽误（2026-11-14 验收记录）。
 	if _, err := exec.LookPath("sh"); err != nil {
-		t.Skip("没有 sh，跳过")
+		t.Skip("no sh, skipping")
 	}
 	ctx := context.Background()
 	script := `printf 'out-line\n'; printf 'err-line\n' >&2; exit 3`
 
 	combined, err := RunLocalCombined(ctx, "sh", "-c", script)
 	if err == nil {
-		t.Fatal("非零退出必须保留 error")
+		t.Fatal("non-zero exit must keep the error")
 	}
 	for _, want := range []string{"out-line", "err-line"} {
 		if !strings.Contains(combined, want) {
-			t.Fatalf("RunLocalCombined 少了 %q，实际:\n%s", want, combined)
+			t.Fatalf("RunLocalCombined is missing %q, got:\n%s", want, combined)
 		}
 	}
 
 	stdoutOnly, err := RunLocal(ctx, "sh", "-c", script)
 	if err == nil {
-		t.Fatal("非零退出必须保留 error")
+		t.Fatal("non-zero exit must keep the error")
 	}
 	if !strings.Contains(stdoutOnly, "out-line") {
-		t.Fatalf("RunLocal 应保留 stdout，实际:\n%s", stdoutOnly)
+		t.Fatalf("RunLocal should keep stdout, got:\n%s", stdoutOnly)
 	}
 	if strings.Contains(stdoutOnly, "err-line") {
-		t.Fatalf("RunLocal 不该收 stderr（采集解析的是 stdout），实际:\n%s", stdoutOnly)
+		t.Fatalf("RunLocal should not collect stderr (collection parses stdout), got:\n%s", stdoutOnly)
 	}
 }
 
@@ -277,15 +277,15 @@ func TestEnvHasCommandUsesLookPath(t *testing.T) {
 	}}
 
 	if !env.HasCommand("nft") {
-		t.Fatal("LookPath 命中时 HasCommand 应为 true")
+		t.Fatal("HasCommand should be true when LookPath hits")
 	}
 	if env.HasCommand("swapon") {
-		t.Fatal("LookPath 未命中时 HasCommand 应为 false")
+		t.Fatal("HasCommand should be false when LookPath misses")
 	}
 	// Env 是零值可用的结构体：LookPath 缺省时不能 panic（否则忘配 LookPath 的调用方会当场崩）。
 	var zero Env
 	if zero.HasCommand("nft") {
-		t.Fatal("LookPath 为 nil 时 HasCommand 应为 false")
+		t.Fatal("HasCommand should be false when LookPath is nil")
 	}
 }
 
@@ -293,21 +293,21 @@ func TestEnvLocalUsesRealRootAndRealCommands(t *testing.T) {
 	env := Local()
 
 	if env.Root != "" {
-		t.Fatalf("Local() 的 Root = %q，期望空串（真实根）", env.Root)
+		t.Fatalf("Local() Root = %q, want empty string (real root)", env.Root)
 	}
 	if env.Run == nil || env.LookPath == nil {
-		t.Fatal("Local() 必须带上真实的 Run 与 LookPath")
+		t.Fatal("Local() must carry the real Run and LookPath")
 	}
 	// Root 为空时路径映射是恒等的：生产路径不该被改写。
 	if got := env.path("/etc/hosts"); got != "/etc/hosts" {
-		t.Fatalf("Root 为空时 path(/etc/hosts) = %q，期望原样返回", got)
+		t.Fatalf("with empty Root, path(/etc/hosts) = %q, want it returned as-is", got)
 	}
 	// 真跑一条命令：证明 Run 真的打到了操作系统，而不是被替换成了别的什么。
 	out, err := env.RunOK(context.Background(), "echo", "nodeferry")
 	if err != nil {
-		t.Fatalf("真实执行 echo 失败: %v", err)
+		t.Fatalf("real echo execution failed: %v", err)
 	}
 	if out != "nodeferry" {
-		t.Fatalf("echo 输出 = %q，期望 nodeferry", out)
+		t.Fatalf("echo output = %q, want nodeferry", out)
 	}
 }

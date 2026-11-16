@@ -30,7 +30,7 @@ func TestGPUProviderDSNamesCoversAllNamespaces(t *testing.T) {
 	want := "gpu-operator/nvidia-dcgm-exporter,gpu-operator/nvidia-device-plugin-daemonset," +
 		"gpu-operator/nvidia-operator-validator,kube-system/nvidia-device-plugin-daemonset"
 	if strings.Join(got, ",") != want {
-		t.Fatalf("应列出全部命名空间里的 GPU DaemonSet\n实际 %v\n期望 %s", got, want)
+		t.Fatalf("should list GPU DaemonSets in all namespaces\ngot %v\nwant %s", got, want)
 	}
 }
 
@@ -44,7 +44,7 @@ func TestGPUCapacityNodeNames(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "cpu03"}},
 	})
 	if strings.Join(got, ",") != "g0001(nvidia.com/gpu=8)" {
-		t.Fatalf("只有真在卖 GPU 的节点该被列出，实际 %v", got)
+		t.Fatalf("only nodes that really advertise GPUs should be listed, got %v", got)
 	}
 }
 

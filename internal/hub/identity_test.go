@@ -33,7 +33,7 @@ func (f *fixture) identityClient(t *testing.T, ctx context.Context) wire.NodeAge
 	kp, certPEM := f.enrolled(t, ctx)
 	conn, err := f.dialWithCert(ctx, certPEM, kp)
 	if err != nil {
-		t.Fatalf("拨号失败: %v", err)
+		t.Fatalf("dial failed: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return wire.NewNodeAgentClient(conn)
@@ -64,9 +64,9 @@ func (f *fixture) movedMember() nodefacts.Identity {
 
 func TestReportIdentityRefreshesTheOnlineView(t *testing.T) {
 	f := newFixture(t)
-	f.onlineWithIdentity(t, nil) // 连接时上报的是 cluster-a 的完整成员
+	f.onlineWithIdentity(t, nil) // the connection reported a full cluster-a member
 	if got := f.status(t, false).GetNodes()[0].GetCluster(); got != "cluster-a" {
-		t.Fatalf("前置条件：归属应当是 cluster-a，实际 %q", got)
+		t.Fatalf("precondition: membership should be cluster-a, got %q", got)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -77,20 +77,20 @@ func TestReportIdentityRefreshesTheOnlineView(t *testing.T) {
 	moved := f.movedMember()
 	resp, err := client.ReportIdentity(ctx, &wire.IdentityReport{MachineId: testMachineID, Identity: wireIdentityOf(moved)})
 	if err != nil {
-		t.Fatalf("ReportIdentity 失败：%v", err)
+		t.Fatalf("ReportIdentity failed: %v", err)
 	}
 	if !resp.GetAccepted() {
-		t.Fatal("更新的摘要必须被采纳")
+		t.Fatal("the updated digest must be accepted")
 	}
 
 	// 所有消费者（status / nodes / movable / 缺省 --from 的推断）都读同一份归属，
 	// 所以这一格变了，它们全都跟着变——这正是"只修一处"的原因。
 	node := f.status(t, false).GetNodes()[0]
 	if node.GetCluster() != "cluster-b" || node.GetMembership() != string(contract.MembershipAssigned) {
-		t.Fatalf("重新声明之后归属应当跟到 cluster-b，实际 %s / %s", node.GetCluster(), node.GetMembership())
+		t.Fatalf("after re-declaring, membership should follow to cluster-b, got %s / %s", node.GetCluster(), node.GetMembership())
 	}
 	if node.GetIdentityAtUnix() != moved.CollectedAt.Unix() {
-		t.Fatalf("视图上的采集时刻 = %d，期望 %d（展示层要能看出这份快照有多新）",
+		t.Fatalf("collection time on the view = %d, expected %d (the display layer must show how fresh this snapshot is)",
 			node.GetIdentityAtUnix(), moved.CollectedAt.Unix())
 	}
 }
@@ -105,20 +105,20 @@ func TestReportIdentityNeverLetsAnOlderSnapshotWin(t *testing.T) {
 
 	moved := f.movedMember()
 	if _, err := client.ReportIdentity(ctx, &wire.IdentityReport{MachineId: testMachineID, Identity: wireIdentityOf(moved)}); err != nil {
-		t.Fatalf("ReportIdentity 失败：%v", err)
+		t.Fatalf("ReportIdentity failed: %v", err)
 	}
 
 	// 乱序与重试都会把旧摘要送到：它是合法请求，只是**不该被采纳**。
-	stale := f.member(nil) // 采集时刻 = fixture 的 now，比上面那份旧
+	stale := f.member(nil) // collection time = fixture now, older than the one above
 	resp, err := client.ReportIdentity(ctx, &wire.IdentityReport{MachineId: testMachineID, Identity: wireIdentityOf(stale)})
 	if err != nil {
-		t.Fatalf("旧摘要不该以 RPC 错误失败（它没做错什么）：%v", err)
+		t.Fatalf("a stale digest must not fail with an RPC error (it did nothing wrong): %v", err)
 	}
 	if resp.GetAccepted() {
-		t.Fatal("旧摘要不许覆盖新摘要：这正是这次要修的病")
+		t.Fatal("a stale digest must not overwrite a newer one: this is exactly the bug being fixed")
 	}
 	if got := f.status(t, false).GetNodes()[0].GetCluster(); got != "cluster-b" {
-		t.Fatalf("归属被旧摘要拉回去了：%q", got)
+		t.Fatalf("membership was pulled back by a stale digest: %q", got)
 	}
 }
 
@@ -137,22 +137,22 @@ func TestReportIdentityRejectsLiesAndEmptyDeclarations(t *testing.T) {
 		wantCode codes.Code
 	}{
 		{
-			name:     "声称的 machine-id 与证书不一致（身份以证书为准）",
+			name:     "claimed machine-id does not match the certificate (identity follows the certificate)",
 			req:      &wire.IdentityReport{MachineId: strings.Repeat("f", 32), Identity: wireIdentityOf(good)},
 			wantCode: codes.PermissionDenied,
 		},
 		{
-			name:     "machine-id 不是合法形态",
+			name:     "machine-id is not a valid form",
 			req:      &wire.IdentityReport{MachineId: "not-a-machine-id", Identity: wireIdentityOf(good)},
 			wantCode: codes.InvalidArgument,
 		},
 		{
-			name:     "没带身份摘要（这次声明没有内容）",
+			name:     "no identity digest included (this declaration has no content)",
 			req:      &wire.IdentityReport{MachineId: testMachineID},
 			wantCode: codes.InvalidArgument,
 		},
 		{
-			name: "带了摘要却没带采集时刻（没法做单调合并）",
+			name: "digest included but no collection time (cannot do monotonic merge)",
 			req: &wire.IdentityReport{MachineId: testMachineID,
 				Identity: &wire.NodeIdentity{CaFingerprint: good.CAFingerprint}},
 			wantCode: codes.InvalidArgument,
@@ -161,14 +161,14 @@ func TestReportIdentityRejectsLiesAndEmptyDeclarations(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := client.ReportIdentity(ctx, tc.req); status.Code(err) != tc.wantCode {
-				t.Fatalf("错误码 = %v（%v），期望 %v", status.Code(err), err, tc.wantCode)
+				t.Fatalf("error code = %v (%v), expected %v", status.Code(err), err, tc.wantCode)
 			}
 		})
 	}
 
 	// 被拒的声明一律不改视图：这里必须还是 Hello 报的那一份。
 	if got := f.status(t, false).GetNodes()[0].GetCluster(); got != "cluster-a" {
-		t.Fatalf("被拒的声明不许改视图，实际归属 %q", got)
+		t.Fatalf("a rejected declaration must not change the view; membership is %q", got)
 	}
 }
 
@@ -193,18 +193,18 @@ func TestFactsReceiptRefreshesTheOnlineView(t *testing.T) {
 		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
 	})
 	if err != nil {
-		t.Fatalf("Submit 不该以 RPC 错误失败：%v", err)
+		t.Fatalf("Submit must not fail with an RPC error: %v", err)
 	}
 	if resp.GetAccepted() != 1 {
-		t.Fatalf("这一台应当被受理：%+v", resp)
+		t.Fatalf("this one should be accepted: %+v", resp)
 	}
 
 	waitFor(t, func() bool {
 		v, ok := f.srv.NodeView(testMachineID)
 		return ok && v.Identity.CAFingerprint == fresh.CAFingerprint
-	}, "等待 facts 回执把身份并进在线视图")
+	}, "waiting for the facts receipt to merge identity into the online view")
 
 	if got := f.status(t, false).GetNodes()[0].GetCluster(); got != "cluster-b" {
-		t.Fatalf("facts 回执里的身份应当让归属跟到 cluster-b，实际 %q", got)
+		t.Fatalf("identity in the facts receipt should move membership to cluster-b, got %q", got)
 	}
 }

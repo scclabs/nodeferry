@@ -44,12 +44,12 @@ func TestAgentRecoverIsReachable(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"agent", "recover", "--help"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("agent recover --help 应当可用: %v", err)
+		t.Fatalf("agent recover --help must work: %v", err)
 	}
 	help := out.String()
 	for _, want := range []string{"--dry-run", "without networking"} {
 		if !strings.Contains(help, want) {
-			t.Errorf("帮助里应含 %q，实际:\n%s", want, help)
+			t.Errorf("help must contain %q, got:\n%s", want, help)
 		}
 	}
 	_ = home
@@ -70,21 +70,21 @@ func TestAgentRecoverNoopOnFreshNode(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"agent", "recover", "--dry-run"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("没有可收尾的东西不该是错误: %v（输出 %s）", err, out.String())
+		t.Fatalf("nothing to wrap up must not be an error: %v (output %s)", err, out.String())
 	}
 	got := out.String()
-	if !strings.Contains(got, "没有可收尾的东西") {
-		t.Errorf("应说明没有可收尾的东西，实际:\n%s", got)
+	if !strings.Contains(got, "nothing to wrap up") {
+		t.Errorf("should say there is nothing to wrap up, got:\n%s", got)
 	}
-	if !strings.Contains(got, "join 凭据") {
-		t.Errorf("应说清理由是本地没有窗口内凭据，实际:\n%s", got)
+	if !strings.Contains(got, "join credential") {
+		t.Errorf("should say the reason is that there is no in-window credential locally, got:\n%s", got)
 	}
 	if !strings.Contains(got, "--dry-run") {
-		t.Errorf("dry-run 应明确提示未执行，实际:\n%s", got)
+		t.Errorf("dry-run should clearly say it was not executed, got:\n%s", got)
 	}
 	// 进度账目录不该被建出来：dry-run 的承诺是"一个字节都不写"。
 	if _, err := os.Stat(state); err == nil {
-		t.Errorf("--dry-run 不该创建进度账目录 %s", state)
+		t.Errorf("--dry-run must not create the progress ledger directory %s", state)
 	}
 }
 
@@ -101,9 +101,9 @@ func TestAgentRecoverNeedsConfig(t *testing.T) {
 	cmd.SetArgs([]string{"agent", "recover", "--dry-run"})
 	err := cmd.Execute()
 	if err == nil {
-		t.Fatal("没有配置时应当报错（不能靠默认值猜 hub 与 stateDir）")
+		t.Fatal("must fail when there is no config (must not guess hub and stateDir from defaults)")
 	}
 	if !strings.Contains(out.String(), "agent.yaml") {
-		t.Errorf("错误提示里应点出配置文件名，实际:\n%s", out.String())
+		t.Errorf("error message should name the config file, got:\n%s", out.String())
 	}
 }

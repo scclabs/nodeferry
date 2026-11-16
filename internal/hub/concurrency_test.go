@@ -21,14 +21,14 @@ func TestResolveConcurrencyOnlyNarrows(t *testing.T) {
 		want int
 		why  string
 	}{
-		{0, limit, "没写 = 取配置上限"},
-		{-3, limit, "负数按没写处理（而不是当成 0 宽）"},
-		{int32(limit), limit, "正好等于上限 = 放行"},
-		{3, 3, "小于上限 = 收窄，照办"},
-		{int32(limit + 50), limit, "大于上限 = 收到上限（调用方只能收窄）"},
+		{0, limit, "unset = use the configured cap"},
+		{-3, limit, "negative treated as unset (not as width 0)"},
+		{int32(limit), limit, "exactly the cap = allowed"},
+		{3, 3, "below the cap = narrowed, honored"},
+		{int32(limit + 50), limit, "above the cap = clamped to the cap (callers can only narrow)"},
 	} {
 		if got := s.resolveConcurrency(tc.req); got != tc.want {
-			t.Errorf("resolveConcurrency(%d) = %d，期望 %d（%s）", tc.req, got, tc.want, tc.why)
+			t.Errorf("resolveConcurrency(%d) = %d, expected %d (%s)", tc.req, got, tc.want, tc.why)
 		}
 	}
 }
@@ -38,19 +38,19 @@ func TestBatchWindowWidthFollowsRequest(t *testing.T) {
 	spec := BatchSpec{ID: "b-narrow", Nodes: []batchNode{{MachineID: testMachineID, Name: testName}}, Concurrency: 2}
 	b, err := f.srv.batches.create(spec)
 	if err != nil {
-		t.Fatalf("登记批次失败: %v", err)
+		t.Fatalf("failed to register batch: %v", err)
 	}
 	if got := b.window.width; got != 2 {
-		t.Fatalf("窗口宽度 = %d，期望 2（受理时定下的并发数）", got)
+		t.Fatalf("window width = %d, expected 2 (concurrency fixed at acceptance)", got)
 	}
 	// 宽度是**每批次**的：第二个批次有自己的池子（批次锁保证它们不会同时在跑）。
 	spec2 := BatchSpec{ID: "b-wide", Nodes: spec.Nodes, Concurrency: 7}
 	b2, err := f.srv.batches.create(spec2)
 	if err != nil {
-		t.Fatalf("登记第二个批次失败: %v", err)
+		t.Fatalf("failed to register second batch: %v", err)
 	}
 	if b2.window.width != 7 || b.window.width != 2 {
-		t.Fatalf("两个批次的窗口应当各自独立：%d / %d", b.window.width, b2.window.width)
+		t.Fatalf("two batches' windows must be independent: %d / %d", b.window.width, b2.window.width)
 	}
 }
 
@@ -66,10 +66,10 @@ func TestActionSlotPairingAndWidths(t *testing.T) {
 		contract.ActionJoin, contract.ActionCutover, contract.ActionReset} {
 		rel, ok := s.acquireActionSlot(ctx, b, a)
 		if !ok {
-			t.Fatalf("%s 不该需要单动作许可", a)
+			t.Fatalf("%s must not need a single-action permit", a)
 		}
 		if len(b.window.slots) != 0 || len(s.prepSem.slots) != 0 {
-			t.Fatalf("%s 不该占任何许可：window=%d prep=%d", a, len(b.window.slots), len(s.prepSem.slots))
+			t.Fatalf("%s must not hold any permit: window=%d prep=%d", a, len(b.window.slots), len(s.prepSem.slots))
 		}
 		rel()
 	}
@@ -77,14 +77,14 @@ func TestActionSlotPairingAndWidths(t *testing.T) {
 	// prep 占"写入拍"（全局池），不占窗口。
 	relPrep, ok := s.acquireActionSlot(ctx, b, contract.ActionPrep)
 	if !ok {
-		t.Fatal("prep 应当能取到写入拍许可")
+		t.Fatal("prep should be able to acquire the write-phase permit")
 	}
 	if len(s.prepSem.slots) != 1 || len(b.window.slots) != 0 {
-		t.Fatalf("prep 应当只占写入拍：prep=%d window=%d", len(s.prepSem.slots), len(b.window.slots))
+		t.Fatalf("prep should only hold the write-phase permit: prep=%d window=%d", len(s.prepSem.slots), len(b.window.slots))
 	}
 	relPrep()
 	if len(s.prepSem.slots) != 0 {
-		t.Fatal("归还后写入拍必须回到全空")
+		t.Fatal("after release the write-phase permits must return to fully free")
 	}
 }
 
@@ -96,20 +96,20 @@ func TestWindowSemaphoreWidthIsTheUnreversibleWindow(t *testing.T) {
 	b := &batch{spec: BatchSpec{ID: "b-w", Concurrency: 2}, window: newSemaphore(2)}
 
 	if !b.window.acquire(ctx) || !b.window.acquire(ctx) {
-		t.Fatal("宽度 2 应当能连取两次")
+		t.Fatal("width 2 should allow two consecutive acquisitions")
 	}
 	if len(b.window.slots) != 2 {
-		t.Fatalf("应当占满 2 个许可：%d", len(b.window.slots))
+		t.Fatalf("should fill 2 permits: %d", len(b.window.slots))
 	}
 	// 第三次取不到：用一个已经取消的 ctx 模拟"等许可等到被取消"。
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	if b.window.acquire(cancelled) {
-		t.Fatal("窗口取满后再取应当失败（取决于取消）")
+		t.Fatal("acquiring after the window is full should fail (depends on cancellation)")
 	}
 	b.window.release()
 	if len(b.window.slots) != 1 {
-		t.Fatalf("归还一个后应当剩 1 个：%d", len(b.window.slots))
+		t.Fatalf("after releasing one, 1 should remain: %d", len(b.window.slots))
 	}
 }
 
@@ -118,13 +118,13 @@ func TestSemaphoreZeroWidthDoesNotDeadlock(t *testing.T) {
 	// 兜底成 1，让"少并发"而不是"卡死"成为后果。
 	sem := newSemaphore(0)
 	if sem.width != 1 {
-		t.Fatalf("宽度 0 应当兜底成 1，实际 %d", sem.width)
+		t.Fatalf("width 0 should fall back to 1, got %d", sem.width)
 	}
 	if !sem.acquire(context.Background()) {
-		t.Fatal("兜底后应当能取到许可")
+		t.Fatal("after fallback a permit should be acquirable")
 	}
 	sem.release()
 	if len(sem.slots) != 0 {
-		t.Fatal("归还不配平")
+		t.Fatal("release is unbalanced")
 	}
 }

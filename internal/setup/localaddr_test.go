@@ -41,7 +41,7 @@ func dialerByHost(byHost map[string]string) func(context.Context, string, string
 		}
 		ip, ok := byHost[host]
 		if !ok {
-			return nil, errors.New("假拨号器没有为 " + host + " 配置源地址")
+			return nil, errors.New("fake dialer has no source address configured for " + host)
 		}
 		return stubConn{local: &net.UDPAddr{IP: net.ParseIP(ip), Port: 4242}}, nil
 	}
@@ -51,10 +51,10 @@ func TestDeriveListenFromRoute(t *testing.T) {
 	got, err := DeriveListen(context.Background(), []string{"192.0.2.10:6443"},
 		"", Options{Dial: dialerFor("192.0.2.5")})
 	if err != nil {
-		t.Fatalf("推导应当成功: %v", err)
+		t.Fatalf("derivation should succeed: %v", err)
 	}
 	if got != "192.0.2.5" {
-		t.Errorf("listen.address 应当是路由源地址 192.0.2.5，实际 %q", got)
+		t.Errorf("listen.address should be the route source address 192.0.2.5; got %q", got)
 	}
 }
 
@@ -64,10 +64,10 @@ func TestDeriveListenSameAddressAcrossClusters(t *testing.T) {
 		[]string{"192.0.2.10:6443", "192.0.2.23:6443"},
 		"", Options{Dial: dialerFor("192.0.2.5")})
 	if err != nil {
-		t.Fatalf("同一个源地址时应当直接采用: %v", err)
+		t.Fatalf("with one source address it should be adopted directly: %v", err)
 	}
 	if got != "192.0.2.5" {
-		t.Errorf("实际 %q", got)
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -79,12 +79,12 @@ func TestDeriveListenRefusesAmbiguity(t *testing.T) {
 			"198.51.100.23": "198.51.100.5",
 		})})
 	if err == nil {
-		t.Fatal("两个不同的源地址时不能替你猜")
+		t.Fatal("with two different source addresses it must not guess for you")
 	}
 	// 错误里必须同时给出两个候选与下一步（--listen），否则现场只能靠猜。
 	for _, want := range []string{"192.0.2.5", "198.51.100.5", "--listen"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("错误里应当出现 %q：%v", want, err)
+			t.Errorf("error should contain %q: %v", want, err)
 		}
 	}
 }
@@ -93,32 +93,32 @@ func TestDeriveListenOverrideWins(t *testing.T) {
 	// --listen 给定时连路由都不查：假拨号器一被调用就失败。
 	got, err := DeriveListen(context.Background(), []string{"192.0.2.10:6443"}, "10.0.0.7",
 		Options{Dial: func(context.Context, string, string) (net.Conn, error) {
-			t.Error("给了 --listen 就不该再做路由探测")
-			return nil, errors.New("不应被调用")
+			t.Error("with --listen given, no route probe should be made")
+			return nil, errors.New("must not be called")
 		}})
 	if err != nil {
-		t.Fatalf("--listen 合法时应当直接采用: %v", err)
+		t.Fatalf("with a valid --listen it should be adopted directly: %v", err)
 	}
 	if got != "10.0.0.7" {
-		t.Errorf("实际 %q", got)
+		t.Errorf("got %q", got)
 	}
 }
 
 func TestDeriveListenRejectsBadValues(t *testing.T) {
 	cases := map[string]struct{ override, want string }{
-		"域名不是 IP": {"hub.example.com", "不是 IP 字面量"},
-		"未指定地址":   {"0.0.0.0", "未指定地址"},
-		"回环地址":    {"127.0.0.1", "回环地址"},
+		"hostname is not an IP": {"hub.example.com", "is not an IP literal"},
+		"unspecified address":   {"0.0.0.0", "unspecified address"},
+		"loopback address":      {"127.0.0.1", "loopback address"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := DeriveListen(context.Background(), []string{"192.0.2.10:6443"}, c.override,
 				Options{Dial: dialerFor("192.0.2.5")})
 			if err == nil {
-				t.Fatalf("必须报错")
+				t.Fatalf("must return an error")
 			}
 			if !strings.Contains(err.Error(), c.want) {
-				t.Errorf("错误里应当出现 %q：%v", c.want, err)
+				t.Errorf("error should contain %q: %v", c.want, err)
 			}
 		})
 	}
@@ -129,18 +129,18 @@ func TestDeriveListenRefusesLoopbackRoute(t *testing.T) {
 	_, err := DeriveListen(context.Background(), []string{"127.0.0.1:6443"},
 		"", Options{Dial: dialerFor("127.0.0.1")})
 	if err == nil {
-		t.Fatal("回环地址不能当 listen.address")
+		t.Fatal("a loopback address cannot be used as listen.address")
 	}
-	for _, want := range []string{"回环", "--listen"} {
+	for _, want := range []string{"loopback", "--listen"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("错误里应当出现 %q：%v", want, err)
+			t.Errorf("error should contain %q: %v", want, err)
 		}
 	}
 }
 
 func TestDeriveListenNeedsClusters(t *testing.T) {
 	if _, err := DeriveListen(context.Background(), nil, "", Options{Dial: dialerFor("192.0.2.5")}); err == nil {
-		t.Fatal("没有集群时推不出地址，必须报错")
+		t.Fatal("with no clusters no address can be derived; must return an error")
 	}
 }
 
@@ -150,11 +150,11 @@ func TestDeriveListenDialFailureExplains(t *testing.T) {
 			return nil, errors.New("network is unreachable")
 		}})
 	if err == nil {
-		t.Fatal("拨号失败时必须报错")
+		t.Fatal("must return an error when dialing fails")
 	}
-	for _, want := range []string{"路由探测", "--listen"} {
+	for _, want := range []string{"route probe", "--listen"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("错误里应当出现 %q：%v", want, err)
+			t.Errorf("error should contain %q: %v", want, err)
 		}
 	}
 }

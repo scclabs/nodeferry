@@ -107,7 +107,7 @@ func New(opts Options) (*Agent, error) {
 	if strings.TrimSpace(opts.StateDir) == "" {
 		// 没有进度目录就没有"先落盘、后回执"（契约 §3.3）：宁可现在报错，
 		// 也不要在第一个破坏性动作上才发现结果无处可写。
-		return nil, errors.New("agent 的 stateDir 为空：动作进度必须先落盘再回执，没有落点就无法启动")
+		return nil, errors.New("agent stateDir is empty: action progress must be persisted before acknowledging, and the agent cannot start without a place to write it")
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -116,8 +116,8 @@ func New(opts Options) (*Agent, error) {
 	// 边界校验用 rolecfg 里的常量，而不是在这里另抄一组数：心跳 × 3 就是
 	// "节点死了多久才被发现"（契约 §3.2），这个判断只该有一个口径。
 	if hb < rolecfg.MinHeartbeat || hb > rolecfg.MaxHeartbeat {
-		return nil, fmt.Errorf("heartbeat = %s 越界（允许 %s-%s）：心跳 × 3 就是「节点离线多久才被发现」，"+
-			"太密会淹日志、太疏则离线判定失灵", opts.Config.Heartbeat, rolecfg.MinHeartbeat, rolecfg.MaxHeartbeat)
+		return nil, fmt.Errorf("heartbeat = %s is out of range (allowed %s-%s): heartbeat × 3 is how long a node stays offline before it is detected, "+
+			"too frequent floods the logs, too sparse breaks offline detection", opts.Config.Heartbeat, rolecfg.MinHeartbeat, rolecfg.MaxHeartbeat)
 	}
 	if opts.Dial == nil {
 		opts.Dial = Dial
@@ -130,8 +130,8 @@ func New(opts Options) (*Agent, error) {
 	}
 	if opts.RequireAllActions {
 		if missing := MissingActionHandlers(actions); len(missing) > 0 {
-			return nil, fmt.Errorf("这些白名单动作没有实现：%s（hub 会按契约下发它们；"+
-				"少接一个只会在运行时变成「本机没有实现动作 X」，所以在这里拦住）", describeActions(missing))
+			return nil, fmt.Errorf("these allowlisted actions are not implemented: %s (the hub dispatches them per contract; "+
+				"a missing one would only surface at runtime as \"this node has no implementation for action X\", so it is blocked here)", describeActions(missing))
 		}
 	}
 
@@ -142,8 +142,8 @@ func New(opts Options) (*Agent, error) {
 	if journal == nil {
 		fileJournal, err := state.Open(opts.StateDir)
 		if err != nil {
-			return nil, fmt.Errorf("打开本地进度账（stateDir %s）失败：动作结果先落盘才允许回执，"+
-				"拿不到进度账就不能启动: %w", opts.StateDir, err)
+			return nil, fmt.Errorf("failed to open local progress journal (stateDir %s): action results must be persisted before acknowledgement, "+
+				"cannot start without the progress journal: %w", opts.StateDir, err)
 		}
 		journal = fileJournal
 		ownedJournal = true
@@ -322,8 +322,8 @@ func (a *Agent) dialPipe(ctx context.Context, machineID string) (Pipe, error) {
 	if !a.enrolled() {
 		// 走到这里说明 ensureIdentity 认为已经入网，但文件又不见了（被手工删掉？）。
 		// 报错而不是悄悄走未入网路径：那会让 agent 拿着一张临时证书去连正式 mTLS 端口。
-		return nil, fmt.Errorf("本地客户端证书/私钥不在位（cert=%s key=%s）：拒绝用临时身份连接正式端口，"+
-			"请重新入网", cfg.PKI.Cert, cfg.PKI.Key)
+		return nil, fmt.Errorf("local client certificate/key not in place (cert=%s key=%s): refusing to connect to the production port with a temporary identity, "+
+			"re-enroll", cfg.PKI.Cert, cfg.PKI.Key)
 	}
 	anchor, err := readTrustAnchor(cfg.TrustAnchor.CACert)
 	if err != nil {
@@ -346,7 +346,7 @@ func (a *Agent) dialPipe(ctx context.Context, machineID string) (Pipe, error) {
 func (a *Agent) hello(ctx context.Context, pipe Pipe, machineID string) (string, error) {
 	resp, err := pipe.Hello(ctx, helloRequest(machineID, a.nodeIdentity(ctx)))
 	if err != nil {
-		return "", fmt.Errorf("Hello 失败（hub %s）: %w", a.opts.Config.Hub, err)
+		return "", fmt.Errorf("Hello failed (hub %s): %w", a.opts.Config.Hub, err)
 	}
 	if !resp.GetAccepted() {
 		// 拒绝是一个**可判定**的错误类型（而不是一句拼好的文本）：Run 靠它决定
@@ -376,18 +376,18 @@ type HelloRejectedError struct {
 
 func (e *HelloRejectedError) Error() string {
 	if e.MinSupportedBinaryVersion != "" {
-		return fmt.Sprintf("hub 拒绝了本机接入：%s（本机二进制 %s，hub 二进制 %s；"+
-			"hub 要求的最低支持版本是 %s——升级顺序是 hub 先行、agent 随后，见契约 §3.1）",
+		return fmt.Sprintf("hub rejected this node: %s (agent binary %s, hub binary %s; "+
+			"the minimum version the hub supports is %s; upgrade order is hub first, then agent, see contract §3.1)",
 			e.Reason, version.Version, e.HubBinaryVersion, e.MinSupportedBinaryVersion)
 	}
-	return fmt.Sprintf("hub 拒绝了本机接入：%s（本机二进制 %s，hub 二进制 %s）",
+	return fmt.Sprintf("hub rejected this node: %s (agent binary %s, hub binary %s)",
 		e.Reason, version.Version, e.HubBinaryVersion)
 }
 
 // reasonOrUnknown 把空的 reason 换成人能看懂的一句（而不是沉默）。
 func reasonOrUnknown(s string) string {
 	if strings.TrimSpace(s) == "" {
-		return "hub 没有给出原因"
+		return "hub gave no reason"
 	}
 	return s
 }
@@ -562,7 +562,7 @@ func (a *Agent) runHeartbeat(ctx context.Context, pipe Pipe, machineID string, i
 				consecutive++
 				a.log().Warn("heartbeat failed", "err", err, "consecutive", consecutive)
 				if consecutive >= heartbeatFailureLimit {
-					return fmt.Errorf("连续 %d 次心跳失败，判定连接已不可用: %w", consecutive, err)
+					return fmt.Errorf("%d consecutive heartbeat failures, connection considered unusable: %w", consecutive, err)
 				}
 				continue
 			}
@@ -584,7 +584,7 @@ const heartbeatFailureLimit = 3
 func (a *Agent) runActionStream(ctx context.Context, pipe Pipe) error {
 	raw, err := pipe.ActionChannel(ctx)
 	if err != nil {
-		return fmt.Errorf("打开动作流失败: %w", err)
+		return fmt.Errorf("failed to open action stream: %w", err)
 	}
 	a.log().Info("action stream established")
 	err = a.dispatcher.ServeChannel(ctx, streamAdapter{raw})
@@ -595,7 +595,7 @@ func (a *Agent) runActionStream(ctx context.Context, pipe Pipe) error {
 		// 对端正常收流：不是错误，但会话已经结束（由上层重连）。
 		return nil
 	}
-	return fmt.Errorf("动作流中断: %w", err)
+	return fmt.Errorf("action stream interrupted: %w", err)
 }
 
 // ensureIdentity 确认身份：本地证书可用就用它，否则走首次入网。
@@ -677,7 +677,7 @@ func (a *Agent) machineID() (string, error) {
 		// 否则同一个值会因为大小写/空白被当成两台机器。
 		id, err := identity.CanonicalMachineID(a.opts.MachineID)
 		if err != nil {
-			return "", fmt.Errorf("注入的 machine-id 不可用: %w", err)
+			return "", fmt.Errorf("injected machine-id is unusable: %w", err)
 		}
 		return id, nil
 	}

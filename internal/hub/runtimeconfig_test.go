@@ -41,16 +41,16 @@ func runtimeTar(t *testing.T, entries ...runtimeTarEntry) []byte {
 			hdr.Typeflag = tar.TypeReg
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatalf("写 tar 头 %s 失败: %v", e.name, err)
+			t.Fatalf("failed to write tar header %s: %v", e.name, err)
 		}
 		if !e.dir {
 			if _, err := tw.Write([]byte(e.content)); err != nil {
-				t.Fatalf("写 tar 内容 %s 失败: %v", e.name, err)
+				t.Fatalf("failed to write tar content %s: %v", e.name, err)
 			}
 		}
 	}
 	if err := tw.Close(); err != nil {
-		t.Fatalf("收尾 tar 失败: %v", err)
+		t.Fatalf("failed to finish tar: %v", err)
 	}
 	return buf.Bytes()
 }
@@ -65,7 +65,7 @@ func snapshotFromTar(t *testing.T, archive []byte, res cluster.HostArchive) (run
 	t.Helper()
 	files, err := cluster.ParseHostTar(archive)
 	if err != nil {
-		t.Fatalf("解析手工 tar 失败（测试数据本身错了）: %v", err)
+		t.Fatalf("failed to parse hand-built tar (the test data itself is wrong): %v", err)
 	}
 	return runtimeSnapshotFrom(files, testRuntimeLocation(), res)
 }
@@ -95,13 +95,13 @@ func TestRuntimeSnapshotFromCertsDKeysMatchAgentSide(t *testing.T) {
 
 	snap, err := snapshotFromTar(t, archive, cluster.HostArchive{})
 	if err != nil {
-		t.Fatalf("正常归档不该报错: %v", err)
+		t.Fatalf("normal archive must not error: %v", err)
 	}
 	if snap.Runtime == nil {
-		t.Fatal("有 config.toml 时必须下发运行时配置")
+		t.Fatal("with config.toml the runtime config must be dispatched")
 	}
 	if got := string(snap.Runtime.ConfigTOML); got != "version = 3\n" {
-		t.Fatalf("config.toml 内容不对: %q", got)
+		t.Fatalf("config.toml content is wrong: %q", got)
 	}
 
 	const agentCertsDir = "/etc/containerd/certs.d"
@@ -111,22 +111,22 @@ func TestRuntimeSnapshotFromCertsDKeysMatchAgentSide(t *testing.T) {
 		"registry.example.com/proj": "server = \"https://nested\"\n",
 	}
 	if len(snap.Runtime.CertsD) != len(want) {
-		t.Fatalf("CertsD 的键集合不对：拿到 %v，期望 %v", keysOfBytes(snap.Runtime.CertsD), want)
+		t.Fatalf("CertsD key set is wrong: got %v, expected %v", keysOfBytes(snap.Runtime.CertsD), want)
 	}
 	for prefix, content := range want {
 		got, ok := snap.Runtime.CertsD[prefix]
 		if !ok {
-			t.Fatalf("缺少前缀 %q（实际键：%v）", prefix, keysOfBytes(snap.Runtime.CertsD))
+			t.Fatalf("missing prefix %q (actual keys: %v)", prefix, keysOfBytes(snap.Runtime.CertsD))
 		}
 		if string(got) != content {
-			t.Fatalf("前缀 %q 的 hosts.toml 内容不对: %q", prefix, got)
+			t.Fatalf("hosts.toml content for prefix %q is wrong: %q", prefix, got)
 		}
 		if strings.HasSuffix(prefix, "/"+runtimeCertsDHostsTOML) || prefix == runtimeCertsDHostsTOML {
-			t.Fatalf("键 %q 把文件名也带进来了：agent 会用这个键拼目录名（见本测试的注释）", prefix)
+			t.Fatalf("key %q also carries a file name: the agent builds the directory name from this key (see this test's comment)", prefix)
 		}
 		// agent 侧的落点（与 prep.go:452 的表达式同形）：键是目录，文件名由 agent 拼。
 		if got := path.Join(agentCertsDir, prefix, "hosts.toml"); !strings.HasPrefix(got, agentCertsDir+"/") {
-			t.Fatalf("前缀 %q 拼出来的落点跑出了 certs.d: %q", prefix, got)
+			t.Fatalf("the location built from prefix %q escapes certs.d: %q", prefix, got)
 		}
 	}
 
@@ -135,7 +135,7 @@ func TestRuntimeSnapshotFromCertsDKeysMatchAgentSide(t *testing.T) {
 	joined := strings.Join(snap.Ignored, ",")
 	for _, wantIgnored := range []string{"etc/containerd/certs.d/hosts.toml", "etc/containerd/certs.d/registry.k8s.io/ca.crt"} {
 		if !strings.Contains(joined, wantIgnored) {
-			t.Fatalf("取到但不下发的条目必须报出来，缺少 %q（实际 %q）", wantIgnored, joined)
+			t.Fatalf("fetched-but-not-dispatched entries must be reported; missing %q (actual %q)", wantIgnored, joined)
 		}
 	}
 }
@@ -161,13 +161,13 @@ func TestRuntimeSnapshotFromNoCertsDStillSendsConfigToml(t *testing.T) {
 	)
 	snap, err := snapshotFromTar(t, archive, cluster.HostArchive{Missing: []string{runtimeCertsDPath}})
 	if err != nil {
-		t.Fatalf("只有 config.toml 是正常形态，不该报错: %v", err)
+		t.Fatalf("only config.toml is a normal shape and must not error: %v", err)
 	}
 	if snap.Runtime == nil {
-		t.Fatal("有 config.toml 就必须下发：没有 certs.d 只是「没有镜像加速」，不是「没东西可取」")
+		t.Fatal("with config.toml it must be dispatched: no certs.d only means \"no mirror acceleration\", not \"nothing to fetch\"")
 	}
 	if len(snap.Runtime.CertsD) != 0 {
-		t.Fatalf("没有 certs.d 时 CertsD 必须为空，实际 %v", keysOfBytes(snap.Runtime.CertsD))
+		t.Fatalf("without certs.d CertsD must be empty, got %v", keysOfBytes(snap.Runtime.CertsD))
 	}
 }
 
@@ -177,27 +177,27 @@ func TestRuntimeSnapshotFromNoCertsDStillSendsConfigToml(t *testing.T) {
 // Skipped 并保持节点现状（internal/agent/actions/prep.go 的 `if args.Runtime == nil` 分支）。
 // 把它当失败会让"搬到一台用别的运行时的集群"变成一件做不了的事。
 func TestRuntimeSnapshotFromNothingToTake(t *testing.T) {
-	t.Run("空归档", func(t *testing.T) {
+	t.Run("empty archive", func(t *testing.T) {
 		snap, err := snapshotFromTar(t, runtimeTar(t), cluster.HostArchive{
 			Missing: []string{runtimeConfigTomlPath, runtimeCertsDPath},
 		})
 		if err != nil {
-			t.Fatalf("没什么可取的不是错误: %v", err)
+			t.Fatalf("nothing to fetch is not an error: %v", err)
 		}
 		if snap.Runtime != nil {
-			t.Fatalf("没什么可取的必须下发 nil，实际 %+v", snap.Runtime)
+			t.Fatalf("nothing to fetch must dispatch nil, got %+v", snap.Runtime)
 		}
 	})
 
-	t.Run("取到了别的文件", func(t *testing.T) {
+	t.Run("fetched other files", func(t *testing.T) {
 		// 归档里只有无关文件（极端情况下 tar 打到了别的东西）：同样算"没什么可取的"。
 		archive := runtimeTar(t, runtimeTarEntry{name: "etc/hosts", content: "127.0.0.1 localhost\n"})
 		snap, err := snapshotFromTar(t, archive, cluster.HostArchive{})
 		if err != nil {
-			t.Fatalf("无关文件不该被当成运行时配置: %v", err)
+			t.Fatalf("unrelated files must not be treated as runtime config: %v", err)
 		}
 		if snap.Runtime != nil {
-			t.Fatalf("没有 config.toml / certs.d 时必须下发 nil，实际 %+v", snap.Runtime)
+			t.Fatalf("without config.toml / certs.d nil must be dispatched, got %+v", snap.Runtime)
 		}
 	})
 }
@@ -213,11 +213,11 @@ func TestRuntimeSnapshotFromCertsDWithoutConfigTomlFails(t *testing.T) {
 	)
 	_, err := snapshotFromTar(t, archive, cluster.HostArchive{Missing: []string{runtimeConfigTomlPath}})
 	if err == nil {
-		t.Fatal("只有 certs.d 时必须报错，不能下发半份配置")
+		t.Fatal("with only certs.d it must error; a half config must not be dispatched")
 	}
-	for _, want := range []string{"cluster-b", "cp-1", runtimeConfigTomlPath, runtimeCertsDPath, "不存在"} {
+	for _, want := range []string{"cluster-b", "cp-1", runtimeConfigTomlPath, runtimeCertsDPath, "does not exist"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("错误必须说清是哪个集群/哪台控制面/哪个文件，缺少 %q：%v", want, err)
+			t.Fatalf("error must name the cluster, control plane and file; missing %q: %v", want, err)
 		}
 	}
 }
@@ -232,8 +232,8 @@ func TestRuntimeSnapshotFromRejectsUnsafePrefix(t *testing.T) {
 		runtimeTarEntry{name: "etc/containerd/certs.d/../../etc/cron.d/hosts.toml", content: "x\n"},
 	)
 	if _, err := snapshotFromTar(t, archive, cluster.HostArchive{}); err == nil ||
-		!strings.Contains(err.Error(), "非法的 certs.d 前缀") {
-		t.Fatalf("越界前缀必须在下发前报错，实际: %v", err)
+		!strings.Contains(err.Error(), "invalid certs.d prefix") {
+		t.Fatalf("an out-of-bounds prefix must error before dispatch, got: %v", err)
 	}
 }
 
@@ -264,35 +264,35 @@ func TestBuildPrepArgsCachesPerBatchPerCluster(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		args, err := f.srv.prepArgs(context.Background(), b)
 		if err != nil {
-			t.Fatalf("装配 prep 参数失败: %v", err)
+			t.Fatalf("failed to assemble prep arguments: %v", err)
 		}
 		if args.Runtime == nil {
-			t.Fatal("批次里两台机器都该拿到同一份运行时配置")
+			t.Fatal("both machines in the batch should get the same runtime config")
 		}
 		if i == 0 {
 			first = args.Runtime
 		} else if args.Runtime != first {
-			t.Fatal("同一批次里必须复用同一份（连指针都该是同一个）：每台各取一份就违背了「每批次每集群一次」")
+			t.Fatal("the same batch must reuse one copy (even the pointers should be identical): fetching one per machine violates \"once per batch per cluster\"")
 		}
 	}
 	if calls != 1 {
-		t.Fatalf("同一批次同一个目标集群只该现取一次，实际 %d 次", calls)
+		t.Fatalf("the same target cluster in one batch should be fetched only once, got %d times", calls)
 	}
 
 	// 另一个批次：缓存跟着批次走（契约明确排除"跨批次缓存"，那等于又变回副本）。
 	// 顺带覆盖"按集群名分格"：将来一个批次面向两套集群时不会串用另一个集群的配置。
 	b2 := newCachedBatch("b-2", "cluster-b")
 	if _, err := f.srv.buildPrepArgs(context.Background(), b2); err != nil {
-		t.Fatalf("第二个批次装配失败: %v", err)
+		t.Fatalf("second batch assembly failed: %v", err)
 	}
 	if calls != 2 {
-		t.Fatalf("新批次必须重新现取（不进缓存），实际累计 %d 次", calls)
+		t.Fatalf("a new batch must fetch again (not from cache), cumulative %d times", calls)
 	}
 	if _, err := b2.runtimeConfigCacheFor(fetch).get(context.Background(), "cluster-c"); err != nil {
-		t.Fatalf("按集群名取值失败: %v", err)
+		t.Fatalf("fetching by cluster name failed: %v", err)
 	}
 	if calls != 3 {
-		t.Fatalf("缓存按集群名分格：换一个集群就该再取一次，实际累计 %d 次", calls)
+		t.Fatalf("cache is keyed by cluster name: switching clusters should fetch again, cumulative %d times", calls)
 	}
 }
 
@@ -305,7 +305,7 @@ func TestBuildPrepArgsFetchFailureIsReturned(t *testing.T) {
 	calls := 0
 	fetch := func(_ context.Context, _ string) (runtimeSnapshot, error) {
 		calls++
-		return runtimeSnapshot{}, errors.New("从目标集群 cluster-b 的控制面 cp-1 现取运行时配置失败")
+		return runtimeSnapshot{}, errors.New("failed to fetch runtime config now from control plane cp-1 of target cluster cluster-b")
 	}
 	b := &batch{spec: BatchSpec{ID: "b-1", ToCluster: "cluster-b"}}
 	b.runtime = &runtimeConfigCache{fetch: fetch, entries: map[string]runtimeConfigEntry{}}
@@ -313,14 +313,14 @@ func TestBuildPrepArgsFetchFailureIsReturned(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		args, err := f.srv.buildPrepArgs(context.Background(), b)
 		if err == nil {
-			t.Fatalf("第 %d 次装配必须返回错误，实际拿到 %+v", i+1, args)
+			t.Fatalf("assembly #%d must return an error, got %+v", i+1, args)
 		}
 		if !strings.Contains(err.Error(), "cluster-b") {
-			t.Fatalf("错误必须说清是哪个集群: %v", err)
+			t.Fatalf("the error must state which cluster: %v", err)
 		}
 	}
 	if calls != 1 {
-		t.Fatalf("同一批次的失败同样只该打一次集群（N 台面对的是同一个故障），实际 %d 次", calls)
+		t.Fatalf("a failure in the same batch should also hit the cluster only once (N machines face the same fault), got %d times", calls)
 	}
 }
 
@@ -334,9 +334,9 @@ func TestBuildPrepArgsWithoutCacheUsesProductionFetch(t *testing.T) {
 	b := &batch{spec: BatchSpec{ID: "b-1", ToCluster: "cluster-b"}}
 	_, err := f.srv.buildPrepArgs(context.Background(), b)
 	if err == nil {
-		t.Fatal("登记 kubeconfig 不在时必须报错")
+		t.Fatal("must error when the registered kubeconfig is missing")
 	}
 	if !strings.Contains(err.Error(), "kubeconfig") {
-		t.Fatalf("错误必须指向登记凭据这一步，实际: %v", err)
+		t.Fatalf("the error must point at the registered-credentials step, got: %v", err)
 	}
 }

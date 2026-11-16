@@ -55,13 +55,13 @@ func Open(dir, role string, keepDays int) (*Rotator, error) {
 
 func open(dir, role string, keepDays int, now func() time.Time) (*Rotator, error) {
 	if role == "" {
-		return nil, errors.New("日志文件需要角色名（hub / agent）")
+		return nil, errors.New("log file needs a role name (hub / agent)")
 	}
 	if keepDays <= 0 {
 		keepDays = DefaultKeepDays
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("创建日志目录 %s: %w", dir, err)
+		return nil, fmt.Errorf("create log directory %s: %w", dir, err)
 	}
 	r := &Rotator{dir: dir, role: role, keepDays: keepDays, now: now}
 	if err := r.rotateLocked(); err != nil {
@@ -102,7 +102,7 @@ func (r *Rotator) rotateLocked() error {
 	day := r.now().Format(dateLayout)
 	f, err := os.OpenFile(filepath.Join(r.dir, FileName(r.role, day)), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("打开日志文件 %s: %w", FileName(r.role, day), err)
+		return fmt.Errorf("open log file %s: %w", FileName(r.role, day), err)
 	}
 	if r.file != nil {
 		_ = r.file.Close()
@@ -169,7 +169,7 @@ func MigrateJoinLogs(oldDir, logsDir string) (int, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return 0, nil
 		}
-		return 0, fmt.Errorf("读旧日志目录 %s: %w", oldDir, err)
+		return 0, fmt.Errorf("read old log directory %s: %w", oldDir, err)
 	}
 	archive := filepath.Join(logsDir, ArchiveDirName)
 	moved := 0
@@ -178,14 +178,14 @@ func MigrateJoinLogs(oldDir, logsDir string) (int, error) {
 			continue
 		}
 		if err := os.MkdirAll(archive, 0o700); err != nil {
-			return moved, fmt.Errorf("创建归档目录 %s: %w", archive, err)
+			return moved, fmt.Errorf("create archive directory %s: %w", archive, err)
 		}
 		dst := filepath.Join(archive, e.Name())
 		if _, err := os.Stat(dst); err == nil {
 			dst = filepath.Join(archive, "old-"+e.Name())
 		}
 		if err := os.Rename(filepath.Join(oldDir, e.Name()), dst); err != nil {
-			return moved, fmt.Errorf("归档 %s: %w", e.Name(), err)
+			return moved, fmt.Errorf("archive %s: %w", e.Name(), err)
 		}
 		moved++
 	}

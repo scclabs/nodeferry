@@ -26,8 +26,8 @@ import (
 // `kubectl delete node`）。
 
 const (
-	pruneOwnID   = "9c7477922d914f9bb09125271fef746a" // 本机 machine-id
-	pruneOtherID = "0afe0716ad75470dbaa2fa52e7a92ae5" // 另一台机器
+	pruneOwnID   = "9c7477922d914f9bb09125271fef746a" // this machine's machine-id
+	pruneOtherID = "0afe0716ad75470dbaa2fa52e7a92ae5" // another machine
 )
 
 // fakePruner 是 nodePruneClient 的替身：记下"删了哪些对象"，并可以注入读/删失败。
@@ -56,7 +56,7 @@ func (f *fakePruner) Node(_ context.Context, name string) (*corev1.Node, error) 
 	}
 	n, ok := f.objs[name]
 	if !ok {
-		return nil, nil // 真实客户端用 (nil, nil) 表示"没有这个节点"
+		return nil, nil // a real client returns (nil, nil) for "no such node"
 	}
 	return n, nil
 }
@@ -133,22 +133,22 @@ func pruneFixture(t *testing.T, actions []contract.Action) (*Server, *batch, *de
 func TestPruneTargetNodeBeforeJoin(t *testing.T) {
 	cases := []struct {
 		name       string
-		obj        *corev1.Node // nil = 集群里没有这条对象
-		wantErr    string       // 非空 = 必须拒绝（并在原因里说清）
+		obj        *corev1.Node // nil = no such object in the cluster
+		wantErr    string       // non-empty = must be rejected (and say why)
 		wantDel    bool
 		readErr    error
-		verifyOnly bool // 节点已是目标集群完整成员（这条路径不许碰任何对象）
+		verifyOnly bool // node is already a full member of the target cluster (this path must not touch any object)
 	}{
-		{name: "自己的旧登记：Ready 也删（本机身份已被 cutover 抹掉）",
+		{name: "own stale registration: delete even if Ready (this machine's identity was already wiped by cutover)",
 			obj: pruneNodeObj(testName, pruneOwnID, true), wantDel: true},
-		{name: "自己的旧登记：非 Ready 同样删", obj: pruneNodeObj(testName, pruneOwnID, false), wantDel: true},
-		{name: "别人的、还活着的同名对象：必须拒绝且不删",
-			obj: pruneNodeObj(testName, pruneOtherID, true), wantErr: "在运行", wantDel: false},
-		{name: "别人的、已经不在跑的：不碰（kubeadm 只拦 Ready）",
+		{name: "own stale registration: delete even if not Ready", obj: pruneNodeObj(testName, pruneOwnID, false), wantDel: true},
+		{name: "someone else's live object with the same name: must reject and not delete",
+			obj: pruneNodeObj(testName, pruneOtherID, true), wantErr: "already has a **running** Node", wantDel: false},
+		{name: "someone else's object that is no longer running: leave it alone (kubeadm only blocks on Ready)",
 			obj: pruneNodeObj(testName, pruneOtherID, false), wantDel: false},
-		{name: "集群里本来没有这条对象", obj: nil, wantDel: false},
-		{name: "判据读不到：只 Warn，不拦这台机器", readErr: errors.New("apiserver 不可达"), wantDel: false},
-		{name: "已是目标集群完整成员：一个对象都不许碰",
+		{name: "no such object in the cluster", obj: nil, wantDel: false},
+		{name: "check cannot be read: only warn, do not block this machine", readErr: errors.New("apiserver unreachable"), wantDel: false},
+		{name: "already a full member of the target cluster: do not touch any object",
 			obj: pruneNodeObj(testName, pruneOwnID, true), wantDel: false, verifyOnly: true},
 	}
 	for _, tc := range cases {
@@ -164,17 +164,17 @@ func TestPruneTargetNodeBeforeJoin(t *testing.T) {
 			err := srv.pruneTargetNodeBeforeJoin(context.Background(), b, d)
 			switch {
 			case tc.wantErr == "" && err != nil:
-				t.Fatalf("不该报错：%v", err)
+				t.Fatalf("should not fail: %v", err)
 			case tc.wantErr != "" && err == nil:
-				t.Fatalf("必须报错（原因里要有 %q）", tc.wantErr)
+				t.Fatalf("must fail (the reason must contain %q)", tc.wantErr)
 			case tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr):
-				t.Fatalf("错误信息应含 %q，实际: %v", tc.wantErr, err)
+				t.Fatalf("error should contain %q, got: %v", tc.wantErr, err)
 			}
 			if got := len(fp.deleted) > 0; got != tc.wantDel {
-				t.Fatalf("删除动作 = %v（%v），期望 %v", got, fp.deleted, tc.wantDel)
+				t.Fatalf("delete action = %v (%v), want %v", got, fp.deleted, tc.wantDel)
 			}
 			if tc.wantErr != "" && !strings.Contains(err.Error(), pruneOtherID) {
-				t.Fatalf("拒绝时要说清是哪个 machineID 占着这个名字: %v", err)
+				t.Fatalf("the rejection must say which machineID holds the name: %v", err)
 			}
 		})
 	}
@@ -189,14 +189,14 @@ func TestPruneTargetNodeRefusesInsteadOfDeletingALiveMachine(t *testing.T) {
 
 	err := srv.pruneTargetNodeBeforeJoin(context.Background(), b, d)
 	if err == nil {
-		t.Fatal("活的同名对象必须拒绝")
+		t.Fatal("a live object with the same name must be rejected")
 	}
 	if len(fp.deleted) != 0 {
-		t.Fatalf("绝不能删一台活机器的登记: %v", fp.deleted)
+		t.Fatalf("must never delete the registration of a live machine: %v", fp.deleted)
 	}
-	for _, want := range []string{"在运行", "machineID", "改名"} {
+	for _, want := range []string{"running", "machineID", "rename"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("拒绝原因应含 %q，实际: %v", want, err)
+			t.Fatalf("rejection reason should contain %q, got: %v", want, err)
 		}
 	}
 }
@@ -211,10 +211,10 @@ func TestPruneTargetNodeReadyOwnObjectThatCannotBeDeletedFails(t *testing.T) {
 
 	err := srv.pruneTargetNodeBeforeJoin(context.Background(), b, d)
 	if err == nil {
-		t.Fatal("删不掉一条仍为 Ready 的自己的旧登记时必须失败")
+		t.Fatal("must fail when an own stale registration still Ready cannot be deleted")
 	}
 	if !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("原因要说清 kubeadm 会怎么拒绝: %v", err)
+		t.Fatalf("the reason must say how kubeadm will reject it: %v", err)
 	}
 }
 
@@ -228,14 +228,14 @@ func TestPruneSourceNodeAfterCutover(t *testing.T) {
 		prunerErr error
 		wantDel   bool
 	}{
-		{name: "自己的墓碑：删", obj: pruneNodeObj(testName, pruneOwnID, false), wantDel: true},
-		{name: "自己的、还是 Ready 的（刚停 kubelet 的灰度里）：也删", obj: pruneNodeObj(testName, pruneOwnID, true), wantDel: true},
-		{name: "同名但不是这台机器：不碰", obj: pruneNodeObj(testName, pruneOtherID, false), wantDel: false},
-		{name: "集群里没有这条对象：什么都不做", obj: nil, wantDel: false},
-		{name: "--keep-source-node：留着", obj: pruneNodeObj(testName, pruneOwnID, false), keep: true, wantDel: false},
-		{name: "读失败：只 Warn，不 panic 也不改结论", readErr: errors.New("apiserver 不可达"), wantDel: false},
-		{name: "删失败：只 Warn（不可逆点已过，向前做完 join 优先）", obj: pruneNodeObj(testName, pruneOwnID, false), delErr: errors.New("forbidden"), wantDel: false},
-		{name: "取不到集群客户端：只 Warn", prunerErr: errors.New("kubeconfig 不在"), wantDel: false},
+		{name: "own tombstone: delete", obj: pruneNodeObj(testName, pruneOwnID, false), wantDel: true},
+		{name: "own, still Ready (during the canary right after stopping kubelet): delete too", obj: pruneNodeObj(testName, pruneOwnID, true), wantDel: true},
+		{name: "same name but not this machine: leave it alone", obj: pruneNodeObj(testName, pruneOtherID, false), wantDel: false},
+		{name: "no such object in the cluster: do nothing", obj: nil, wantDel: false},
+		{name: "--keep-source-node: keep it", obj: pruneNodeObj(testName, pruneOwnID, false), keep: true, wantDel: false},
+		{name: "read failed: only warn, do not panic or change the result", readErr: errors.New("apiserver unreachable"), wantDel: false},
+		{name: "delete failed: only warn (the irreversible point has passed; finish the join first)", obj: pruneNodeObj(testName, pruneOwnID, false), delErr: errors.New("forbidden"), wantDel: false},
+		{name: "cannot get cluster client: only warn", prunerErr: errors.New("kubeconfig missing"), wantDel: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -252,7 +252,7 @@ func TestPruneSourceNodeAfterCutover(t *testing.T) {
 			// 这个函数没有返回值：它**不许**把清理失败变成节点失败（见 nodeprune.go 的注释）。
 			srv.pruneSourceNodeAfterCutover(context.Background(), b, d.Node)
 			if got := len(fp.deleted) > 0; got != tc.wantDel {
-				t.Fatalf("删除动作 = %v（%v），期望 %v", got, fp.deleted, tc.wantDel)
+				t.Fatalf("delete action = %v (%v), want %v", got, fp.deleted, tc.wantDel)
 			}
 		})
 	}
@@ -276,17 +276,17 @@ func TestPruneSourceCleansCiliumNodeAndCSRs(t *testing.T) {
 	srv.pruneSourceNodeAfterCutover(context.Background(), b, d.Node)
 
 	if len(fp.deleted) != 1 {
-		t.Fatalf("Node 对象应当被删: %v", fp.deleted)
+		t.Fatalf("Node object should be deleted: %v", fp.deleted)
 	}
 	if len(fp.deletedCilium) != 1 || fp.deletedCilium[0] != testName {
-		t.Fatalf("CiliumNode 应当被删: %v", fp.deletedCilium)
+		t.Fatalf("CiliumNode should be deleted: %v", fp.deletedCilium)
 	}
 	if len(fp.deletedCSRs) != 2 {
-		t.Fatalf("只该删本机的两条 CSR，实际 %v", fp.deletedCSRs)
+		t.Fatalf("should delete only this machine's two CSRs, got %v", fp.deletedCSRs)
 	}
 	for _, name := range fp.deletedCSRs {
 		if name == "csr-other" {
-			t.Fatal("绝不能删别的机器的 CSR")
+			t.Fatal("must never delete another machine's CSR")
 		}
 	}
 }
@@ -308,20 +308,20 @@ func TestNodeCSRForNameMatchesTheRequestCN(t *testing.T) {
 		csr  certv1.CertificateSigningRequest
 		want bool
 	}{
-		{name: "PEM 请求体 + CN 对得上：是这台机器的", csr: rawCSR("csr-1", "system:bootstrap:aaaa", minePEM), want: true},
-		{name: "DER 请求体也一样（两种都出现过）", csr: rawCSR("csr-2", "system:bootstrap:bbbb", mineDER), want: true},
-		{name: "别的节点名的 CSR：不许动", csr: rawCSR("csr-3", "system:bootstrap:cccc", otherPEM), want: false},
-		{name: "组织不是 system:nodes：不认", csr: rawCSR("csr-4", "system:bootstrap:dddd", wrongOrg), want: false},
-		{name: "username 直接就是 system:node:<名字>：认", csr: certv1.CertificateSigningRequest{
+		{name: "PEM body + matching CN: belongs to this machine", csr: rawCSR("csr-1", "system:bootstrap:aaaa", minePEM), want: true},
+		{name: "DER body is the same (both forms occur)", csr: rawCSR("csr-2", "system:bootstrap:bbbb", mineDER), want: true},
+		{name: "CSR for another node name: do not touch", csr: rawCSR("csr-3", "system:bootstrap:cccc", otherPEM), want: false},
+		{name: "organization is not system:nodes: reject", csr: rawCSR("csr-4", "system:bootstrap:dddd", wrongOrg), want: false},
+		{name: "username is system:node:<name> directly: accept", csr: certv1.CertificateSigningRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: "csr-5"},
 			Spec:       certv1.CertificateSigningRequestSpec{Username: "system:node:" + testName}}, want: true},
-		{name: "请求体解不出来：不动手", csr: rawCSR("csr-6", "system:bootstrap:eeee", []byte("not a csr")), want: false},
-		{name: "请求体是空的：不动手", csr: rawCSR("csr-7", "system:bootstrap:ffff", nil), want: false},
+		{name: "body cannot be decoded: do nothing", csr: rawCSR("csr-6", "system:bootstrap:eeee", []byte("not a csr")), want: false},
+		{name: "body is empty: do nothing", csr: rawCSR("csr-7", "system:bootstrap:ffff", nil), want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := nodeCSRForName(tc.csr, testName); got != tc.want {
-				t.Fatalf("nodeCSRForName = %v，期望 %v", got, tc.want)
+				t.Fatalf("nodeCSRForName = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -339,13 +339,13 @@ func testCSR(t *testing.T, cn, org string, asPEM bool) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("造密钥失败: %v", err)
+		t.Fatalf("failed to create key: %v", err)
 	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: cn, Organization: []string{org}},
 	}, key)
 	if err != nil {
-		t.Fatalf("造 CSR 失败: %v", err)
+		t.Fatalf("failed to create CSR: %v", err)
 	}
 	if !asPEM {
 		return der
@@ -367,10 +367,10 @@ func TestPruneSourceExtrasAreBestEffort(t *testing.T) {
 	// 关键：这个函数没有返回值，也没有 panic——不可逆点已过，向前做完 join 优先。
 	srv.pruneSourceNodeAfterCutover(context.Background(), b, d.Node)
 	if len(fp.deleted) != 1 {
-		t.Fatalf("Node 对象本身仍该被删: %v", fp.deleted)
+		t.Fatalf("the Node object itself should still be deleted: %v", fp.deleted)
 	}
 	if len(fp.deletedCilium) != 0 || len(fp.deletedCSRs) != 0 {
-		t.Fatalf("删失败时不该记账成删掉了: cilium=%v csr=%v", fp.deletedCilium, fp.deletedCSRs)
+		t.Fatalf("a failed delete must not be recorded as deleted: cilium=%v csr=%v", fp.deletedCilium, fp.deletedCSRs)
 	}
 }
 
@@ -379,7 +379,7 @@ func TestPruneSourceExtrasAreBestEffort(t *testing.T) {
 func TestJoinArgsPrunesTargetNodeBeforeDispatch(t *testing.T) {
 	f := newFixture(t)
 	fp := &fakePruner{objs: map[string]*corev1.Node{
-		testName: pruneNodeObj(testName, pruneOwnID, true), // 自己的旧登记，仍是 Ready
+		testName: pruneNodeObj(testName, pruneOwnID, true), // own stale registration, still Ready
 	}, cilium: map[string]bool{}}
 	f.srv.nodePruner = func(string) (nodePruneClient, error) { return fp, nil }
 	tw := stubTokenWriter(f)
@@ -390,16 +390,16 @@ func TestJoinArgsPrunesTargetNodeBeforeDispatch(t *testing.T) {
 	d := &decision{Node: batchNode{Entry: testName, MachineID: pruneOwnID, Name: testName}}
 
 	if _, err := f.srv.joinArgs(context.Background(), b, d); err != nil {
-		t.Fatalf("装配 join 参数失败: %v", err)
+		t.Fatalf("failed to assemble join args: %v", err)
 	}
 	if len(fp.deleted) != 1 || fp.deleted[0] != testName {
-		t.Fatalf("装配 join 参数时必须先删掉目标集群里的同名旧登记，实际 %v", fp.deleted)
+		t.Fatalf("assembling join args must first delete the same-named stale registration in the target cluster, got %v", fp.deleted)
 	}
 	tw.mu.Lock()
 	created := len(tw.created)
 	tw.mu.Unlock()
 	if created == 0 {
-		t.Fatal("本台不跑 cutover，参数里必须带一份现场签发的凭据")
+		t.Fatal("this machine does not run cutover, so the args must carry a credential issued on the spot")
 	}
 }
 
@@ -432,13 +432,13 @@ func TestMoveCleansSourceRegistrationOnRealPath(t *testing.T) {
 		Actions: []wire.Action{wire.Action_FACTS, wire.Action_PREP, wire.Action_CUTOVER, wire.Action_JOIN, wire.Action_VERIFY},
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("批次应当成功，实际 %q（%+v）", snap.GetState(), snap)
+		t.Fatalf("batch should succeed, got %q (%+v)", snap.GetState(), snap)
 	}
 	if len(src.deleted) != 1 || src.deleted[0] != testName {
-		t.Fatalf("搬完之后应当把源集群里的旧登记删掉（默认行为），实际 deleted=%v", src.deleted)
+		t.Fatalf("after the move the stale registration in the source cluster should be deleted (default), got deleted=%v", src.deleted)
 	}
 	if len(tgt.deleted) != 0 {
-		t.Fatalf("目标集群里没有同名对象，不该删任何东西: %v", tgt.deleted)
+		t.Fatalf("no same-named object in the target cluster, nothing should be deleted: %v", tgt.deleted)
 	}
 }
 
@@ -470,10 +470,10 @@ func TestKeepSourceNodeFlagKeepsTheRegistration(t *testing.T) {
 		KeepSourceNode: true,
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("批次应当成功，实际 %q（%+v）", snap.GetState(), snap)
+		t.Fatalf("batch should succeed, got %q (%+v)", snap.GetState(), snap)
 	}
 	if len(src.deleted) != 0 || len(tgt.deleted) != 0 {
-		t.Fatalf("--keep-source-node 时一条对象都不该删，实际 src=%v tgt=%v", src.deleted, tgt.deleted)
+		t.Fatalf("with --keep-source-node no object should be deleted, got src=%v tgt=%v", src.deleted, tgt.deleted)
 	}
 }
 
@@ -484,15 +484,15 @@ func TestNodeMachineIDAndReady(t *testing.T) {
 		t.Fatalf("machineID = %q", nodeMachineID(n))
 	}
 	if !nodeReady(n) {
-		t.Fatal("Ready=true 应当判为在跑")
+		t.Fatal("Ready=true should count as running")
 	}
 	if nodeReady(pruneNodeObj("exec-01", "abc", false)) {
-		t.Fatal("Ready=false 不该判为在跑")
+		t.Fatal("Ready=false should not count as running")
 	}
 	if nodeReady(nil) || nodeMachineID(nil) != "" {
-		t.Fatal("nil 对象要安全：判据读不到就是读不到")
+		t.Fatal("nil object must be safe: an unreadable check stays unreadable")
 	}
-	if pruneOrUnknown("") != "(未知)" {
-		t.Fatal("machineID 缺失时要显式说未知，不能打印成空")
+	if pruneOrUnknown("") != "(unknown)" {
+		t.Fatal("a missing machineID must be reported explicitly as unknown, not printed as empty")
 	}
 }

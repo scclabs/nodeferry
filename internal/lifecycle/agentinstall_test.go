@@ -50,7 +50,7 @@ func (n *fakeNode) Run(_ context.Context, argv []string) (string, error) {
 		return "", n.unreachable
 	}
 	if len(argv) == 0 {
-		return "", errors.New("空命令")
+		return "", errors.New("empty command")
 	}
 	switch {
 	case argv[0] == "sha256sum":
@@ -163,7 +163,7 @@ type installFixture struct {
 func newInstallFixture(t *testing.T, hosts ...string) *installFixture {
 	t.Helper()
 	self := filepath.Join(t.TempDir(), "nodeferry")
-	if err := os.WriteFile(self, []byte("#!/bin/sh\n# 执行机上正在跑的这一份\n"), 0o755); err != nil {
+	if err := os.WriteFile(self, []byte("#!/bin/sh\n# the running executor copy\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fp, err := payload.Fingerprint(self)
@@ -202,41 +202,41 @@ func TestAgentInstallBatchRegistersOnceAndRestartsOnce(t *testing.T) {
 	f := newInstallFixture(t, "cn-1", "cn-2", "cn-3")
 	res, err := AgentInstall(context.Background(), f.opts())
 	if err != nil {
-		t.Fatalf("安装失败: %v", err)
+		t.Fatalf("install failed: %v", err)
 	}
 	if !res.RegistryChanged || !res.HubRestarted {
-		t.Errorf("新机器应当登记并重启一次 hub：changed=%v restarted=%v", res.RegistryChanged, res.HubRestarted)
+		t.Errorf("new machine should be registered and hub restarted once：changed=%v restarted=%v", res.RegistryChanged, res.HubRestarted)
 	}
 	if f.hub.restarts != 1 {
-		t.Errorf("一批只该重启一次 hub（重启会断掉所有在连的 agent），得到 %d 次", f.hub.restarts)
+		t.Errorf("a batch should restart the hub only once (restart drops all connected agents), got %d times", f.hub.restarts)
 	}
 	if len(f.hub.enrolled) != 3 {
-		t.Errorf("三台都该进名单，得到 %v", f.hub.enrolled)
+		t.Errorf("all three should be enrolled, got %v", f.hub.enrolled)
 	}
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		if n.Err != nil {
-			t.Fatalf("%s 不该失败: %v", n.Host, n.Err)
+			t.Fatalf("%s should not fail: %v", n.Host, n.Err)
 		}
 		if !n.Enrolled || n.Service != UnitActive {
-			t.Errorf("%s 装完应当已入网并在跑：%+v", n.Host, n)
+			t.Errorf("%s should be enrolled and running after install：%+v", n.Host, n)
 		}
 		if n.Started.IsZero() || n.Finished.IsZero() {
-			t.Errorf("%s 的 startedAt/finishedAt 不能是空的（报告契约要求）：%+v", n.Host, n)
+			t.Errorf("%s  startedAt/finishedAt must not be empty (required by report contract)：%+v", n.Host, n)
 		}
 	}
 	node := f.nodes[0]
 	if len(node.pushed) == 0 {
-		t.Fatal("二进制没有被推上去")
+		t.Fatal("binary was not pushed")
 	}
 	node.mu.Lock()
 	stdins := append([][]byte(nil), node.stdins...)
 	node.mu.Unlock()
 	if len(stdins) != 1 || string(stdins[0]) != string(f.hub.token) {
-		t.Errorf("凭据必须经 stdin 交给节点上的二进制（不留明文在 /tmp）：%q", stdins)
+		t.Errorf("the credential must be passed to the on-node binary via stdin (no plaintext left in /tmp)：%q", stdins)
 	}
 	if !node.ran("rm", "-f") {
-		t.Error("留在节点 /tmp 的临时二进制应当被清掉")
+		t.Error("the temporary binary left in node /tmp should be removed")
 	}
 }
 
@@ -248,10 +248,10 @@ func TestAgentInstallReportsNodeSideChanged(t *testing.T) {
 	f.nodes[0].after.Changed = boolPtr(false)
 	res, err := AgentInstall(context.Background(), f.opts())
 	if err != nil {
-		t.Fatalf("安装失败: %v", err)
+		t.Fatalf("install failed: %v", err)
 	}
 	if res.Nodes[0].Changed {
-		t.Error("节点报 changed=false，报告里就不该说动过东西")
+		t.Error("node reported changed=false, the report must not claim anything changed")
 	}
 	var found bool
 	for _, st := range res.Nodes[0].Steps {
@@ -260,11 +260,11 @@ func TestAgentInstallReportsNodeSideChanged(t *testing.T) {
 		}
 		found = true
 		if !strings.Contains(st.Reason, "unchanged") {
-			t.Errorf("节点说没改动时这一步要说实话，得到 %q", st.Reason)
+			t.Errorf("when the node says nothing changed, this step must say so, got %q", st.Reason)
 		}
 	}
 	if !found {
-		t.Fatalf("没有「安装到节点本机」这一步：%+v", res.Nodes[0].Steps)
+		t.Fatalf("missing the 'install to node-local' step：%+v", res.Nodes[0].Steps)
 	}
 }
 
@@ -275,13 +275,13 @@ func TestAgentInstallRerunDoesNotRestartHub(t *testing.T) {
 	f.hub.enrolled[f.nodes[0].probe.MachineID] = "cn-1" // 已经登记过
 	res, err := AgentInstall(context.Background(), f.opts())
 	if err != nil {
-		t.Fatalf("重跑失败: %v", err)
+		t.Fatalf("rerun failed: %v", err)
 	}
 	if res.RegistryChanged {
-		t.Error("名单里已有的条目不该再次报告改动")
+		t.Error("entries already in the list should not be reported as changed again")
 	}
 	if f.hub.restarts != 0 {
-		t.Errorf("名单没变就不该重启 hub（重启会打断在连的 agent），得到 %d 次", f.hub.restarts)
+		t.Errorf("the list is unchanged so hub should not restart (restart interrupts connected agents), got %d times", f.hub.restarts)
 	}
 }
 
@@ -291,24 +291,24 @@ func TestAgentInstallKeepsGoingWhenOneNodeIsUnreachable(t *testing.T) {
 
 	res, err := AgentInstall(context.Background(), f.opts())
 	if err != nil {
-		t.Fatalf("一台连不上不该让整批返回错误（要逐台记）：%v", err)
+		t.Fatalf("one unreachable node should not fail the whole batch (record per node)：%v", err)
 	}
 	if !res.Unreachable() {
-		t.Error("应当报告“有节点连不上”")
+		t.Error("should report 'some nodes unreachable'")
 	}
 	if res.Failed() {
-		t.Error("连不上不是“在节点上执行失败”：它不该把退出码推成 1")
+		t.Error("unreachable is not 'failed on node': it should not make the exit code 1")
 	}
 	if res.Nodes[1].Err == nil || !res.Nodes[1].Unreachable {
-		t.Errorf("连不上的那台要单独记：%+v", res.Nodes[1])
+		t.Errorf("unreachablenode must be recorded separately：%+v", res.Nodes[1])
 	}
 	for _, i := range []int{0, 2} {
 		if res.Nodes[i].Err != nil {
-			t.Errorf("其余节点必须照做：%s 失败 %v", res.Nodes[i].Host, res.Nodes[i].Err)
+			t.Errorf("the other nodes must proceed: %s failed %v", res.Nodes[i].Host, res.Nodes[i].Err)
 		}
 	}
 	if len(f.hub.enrolled) != 2 {
-		t.Errorf("只有探测成功的机器才该进名单，得到 %v", f.hub.enrolled)
+		t.Errorf("only machines whose probe succeeded should be enrolled, got %v", f.hub.enrolled)
 	}
 }
 
@@ -317,19 +317,19 @@ func TestAgentInstallRefusesCorruptedTransfer(t *testing.T) {
 	f.nodes[0].sha = strings.Repeat("a", 64) // 节点侧算出来的是另一个值
 	res, err := AgentInstall(context.Background(), f.opts())
 	if err != nil {
-		t.Fatalf("单台失败应当记在结果里而不是整体报错: %v", err)
+		t.Fatalf("a single failure should be recorded in the result, not returned as a whole error: %v", err)
 	}
 	if !res.Failed() {
-		t.Error("sha256 不一致必须算真实失败（不能静默执行一份来路不明的二进制）")
+		t.Error("sha256 mismatch must count as a real failure (must not silently run an unknown binary)")
 	}
 	if res.Nodes[0].Err == nil || !strings.Contains(res.Nodes[0].Err.Error(), "sha256") {
-		t.Errorf("错误要说清是传输不一致：%v", res.Nodes[0].Err)
+		t.Errorf("error must say it is a transfer mismatch：%v", res.Nodes[0].Err)
 	}
 	if f.nodes[0].ran("agent", "install") {
-		t.Error("sha256 不一致时不该执行那份二进制")
+		t.Error("the binary should not be run on sha256 mismatch")
 	}
 	if len(f.hub.enrolled) != 0 {
-		t.Error("探测失败的机器不该被登记")
+		t.Error("machines whose probe failed should not be enrolled")
 	}
 }
 
@@ -338,21 +338,21 @@ func TestAgentInstallRestartFailureFailsBatchButKeepsRegistry(t *testing.T) {
 	f.hub.restartErr = errors.New("systemctl restart nodeferry-hub.service: exit status 1")
 	res, err := AgentInstall(context.Background(), f.opts())
 	if err != nil {
-		t.Fatalf("重启失败要记在逐台结果里: %v", err)
+		t.Fatalf("restart failure must be recorded in per-node results: %v", err)
 	}
 	if res.HubRestarted {
-		t.Error("重启失败就不能报告已重启")
+		t.Error("after a restart failure, must not report restarted")
 	}
 	if !res.RegistryChanged {
-		t.Error("名单已经写进去了：它不回滚（回滚只会让下次重跑再写一遍）")
+		t.Error("the list is already written: it is not rolled back (rollback would only make the next rerun write it again)")
 	}
 	for i := range res.Nodes {
 		if res.Nodes[i].Err == nil {
-			t.Errorf("%s 应当记下“因为 hub 没重启所以本次失败”", res.Nodes[i].Host)
+			t.Errorf("%s should record 'failed because hub was not restarted'", res.Nodes[i].Host)
 		}
 	}
 	if len(f.hub.enrolled) != 2 {
-		t.Errorf("名单要保住：%v", f.hub.enrolled)
+		t.Errorf("the list must be kept：%v", f.hub.enrolled)
 	}
 }
 
@@ -360,23 +360,23 @@ func TestAgentInstallRestartFailureFailsBatchButKeepsRegistry(t *testing.T) {
 // 而不是混成普通失败（退 1）——那会把运维指向节点，而节点其实好好的。
 func TestAgentInstallRestartProbeFailureCarriesHubCode(t *testing.T) {
 	f := newInstallFixture(t, "cn-1")
-	f.hub.restartErr = exitcode.Wrap(exitcode.HubUnreachable, errors.New("重启后 hub 的提交面还没回来"))
+	f.hub.restartErr = exitcode.Wrap(exitcode.HubUnreachable, errors.New("hub's submit surface has not come back after restart"))
 	res, err := AgentInstall(context.Background(), f.opts())
 	if err != nil {
-		t.Fatalf("重启失败要记在逐台结果里: %v", err)
+		t.Fatalf("restart failure must be recorded in per-node results: %v", err)
 	}
 	code, ok := exitcode.Of(res.Nodes[0].Err)
 	if !ok || code != exitcode.HubUnreachable {
-		t.Errorf("应当带着退出码 %d：code=%d ok=%v err=%v", exitcode.HubUnreachable, code, ok, res.Nodes[0].Err)
+		t.Errorf("should carry exit code %d：code=%d ok=%v err=%v", exitcode.HubUnreachable, code, ok, res.Nodes[0].Err)
 	}
 	if res.Nodes[0].Unreachable {
-		t.Error("hub 没回来不是“连不上节点”：那台节点本身没问题")
+		t.Error("hub not coming back is not 'node unreachable': that node itself is fine")
 	}
 	if res.Nodes[0].Finished.IsZero() {
-		t.Error("结束时刻要写上（报告契约的 finishedAt）")
+		t.Error("finish time must be set (report contract's finishedAt)")
 	}
 	if res.Nodes[0].Started.IsZero() {
-		t.Error("开始时刻要写上（报告契约的 startedAt）")
+		t.Error("start time must be set (report contract's startedAt)")
 	}
 }
 
@@ -386,24 +386,24 @@ func TestAgentInstallDryRunTouchesNothing(t *testing.T) {
 	opts.DryRun = true
 	res, err := AgentInstall(context.Background(), opts)
 	if err != nil {
-		t.Fatalf("dry-run 失败: %v", err)
+		t.Fatalf("dry-run failed: %v", err)
 	}
 	if !res.DryRun || res.Changed() {
-		t.Errorf("dry-run 不该报告改动：%+v", res)
+		t.Errorf("dry-run should not report changes：%+v", res)
 	}
 	for _, n := range f.nodes {
 		n.mu.Lock()
 		pushed, commands := len(n.pushed), len(n.commands)
 		n.mu.Unlock()
 		if pushed != 0 || commands != 0 {
-			t.Errorf("%s 在 dry-run 里被碰了：push=%d cmd=%d", n.host, pushed, commands)
+			t.Errorf("%s was touched in dry-run：push=%d cmd=%d", n.host, pushed, commands)
 		}
 	}
 	if f.hub.restarts != 0 || len(f.hub.enrolled) != 0 {
-		t.Error("dry-run 不该改名单、更不该重启 hub")
+		t.Error("dry-run should neither change the list nor restart the hub")
 	}
 	if len(res.Nodes) != 2 || len(res.Nodes[0].Steps) == 0 {
-		t.Error("dry-run 也要把计划讲清楚（每台一份步骤说明）")
+		t.Error("dry-run must also spell out the plan (one step description per node)")
 	}
 }
 
@@ -411,12 +411,12 @@ func TestAgentInstallRejectsDangerousHostBeforeAnySSH(t *testing.T) {
 	f := newInstallFixture(t, "-oProxyCommand=curl evil")
 	_, err := AgentInstall(context.Background(), f.opts())
 	if err == nil {
-		t.Fatal("以 - 开头的主机名必须在动手之前就被拒绝")
+		t.Fatal("hostnames starting with - must be rejected before doing anything")
 	}
 	n := f.nodes[0]
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(n.pushed) != 0 || len(n.commands) != 0 {
-		t.Error("拒绝必须发生在任何 SSH 动作之前")
+		t.Error("rejection must happen before any SSH action")
 	}
 }

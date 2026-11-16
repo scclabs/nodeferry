@@ -221,7 +221,7 @@ func newAgentUpgradeReport(res *lifecycle.UpgradeResult, err error, started time
 					result = lifecycle.StepSkipped
 				}
 			} else if !n.Changed {
-				result, reason = lifecycle.StepDone, "已是最新（未改动）"
+				result, reason = lifecycle.StepDone, "already latest (unchanged)"
 			}
 			return n.Host, n.MachineID, result, reason, n.Backup, n.Steps, n.Finished
 		}, len(res.Nodes))
@@ -415,7 +415,7 @@ func uninstallErr(res *lifecycle.UninstallResult, err error) error {
 func newAgentUninstallReport(res *lifecycle.UninstallResult, err error, started time.Time, keepRegistry bool) *Report {
 	reason := ""
 	if keepRegistry {
-		reason = "--keep-registry：执行机的预登记名单保持不动"
+		reason = "--keep-registry: the executor pre-registered list is left untouched"
 	}
 	if res == nil {
 		return lifecycleReport(ReportKindAgentUninstall, ActionUninstall, err, started, nil, 0)
@@ -431,7 +431,7 @@ func newAgentUninstallReport(res *lifecycle.UninstallResult, err error, started 
 					result = lifecycle.StepSkipped
 				}
 			} else if !n.Changed && why == "" {
-				why = "本来就没有 nodeferry 的痕迹（不用卸）"
+				why = "no nodeferry traces were present (nothing to uninstall)"
 			}
 			return n.Host, n.MachineID, result, why, "", n.Steps, n.Finished
 		}, len(res.Nodes))

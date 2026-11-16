@@ -39,24 +39,24 @@ func TestClusterTextVocabulary(t *testing.T) {
 		in   *wire.NodeStatus
 		want string
 	}{
-		{"完整成员：就是集群名", clusterMembershipOf("cn01", "m1", "maas"), "maas"},
+		{"complete member: the cluster name itself", clusterMembershipOf("cn01", "m1", "maas"), "maas"},
 		{
-			"身份不齐",
+			"identity incomplete",
 			node("cn02", "m2", "maas", string(contract.MembershipIncomplete)),
 			"maas (incomplete identity)",
 		},
 		{
-			"未接入",
+			"not attached",
 			node("cn03", "m3", "", string(contract.MembershipUnassigned)),
 			"unassigned",
 		},
 		{
-			"待人工确认",
+			"pending manual confirmation",
 			node("cn04", "m4", "", string(contract.MembershipUnconfirmed)),
 			"pending confirmation",
 		},
 		{
-			"搬家中（两头都知道）",
+			"migrating (both ends known)",
 			&wire.NodeStatus{
 				Name: "cn05", MachineId: "m5", Membership: string(contract.MembershipMigrating),
 				MigratingFrom: "maas", MigratingTo: "mlops",
@@ -64,7 +64,7 @@ func TestClusterTextVocabulary(t *testing.T) {
 			"migrating maas→mlops",
 		},
 		{
-			"搬家中（旧身份已被清掉，那一头只能是 ?）",
+			"migrating (old identity already cleared, so that end is ?)",
 			&wire.NodeStatus{
 				Name: "cn06", MachineId: "m6", Membership: string(contract.MembershipMigrating),
 				MigratingTo: "mlops",
@@ -72,7 +72,7 @@ func TestClusterTextVocabulary(t *testing.T) {
 			"migrating ?→mlops",
 		},
 		{
-			"没上报身份摘要（老 agent / 刚连上）",
+			"no identity summary reported (old agent / just connected)",
 			node("cn07", "m7", "", ""),
 			"unknown",
 		},
@@ -80,7 +80,7 @@ func TestClusterTextVocabulary(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := clusterText(tc.in); got != tc.want {
-				t.Fatalf("clusterText = %q，期望 %q", got, tc.want)
+				t.Fatalf("clusterText = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -91,7 +91,7 @@ func TestStatusAndNodesAgreeOnTheSameNode(t *testing.T) {
 	// 两个命令各写一份渲染时，"同一台机器两种说法"就只是时间问题。
 	entry := clusterMembershipOf("cn01", "m1", "maas")
 	entry.Movable = hub.MovableYes
-	entry.MovableReason = "maas 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
+	entry.MovableReason = "complete maas member; cooldown passed (source cluster Node age ≥ 2h)"
 
 	app, out, _ := moveApp()
 	app.printNodes([]*wire.NodeStatus{entry}, []string{"maas"}, true)
@@ -103,21 +103,21 @@ func TestStatusAndNodesAgreeOnTheSameNode(t *testing.T) {
 
 	// status 只给集群摘要（不逐台列），但它的计数必须与 nodes 的归属同源。
 	if !strings.Contains(statusOut, "nodes maas 1, all online") {
-		t.Fatalf("status 应当给出集群摘要：\n%s", statusOut)
+		t.Fatalf("status should give the cluster summary:\n%s", statusOut)
 	}
 	if !strings.Contains(nodesOut, "maas") {
-		t.Fatalf("nodes 的输出里应当有归属集群：\n%s", nodesOut)
+		t.Fatalf("nodes output should include the owning cluster:\n%s", nodesOut)
 	}
 	if !strings.Contains(nodesOut, "maas") {
-		t.Fatalf("nodes 的输出里应当有归属集群：\n%s", nodesOut)
+		t.Fatalf("nodes output should include the owning cluster:\n%s", nodesOut)
 	}
 	// 汇总口径同源：都按同一个 row.ClusterKey 归类。
 	rows := nodeRows([]*wire.NodeStatus{entry})
 	if got, want := nodeSummary(rows, true, "nodes"), "nodes 1 (maas 1); movable 1"; got != want {
-		t.Errorf("nodes 汇总 = %q，期望 %q", got, want)
+		t.Errorf("nodes summary = %q, want %q", got, want)
 	}
 	if got, want := nodeSummary(rows, false, "nodes"), "nodes 1 (maas 1)"; got != want {
-		t.Errorf("status 汇总 = %q，期望 %q", got, want)
+		t.Errorf("status summary = %q, want %q", got, want)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestNodeSummaryGroupsUnassignedAndMigrating(t *testing.T) {
 	got := nodeSummary(nodeRows(nodes), false, "nodes")
 	want := "nodes 6 (maas 2 / mlops 1 / unassigned 1 / pending confirmation 1 / migrating 1)"
 	if got != want {
-		t.Fatalf("汇总 = %q，期望 %q", got, want)
+		t.Fatalf("summary = %q, want %q", got, want)
 	}
 }
 
@@ -151,7 +151,7 @@ func TestNaturalOrderPutsCN2BeforeCN10(t *testing.T) {
 		names = append(names, r.Name)
 	}
 	if got, want := strings.Join(names, ","), "cn-1,cn-2,cn-10"; got != want {
-		t.Fatalf("排序 = %s，期望 %s", got, want)
+		t.Fatalf("order = %s, want %s", got, want)
 	}
 }
 
@@ -171,25 +171,25 @@ func TestSelectRowsFilters(t *testing.T) {
 	// --in：按归属过滤（没有归属的那台不该被任何集群"收进去"）。
 	got, missing := selectRows(rows, nil, "maas", false)
 	if len(got) != 1 || got[0].Name != "cn01" || len(missing) != 0 {
-		t.Fatalf("--in maas 应当只剩 cn01：%+v", got)
+		t.Fatalf("--in maas should leave only cn01: %+v", got)
 	}
 	// --movable：unknown **不算**可迁移（判据读不到不能当通过）。
 	got, _ = selectRows(rows, nil, "", true)
 	if len(got) != 1 || got[0].Name != "cn01" {
-		t.Fatalf("--movable 应当只剩 cn01（unknown 不算）：%+v", got)
+		t.Fatalf("--movable should leave only cn01 (unknown does not count): %+v", got)
 	}
 	// 点查：命中多个（同名同 IP 之类的误配）就全给出来，但未命中的必须报出来。
 	got, missing = selectRows(rows, []string{"cn02", "cn99"}, "", false)
 	if len(got) != 1 || got[0].Name != "cn02" {
-		t.Fatalf("点查 cn02 应当命中：%+v", got)
+		t.Fatalf("lookup of cn02 should match: %+v", got)
 	}
 	if len(missing) != 1 || missing[0] != "cn99" {
-		t.Fatalf("点查未命中的条目必须报出来：%+v", missing)
+		t.Fatalf("lookup misses must be reported: %+v", missing)
 	}
 	// 点查也认 IP 与 machine-id（工单里三种写法都会出现）。
 	got, missing = selectRows(rows, []string{"192.0.2.12", "m3"}, "", false)
 	if len(missing) != 0 || len(got) != 2 {
-		t.Fatalf("IP 与 machine-id 都该认：got=%d missing=%v", len(got), missing)
+		t.Fatalf("both IP and machine-id should match: got=%d missing=%v", len(got), missing)
 	}
 }
 
@@ -208,25 +208,25 @@ func TestPlainOutputIsAUsableMoveList(t *testing.T) {
 	app.printPlainRows(rows, true)
 
 	if got, want := out.String(), "cn-2\ncn-10\n"; got != want {
-		t.Fatalf("--plain stdout = %q，期望 %q", got, want)
+		t.Fatalf("--plain stdout = %q, want %q", got, want)
 	}
 	if strings.Contains(out.String(), "#") {
-		t.Fatal("注释不能写进 stdout：它会被当成清单里的一行条目")
+		t.Fatal("comments must not be written to stdout: they would be read as a manifest entry")
 	}
 	if !strings.Contains(errOut.String(), "#") {
-		t.Error("注释要走 stderr（人看得见，重定向时不影响清单）")
+		t.Error("comments must go to stderr (visible to humans, and redirection does not affect the manifest)")
 	}
 	// 真的喂给 move 的清单解析器：能读进来、条目正确。
 	path := filepath.Join(t.TempDir(), "nodes.txt")
 	if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
-		t.Fatalf("写清单失败: %v", err)
+		t.Fatalf("writing the manifest failed: %v", err)
 	}
 	entries, err := readNodeList(path)
 	if err != nil {
-		t.Fatalf("--plain 的输出必须能被 `move --nodes` 读进来: %v", err)
+		t.Fatalf("--plain output must be readable by `move --nodes`: %v", err)
 	}
 	if strings.Join(entries, ",") != "cn-2,cn-10" {
-		t.Fatalf("清单条目 = %v，期望 [cn-2 cn-10]", entries)
+		t.Fatalf("manifest entries = %v, want [cn-2 cn-10]", entries)
 	}
 }
 
@@ -235,7 +235,7 @@ func TestPlainFallsBackToMachineIDWithoutName(t *testing.T) {
 	app, out, _ := moveApp()
 	app.printPlainRows(nodeRows([]*wire.NodeStatus{clusterMembershipOf("", "m1", "maas")}), false)
 	if strings.TrimSpace(out.String()) != "m1" {
-		t.Fatalf("--plain 输出 = %q，期望退回 machine-id m1", out.String())
+		t.Fatalf("--plain output = %q, want fallback to machine-id m1", out.String())
 	}
 }
 
@@ -243,14 +243,14 @@ func TestWhyLinesShowEvidenceAndUncheckedPart(t *testing.T) {
 	// --why 要把"依据"与"未核对的部分"都说出来：那是这张表唯一能被人工核对的地方。
 	entry := clusterMembershipOf("cn01", "m1", "maas")
 	entry.Movable = hub.MovableYes
-	entry.MovableReason = "maas 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
+	entry.MovableReason = "complete maas member; cooldown passed (source cluster Node age ≥ 2h)"
 
 	app, out, _ := moveApp()
 	app.printNodeRows(nodeRows([]*wire.NodeStatus{entry}), nodeRows([]*wire.NodeStatus{entry}), true, true)
 	got := out.String()
 	for _, want := range []string{"identity=", "points-to=maas", "action stream", "movable=yes", "not checked", "workload"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("--why 的输出里应含 %q，实际:\n%s", want, got)
+			t.Errorf("--why output should contain %q, got:\n%s", want, got)
 		}
 	}
 	// `status` 不判可迁移：展开项必须说清"本次没有判定"，而不是编一个结论。
@@ -258,7 +258,7 @@ func TestWhyLinesShowEvidenceAndUncheckedPart(t *testing.T) {
 	out.Reset()
 	app.printNodeRows(nodeRows([]*wire.NodeStatus{plain}), nodeRows([]*wire.NodeStatus{plain}), false, true)
 	if !strings.Contains(out.String(), "not judged this time") {
-		t.Errorf("没有判定时必须说明 \"not judged this time\"，实际:\n%s", out.String())
+		t.Errorf("when not judged, must say \"not judged this time\", got:\n%s", out.String())
 	}
 }
 
@@ -271,7 +271,7 @@ func TestMovableTextThreeStates(t *testing.T) {
 	}
 	for in, want := range cases {
 		if got := movableText(in); got != want {
-			t.Errorf("movableText(%q) = %q，期望 %q", in, got, want)
+			t.Errorf("movableText(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -289,24 +289,24 @@ func TestNearMissPoolOnlyWhenMovableAndEmpty(t *testing.T) {
 	// 要求判定 + 筛出空 → 给出候选池（就是"去掉可迁移这一道"的筛选结果）。
 	kept, _ := selectRows(all, []string{"cn02"}, "", true)
 	if len(kept) != 0 {
-		t.Fatalf("unknown 不该被 --movable 选中: %+v", kept)
+		t.Fatalf("unknown must not be selected by --movable: %+v", kept)
 	}
 	pool := nearMissPool(all, []string{"cn02"}, "", true, kept)
 	if len(pool) != 1 || pool[0].Name != "cn02" {
-		t.Fatalf("候选池应当只剩被点查的那台: %+v", pool)
+		t.Fatalf("the candidate pool should contain only the looked-up node: %+v", pool)
 	}
 	// 候选池不含"可迁移"这一道：否则它自己就空了，什么也解释不了。
 	pool = nearMissPool(all, nil, "maas", true, kept)
 	if len(pool) != 1 || pool[0].Name != "cn01" {
-		t.Fatalf("--in maas 的候选池应当含 cn01（它只是判据没过）: %+v", pool)
+		t.Fatalf("the --in maas candidate pool should contain cn01 (it only failed a criterion): %+v", pool)
 	}
 	// 没要求判定：不解释。
 	if pool := nearMissPool(all, nil, "", false, nil); pool != nil {
-		t.Fatalf("没要求判可迁移时不该有候选池: %+v", pool)
+		t.Fatalf("no candidate pool when movable was not requested: %+v", pool)
 	}
 	// 筛出来了：不解释（表里已经有答案）。
 	if pool := nearMissPool(all, nil, "maas", true, all[:1]); pool != nil {
-		t.Fatalf("筛出非空时不该有候选池: %+v", pool)
+		t.Fatalf("no candidate pool when the filter is non-empty: %+v", pool)
 	}
 }
 
@@ -315,7 +315,7 @@ func TestDefaultTablesHideSnapshotTime(t *testing.T) {
 	// 归属可以合法地陈旧很久，时间阈值只会制造噪声。采集时刻只在 --why 与 --report 里给出。
 	entry := clusterMembershipOf("cn01", "m1", "maas") // IdentityAtUnix = 1700000000
 	entry.Movable = hub.MovableYes
-	entry.MovableReason = "maas 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
+	entry.MovableReason = "complete maas member; cooldown passed (source cluster Node age ≥ 2h)"
 
 	app, out, _ := moveApp()
 	app.printNodes([]*wire.NodeStatus{entry}, []string{"maas"}, true)
@@ -327,11 +327,11 @@ func TestDefaultTablesHideSnapshotTime(t *testing.T) {
 
 	want := time.Unix(1700000000, 0).Local().Format("15:04:05")
 	for name, got := range map[string]string{"status": statusOut, "nodes": nodesOut} {
-		if strings.Contains(got, "归属采集") {
-			t.Errorf("%s 的默认表格不应再有「归属采集」列：\n%s", name, got)
+		if strings.Contains(got, "identity collected") {
+			t.Errorf("%s default table must no longer have an \"identity collected\" column:\n%s", name, got)
 		}
 		if strings.Contains(got, want) {
-			t.Errorf("%s 的默认表格不应展示采集时刻 %s：\n%s", name, want, got)
+			t.Errorf("%s default table must not show the collection time %s:\n%s", name, want, got)
 		}
 	}
 
@@ -339,16 +339,16 @@ func TestDefaultTablesHideSnapshotTime(t *testing.T) {
 	out.Reset()
 	app.printNodeRows(nodeRows([]*wire.NodeStatus{entry}), nodeRows([]*wire.NodeStatus{entry}), true, true)
 	if !strings.Contains(out.String(), want) {
-		t.Errorf("--why 应当给出采集时刻 %s：\n%s", want, out.String())
+		t.Errorf("--why should give the collection time %s:\n%s", want, out.String())
 	}
 
 	// 没上报过身份摘要（老 agent、或本次连接还没上报）：这一格是 —，不是"1970 年采的"。
 	none := node("cn02", "m2", "", "")
 	none.IdentityAtUnix = 0
 	if got := identityAtText(none); got != "—" {
-		t.Errorf("没上报过身份摘要时应当显示 —，实际 %q", got)
+		t.Errorf("with no identity summary reported, it should show —, got %q", got)
 	}
 	if got := identityAtText(entry); !strings.Contains(got, "ago)") {
-		t.Errorf("有采集时刻时应当连「多久以前」一起显示，实际 %q", got)
+		t.Errorf("with a collection time it should also show how long ago, got %q", got)
 	}
 }

@@ -45,8 +45,8 @@ type Registry struct {
 	// 为什么必须由注册表自己回答：指纹与控制面 IP 的唯一性是在**这里**校验的
 	// （New 拒绝重复），所以"指纹 → 集群"是个函数；谁要这个答案都得回到这里，
 	// 自己再写一遍查找循环就等于把同一条规则抄成两份。
-	caOwner map[string]string // CA 指纹 → 集群名
-	cpOwner map[string]string // 控制面 IP → 集群名
+	caOwner map[string]string // CA fingerprint -> cluster name
+	cpOwner map[string]string // control-plane IP -> cluster name
 }
 
 // New 校验并构造 Registry；一次性返回所有错误，便于配置修复。
@@ -67,17 +67,17 @@ func New(clusters []Cluster) (*Registry, error) {
 			continue
 		}
 		if _, dup := r.clusters[c.Name]; dup {
-			errs = append(errs, fmt.Errorf("clusters[%d]: 集群名重复: %s", i, c.Name))
+			errs = append(errs, fmt.Errorf("clusters[%d]: duplicate cluster name: %s", i, c.Name))
 			continue
 		}
 		// 跨集群自洽：CA 指纹重复意味着"这台节点属于谁"无法判定；控制面 IP 被两套集群共用
 		// 则意味着这台机器同时是两边的控制面。两者都会让身份判定失去意义，必须在加载阶段拦住。
 		if prev, dup := r.caOwner[c.CAFingerprint]; dup {
-			errs = append(errs, fmt.Errorf("clusters[%d] (%s): caFingerprint 与集群 %s 相同（两套集群不能共用 CA）", i, c.Name, prev))
+			errs = append(errs, fmt.Errorf("clusters[%d] (%s): caFingerprint is the same as cluster %s (clusters must not share a CA)", i, c.Name, prev))
 			continue
 		}
 		if prev, dup := r.cpOwner[c.APIServer]; dup {
-			errs = append(errs, fmt.Errorf("clusters[%d] (%s): apiServer %s 已属于集群 %s", i, c.Name, c.APIServer, prev))
+			errs = append(errs, fmt.Errorf("clusters[%d] (%s): apiServer %s already belongs to cluster %s", i, c.Name, c.APIServer, prev))
 			continue
 		}
 		r.clusters[c.Name] = c
@@ -96,26 +96,26 @@ func New(clusters []Cluster) (*Registry, error) {
 func (c Cluster) validate() error {
 	var errs []error
 	if c.Name == "" {
-		errs = append(errs, errors.New("name 不能为空"))
+		errs = append(errs, errors.New("name must not be empty"))
 	} else if strings.ContainsAny(c.Name, " \t/") {
-		errs = append(errs, fmt.Errorf("name %q 不能包含空格或斜杠", c.Name))
+		errs = append(errs, fmt.Errorf("name %q must not contain spaces or slashes", c.Name))
 	}
 	if len(c.ControlPlanes) == 0 {
-		errs = append(errs, errors.New("controlPlanes 不能为空"))
+		errs = append(errs, errors.New("controlPlanes must not be empty"))
 	} else if net.ParseIP(c.APIServer) == nil {
 		// 走到这里说明 apiServer 是显式写的（缺省会被 New 填成 controlPlanes[0]）。
-		errs = append(errs, fmt.Errorf("apiServer %q 不是合法 IP", c.APIServer))
+		errs = append(errs, fmt.Errorf("apiServer %q is not a valid IP", c.APIServer))
 	}
 	for _, ip := range c.ControlPlanes {
 		if net.ParseIP(ip) == nil {
-			errs = append(errs, fmt.Errorf("controlPlanes 含非法 IP: %q", ip))
+			errs = append(errs, fmt.Errorf("controlPlanes contains an invalid IP: %q", ip))
 		}
 	}
 	if !slices.Contains(c.ControlPlanes, c.APIServer) {
-		errs = append(errs, fmt.Errorf("apiServer %q 不在 controlPlanes 里", c.APIServer))
+		errs = append(errs, fmt.Errorf("apiServer %q is not in controlPlanes", c.APIServer))
 	}
 	if !caFingerprintRe.MatchString(c.CAFingerprint) {
-		errs = append(errs, fmt.Errorf("caFingerprint 必须是 64 位小写十六进制（当前 %q）", c.CAFingerprint))
+		errs = append(errs, fmt.Errorf("caFingerprint must be 64 lowercase hex characters (got %q)", c.CAFingerprint))
 	}
 	return errors.Join(errs...)
 }

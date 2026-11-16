@@ -72,12 +72,12 @@ var prepDirs = []string{
 // prepSysctlFile 是 /etc/sysctl.d/99-kubernetes-cri.conf 的内容，逐项照抄旧脚本
 // `internal/move/scripts/nodeferry-node-join.sh` 的 write_sysctl（键与值都不得凭记忆改）。
 // 这些值与 gate 的 expectedSysctl 是同一批基线：kubelet 在 protectKernelDefaults: true 下会硬校验。
-const prepSysctlFile = `# 节点接入用（与 kubespray preinstall 对齐）
+const prepSysctlFile = `# node join settings (aligned with kubespray preinstall)
 net.ipv4.ip_forward = 1
 net.bridge.bridge-nf-call-iptables = 1
 net.bridge.bridge-nf-call-arptables = 1
 net.bridge.bridge-nf-call-ip6tables = 1
-# kubelet protectKernelDefaults: true 会硬校验以下 6 项
+# kubelet protectKernelDefaults: true enforces the following 6 items
 kernel.keys.root_maxbytes = 25000000
 kernel.keys.root_maxkeys = 1000000
 kernel.panic = 10
@@ -454,15 +454,15 @@ func prepCertsHostsPath(prefix string) (string, error) {
 
 // prepImport 是 current 里一条"只引用 /etc/containerd/conf.d/"的 imports 行及其所在表。
 type prepImport struct {
-	path   string // 所在表的规范路径；顶层键为空串
-	header string // 所在表的原始表头行（保留引号/点号写法），顶层为空串
-	line   string // 原始 imports 行
+	path   string // canonical path of the containing table; empty string for top-level keys
+	header string // original header line of the containing table (quote/dot style kept); empty string at top level
+	line   string // original imports line
 }
 
 // prepChunk 是 current 里一段 nvidia 运行时段落（表头 + 它的键行）。
 type prepChunk struct {
-	path  string   // 规范表路径，用于去重
-	lines []string // 原始行，第一行是表头
+	path  string   // canonical table path, used for deduplication
+	lines []string // original lines; the first line is the header
 }
 
 // prepMergeContainerdConfig 把 current 里"按预期由 GPU Operator 注入"的内容补进 desired。
@@ -607,7 +607,7 @@ func prepAppendBlock(content string, lines []string) string {
 			content += "\n"
 		}
 		if !strings.HasSuffix(content, "\n\n") {
-			content += "\n" // 段落之间空一行：合并后的文件是给人看与回滚的
+			content += "\n" // blank line between sections: the merged file is meant for humans to read and roll back
 		}
 	}
 	return content + strings.Join(lines, "\n") + "\n"

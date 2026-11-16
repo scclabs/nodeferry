@@ -15,11 +15,11 @@ func TestClusterHostsFromStripsAgentPort(t *testing.T) {
 	got := clusterHostsFrom(rows, "maas")
 	want := []string{"192.168.3.50", "192.168.3.51", "cn-3"}
 	if len(got) != len(want) {
-		t.Fatalf("取的机器不对：%v（期望 %v）", got, want)
+		t.Fatalf("wrong machine picked: %v (want %v)", got, want)
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Errorf("第 %d 台应当是 %q：%v", i, want[i], got)
+			t.Errorf("machine %d should be %q: %v", i, want[i], got)
 		}
 	}
 }
@@ -36,7 +36,7 @@ func TestHostOnlyAddrHandlesIPv6AndPlainForms(t *testing.T) {
 	}
 	for in, want := range cases {
 		if got := hostOnlyAddr(in); got != want {
-			t.Errorf("hostOnlyAddr(%q) = %q，期望 %q", in, got, want)
+			t.Errorf("hostOnlyAddr(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

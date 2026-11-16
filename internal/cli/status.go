@@ -36,13 +36,13 @@ func (a *App) newStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "show the hub online view and batch progress",
-		Long: `查看 hub 的在线视图（每个集群的节点摘要，离线的才列名字）与批次运行态。
+		Long: `Show the hub online view (a per-cluster node summary; only offline nodes are listed by name) and batch runtime state.
 
-“在线”不等于“健康”：心跳只证明通道活着；归属来自节点自报的身份摘要（连接时上报一次，身份被动作改写后会重新声明），
-归属是一份快照：默认不展示采集时刻（归属可以合法地陈旧很久），需要核对时用 nodeferry nodes --why。要逐台清单与可迁移判定用 nodeferry nodes：本命令不逐台判，免得某套集群的 API 半死不活时把这张表也拖住。
-批次运行态不落盘：hub 重启后视图靠 agent 重连恢复，批次要重新提交。
+"Online" does not mean "healthy": a heartbeat only proves the channel is alive. Membership comes from the identity summary the node reports itself (reported once on connect, and re-declared after an action rewrites the identity),
+Membership is a snapshot: the collection time is hidden by default (membership may legitimately be stale for a long time); use nodeferry nodes --why when you need to verify it. For a per-node list and movability judgement use nodeferry nodes: this command does not judge per node, so that a cluster whose API is half-dead does not drag this table down too.
+Batch runtime state is not persisted: after a hub restart the view is restored by agents reconnecting, and batches must be resubmitted.
 
-退出码：0 正常；1 执行机配置不可用；2 用法错；4 连不上 hub（本命令不提交批次，不会退 3）`,
+Exit codes: 0 ok; 1 executor config unusable; 2 usage error; 4 cannot reach hub (this command does not submit batches, so it never exits 3)`,
 		Args: noArgs,
 		// 与 version 同理：这条命令恰恰用在"环境可能有问题"的时候，不该先被配置拦住；
 		// 它只要"往哪儿连"这一个值，由 runStatus 自己读（不要求 hub 那半份配置齐备）。
@@ -167,7 +167,7 @@ func hubUptimeText(resp *wire.StatusResponse) string {
 	if resp.GetHubStartedUnix() == 0 {
 		return ""
 	}
-	return "，已运行 " + shortDuration(time.Since(time.Unix(resp.GetHubStartedUnix(), 0)))
+	return ", running for " + shortDuration(time.Since(time.Unix(resp.GetHubStartedUnix(), 0)))
 }
 
 // onlineText 把在线与否渲染成人读的字。
@@ -183,7 +183,7 @@ func heartbeatText(n *wire.NodeStatus) string {
 		return "—"
 	}
 	t := time.Unix(n.GetLastHeartbeatUnix(), 0).Local()
-	return t.Format("15:04:05") + "（" + shortDuration(time.Since(t)) + " 前）"
+	return t.Format("15:04:05") + " (" + shortDuration(time.Since(t)) + " ago)"
 }
 
 // printBatches 打印批次进度。
@@ -195,7 +195,7 @@ func (a *App) printBatches(batches []*wire.BatchStatus) {
 		return
 	}
 	for _, b := range batches {
-		fmt.Fprintf(a.Out, "批次 %s  %s → %s  状态 %s  开始 %s\n",
+		fmt.Fprintf(a.Out, "batch %s  %s → %s  state %s  started %s\n",
 			b.GetBatchId(), b.GetFromCluster(), b.GetToCluster(), batchStateText(b.GetState()),
 			time.Unix(b.GetStartedUnix(), 0).Local().Format("15:04:05"))
 		rows := make([][]string, 0, len(b.GetNodes()))
@@ -208,7 +208,7 @@ func (a *App) printBatches(batches []*wire.BatchStatus) {
 				dashIfEmpty(n.GetReason()),
 			})
 		}
-		writeTable(a.Out, []string{"清单条目", "machine-id", "状态", "动作", "原因"}, rows)
+		writeTable(a.Out, []string{"manifest entry", "machine-id", "state", "actions", "reason"}, rows)
 		fmt.Fprintln(a.Out)
 	}
 }

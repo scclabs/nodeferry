@@ -23,7 +23,7 @@ func TestHubInitNeedsKubeconfigFlag(t *testing.T) {
 
 	err := root.ExecuteContext(context.Background())
 	if err == nil || !isUsageErr(err) {
-		t.Fatalf("没给 --kubeconfig 应当是用法错误（退出码 2），实际 %v", err)
+		t.Fatalf("missing --kubeconfig should be a usage error (exit code 2), got %v", err)
 	}
 }
 
@@ -43,35 +43,35 @@ func TestHubInitFailureStillWritesReport(t *testing.T) {
 
 	err := root.ExecuteContext(context.Background())
 	if err == nil {
-		t.Fatal("kubeconfig 读不了时必须失败")
+		t.Fatal("must fail when the kubeconfig cannot be read")
 	}
 	// 没包 exitcode 的错误默认就是 Failure（分类不出来绝不能被当成没事）。
 	if code, _ := exitCodeOf(err); code != 1 {
-		t.Fatalf("真实失败应当退 1，实际 %d: %v", code, err)
+		t.Fatalf("a real failure should exit 1, got %d: %v", code, err)
 	}
 	data, rerr := os.ReadFile(reportPath)
 	if rerr != nil {
-		t.Fatalf("失败时也必须写出报告: %v", rerr)
+		t.Fatalf("the report must be written even on failure: %v", rerr)
 	}
 	var rep Report
 	if uerr := json.Unmarshal(data, &rep); uerr != nil {
-		t.Fatalf("报告必须是合法 JSON: %v\n%s", uerr, data)
+		t.Fatalf("the report must be valid JSON: %v\\n%s", uerr, data)
 	}
 	if rep.Schema != ReportSchema || rep.Kind != ReportKindHubInit {
-		t.Errorf("报告的 schema/kind 不对：%q / %q", rep.Schema, rep.Kind)
+		t.Errorf("report schema/kind is wrong: %q / %q", rep.Schema, rep.Kind)
 	}
 	if len(rep.Operations) != 1 {
-		t.Fatalf("失败也要有一条 operation 记录，实际 %d 条", len(rep.Operations))
+		t.Fatalf("a failure must also have an operation record, got %d", len(rep.Operations))
 	}
 	op := rep.Operations[0]
 	if op.Action != ReportKindHubInit || op.Result != "failed" {
-		t.Errorf("operation 应当是 hub-init/failed，实际 %q/%q", op.Action, op.Result)
+		t.Errorf("operation should be hub-init/failed, got %q/%q", op.Action, op.Result)
 	}
 	if op.Reason == "" || op.StartedAt == "" || op.FinishedAt == "" {
-		t.Errorf("失败记录必须带上原因与时刻：%+v", op)
+		t.Errorf("the failure record must include the reason and time: %+v", op)
 	}
 	if op.Operator == "" {
-		t.Error("报告要能回答“这次是谁动的”，operator 不该为空")
+		t.Error("the report must answer who ran it; operator must not be empty")
 	}
 }
 
@@ -87,17 +87,17 @@ func TestHubInitReportStdoutSuppressesHumanOutput(t *testing.T) {
 	root.SetArgs([]string{"hub", "init", "--kubeconfig", filepath.Join(dir, "nope.conf"), "--report", "-"})
 
 	if err := root.ExecuteContext(context.Background()); err == nil {
-		t.Fatal("kubeconfig 读不了时必须失败")
+		t.Fatal("must fail when the kubeconfig cannot be read")
 	}
 	// stdout 只能有 JSON（报告占了它，人读输出改走 stderr）。
 	var rep Report
 	if uerr := json.Unmarshal(out.Bytes(), &rep); uerr != nil {
-		t.Fatalf("--report - 时 stdout 必须是一份干净的 JSON: %v\n%s", uerr, out.String())
+		t.Fatalf("with --report -, stdout must be clean JSON: %v\\n%s", uerr, out.String())
 	}
 	if rep.Kind != ReportKindHubInit {
-		t.Errorf("stdout 的报告 kind 应当是 hub-init，实际 %q", rep.Kind)
+		t.Errorf("the stdout report kind should be hub-init, got %q", rep.Kind)
 	}
 	if got := errOut.String(); got == "" {
-		t.Error("人读输出应当改走 stderr")
+		t.Error("human-readable output should go to stderr")
 	}
 }

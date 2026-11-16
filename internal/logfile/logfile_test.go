@@ -47,12 +47,12 @@ func TestRotatorSwitchesFileAtMidnight(t *testing.T) {
 	got := names(t, dir)
 	for _, want := range []string{"hub-2026-11-20.log", "hub-2026-11-21.log"} {
 		if !got[want] {
-			t.Errorf("应存在 %s，实际: %v", want, got)
+			t.Errorf("%s should exist, got: %v", want, got)
 		}
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "hub-2026-11-20.log"))
 	if string(b) != "day1\n" {
-		t.Errorf("旧文件内容应保留，实际 %q", b)
+		t.Errorf("old file content should be kept, got %q", b)
 	}
 }
 
@@ -69,7 +69,7 @@ func TestRotatorFileMode0600(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.Mode().Perm() != 0o600 {
-		t.Errorf("权限应为 0600，实际 %o", st.Mode().Perm())
+		t.Errorf("permissions should be 0600, got %o", st.Mode().Perm())
 	}
 }
 
@@ -98,12 +98,12 @@ func TestPruneKeepsWindowAndOnlyTouchesOwnRole(t *testing.T) {
 	got := names(t, dir)
 	for _, gone := range []string{"hub-2026-11-01.log", "hub-2026-11-05.log"} {
 		if got[gone] {
-			t.Errorf("%s 应被清理", gone)
+			t.Errorf("%s should be cleaned up", gone)
 		}
 	}
 	for _, keep := range []string{"hub-2026-11-10.log", "hub-2026-11-20.log", "agent-2026-11-01.log", "kubeadm-join-1700000000.log", "notes.txt", ArchiveDirName} {
 		if !got[keep] {
-			t.Errorf("%s 不该被删", keep)
+			t.Errorf("%s should not be deleted", keep)
 		}
 	}
 }
@@ -122,13 +122,13 @@ func TestMigrateJoinLogsArchivesWithoutDeleting(t *testing.T) {
 
 	n, err := MigrateJoinLogs(oldDir, logsDir)
 	if err != nil || n != 1 {
-		t.Fatalf("应移动 1 个文件，实际 n=%d err=%v", n, err)
+		t.Fatalf("should move 1 file, got n=%d err=%v", n, err)
 	}
 	if _, err := os.Stat(filepath.Join(logsDir, ArchiveDirName, "kubeadm-join-1.log")); err != nil {
-		t.Fatalf("归档文件缺失: %v", err)
+		t.Fatalf("archived file missing: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(oldDir, "kubeadm-join-1.log")); !os.IsNotExist(err) {
-		t.Fatalf("原文件应已移走: %v", err)
+		t.Fatalf("original file should be moved away: %v", err)
 	}
 
 	// 同名冲突：保留两份，不覆盖已归档的。
@@ -136,19 +136,19 @@ func TestMigrateJoinLogsArchivesWithoutDeleting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n, err := MigrateJoinLogs(oldDir, logsDir); err != nil || n != 1 {
-		t.Fatalf("冲突时仍应移动: n=%d err=%v", n, err)
+		t.Fatalf("should still move on conflict: n=%d err=%v", n, err)
 	}
 	b, _ := os.ReadFile(filepath.Join(logsDir, ArchiveDirName, "kubeadm-join-1.log"))
 	if string(b) != "old" {
-		t.Fatalf("已归档文件不应被覆盖，实际 %q", b)
+		t.Fatalf("archived file must not be overwritten, got %q", b)
 	}
 	if _, err := os.Stat(filepath.Join(logsDir, ArchiveDirName, "old-kubeadm-join-1.log")); err != nil {
-		t.Fatalf("冲突文件应改名保留: %v", err)
+		t.Fatalf("conflicting file should be renamed and kept: %v", err)
 	}
 
 	// 幂等：旧目录已空，第二次不动任何东西。
 	if n, err := MigrateJoinLogs(oldDir, logsDir); err != nil || n != 0 {
-		t.Fatalf("第二次应为空操作: n=%d err=%v", n, err)
+		t.Fatalf("second run should be a no-op: n=%d err=%v", n, err)
 	}
 }
 
@@ -156,6 +156,6 @@ func TestMigrateJoinLogsArchivesWithoutDeleting(t *testing.T) {
 func TestMigrateJoinLogsMissingOldDirIsNoop(t *testing.T) {
 	root := t.TempDir()
 	if n, err := MigrateJoinLogs(filepath.Join(root, "nope"), filepath.Join(root, "logs")); err != nil || n != 0 {
-		t.Fatalf("不存在的旧目录应为空操作: n=%d err=%v", n, err)
+		t.Fatalf("nonexistent old directory should be a no-op: n=%d err=%v", n, err)
 	}
 }

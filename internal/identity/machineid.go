@@ -74,8 +74,8 @@ func isHexDigit(c byte) bool {
 // 若只想验证 product_uuid 分支，静默去读 /etc/machine-id 会读到宿主机自己的身份，
 // 于是测试看似通过、其实验证的是另一台机器。要默认值就显式调 DefaultPaths()。
 type Paths struct {
-	MachineIDFile   string // 默认 /etc/machine-id
-	ProductUUIDFile string // 默认 /sys/class/dmi/id/product_uuid
+	MachineIDFile   string // default /etc/machine-id
+	ProductUUIDFile string // default /sys/class/dmi/id/product_uuid
 }
 
 // DefaultPaths 返回真机上的身份文件路径（契约 §2.1）。

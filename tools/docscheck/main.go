@@ -77,14 +77,14 @@ var (
 func main() {
 	root, err := repoRoot()
 	if err != nil {
-		fail("定位仓库根失败: %v", err)
+		fail("failed to locate repo root: %v", err)
 	}
 	docs, err := markdownFiles(root)
 	if err != nil {
-		fail("收集文档失败: %v", err)
+		fail("failed to collect docs: %v", err)
 	}
 	if len(docs) == 0 {
-		fail("没有找到任何 .md 文档，检查器会假通过")
+		fail("no .md documents found; the checker would falsely pass")
 	}
 
 	var problems []string
@@ -97,21 +97,21 @@ func main() {
 	problems = append(problems, checkBadges(root)...)
 
 	if len(problems) > 0 {
-		fmt.Fprintf(os.Stderr, "一致性检查未通过（%d 项）：\n", len(problems))
+		fmt.Fprintf(os.Stderr, "consistency check failed (%d items):\n", len(problems))
 		for _, p := range problems {
 			fmt.Fprintf(os.Stderr, "  %s\n", p)
 		}
-		fmt.Fprintln(os.Stderr, "\n修完再提交。规则见 tools/docscheck/main.go 的注释。")
+		fmt.Fprintln(os.Stderr, "\nFix these before committing. For the rules, see the comments in tools/docscheck/main.go.")
 		os.Exit(1)
 	}
-	fmt.Printf("一致性检查通过：%d 份文档；链接、表格、报告契约、页头徽章均自洽。\n", len(docs))
+	fmt.Printf("consistency check passed: %d documents; links, tables, report contract and header badges are all consistent.\n", len(docs))
 }
 
 // checkLinks 校验相对链接指向的文件存在。
 func checkLinks(path, rel string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return []string{fmt.Sprintf("%s: 读取失败: %v", rel, err)}
+		return []string{fmt.Sprintf("%s: read failed: %v", rel, err)}
 	}
 	dir := filepath.Dir(path)
 	var out []string
@@ -127,7 +127,7 @@ func checkLinks(path, rel string) []string {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(target))); err != nil {
-			out = append(out, fmt.Sprintf("%s: 断链 -> %s", rel, target))
+			out = append(out, fmt.Sprintf("%s: broken link -> %s", rel, target))
 		}
 	}
 	return out
@@ -155,7 +155,7 @@ func checkTables(path, rel string) []string {
 			want := cells(block[0])
 			for k, l := range block {
 				if got := cells(l); got != want {
-					out = append(out, fmt.Sprintf("%s:%d: 表格第 %d 行有 %d 列，表头是 %d 列",
+					out = append(out, fmt.Sprintf("%s:%d: table row %d has %d columns, but the header has %d columns",
 						rel, i+k+1, k+1, got, want))
 				}
 			}
@@ -187,7 +187,7 @@ func cells(line string) int {
 func checkBadges(root string) []string {
 	data, err := os.ReadFile(filepath.Join(root, readmeDoc))
 	if err != nil {
-		return []string{fmt.Sprintf("读不到 %s: %v", readmeDoc, err)}
+		return []string{fmt.Sprintf("cannot read %s: %v", readmeDoc, err)}
 	}
 	ver, err := versionValue(root)
 	if err != nil {
@@ -213,14 +213,14 @@ func checkBadges(root string) []string {
 		// 分隔符，它同时把 1.27.3 与 1.27.30 这种前缀关系分开了。
 		want := "badge/" + w.label + "-" + badgeEscape(w.value) + "-"
 		if !strings.Contains(doc, want) {
-			out = append(out, fmt.Sprintf("%s: 页头徽章与 %s 不一致，应出现 `%s`（%s = %s）",
+			out = append(out, fmt.Sprintf("%s: header badge does not match %s; expected `%s` (%s = %s)",
 				readmeDoc, w.source, want, w.label, w.value))
 		}
 	}
 	// 动态徽章必然失败：shields 读不到私有仓库的数据，页面上会重新出现红色的 repo not found。
 	if strings.Contains(doc, "img.shields.io/github/") {
-		out = append(out, fmt.Sprintf("%s: 不得用回 shields 的 github/* 动态徽章——"+
-			"本仓库私有，shields 查不到，会渲染成 repo not found", readmeDoc))
+		out = append(out, fmt.Sprintf("%s: must not use shields github/* dynamic badges again — "+
+			"this repo is private, shields cannot look it up, and it will render as repo not found", readmeDoc))
 	}
 	return out
 }
@@ -229,11 +229,11 @@ func checkBadges(root string) []string {
 func versionValue(root string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(root, versionFile))
 	if err != nil {
-		return "", fmt.Errorf("读不到 %s: %v", versionFile, err)
+		return "", fmt.Errorf("cannot read %s: %v", versionFile, err)
 	}
 	v := strings.TrimSpace(string(b))
 	if !versionRe.MatchString(v) {
-		return "", fmt.Errorf("%s 里的版本号 %q 不是 x.y.z", versionFile, v)
+		return "", fmt.Errorf("version %q in %s is not x.y.z", v, versionFile)
 	}
 	return v, nil
 }
@@ -243,11 +243,11 @@ func versionValue(root string) (string, error) {
 func goDirectiveValue(root string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(root, gomodFile))
 	if err != nil {
-		return "", fmt.Errorf("读不到 %s: %v", gomodFile, err)
+		return "", fmt.Errorf("cannot read %s: %v", gomodFile, err)
 	}
 	m := goDirectiveRe.FindStringSubmatch(string(b))
 	if m == nil {
-		return "", fmt.Errorf("%s 里找不到 go 指令，徽章的值无从判断", gomodFile)
+		return "", fmt.Errorf("%s has no go directive; the badge value cannot be determined", gomodFile)
 	}
 	return m[1], nil
 }
@@ -257,13 +257,13 @@ func goDirectiveValue(root string) (string, error) {
 func licenseName(root string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(root, licenseFile))
 	if err != nil {
-		return "", fmt.Errorf("读不到 %s: %v", licenseFile, err)
+		return "", fmt.Errorf("cannot read %s: %v", licenseFile, err)
 	}
 	s := string(b)
 	if strings.Contains(s, "Apache License") && strings.Contains(s, "Version 2.0") {
 		return "Apache-2.0", nil
 	}
-	return "", fmt.Errorf("%s 不是 Apache-2.0：换许可证后请同步本判定与 README 页头徽章", licenseFile)
+	return "", fmt.Errorf("%s is not Apache-2.0: after changing the license, update this check and the README header badge together", licenseFile)
 }
 
 // badgeEscape 按 shields 静态徽章的规则把值写进 URL 路径：字面连字符写成 `--`、下划线写成 `__`、
@@ -279,17 +279,17 @@ func badgeEscape(s string) string {
 func checkReportContract(root string) []string {
 	src, err := os.ReadFile(filepath.Join(root, reportSource))
 	if err != nil {
-		return []string{fmt.Sprintf("读不到 %s: %v", reportSource, err)}
+		return []string{fmt.Sprintf("cannot read %s: %v", reportSource, err)}
 	}
 	doc, err := os.ReadFile(filepath.Join(root, contractDoc))
 	if err != nil {
-		return []string{fmt.Sprintf("读不到契约 %s: %v", contractDoc, err)}
+		return []string{fmt.Sprintf("cannot read contract %s: %v", contractDoc, err)}
 	}
 	contract := string(doc)
 
 	structs := structRe.FindAllStringSubmatch(string(src), -1)
 	if len(structs) == 0 {
-		return []string{fmt.Sprintf("%s 里没解析出任何结构体，检查器会假通过", reportSource)}
+		return []string{fmt.Sprintf("%s parsed no structs; the checker would falsely pass", reportSource)}
 	}
 
 	var out []string
@@ -312,12 +312,12 @@ func checkReportContract(root string) []string {
 		}
 		sort.Strings(missing)
 		for _, f := range missing {
-			out = append(out, fmt.Sprintf("%s: %s 的字段 %q 没有写进契约（新增字段必须冻进去）",
+			out = append(out, fmt.Sprintf("%s: %s field %q is not in the contract (new fields must be frozen into it)",
 				contractDoc, name, f))
 		}
 	}
 	if total == 0 {
-		out = append(out, fmt.Sprintf("%s 里没解析出任何 json tag，检查器会假通过", reportSource))
+		out = append(out, fmt.Sprintf("%s parsed no json tags; the checker would falsely pass", reportSource))
 	}
 	return out
 }
@@ -381,7 +381,7 @@ func repoRoot() (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", fmt.Errorf("从 %s 向上找不到 go.mod", dir)
+			return "", fmt.Errorf("cannot find go.mod walking up from %s", dir)
 		}
 		dir = parent
 	}

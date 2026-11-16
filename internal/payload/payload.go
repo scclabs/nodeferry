@@ -36,7 +36,7 @@ func Fingerprint(path string) (string, error) {
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("读 %s 算 sha256: %w", path, err)
+		return "", fmt.Errorf("read %s to compute sha256: %w", path, err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -51,14 +51,14 @@ func Fingerprint(path string) (string, error) {
 // 运行中的服务读到半个二进制（真机上表现为随机 SIGBUS/段错误）。
 func Install(exe, dest string) (changed bool, err error) {
 	if exe == "" {
-		return false, errors.New("没有可安装的二进制来源（exe 为空）")
+		return false, errors.New("no source binary to install (exe is empty)")
 	}
 	if dest == "" {
-		return false, errors.New("没有安装目标路径（dest 为空）")
+		return false, errors.New("no install target path (dest is empty)")
 	}
 	srcFP, err := Fingerprint(exe)
 	if err != nil {
-		return false, fmt.Errorf("算来源二进制的 sha256 失败: %w", err)
+		return false, fmt.Errorf("failed to compute sha256 of source binary: %w", err)
 	}
 	if dstFP, err := Fingerprint(dest); err == nil && dstFP == srcFP {
 		return false, nil
@@ -70,33 +70,33 @@ func Install(exe, dest string) (changed bool, err error) {
 
 	if dir := filepath.Dir(dest); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return false, fmt.Errorf("创建二进制目录 %s: %w", dir, err)
+			return false, fmt.Errorf("create binary directory %s: %w", dir, err)
 		}
 	}
 
 	src, err := os.Open(exe)
 	if err != nil {
-		return false, fmt.Errorf("打开来源二进制 %s: %w", exe, err)
+		return false, fmt.Errorf("open source binary %s: %w", exe, err)
 	}
 	defer func() { _ = src.Close() }()
 
 	tmp := dest + ".tmp"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, Mode)
 	if err != nil {
-		return false, fmt.Errorf("写临时文件 %s: %w", tmp, err)
+		return false, fmt.Errorf("write temp file %s: %w", tmp, err)
 	}
 	if _, err := io.Copy(out, src); err != nil {
 		_ = out.Close()
 		_ = os.Remove(tmp)
-		return false, fmt.Errorf("复制二进制到 %s: %w", tmp, err)
+		return false, fmt.Errorf("copy binary to %s: %w", tmp, err)
 	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return false, fmt.Errorf("关闭 %s: %w", tmp, err)
+		return false, fmt.Errorf("close %s: %w", tmp, err)
 	}
 	if err := os.Chmod(tmp, Mode); err != nil {
 		_ = os.Remove(tmp)
-		return false, fmt.Errorf("给 %s 设权限: %w", tmp, err)
+		return false, fmt.Errorf("set permissions on %s: %w", tmp, err)
 	}
 
 	if _, err := os.Stat(dest); err == nil {
@@ -105,16 +105,16 @@ func Install(exe, dest string) (changed bool, err error) {
 		// 而"备份没成功就不动目标"这条保持不动。
 		if err := os.Remove(backup); err != nil && !os.IsNotExist(err) {
 			_ = os.Remove(tmp)
-			return false, fmt.Errorf("清理旧备份 %s: %w", backup, err)
+			return false, fmt.Errorf("clean up old backup %s: %w", backup, err)
 		}
 		if err := os.Rename(dest, backup); err != nil {
 			_ = os.Remove(tmp)
-			return false, fmt.Errorf("备份现有二进制 %s → %s: %w", dest, backup, err)
+			return false, fmt.Errorf("back up existing binary %s → %s: %w", dest, backup, err)
 		}
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		_ = os.Remove(tmp)
-		return false, fmt.Errorf("原子替换 %s: %w", dest, err)
+		return false, fmt.Errorf("atomically replace %s: %w", dest, err)
 	}
 	return true, nil
 }

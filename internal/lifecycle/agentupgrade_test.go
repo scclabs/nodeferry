@@ -46,7 +46,7 @@ func newUpgradeFixture(t *testing.T) *upgradeFixture {
 		t.Fatal(err)
 	}
 	oldBin := filepath.Join(root, "bin", systemd.BinaryName)
-	if err := os.WriteFile(oldBin, []byte("#!/bin/sh\n# 旧版本\n"), 0o755); err != nil {
+	if err := os.WriteFile(oldBin, []byte("#!/bin/sh\n# old version\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// machine-id 指到夹具里：本机的 /etc/machine-id 在开发机上不一定存在（macOS 就没有），
@@ -81,60 +81,60 @@ func (f *upgradeFixture) opts(self string) UpgradeOptions {
 
 func TestAgentUpgradeLocalReplacesAndBacksUp(t *testing.T) {
 	f := newUpgradeFixture(t)
-	next := newBin(t, "#!/bin/sh\n# 新版本\n")
+	next := newBin(t, "#!/bin/sh\n# new version\n")
 	res, err := AgentUpgradeLocal(context.Background(), f.opts(next))
 	if err != nil {
-		t.Fatalf("升级失败: %v", err)
+		t.Fatalf("upgrade failed: %v", err)
 	}
 	if !res.Changed || res.Backup == "" {
-		t.Fatalf("换了文件就必须有回滚点：%+v", res)
+		t.Fatalf("a replaced file must leave a rollback point：%+v", res)
 	}
 	if res.Unit != UnitActive {
-		t.Errorf("升级后服务应当在跑，得到 %q", res.Unit)
+		t.Errorf("after upgrade the service should be running, got %q", res.Unit)
 	}
 	got, _ := os.ReadFile(f.oldBin)
-	if !strings.Contains(string(got), "新版本") {
-		t.Errorf("落点应当是新二进制的内容：%s", got)
+	if !strings.Contains(string(got), "new version") {
+		t.Errorf("the destination should contain the new binary：%s", got)
 	}
 	bak, err := os.ReadFile(res.Backup)
 	if err != nil {
-		t.Fatalf("回滚点必须真的存在（它就是升级失败时的退路）: %v", err)
+		t.Fatalf("the rollback point must really exist (it is the way back when upgrade fails): %v", err)
 	}
-	if !strings.Contains(string(bak), "旧版本") {
-		t.Errorf("回滚点里应当是旧内容：%s", bak)
+	if !strings.Contains(string(bak), "old version") {
+		t.Errorf("the rollback point should contain the old content：%s", bak)
 	}
 	if !f.run.has("systemctl", "restart", systemd.AgentUnit) {
-		t.Error("换了二进制必须重启服务——否则跑的还是旧进程")
+		t.Error("replacing the binary must restart the service; otherwise the old process keeps running")
 	}
 }
 
 func TestAgentUpgradeLocalIsIdempotent(t *testing.T) {
 	f := newUpgradeFixture(t)
-	next := newBin(t, "#!/bin/sh\n# 新版本\n")
+	next := newBin(t, "#!/bin/sh\n# new version\n")
 	if _, err := AgentUpgradeLocal(context.Background(), f.opts(next)); err != nil {
-		t.Fatalf("第一次升级失败: %v", err)
+		t.Fatalf("first upgrade failed: %v", err)
 	}
 	restarts := f.run.count("systemctl", "restart")
 	before, _ := os.Stat(f.oldBin)
 	res, err := AgentUpgradeLocal(context.Background(), f.opts(next))
 	if err != nil {
-		t.Fatalf("重跑失败: %v", err)
+		t.Fatalf("rerun failed: %v", err)
 	}
 	if res.Changed {
-		t.Error("内容一致时不该改文件（正在跑的 agent 还开着旧 inode）")
+		t.Error("identical content should not modify the file (the running agent still holds the old inode)")
 	}
 	if res.Backup != "" {
-		t.Errorf("没换东西就不该报回滚点：%q", res.Backup)
+		t.Errorf("nothing replaced so no rollback point should be reported：%q", res.Backup)
 	}
 	if got := f.run.count("systemctl", "restart"); got != restarts {
-		t.Errorf("内容一致时不该重启服务（重跑升级不该扰动在跑的 agent）：%d → %d", restarts, got)
+		t.Errorf("identical content should not restart the service (rerunning upgrade should not disturb the running agent)：%d → %d", restarts, got)
 	}
 	after, _ := os.Stat(f.oldBin)
 	if !after.ModTime().Equal(before.ModTime()) {
-		t.Error("文件不该被重写")
+		t.Error("the file should not be rewritten")
 	}
 	if res.Unit != UnitActive {
-		t.Errorf("应当如实报告服务现状：%q", res.Unit)
+		t.Errorf("should honestly report the service state：%q", res.Unit)
 	}
 }
 
@@ -143,35 +143,35 @@ func TestAgentUpgradeLocalRefusesMissingInstall(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(f.home, ".nodeferry")); err != nil {
 		t.Fatal(err)
 	}
-	next := newBin(t, "#!/bin/sh\n# 新版本\n")
+	next := newBin(t, "#!/bin/sh\n# new version\n")
 	res, err := AgentUpgradeLocal(context.Background(), f.opts(next))
 	if err == nil {
-		t.Fatal("没装的机器要拒绝：升级不该悄悄变成没有凭据的安装")
+		t.Fatal("a machine without install must be refused: upgrade must not silently become a credential-less install")
 	}
 	if res.Installed || res.Changed {
-		t.Errorf("被拒绝时不该报装了/改了：%+v", res)
+		t.Errorf("when refused, should not report installed/changed：%+v", res)
 	}
 	if !strings.Contains(err.Error(), "agent install") {
-		t.Errorf("错误里要写清该用哪条命令：%v", err)
+		t.Errorf("the error must say which command to use：%v", err)
 	}
 }
 
 func TestAgentUpgradeLocalReportsRestartFailureWithBackup(t *testing.T) {
 	f := newUpgradeFixture(t)
 	f.run.staysInactive = true // 新二进制起不来
-	next := newBin(t, "#!/bin/sh\n# 坏掉的新版本\n")
+	next := newBin(t, "#!/bin/sh\n# broken new version\n")
 	res, err := AgentUpgradeLocal(context.Background(), f.opts(next))
 	if err == nil {
-		t.Fatal("换了二进制但服务没起来必须失败")
+		t.Fatal("replacing the binary but the service not starting must fail")
 	}
 	if res.Backup == "" {
-		t.Error("失败路径更要留下回滚点")
+		t.Error("the failure path must leave a rollback point even more")
 	}
 	if !strings.Contains(err.Error(), res.Backup) {
-		t.Errorf("错误里要写清回滚点在哪：%v", err)
+		t.Errorf("the error must say where the rollback point is：%v", err)
 	}
 	if s := stepWith(res.Steps, "restart service"); s == nil || s.State != StepFailed {
-		t.Errorf("步骤里要有失败的重启：%+v", res.Steps)
+		t.Errorf("steps must include the failed restart：%+v", res.Steps)
 	}
 }
 
@@ -195,19 +195,19 @@ func TestUpgradeLocalTextRoundTrip(t *testing.T) {
 	}
 	parsed, err := ParseUpgradeLocal(src.Text())
 	if err != nil {
-		t.Fatalf("往返解析失败: %v", err)
+		t.Fatalf("round-trip parse failed: %v", err)
 	}
 	if parsed.Backup != src.Backup || !parsed.Changed || !parsed.Installed || parsed.Unit != UnitActive {
-		t.Errorf("往返不一致：%+v", parsed)
+		t.Errorf("round trip mismatch：%+v", parsed)
 	}
 	// 没有回滚点时是 `-`，不是空字符串：空值会被当成"漏了一个键"。
 	none := &UpgradeLocal{MachineID: src.MachineID, Installed: true, Changed: false, Unit: UnitActive}
 	parsed, err = ParseUpgradeLocal(none.Text())
 	if err != nil {
-		t.Fatalf("没有备份时也要能解析: %v", err)
+		t.Fatalf("must parse even without a backup: %v", err)
 	}
 	if parsed.Backup != "" {
-		t.Errorf("`-` 应当解析成空：%q", parsed.Backup)
+		t.Errorf("`-` should parse to empty：%q", parsed.Backup)
 	}
 	for _, bad := range []string{
 		"",
@@ -215,7 +215,7 @@ func TestUpgradeLocalTextRoundTrip(t *testing.T) {
 		"machineId=0123456789abcdef0123456789abcdef\ninstalled=true\nchanged=true\nbackup=-\nbinaryPath=/x\nunit=maybe\n",
 	} {
 		if _, err := ParseUpgradeLocal(bad); err == nil {
-			t.Errorf("坏输出应当报错：%q", bad)
+			t.Errorf("bad output should error：%q", bad)
 		}
 	}
 }
@@ -228,25 +228,25 @@ func TestAgentUninstallLocalCleansEverything(t *testing.T) {
 		Paths:   f.paths,
 	})
 	if err != nil {
-		t.Fatalf("卸载失败: %v", err)
+		t.Fatalf("uninstall failed: %v", err)
 	}
 	if !res.Changed || !res.RootGone || !res.UnitGone {
-		t.Fatalf("卸载后目录与单元都该不在：%+v", res)
+		t.Fatalf("after uninstall both directory and unit should be gone：%+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(f.home, ".nodeferry")); !os.IsNotExist(err) {
-		t.Error("~/.nodeferry 必须被清掉（凭据与私钥都在里面）")
+		t.Error("~/.nodeferry must be removed (credentials and keys are in there)")
 	}
 	if _, err := os.Stat(f.unit.path(systemd.AgentUnit)); !os.IsNotExist(err) {
-		t.Error("单元文件必须被删掉")
+		t.Error("the unit file must be deleted")
 	}
 	if !f.run.has("systemctl", "disable", "--now", systemd.AgentUnit) {
-		t.Error("要先停服务再删单元（否则会留下一个还在跑的进程）")
+		t.Error("must stop the service before deleting the unit (otherwise a process keeps running)")
 	}
 	if !f.run.has("systemctl", "daemon-reload") {
-		t.Error("删了单元要 daemon-reload")
+		t.Error("deleting the unit requires daemon-reload")
 	}
 	if !res.TextHas("rootGone=true") {
-		t.Errorf("kv 行要带上复核结果：%s", res.Text())
+		t.Errorf("kv lines must include the verification result：%s", res.Text())
 	}
 }
 
@@ -264,16 +264,16 @@ func TestAgentUninstallLocalOnCleanMachineIsSuccess(t *testing.T) {
 	res, err := AgentUninstallLocal(context.Background(), UninstallOptions{
 		UnitDir: unit.dir, Runner: run, Paths: identity.Paths{MachineIDFile: idFile}})
 	if err != nil {
-		t.Fatalf("已经干净的机器不该报失败（幂等）: %v", err)
+		t.Fatalf("an already clean machine should not report failure (idempotent): %v", err)
 	}
 	if res.Changed {
-		t.Error("什么都没删就不该说 changed")
+		t.Error("should not say changed when nothing was deleted")
 	}
 	if !res.RootGone || !res.UnitGone {
-		t.Errorf("复核结果要说明它本来就是干净的：%+v", res)
+		t.Errorf("verification result should say it was already clean：%+v", res)
 	}
 	if run.count("systemctl", "disable") != 0 {
-		t.Error("没有痕迹时不该去动 systemd（会白白报一句错）")
+		t.Error("without traces systemd should not be touched (it would needlessly report an error)")
 	}
 }
 
@@ -289,10 +289,10 @@ func TestAgentUninstallLocalToleratesMissingUnit(t *testing.T) {
 	run := &agentRunner{disableErr: exitStatus(5)}
 	res, err := AgentUninstallLocal(context.Background(), UninstallOptions{UnitDir: unit.dir, Runner: run})
 	if err != nil {
-		t.Fatalf("单元不存在不该拦住卸载: %v", err)
+		t.Fatalf("a missing unit should not block uninstall: %v", err)
 	}
 	if !res.RootGone {
-		t.Error("目录还是要清掉")
+		t.Error("the directory must still be removed")
 	}
 }
 
@@ -300,14 +300,14 @@ func TestUninstallLocalTextRoundTrip(t *testing.T) {
 	src := &UninstallLocal{MachineID: "0123456789abcdef0123456789abcdef", Changed: true, RootGone: true, UnitGone: true}
 	parsed, err := ParseUninstallLocal(src.Text())
 	if err != nil {
-		t.Fatalf("往返解析失败: %v", err)
+		t.Fatalf("round-trip parse failed: %v", err)
 	}
 	if !parsed.Changed || !parsed.RootGone || !parsed.UnitGone || parsed.MachineID != src.MachineID {
-		t.Errorf("往返不一致：%+v", parsed)
+		t.Errorf("round trip mismatch：%+v", parsed)
 	}
 	for _, bad := range []string{"", "machineId=x\n", "machineId=0123456789abcdef0123456789abcdef\nchanged=maybe\nrootGone=true\nunitGone=true\n"} {
 		if _, err := ParseUninstallLocal(bad); err == nil {
-			t.Errorf("坏输出应当报错：%q", bad)
+			t.Errorf("bad output should error：%q", bad)
 		}
 	}
 }
@@ -379,7 +379,7 @@ func (n *upgradeNode) did(prefix ...string) bool {
 }
 
 func TestAgentUpgradePushesAndParses(t *testing.T) {
-	self := newBin(t, "#!/bin/sh\n# 执行机上正在跑的这一份\n")
+	self := newBin(t, "#!/bin/sh\n# the running executor copy\n")
 	fp, err := payload.Fingerprint(self)
 	if err != nil {
 		t.Fatal(err)
@@ -400,25 +400,25 @@ func TestAgentUpgradePushesAndParses(t *testing.T) {
 		OpenNode: func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("升级失败: %v", err)
+		t.Fatalf("upgrade failed: %v", err)
 	}
 	n := res.Nodes[0]
 	if n.Err != nil || !n.Changed || n.Backup == "" {
-		t.Fatalf("结果不对：%+v", n)
+		t.Fatalf("result wrong：%+v", n)
 	}
 	if len(node.pushed) != 1 || !strings.HasPrefix(node.pushed[0], "/tmp/nodeferry-upgrade-") {
-		t.Errorf("二进制要推到节点的临时路径：%v", node.pushed)
+		t.Errorf("the binary must be pushed to a temporary path on the node：%v", node.pushed)
 	}
 	if !node.did("rm", "-f") {
-		t.Error("临时二进制用完要删")
+		t.Error("the temporary binary must be deleted after use")
 	}
 	if !node.did(node.pushed[0], "agent", "upgrade", "--local") {
-		t.Errorf("要执行推上去那一份的 upgrade --local：%v", node.ran)
+		t.Errorf("must run the pushed copy's upgrade --local：%v", node.ran)
 	}
 }
 
 func TestAgentUpgradeRefusesNodeWithoutInstall(t *testing.T) {
-	self := newBin(t, "#!/bin/sh\n# 执行机上正在跑的这一份\n")
+	self := newBin(t, "#!/bin/sh\n# the running executor copy\n")
 	fp, _ := payload.Fingerprint(self)
 	node := &upgradeNode{sha: fp, probe: Probe{MachineID: machineIDFor(1), Installed: false, Unit: UnitAbsent}}
 	res, err := AgentUpgrade(context.Background(), UpgradeRunOptions{
@@ -427,21 +427,21 @@ func TestAgentUpgradeRefusesNodeWithoutInstall(t *testing.T) {
 		OpenNode: func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("升级失败: %v", err)
+		t.Fatalf("upgrade failed: %v", err)
 	}
 	if res.Nodes[0].Err == nil {
-		t.Fatal("没装的机器要报出来（并指向 agent install）")
+		t.Fatal("an uninstalled machine must be reported (pointing to agent install)")
 	}
 	if !strings.Contains(res.Nodes[0].Err.Error(), "agent install") {
-		t.Errorf("要写清下一步：%v", res.Nodes[0].Err)
+		t.Errorf("must say the next step：%v", res.Nodes[0].Err)
 	}
 	if node.did("/tmp/nodeferry-upgrade", "agent", "upgrade") {
-		t.Error("被拒绝时不该真的去升级")
+		t.Error("when refused, must not actually upgrade")
 	}
 }
 
 func TestAgentUpgradeShaMismatchRefuses(t *testing.T) {
-	self := newBin(t, "#!/bin/sh\n# 执行机上正在跑的这一份\n")
+	self := newBin(t, "#!/bin/sh\n# the running executor copy\n")
 	node := &upgradeNode{sha: "0000000000000000000000000000000000000000000000000000000000000000"}
 	res, err := AgentUpgrade(context.Background(), UpgradeRunOptions{
 		Targets:  []string{"cn-1"},
@@ -449,15 +449,15 @@ func TestAgentUpgradeShaMismatchRefuses(t *testing.T) {
 		OpenNode: func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("升级失败: %v", err)
+		t.Fatalf("upgrade failed: %v", err)
 	}
 	if res.Nodes[0].Err == nil || !strings.Contains(res.Nodes[0].Err.Error(), "sha256") {
-		t.Errorf("传坏了必须拒绝执行：%v", res.Nodes[0].Err)
+		t.Errorf("a corrupted transfer must be refused：%v", res.Nodes[0].Err)
 	}
 }
 
 func TestAgentUpgradeKeepsRollbackPointOnRestartFailure(t *testing.T) {
-	self := newBin(t, "#!/bin/sh\n# 执行机上正在跑的这一份\n")
+	self := newBin(t, "#!/bin/sh\n# the running executor copy\n")
 	fp, _ := payload.Fingerprint(self)
 	backup := "/root/.nodeferry/bin/nodeferry.bak"
 	node := &upgradeNode{
@@ -474,16 +474,16 @@ func TestAgentUpgradeKeepsRollbackPointOnRestartFailure(t *testing.T) {
 		OpenNode: func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("升级失败: %v", err)
+		t.Fatalf("upgrade failed: %v", err)
 	}
 	n := res.Nodes[0]
 	if n.Err == nil || !n.Changed || n.Backup != backup {
-		t.Errorf("失败路径必须留下回滚点：%+v", n)
+		t.Errorf("failure path must leave a rollback point：%+v", n)
 	}
 }
 
 func TestAgentUpgradeUnreachableNodeStaysSeparate(t *testing.T) {
-	self := newBin(t, "#!/bin/sh\n# 执行机上正在跑的这一份\n")
+	self := newBin(t, "#!/bin/sh\n# the running executor copy\n")
 	fp, _ := payload.Fingerprint(self)
 	dead := exitcode.Wrap(exitcode.NodeUnreachable, errors.New("ssh: connect to host cn-9: No route to host"))
 	res, err := AgentUpgrade(context.Background(), UpgradeRunOptions{
@@ -492,10 +492,10 @@ func TestAgentUpgradeUnreachableNodeStaysSeparate(t *testing.T) {
 		OpenNode: func(string) NodeSession { return &upgradeNode{host: "cn-9", sha: fp, probeErr: dead} },
 	})
 	if err != nil {
-		t.Fatalf("升级失败: %v", err)
+		t.Fatalf("upgrade failed: %v", err)
 	}
 	if !res.Unreachable() || res.Nodes[0].Err == nil {
-		t.Errorf("连不上要单独记：%+v", res.Nodes[0])
+		t.Errorf("unreachable must be recorded separately：%+v", res.Nodes[0])
 	}
 }
 
@@ -523,19 +523,19 @@ func TestAgentUninstallRevokesRegistryOnceAndRestartsHub(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("卸载失败: %v", err)
+		t.Fatalf("uninstall failed: %v", err)
 	}
 	if !res.RegistryChanged || !res.HubRestarted {
-		t.Fatalf("撤销了登记就要重启一次 hub：%+v", res)
+		t.Fatalf("revoking the enrollment requires restarting the hub once：%+v", res)
 	}
 	if hub.restarts != 1 {
-		t.Errorf("一批只重启一次 hub（设计稿 §6.2）：%d", hub.restarts)
+		t.Errorf("a batch restarts the hub only once (design doc §6.2)：%d", hub.restarts)
 	}
 	if len(hub.enrolled) != 0 {
-		t.Errorf("两台都该从名单里消失：%v", hub.enrolled)
+		t.Errorf("both machines should disappear from the list：%v", hub.enrolled)
 	}
 	if !nodes[0].did(string(nodeBinaryPath()), "agent", "uninstall", "--local") {
-		t.Errorf("节点本机要执行 uninstall：%v", nodes[0].ran)
+		t.Errorf("the node-local must run uninstall：%v", nodes[0].ran)
 	}
 }
 
@@ -554,13 +554,13 @@ func TestAgentUninstallKeepRegistryTouchesNothing(t *testing.T) {
 		OpenNode:     func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("卸载失败: %v", err)
+		t.Fatalf("uninstall failed: %v", err)
 	}
 	if res.RegistryChanged || hub.restarts != 0 {
-		t.Error("--keep-registry 时名单一个字都不该动、hub 也不该重启")
+		t.Error("with --keep-registry the list must not change at all and the hub must not restart")
 	}
 	if _, ok := hub.enrolled[id]; !ok {
-		t.Error("名单要保持原样")
+		t.Error("the list must stay as is")
 	}
 }
 
@@ -573,19 +573,19 @@ func TestAgentUninstallCleanNodeSkipsBothHalves(t *testing.T) {
 		OpenNode: func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("卸载失败: %v", err)
+		t.Fatalf("uninstall failed: %v", err)
 	}
 	if res.Nodes[0].Err != nil || res.Nodes[0].Changed {
-		t.Errorf("已经干净的机器是成功而不是失败：%+v", res.Nodes[0])
+		t.Errorf("an already clean machine is success, not failure：%+v", res.Nodes[0])
 	}
 	if node.did(nodeBinaryPath(), "agent", "uninstall") {
-		t.Error("没有痕迹时不该去卸")
+		t.Error("without traces it should not uninstall")
 	}
 	if hub.restarts != 0 {
-		t.Error("名单没变就不该重启 hub")
+		t.Error("the list is unchanged so hub should not restart")
 	}
 	if len(res.Nodes[0].Steps) == 0 || res.Nodes[0].Steps[0].State != StepSkipped {
-		t.Errorf("要如实说 skip：%+v", res.Nodes[0].Steps)
+		t.Errorf("must honestly say skip：%+v", res.Nodes[0].Steps)
 	}
 }
 
@@ -593,7 +593,7 @@ func TestAgentUninstallHubRestartFailureReported(t *testing.T) {
 	hub := newFakeHub()
 	id := machineIDFor(0)
 	hub.enrolled[id] = "cn"
-	hub.restartErr = errors.New("提交面还没回来")
+	hub.restartErr = errors.New("submit surface has not come back yet")
 	node := &upgradeNode{
 		probe:    Probe{MachineID: id, Installed: true, Unit: UnitActive},
 		upOutput: UninstallLocal{MachineID: id, Changed: true, RootGone: true, UnitGone: true}.Text(),
@@ -604,12 +604,12 @@ func TestAgentUninstallHubRestartFailureReported(t *testing.T) {
 		OpenNode: func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("卸载失败: %v", err)
+		t.Fatalf("uninstall failed: %v", err)
 	}
 	if res.Nodes[0].Err == nil || res.HubRestarted {
-		t.Errorf("名单改了但 hub 没重启，必须报出来（重跑即可）：%+v", res.Nodes[0])
+		t.Errorf("list changed but hub not restarted, must be reported (rerun suffices)：%+v", res.Nodes[0])
 	}
 	if _, ok := hub.enrolled[id]; ok {
-		t.Error("名单不回滚：回滚只会让重跑再写一遍")
+		t.Error("the list is not rolled back: rollback would only make the rerun write it again")
 	}
 }

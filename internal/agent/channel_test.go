@@ -47,32 +47,32 @@ func TestActionDispatchAndReceipt(t *testing.T) {
 	receipt := env.hub.waitReceipt(t, actionID)
 
 	if receipt.GetError() != "" {
-		t.Fatalf("正常动作不该带回错误：%s", receipt.GetError())
+		t.Fatalf("a normal action should not return an error: %s", receipt.GetError())
 	}
 	got, err := contract.DecodeResult(contract.ActionReset, receipt.GetPayload())
 	if err != nil {
-		t.Fatalf("回执里的结果解不开: %v", err)
+		t.Fatalf("failed to decode the result in the receipt: %v", err)
 	}
 	if diff := diffReset(got.(contract.ResetResult), wantResult); diff != "" {
-		t.Fatalf("回执结果与动作返回的不一致：%s", diff)
+		t.Fatalf("receipt result differs from what the action returned: %s", diff)
 	}
 
 	// 动作实现拿到的必须是解码后的参数，且与 hub 发来的一致。
 	args, _ := gotArgs.Load().(contract.ResetArgs)
 	if diff := diffResetArgs(args, wantArgs); diff != "" {
-		t.Fatalf("动作实现收到的参数不对：%s", diff)
+		t.Fatalf("action implementation received wrong arguments: %s", diff)
 	}
 
 	// 账本：succeeded，且结果就是回执里那份。
 	stated, found, err := ag.Journal().Lookup(context.Background(), actionID)
 	if err != nil || !found {
-		t.Fatalf("账本里应当有 %s（found=%v err=%v）", actionID, found, err)
+		t.Fatalf("journal should contain %s (found=%v err=%v)", actionID, found, err)
 	}
 	if stated.State != contract.StateSucceeded {
-		t.Fatalf("账本状态应当是 succeeded，实际 %s", stated.State)
+		t.Fatalf("journal state should be succeeded, got %s", stated.State)
 	}
 	if string(stated.Result) != string(receipt.GetPayload()) {
-		t.Fatal("账本里记的结果与回执里的不一致：上报给 hub 的必须是本地真实记录")
+		t.Fatal("result recorded in the journal differs from the receipt: what is reported to the hub must be the actual local record")
 	}
 }
 
@@ -89,7 +89,7 @@ func TestActionErrorKeepsStream(t *testing.T) {
 		contract.ActionReset: func(_ context.Context, args any) (any, error) {
 			a := args.(contract.ResetArgs)
 			if len(a.Targets) > 0 && a.Targets[0] == "/boom" {
-				return nil, errString("目标目录不存在")
+				return nil, errString("target directory does not exist")
 			}
 			return contract.ResetResult{Removed: a.Targets}, nil
 		},
@@ -103,24 +103,24 @@ func TestActionErrorKeepsStream(t *testing.T) {
 
 	env.hub.sendActionFrame(t, badID, contract.ActionReset, contract.ResetArgs{Targets: []string{"/boom"}})
 	bad := env.hub.waitReceipt(t, badID)
-	if !strings.Contains(bad.GetError(), "目标目录不存在") {
-		t.Fatalf("失败动作的回执里应当带上原因，实际 %q", bad.GetError())
+	if !strings.Contains(bad.GetError(), "target directory does not exist") {
+		t.Fatalf("failed action receipt should carry the reason, got %q", bad.GetError())
 	}
 	if bad.GetPayload() != nil {
-		t.Fatal("失败的回执不该带结果：有结果与有错误只能一个成立")
+		t.Fatal("failed receipt should not carry a result: only one of result or error may be set")
 	}
 
 	// 同一条流上的下一个动作必须照常执行——这就是"不断流"的可观测含义。
 	env.hub.sendActionFrame(t, goodID, contract.ActionReset, contract.ResetArgs{Targets: []string{"/data"}})
 	good := env.hub.waitReceipt(t, goodID)
 	if good.GetError() != "" {
-		t.Fatalf("前一个动作失败不该影响后一个：%s", good.GetError())
+		t.Fatalf("failure of the previous action should not affect the next one: %s", good.GetError())
 	}
 	// 用 Hello 次数证明"没有重建会话"：流被断掉会走重连，重连必然重新 Hello。
 	// （不用 ReportState 计数：本地没有未完成动作时 agent 根本不发这次 RPC，见
 	// TestReportStateSkippedWhenNothingPending。）
 	if helos, _, _, _, _ := env.hub.counters(); helos != 1 {
-		t.Fatalf("整段过程应当只有 1 次 Hello，实际 %d 次——多于一次说明流被断掉后重连了", helos)
+		t.Fatalf("the whole run should have exactly 1 Hello, got %d; more than one means the stream was dropped and reconnected", helos)
 	}
 }
 
@@ -139,7 +139,7 @@ func TestReportStateSkippedWhenNothingPending(t *testing.T) {
 	_ = waitRun(t, done)
 
 	if _, _, _, _, reports := env.hub.counters(); reports != 0 {
-		t.Fatalf("本地没有未完成动作时不该发 ReportState，实际发了 %d 次", reports)
+		t.Fatalf("ReportState should not be sent when there are no pending local actions; sent %d times", reports)
 	}
 }
 
@@ -165,14 +165,14 @@ func TestUnimplementedActionIsExplicitError(t *testing.T) {
 	env.hub.sendActionFrame(t, missingID, contract.ActionJoin, contract.JoinArgs{})
 	missing := env.hub.waitReceipt(t, missingID)
 	if !strings.Contains(missing.GetError(), "does not implement action join") {
-		t.Fatalf("未实现的动作应当回一句明确的错误（含动作名），实际 %q", missing.GetError())
+		t.Fatalf("an unimplemented action should return a clear error (containing the action name), got %q", missing.GetError())
 	}
 
 	// 关键：流还在。未实现不等于断流。
 	env.hub.sendActionFrame(t, nextID, contract.ActionReset, contract.ResetArgs{Targets: []string{"/etc/nodeferry"}})
 	next := env.hub.waitReceipt(t, nextID)
 	if next.GetError() != "" {
-		t.Fatalf("未实现的动作不该影响后面的动作：%s", next.GetError())
+		t.Fatalf("an unimplemented action should not affect later actions: %s", next.GetError())
 	}
 }
 
@@ -205,10 +205,10 @@ func TestActionReplayIsIdempotent(t *testing.T) {
 	second := env.hub.waitReceipt(t, actionID)
 
 	if got := runs.Load(); got != 1 {
-		t.Fatalf("重复下发同一个 actionId 只该执行 1 次，实际 %d 次", got)
+		t.Fatalf("re-dispatching the same actionId should execute only once, executed %d times", got)
 	}
 	if string(first.GetPayload()) != string(second.GetPayload()) {
-		t.Fatal("重复下发的回执应当与第一次逐字节相同（回放的是落地的结果）")
+		t.Fatal("the receipt for a re-dispatch should be byte-identical to the first one (it replays the persisted result)")
 	}
 }
 
@@ -226,7 +226,7 @@ func TestReportStateCarriesPendingActions(t *testing.T) {
 	opts := env.defaults()
 	ag, err := New(opts)
 	if err != nil {
-		t.Fatalf("构造 agent 失败: %v", err)
+		t.Fatalf("failed to construct agent: %v", err)
 	}
 	// 预置：一条还在跑的 join，一条已经成功的 reset。
 	if err := ag.Journal().Record(context.Background(),
@@ -248,17 +248,17 @@ func TestReportStateCarriesPendingActions(t *testing.T) {
 
 	states := env.hub.reportedStates()
 	if len(states) != 1 {
-		t.Fatalf("只应当上报那一条未完成的动作，实际上报 %d 条：%v", len(states), states)
+		t.Fatalf("should report only the pending action, reported %d: %v", len(states), states)
 	}
 	if states[0].GetActionId() != pendingID || states[0].GetAction() != wireActionFor(t, contract.ActionJoin) {
-		t.Fatalf("上报的应当是 %s/join，实际 %s/%s", pendingID, states[0].GetActionId(), states[0].GetAction())
+		t.Fatalf("should report %s/join, got %s/%s", pendingID, states[0].GetActionId(), states[0].GetAction())
 	}
 	decoded, err := contract.DecodeStates(states)
 	if err != nil {
-		t.Fatalf("上报的进度解不开: %v", err)
+		t.Fatalf("failed to decode the reported progress: %v", err)
 	}
 	if decoded[0].State != contract.StateRunning {
-		t.Fatalf("上报的状态应当是 running（本地真实记录），实际 %s", decoded[0].State)
+		t.Fatalf("reported state should be running (the actual local record), got %s", decoded[0].State)
 	}
 }
 
@@ -279,7 +279,7 @@ func TestStreamDropReconnectsAndReHandshakes(t *testing.T) {
 	opts := env.defaults()
 	ag, err := New(opts)
 	if err != nil {
-		t.Fatalf("构造 agent 失败: %v", err)
+		t.Fatalf("failed to construct agent: %v", err)
 	}
 	// 预置一条未完成动作：否则 agent 不会发 ReportState（空报文对 hub 没有信息量），
 	// "重连后重新上报"这件事就无从观测。
@@ -296,11 +296,11 @@ func TestStreamDropReconnectsAndReHandshakes(t *testing.T) {
 
 	// 先确认第一个会话已经完成它的 Hello + ReportState。
 	if helos, _, _, _, reports := env.hub.counters(); helos != 1 || reports != 1 {
-		t.Fatalf("第一个会话应当是 1 次 Hello + 1 次 ReportState，实际 %d/%d", helos, reports)
+		t.Fatalf("the first session should be 1 Hello + 1 ReportState, got %d/%d", helos, reports)
 	}
 
 	env.hub.dropStream(t) // 掐断：模拟网络中断
-	waitFor(t, 10*time.Second, "重连后重新 Hello 与 ReportState", func() bool {
+	waitFor(t, 10*time.Second, "Hello and ReportState again after reconnect", func() bool {
 		helos, _, _, _, reports := env.hub.counters()
 		return helos >= 2 && reports >= 2
 	})
@@ -310,12 +310,12 @@ func TestStreamDropReconnectsAndReHandshakes(t *testing.T) {
 	env.hub.sendActionFrame(t, "reset-after-reconnect", contract.ActionReset, contract.ResetArgs{Targets: []string{"/etc/nodeferry"}})
 	receipt := env.hub.waitReceipt(t, "reset-after-reconnect")
 	if receipt.GetError() != "" {
-		t.Fatalf("重连后的动作不该失败：%s", receipt.GetError())
+		t.Fatalf("the action after reconnect should not fail: %s", receipt.GetError())
 	}
 
 	// 身份没有被重造：重连不重新入网（证书还在、还没到 70%）。
 	if _, _, enrolls, renews, _ := env.hub.counters(); enrolls != 0 || renews != 0 {
-		t.Fatalf("已有有效证书时重连不该入网或续期，实际 enroll=%d renew=%d", enrolls, renews)
+		t.Fatalf("reconnecting with a valid certificate should not enroll or renew, got enroll=%d renew=%d", enrolls, renews)
 	}
 }
 
@@ -332,7 +332,7 @@ func TestIdentityRedeclaredOnlyAfterIdentityChangingActions(t *testing.T) {
 		contract.ActionReset: func(context.Context, any) (any, error) {
 			// 刻意失败：cutover/reset 停在半路时身份同样已经变了，
 			// 那正是最需要让 hub 知道现状的时候，所以失败也必须声明。
-			return nil, errString("故意失败：清到一半")
+			return nil, errString("deliberate failure: cleanup half done")
 		},
 	})
 	env.trustHubCA(t)
@@ -350,24 +350,24 @@ func TestIdentityRedeclaredOnlyAfterIdentityChangingActions(t *testing.T) {
 	// 只读动作：不改任何东西，也就不该白白多采一遍身份、多发一次 RPC。
 	env.hub.sendActionFrame(t, "facts-1", contract.ActionFacts, contract.FactsArgs{})
 	if receipt := env.hub.waitReceipt(t, "facts-1"); receipt.GetError() != "" {
-		t.Fatalf("facts 不该失败：%s", receipt.GetError())
+		t.Fatalf("facts should not fail: %s", receipt.GetError())
 	}
 	if n := env.hub.identityReportCount(); n != 0 {
-		t.Fatalf("只读动作不该触发身份重新声明，实际收到 %d 次", n)
+		t.Fatalf("a read-only action should not trigger identity re-declaration, received %d times", n)
 	}
 
 	// 改身份的动作（这里让它失败）：回执之后必须有一次重新声明。
 	env.hub.sendActionFrame(t, "reset-1", contract.ActionReset, contract.ResetArgs{Targets: []string{"/etc/nodeferry"}})
 	if receipt := env.hub.waitReceipt(t, "reset-1"); receipt.GetError() == "" {
-		t.Fatal("这个动作本来就是要失败的，回执里应当带错误")
+		t.Fatal("this action is supposed to fail, so the receipt should carry an error")
 	}
 	report := env.hub.waitIdentityReport(t)
 	if report.GetMachineId() != testMachine {
-		t.Fatalf("声明里的 machine-id = %q，期望 %q", report.GetMachineId(), testMachine)
+		t.Fatalf("machine-id in the declaration = %q, expected %q", report.GetMachineId(), testMachine)
 	}
 	if report.GetIdentity().GetCollectedAtUnix() == 0 {
 		// 采集时刻是 hub 侧"旧摘要不许盖新摘要"的唯一依据（见 sessions.updateIdentity）。
-		t.Fatal("声明里必须带采集时刻：hub 靠它做单调合并，缺了就只能是垃圾进垃圾出")
+		t.Fatal("the declaration must carry the collection time: the hub relies on it for monotonic merging, and without it the data is garbage in, garbage out")
 	}
 }
 
@@ -403,7 +403,7 @@ func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s：等了 %s 仍未成立", what, d)
+			t.Fatalf("%s: still not satisfied after waiting %s", what, d)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}

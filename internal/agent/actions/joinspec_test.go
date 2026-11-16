@@ -29,14 +29,14 @@ func TestJoinSpecRoundTrip(t *testing.T) {
 	want := specFixture()
 
 	if err := writeJoinSpec(deps, want); err != nil {
-		t.Fatalf("写凭据失败: %v", err)
+		t.Fatalf("write credential failed: %v", err)
 	}
 	got, ok, err := readJoinSpec(deps)
 	if err != nil || !ok {
-		t.Fatalf("读凭据失败: ok=%v err=%v", ok, err)
+		t.Fatalf("read credential failed: ok=%v err=%v", ok, err)
 	}
 	if got != want {
-		t.Fatalf("读回来的凭据不一致:\n got=%+v\nwant=%+v", got, want)
+		t.Fatalf("read-back credential mismatch:\n got=%+v\nwant=%+v", got, want)
 	}
 }
 
@@ -49,15 +49,15 @@ func TestJoinSpecFileIsMode0600(t *testing.T) {
 	}
 	st, err := os.Stat(deps.Node.Path(joinSpecPath(deps)))
 	if err != nil {
-		t.Fatalf("凭据文件应存在: %v", err)
+		t.Fatalf("credential file should exist: %v", err)
 	}
 	if perm := st.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("凭据文件权限应为 600，实际 %o", perm)
+		t.Fatalf("credential file permissions should be 600, got %o", perm)
 	}
 	// 全文件内容必须就是那份 JSON，不能混进 shell 片段（Go 原生实现里没人去 `.` 它）。
 	data, _ := deps.Node.ReadFile(joinSpecPath(deps))
 	if strings.Contains(string(data), "export ") {
-		t.Fatalf("凭据文件不该是 shell 脚本: %s", data)
+		t.Fatalf("credential file must not be a shell script: %s", data)
 	}
 }
 
@@ -67,10 +67,10 @@ func TestJoinSpecMissingIsNotAnError(t *testing.T) {
 	n := newFakeNode(t)
 	_, ok, err := readJoinSpec(specDeps(n))
 	if err != nil {
-		t.Fatalf("凭据不存在不该是错误: %v", err)
+		t.Fatalf("a missing credential should not be an error: %v", err)
 	}
 	if ok {
-		t.Fatal("凭据不存在时 ok 应为 false")
+		t.Fatal("ok should be false when the credential does not exist")
 	}
 }
 
@@ -80,17 +80,17 @@ func TestJoinSpecRejectsIncomplete(t *testing.T) {
 	deps := specDeps(n)
 
 	cases := map[string]contract.JoinSpec{
-		"缺 url":    {Token: "abcdef.0123456789abcdef", CACertHash: "sha256:x"},
-		"缺 token":  {URL: "192.0.2.11:6443", CACertHash: "sha256:x"},
-		"缺 caHash": {URL: "192.0.2.11:6443", Token: "abcdef.0123456789abcdef"},
-		"空凭据":      {},
+		"missing url":      {Token: "abcdef.0123456789abcdef", CACertHash: "sha256:x"},
+		"missing token":    {URL: "192.0.2.11:6443", CACertHash: "sha256:x"},
+		"missing caHash":   {URL: "192.0.2.11:6443", Token: "abcdef.0123456789abcdef"},
+		"empty credential": {},
 	}
 	for name, spec := range cases {
 		if err := writeJoinSpec(deps, spec); err == nil {
-			t.Fatalf("%s：不完整的凭据必须被拒绝", name)
+			t.Fatalf("%s: an incomplete credential must be rejected", name)
 		}
 		if deps.Node.FileExists(joinSpecPath(deps)) {
-			t.Fatalf("%s：被拒绝的凭据不该落盘", name)
+			t.Fatalf("%s: a rejected credential must not be written to disk", name)
 		}
 	}
 }
@@ -108,9 +108,9 @@ func TestJoinSpecTruncatedFileIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := readJoinSpec(deps); err == nil {
-		t.Fatal("截断的凭据必须报错")
+		t.Fatal("a truncated credential must error")
 	} else if !strings.Contains(err.Error(), "re-issued") {
-		t.Fatalf("错误信息要说清后果（需要重新下发），实际: %v", err)
+		t.Fatalf("the error must state the consequence (needs to be re-issued), got: %v", err)
 	}
 }
 
@@ -123,7 +123,7 @@ func TestJoinSpecSemanticallyEmptyIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := readJoinSpec(deps); err == nil {
-		t.Fatal("空白 token 必须被当成不完整")
+		t.Fatal("a blank token must be treated as incomplete")
 	}
 }
 
@@ -135,13 +135,13 @@ func TestJoinSpecRemoveIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := removeJoinSpec(deps); err != nil {
-		t.Fatalf("第一次删除失败: %v", err)
+		t.Fatalf("first delete failed: %v", err)
 	}
 	if deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("凭据文件应已删除")
+		t.Fatal("credential file should have been deleted")
 	}
 	if err := removeJoinSpec(deps); err != nil {
-		t.Fatalf("重复删除应是幂等的: %v", err)
+		t.Fatalf("repeated deletion should be idempotent: %v", err)
 	}
 }
 
@@ -153,10 +153,10 @@ func TestJoinSpecLivesOutsidePurgedDirs(t *testing.T) {
 	path := joinSpecPath(deps)
 	for _, purged := range []string{"/etc/kubernetes/", "/var/lib/kubelet/", "/etc/cni/", "/var/lib/cni/"} {
 		if strings.HasPrefix(path, purged) {
-			t.Fatalf("join 凭据不能放在会被清理的目录里: %s", path)
+			t.Fatalf("join credential must not be placed in a directory that gets cleaned: %s", path)
 		}
 	}
 	if path != "/var/lib/nodeferry/join-spec.json" {
-		t.Fatalf("凭据路径变了（两侧约定要一起改）: %s", path)
+		t.Fatalf("credential path changed (both sides must be updated together): %s", path)
 	}
 }

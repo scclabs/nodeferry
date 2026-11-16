@@ -35,7 +35,7 @@ func LandArtifacts(resolved []Resolved, log *slog.Logger) (hubPath, kubeconfigDi
 		return "", "", err
 	}
 	if err := os.MkdirAll(kubeconfigDir, 0o700); err != nil {
-		return "", "", fmt.Errorf("创建登记 kubeconfig 目录 %s: %w", kubeconfigDir, err)
+		return "", "", fmt.Errorf("create kubeconfig registry directory %s: %w", kubeconfigDir, err)
 	}
 
 	perSource := make(map[string]int, len(resolved))
@@ -94,24 +94,24 @@ func UpsertCluster(list *[]registry.Cluster, c registry.Cluster) {
 // 内容不同则拒绝：那可能是运维手工换过的凭据，覆盖它等于悄悄换掉"这份配置是谁的"。
 func CopyKubeconfig(src, dst string) error {
 	if src == "" {
-		return fmt.Errorf("集群凭据没有来源文件（要写到 %s）：Resolved.SourcePath 为空说明推导阶段漏了来源", dst)
+		return fmt.Errorf("cluster credentials have no source file (to be written to %s): an empty Resolved.SourcePath means the derivation step dropped the source", dst)
 	}
 	data, err := os.ReadFile(src)
 	if err != nil {
-		return fmt.Errorf("读取 kubeconfig %s: %w", src, err)
+		return fmt.Errorf("read kubeconfig %s: %w", src, err)
 	}
 	if old, err := os.ReadFile(dst); err == nil {
 		if bytes.Equal(old, data) {
 			return nil
 		}
-		return fmt.Errorf("%s 已存在且内容与 %s 不同：不覆盖（可能是运维手工换过的凭据）。"+
-			"确认要更新请先删掉它", dst, src)
+		return fmt.Errorf("%s already exists and differs from %s: not overwriting (it may be credentials replaced manually by operations). "+
+			"to update it, delete it first", dst, src)
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("检查 %s 是否存在失败: %w", dst, err)
+		return fmt.Errorf("failed to check whether %s exists: %w", dst, err)
 	}
 	// 0600：kubeconfig 里含客户端证书与私钥，权限与 hub 的私钥同级。
 	if err := os.WriteFile(dst, data, 0o600); err != nil {
-		return fmt.Errorf("写 %s: %w", dst, err)
+		return fmt.Errorf("write %s: %w", dst, err)
 	}
 	return nil
 }

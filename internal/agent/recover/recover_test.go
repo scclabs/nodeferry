@@ -33,7 +33,7 @@ func newFakeNode(t *testing.T) *fakeNode {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
-		t.Fatalf("解析临时根目录失败: %v", err)
+		t.Fatalf("resolve temp root directory failed: %v", err)
 	}
 	return &fakeNode{t: t, root: root}
 }
@@ -146,13 +146,13 @@ func TestNoSpecIsNoop(t *testing.T) {
 	n := newFakeNode(t)
 	rep, err := Run(context.Background(), optsFor(t, n, false))
 	if err != nil {
-		t.Fatalf("没有凭据时不该报错: %v", err)
+		t.Fatalf("should not error when there are no credentials: %v", err)
 	}
-	if !rep.Noop || !strings.Contains(rep.NoopReason, "没有可收尾的东西") {
-		t.Fatalf("应报「没有可收尾的东西」: %+v", rep)
+	if !rep.Noop || !strings.Contains(rep.NoopReason, "nothing to wrap up") {
+		t.Fatalf("should report 'nothing to wrap up': %+v", rep)
 	}
 	if len(rep.Steps) != 0 || len(n.calls) != 0 {
-		t.Fatalf("无事可做时不该执行任何命令: steps=%v calls=%v", rep.Steps, n.calls)
+		t.Fatalf("should not run any command when there is nothing to do: steps=%v calls=%v", rep.Steps, n.calls)
 	}
 }
 
@@ -177,16 +177,16 @@ func TestNeedsHubForNonJoinActions(t *testing.T) {
 
 	rep, err := Run(context.Background(), o)
 	if err != nil {
-		t.Fatalf("不该报错: %v", err)
+		t.Fatalf("should not error: %v", err)
 	}
 	if len(rep.NeedsHub) != 1 || !strings.Contains(rep.NeedsHub[0], "cutover") {
-		t.Fatalf("停在中间的 cutover 应被列为需要 hub: %+v", rep.NeedsHub)
+		t.Fatalf("a cutover stopped midway should be listed as needing the hub: %+v", rep.NeedsHub)
 	}
 	if !rep.Noop {
-		t.Fatal("没有本地凭据时不应执行任何动作")
+		t.Fatal("no action should run without local credentials")
 	}
 	if len(n.calls) != 0 {
-		t.Fatalf("不该执行命令: %v", n.calls)
+		t.Fatalf("should not run commands: %v", n.calls)
 	}
 }
 
@@ -198,19 +198,19 @@ func TestDryRunWritesNothing(t *testing.T) {
 
 	rep, err := Run(context.Background(), o)
 	if err != nil {
-		t.Fatalf("dry-run 不该报错: %v", err)
+		t.Fatalf("dry-run should not error: %v", err)
 	}
-	if len(rep.Plan) == 0 || !strings.Contains(strings.Join(rep.Plan, " "), "把窗口内的入网做完") {
-		t.Fatalf("dry-run 应给出计划: %v", rep.Plan)
+	if len(rep.Plan) == 0 || !strings.Contains(strings.Join(rep.Plan, " "), "finish the in-window join") {
+		t.Fatalf("dry-run should produce a plan: %v", rep.Plan)
 	}
 	if len(rep.Steps) != 0 {
-		t.Fatalf("dry-run 不该执行步骤: %v", rep.Steps)
+		t.Fatalf("dry-run should not execute steps: %v", rep.Steps)
 	}
 	if len(n.calls) != 0 {
-		t.Fatalf("dry-run 不该执行命令: %v", n.calls)
+		t.Fatalf("dry-run should not run commands: %v", n.calls)
 	}
 	if _, err := os.Stat(o.StateDir); !os.IsNotExist(err) {
-		t.Fatalf("dry-run 不该创建进度账目录: %v", err)
+		t.Fatalf("dry-run should not create the progress ledger directory: %v", err)
 	}
 }
 
@@ -223,19 +223,19 @@ func TestRunCompletesJoinAndRecordsIt(t *testing.T) {
 
 	rep, err := Run(context.Background(), o)
 	if err != nil {
-		t.Fatalf("带外收尾失败: %v", err)
+		t.Fatalf("out-of-band wrap-up failed: %v", err)
 	}
 	if len(rep.Steps) != 1 || !rep.Steps[0].OK {
-		t.Fatalf("应有一步成功的 join: %+v", rep.Steps)
+		t.Fatalf("should have one successful join step: %+v", rep.Steps)
 	}
 	if rep.Steps[0].ActionID != "local-recover/gpu-a1/join" {
-		t.Fatalf("没有 hub 的 actionId 时应造一个本地命名空间的 id，实际 %q", rep.Steps[0].ActionID)
+		t.Fatalf("without a hub actionId, a local-namespace id should be generated, got %q", rep.Steps[0].ActionID)
 	}
 	if !strings.Contains(n.read("/etc/kubernetes/kubelet.conf"), "https://localhost:6443") {
-		t.Fatalf("join 收尾应把 server: 改写成 ServerOverride，实际:\n%s", n.read("/etc/kubernetes/kubelet.conf"))
+		t.Fatalf("join wrap-up should rewrite server: to ServerOverride, got:\n%s", n.read("/etc/kubernetes/kubelet.conf"))
 	}
 	if _, err := os.Stat(filepath.Join(n.root, "var/lib/nodeferry/join-spec.json")); !os.IsNotExist(err) {
-		t.Fatalf("join 成功后凭据必须被删掉（契约 §3）: %v", err)
+		t.Fatalf("credentials must be deleted after a successful join (contract §3): %v", err)
 	}
 
 	j, err := state.OpenReadOnly(o.StateDir)
@@ -245,21 +245,21 @@ func TestRunCompletesJoinAndRecordsIt(t *testing.T) {
 	defer j.Close()
 	st, ok, err := j.Lookup(context.Background(), "local-recover/gpu-a1/join")
 	if err != nil || !ok {
-		t.Fatalf("结果必须落进进度账: ok=%v err=%v", ok, err)
+		t.Fatalf("result must be written to the progress ledger: ok=%v err=%v", ok, err)
 	}
 	if st.State != contract.StateSucceeded {
-		t.Fatalf("账上状态应为 succeeded，实际 %q（result=%s）", st.State, st.Result)
+		t.Fatalf("ledger state should be succeeded, got %q (result=%s)", st.State, st.Result)
 	}
 	decoded, err := contract.DecodeResult(contract.ActionJoin, st.Result)
 	if err != nil {
-		t.Fatalf("结果必须能按契约解码（hub 要读它）: %v", err)
+		t.Fatalf("result must be decodable per contract (the hub reads it): %v", err)
 	}
 	res, ok := decoded.(contract.JoinResult)
 	if !ok {
-		t.Fatalf("解码结果类型不对: %T", decoded)
+		t.Fatalf("decoded result has the wrong type: %T", decoded)
 	}
 	if !res.KubeletConfGenerated {
-		t.Fatalf("kubelet.conf 已生成，结果里应为真: %+v", res)
+		t.Fatalf("kubelet.conf was generated, so the result should be true: %+v", res)
 	}
 }
 
@@ -286,10 +286,10 @@ func TestRunReusesHubActionID(t *testing.T) {
 
 	rep, err := Run(context.Background(), o)
 	if err != nil {
-		t.Fatalf("带外收尾失败: %v", err)
+		t.Fatalf("out-of-band wrap-up failed: %v", err)
 	}
 	if rep.Steps[0].ActionID != "batch-9/gpu-a1/join" {
-		t.Fatalf("应复用 hub 的 actionId，实际 %q", rep.Steps[0].ActionID)
+		t.Fatalf("should reuse the hub's actionId, got %q", rep.Steps[0].ActionID)
 	}
 	j2, err := state.OpenReadOnly(o.StateDir)
 	if err != nil {
@@ -297,10 +297,10 @@ func TestRunReusesHubActionID(t *testing.T) {
 	}
 	defer j2.Close()
 	if _, ok, _ := j2.Lookup(context.Background(), "batch-9/gpu-a1/join"); !ok {
-		t.Fatal("结果应记在 hub 的 actionId 上")
+		t.Fatal("result should be recorded under the hub's actionId")
 	}
 	if pending, _ := j2.Pending(context.Background()); len(pending) != 0 {
-		t.Fatalf("收尾之后不该还留着未完成的动作: %+v", pending)
+		t.Fatalf("no unfinished actions should remain after wrap-up: %+v", pending)
 	}
 }
 
@@ -308,18 +308,18 @@ func TestRunReusesHubActionID(t *testing.T) {
 func TestFailureIsRecordedAndReturned(t *testing.T) {
 	n := newFakeNode(t)
 	n.writeSpec(spec())
-	n.kubeadmErr = errors.New("kubeadm join 失败")
+	n.kubeadmErr = errors.New("kubeadm join failed")
 	o := optsFor(t, n, false)
 
 	rep, err := Run(context.Background(), o)
 	if err == nil {
-		t.Fatal("join 失败必须返回错误（运维要知道没成）")
+		t.Fatal("join failure must return an error (operators need to know it did not succeed)")
 	}
 	if len(rep.Steps) != 1 || rep.Steps[0].OK {
-		t.Fatalf("应记录一步失败的 join: %+v", rep.Steps)
+		t.Fatalf("should record one failed join step: %+v", rep.Steps)
 	}
 	if _, statErr := os.Stat(filepath.Join(n.root, "var/lib/nodeferry/join-spec.json")); statErr != nil {
-		t.Fatalf("失败时凭据必须留着（可重试）: %v", statErr)
+		t.Fatalf("credentials must be kept on failure (so it can be retried): %v", statErr)
 	}
 
 	j, openErr := state.OpenReadOnly(o.StateDir)
@@ -329,16 +329,16 @@ func TestFailureIsRecordedAndReturned(t *testing.T) {
 	defer j.Close()
 	st, ok, lookErr := j.Lookup(context.Background(), "local-recover/gpu-a1/join")
 	if lookErr != nil || !ok {
-		t.Fatalf("失败也必须落盘: ok=%v err=%v", ok, lookErr)
+		t.Fatalf("failure must also be persisted: ok=%v err=%v", ok, lookErr)
 	}
-	if st.State != contract.StateFailed || !strings.Contains(string(st.Result), "kubeadm join 失败") {
-		t.Fatalf("失败记录应带错误文本: state=%q result=%q", st.State, st.Result)
+	if st.State != contract.StateFailed || !strings.Contains(string(st.Result), "kubeadm join failed") {
+		t.Fatalf("failure record should include the error text: state=%q result=%q", st.State, st.Result)
 	}
 }
 
 func TestEmptyStateDirRejected(t *testing.T) {
 	if _, err := Run(context.Background(), Options{}); err == nil {
-		t.Fatal("不知道账本在哪时必须报错")
+		t.Fatal("must return an error when the ledger location is unknown")
 	}
 }
 
@@ -356,11 +356,11 @@ func TestNoHubCalls(t *testing.T) {
 		// 节点本地命令（du/df 之类）全判成违规。
 		name := strings.Fields(call)[0]
 		if name == "kubectl" || name == "nodeferry" {
-			t.Fatalf("带外收尾不该调用会连集群/hub 的命令: %q", call)
+			t.Fatalf("out-of-band wrap-up must not call commands that connect to the cluster/hub: %q", call)
 		}
 		for _, banned := range []string{"hub.sock", "grpc", "--kubeconfig"} {
 			if strings.Contains(call, banned) {
-				t.Fatalf("带外收尾不该碰 hub/集群 API: %q", call)
+				t.Fatalf("out-of-band wrap-up must not touch the hub/cluster API: %q", call)
 			}
 		}
 	}

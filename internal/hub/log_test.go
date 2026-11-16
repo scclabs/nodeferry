@@ -15,14 +15,14 @@ import (
 // 这里三个用例把边界钉死：无类型 nil、带类型的 nil、真日志器。
 func TestNormalizeLogTreatsTypedNilAsDiscard(t *testing.T) {
 	if _, ok := normalizeLog(nil).(discardLogger); !ok {
-		t.Fatal("无类型 nil 应当归一成丢弃式日志")
+		t.Fatal("untyped nil should normalize to a discarding logger")
 	}
 	var typedNil *slog.Logger
 	if _, ok := normalizeLog(typedNil).(discardLogger); !ok {
-		t.Fatal("带类型的 nil（*slog.Logger）应当归一成丢弃式日志——它曾经让 install 崩在这里")
+		t.Fatal("typed nil (*slog.Logger) should normalize to a discarding logger; it once crashed install here")
 	}
 	real := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if got := normalizeLog(real); got != logger(real) {
-		t.Fatalf("真日志器不该被替换，得到 %T", got)
+		t.Fatalf("a real logger must not be replaced, got %T", got)
 	}
 }

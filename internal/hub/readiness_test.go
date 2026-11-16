@@ -73,7 +73,7 @@ func (f *fixture) onlineAgent(t *testing.T, machineID, name, addr string) {
 	f.srv.sessions.attachChannel(machineID, contract.NewGRPCChannel(nil, "b-placeholder"))
 	v, ok := f.srv.NodeView(machineID)
 	if !ok || !v.Online || !v.HasChannel {
-		t.Fatalf("摆在线视图失败: %+v", v)
+		t.Fatalf("failed to set up online view: %+v", v)
 	}
 }
 
@@ -90,10 +90,10 @@ func TestReadinessResolvesEntriesByAllFourWays(t *testing.T) {
 	for _, entry := range []string{testMachineID, testName, "198.51.100.7", "gpu-a1"} {
 		res := f.srv.readiness(context.Background(), []string{entry}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 		if len(res.reject) != 0 || len(res.skip) != 0 || len(res.ready) != 1 {
-			t.Fatalf("条目 %q 应当解析成功：reject=%v skip=%v ready=%v", entry, res.reject, res.skip, res.ready)
+			t.Fatalf("entry %q should parse successfully: reject=%v skip=%v ready=%v", entry, res.reject, res.skip, res.ready)
 		}
 		if res.ready[0].MachineID != testMachineID {
-			t.Fatalf("条目 %q 解析出的 machine-id = %q", entry, res.ready[0].MachineID)
+			t.Fatalf("machine-id parsed from entry %q = %q", entry, res.ready[0].MachineID)
 		}
 	}
 }
@@ -101,24 +101,24 @@ func TestReadinessResolvesEntriesByAllFourWays(t *testing.T) {
 func TestReadinessRejectsUnresolvableAndDuplicates(t *testing.T) {
 	f := newFixture(t)
 	f.onlineAgent(t, testMachineID, testName, "")
-	f.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("没有登记 kubeconfig") }
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("no registered kubeconfig") }
 
 	// 重复条目：整批拒绝（去重是调用方的责任）。
 	res := f.srv.readiness(context.Background(), []string{testName, testName}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 	if len(res.reject) != 1 || len(res.ready) != 0 {
-		t.Fatalf("重复条目应当整批拒绝：%+v", res)
+		t.Fatalf("duplicate entries should reject the whole batch: %+v", res)
 	}
 	// 空清单。
 	if res := f.srv.readiness(context.Background(), nil, "cluster-a", false, nil, false); len(res.reject) != 1 {
-		t.Fatalf("空清单应当整批拒绝: %+v", res.reject)
+		t.Fatalf("empty manifest should reject the whole batch: %+v", res.reject)
 	}
 	// 解析不出来的条目（既不是 id/名字/IP，也没有集群可查）：整批拒绝。
 	res = f.srv.readiness(context.Background(), []string{"gpu-a1"}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 	if len(res.reject) != 1 || len(res.ready) != 0 {
-		t.Fatalf("读不到地址时应当整批拒绝：%+v", res)
+		t.Fatalf("should reject the whole batch when the address cannot be read: %+v", res)
 	}
 	if res.reject[0].GetReason() == "" {
-		t.Fatal("拒绝必须给出原因")
+		t.Fatal("rejection must give a reason")
 	}
 }
 
@@ -144,10 +144,10 @@ func TestCoolingTreatsAbsentSourceRegistrationAsNotApplicable(t *testing.T) {
 
 	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
 	if len(res.ready) != 1 || len(res.skip) != 0 || len(res.reject) != 0 {
-		t.Fatalf("源集群里没有这台机器的登记时应当继续（冷却不适用）：%+v", res)
+		t.Fatalf("should continue when this machine has no registration in the source cluster (cooldown does not apply): %+v", res)
 	}
 	if len(res.notes) != 1 || !contains(res.notes[0], "cooldown does not apply") {
-		t.Fatalf("冷却不适用这件事要留痕（审计里要能看出为什么没判冷却）：%+v", res.notes)
+		t.Fatalf("the fact that cooldown does not apply must be recorded (audit must show why cooldown was not judged): %+v", res.notes)
 	}
 }
 
@@ -162,31 +162,31 @@ func TestCoolingTreatsAbsentSourceRegistrationAsNotApplicable(t *testing.T) {
 // 那条路径上"源集群里没有登记"正是重跑的正常现场（见上一个测试）。
 func TestInferredFromRefusesWhenSourceHasNoRegistration(t *testing.T) {
 	f := newFixture(t)
-	f.onlineWithIdentity(t, nil) // 身份摘要说它是 cluster-a 的完整成员
+	f.onlineWithIdentity(t, nil) // identity digest says it is a full cluster-a member
 	window := []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin, contract.ActionVerify}
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
 
 	// 推断路径：拒绝，且理由要能照做（说清快照采集时刻与下一步）。
 	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", true, window, false)
 	if len(res.reject) != 1 || len(res.ready) != 0 {
-		t.Fatalf("推断出来的源集群里没有登记时应当整批拒绝：%+v", res)
+		t.Fatalf("should reject the whole batch when the inferred source cluster has no registration: %+v", res)
 	}
 	reason := res.reject[0].GetReason()
 	for _, want := range []string{"has no Node record for this machine", "identity summary", "connect/reconnect", "--from", "nodes --why"} {
 		if !contains(reason, want) {
-			t.Errorf("拒绝理由里应含 %q，实际：%s", want, reason)
+			t.Errorf("rejection reason should contain %q, got: %s", want, reason)
 		}
 	}
 	// 显式路径：同一条机器、同一个空集群，仍然按"冷却不适用"继续（重跑承诺不变）。
 	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
 	if len(res.ready) != 1 || len(res.reject) != 0 {
-		t.Fatalf("显式 --from 时这条登记缺失仍应继续：%+v", res)
+		t.Fatalf("with explicit --from, a missing registration should still continue: %+v", res)
 	}
 	// 只读批次不判冷却，因此也不做这道核对：排障要看现状时不该被挡住。
 	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", true,
 		[]contract.Action{contract.ActionFacts}, false)
 	if len(res.ready) != 1 || len(res.reject) != 0 {
-		t.Fatalf("只读批次不该被这道核对挡住：%+v", res)
+		t.Fatalf("a read-only batch must not be blocked by this check: %+v", res)
 	}
 }
 
@@ -208,19 +208,19 @@ func TestCoolingJudgement(t *testing.T) {
 	}
 	res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
 	if len(res.skip) != 1 || len(res.reject) != 0 || len(res.ready) != 0 {
-		t.Fatalf("冷却拦截应当是「按台跳过」：%+v", res)
+		t.Fatalf("cooldown interception should be \"skip per node\": %+v", res)
 	}
 	if got := res.skip[0].GetReason(); got == "" || !contains(got, "cooldown") {
-		t.Fatalf("冷却原因要说清判据：%q", got)
+		t.Fatalf("the cooldown reason must state the criterion: %q", got)
 	}
 
 	// 2) force_cooling 放行，但**实测值必须留痕**。
 	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, true)
 	if len(res.ready) != 1 || len(res.skip) != 0 {
-		t.Fatalf("force_cooling 应当放行：%+v", res)
+		t.Fatalf("force_cooling should allow: %+v", res)
 	}
 	if len(res.notes) != 1 || !contains(res.notes[0], "force_cooling") {
-		t.Fatalf("放行必须留下实测值的说明：%+v", res.notes)
+		t.Fatalf("an allow must leave a note of the measured value: %+v", res.notes)
 	}
 
 	// 3) 年龄够了 → 通过。
@@ -228,32 +228,34 @@ func TestCoolingJudgement(t *testing.T) {
 		return fakeNodes{nodes: map[string]*corev1.Node{"gpu-a1": nodeAt("gpu-a1", "198.51.100.7", f.now, 5*time.Hour)}}, nil
 	}
 	if res := f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false); len(res.ready) != 1 {
-		t.Fatalf("年龄超过冷却期应当通过：%+v", res)
+		t.Fatalf("age beyond the cooldown should pass: %+v", res)
 	}
 
 	// 4) 只读批次不判冷却：即使节点刚搬来、即使集群读不到，facts 也该能跑。
-	f.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("没有登记 kubeconfig") }
+	f.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("no registered kubeconfig") }
 	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, []contract.Action{contract.ActionFacts}, false)
 	if len(res.ready) != 1 || len(res.skip) != 0 {
-		t.Fatalf("只读批次不该被冷却拦住：%+v", res)
+		t.Fatalf("a read-only batch must not be blocked by cooldown: %+v", res)
 	}
 
 	// 5) 判据读不到 + 窗口动作 → 按台跳过（读不到不能当通过）。
 	res = f.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false)
 	if len(res.skip) != 1 || len(res.ready) != 0 {
-		t.Fatalf("判据读不到应当按台跳过：%+v", res)
+		t.Fatalf("when the criterion cannot be read, skip per node: %+v", res)
 	}
 	if !contains(res.skip[0].GetReason(), "cooling check unreadable") {
-		t.Fatalf("原因要说明是判据读不到：%q", res.skip[0].GetReason())
+		t.Fatalf("the reason must state the criterion could not be read: %q", res.skip[0].GetReason())
 	}
 
 	// 6) 冷却配置为 0 = 关掉这道护栏（此时不该再去读集群）。
 	// 换一个"冷却关掉"的 fixture：配置在构造前定好，服务端不会读到一半被改。
 	f2 := newFixtureWith(t, func(h *rolecfg.Hub) { h.Limits.Cooldown = rolecfg.Duration(0) })
 	f2.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678")
-	f2.srv.sourceNodes = func(string) (nodeReader, error) { return nil, errors.New("冷却关掉后不该读集群") }
+	f2.srv.sourceNodes = func(string) (nodeReader, error) {
+		return nil, errors.New("cluster must not be read after cooldown is disabled")
+	}
 	if res := f2.srv.readiness(context.Background(), []string{testName}, "cluster-a", false, window, false); len(res.ready) != 1 {
-		t.Fatalf("冷却为 0 时应当直接通过：%+v", res)
+		t.Fatalf("with cooldown 0 it should pass directly: %+v", res)
 	}
 }
 
@@ -271,7 +273,7 @@ func TestNeedsCoolingOnlyForWindowActions(t *testing.T) {
 		{[]contract.Action{contract.ActionJoin}, true},
 	} {
 		if got := needsCooling(tc.actions); got != tc.want {
-			t.Errorf("needsCooling(%v) = %v，期望 %v", tc.actions, got, tc.want)
+			t.Errorf("needsCooling(%v) = %v, expected %v", tc.actions, got, tc.want)
 		}
 	}
 }
@@ -284,7 +286,7 @@ func contains(s, sub string) bool { return strings.Contains(s, sub) }
 // 并且必须落进批次、回给调用方——报告与审计都以它为准。
 func TestSubmitInfersFromClusterWhenOmitted(t *testing.T) {
 	f := newFixture(t)
-	f.onlineRealAgent(t, nil) // cluster-a 的完整成员，且动作流可用（批次要真跑）
+	f.onlineRealAgent(t, nil) // full cluster-a member, with a usable action stream (the batch must really run)
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
 
 	resp, err := f.srv.Submit(context.Background(), &wire.SubmitRequest{
@@ -292,20 +294,20 @@ func TestSubmitInfersFromClusterWhenOmitted(t *testing.T) {
 		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
 	})
 	if err != nil {
-		t.Fatalf("Submit 不该以 RPC 错误失败: %v", err)
+		t.Fatalf("Submit must not fail with an RPC error: %v", err)
 	}
 	if resp.GetAccepted() != 1 {
-		t.Fatalf("应当受理这一台：%+v", resp)
+		t.Fatalf("this one should be accepted: %+v", resp)
 	}
 	if got := resp.GetFromCluster(); got != "cluster-a" {
-		t.Errorf("推断出来的源集群应当是 cluster-a，得到 %q", got)
+		t.Errorf("the inferred source cluster should be cluster-a, got %q", got)
 	}
 	b, ok := f.srv.batches.get(resp.GetBatchId())
 	if !ok {
-		t.Fatalf("批次没登记: %s", resp.GetBatchId())
+		t.Fatalf("batch was not registered: %s", resp.GetBatchId())
 	}
 	if b.spec.FromCluster != "cluster-a" {
-		t.Errorf("批次里记的方向必须是推断值（冷却判据读的就是它）：%q", b.spec.FromCluster)
+		t.Errorf("the direction recorded in the batch must be the inferred value (the cooldown criterion reads it): %q", b.spec.FromCluster)
 	}
 }
 
@@ -313,7 +315,7 @@ func TestSubmitInfersFromClusterWhenOmitted(t *testing.T) {
 // 跨集群分批都靠它）——推断只是缺省路径，不能反过来把人的话吞掉。
 func TestSubmitExplicitFromWinsOverInference(t *testing.T) {
 	f := newFixture(t)
-	f.onlineRealAgent(t, nil) // 归属是 cluster-a
+	f.onlineRealAgent(t, nil) // membership is cluster-a
 	f.srv.sourceNodes = func(string) (nodeReader, error) { return fakeNodesAbsent{}, nil }
 
 	resp, err := f.srv.Submit(context.Background(), &wire.SubmitRequest{
@@ -322,10 +324,10 @@ func TestSubmitExplicitFromWinsOverInference(t *testing.T) {
 		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
 	})
 	if err != nil {
-		t.Fatalf("Submit 不该以 RPC 错误失败: %v", err)
+		t.Fatalf("Submit must not fail with an RPC error: %v", err)
 	}
 	if resp.GetAccepted() != 1 || resp.GetFromCluster() != "cluster-b" {
-		t.Fatalf("显式 --from 必须优先：%+v", resp)
+		t.Fatalf("explicit --from must take precedence: %+v", resp)
 	}
 }
 
@@ -339,13 +341,13 @@ func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
 		want  string
 	}{
 		{
-			name:  "归属未知（没有身份摘要）",
+			name:  "membership unknown (no identity digest)",
 			setup: func(t *testing.T, f *fixture) { f.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678") },
 			entry: testName,
 			want:  "cannot infer source cluster",
 		},
 		{
-			name: "未接入（CA 不属于任何登记集群）",
+			name: "not enrolled (CA does not belong to any registered cluster)",
 			setup: func(t *testing.T, f *fixture) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.CAFingerprint = strings.Repeat("f", 64) })
 			},
@@ -353,7 +355,7 @@ func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
 			want:  "cannot infer source cluster",
 		},
 		{
-			name: "身份不齐（join 半途）",
+			name: "identity incomplete (join halfway)",
 			setup: func(t *testing.T, f *fixture) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.ClientCertCN = "" })
 			},
@@ -361,7 +363,7 @@ func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
 			want:  "cannot infer source cluster",
 		},
 		{
-			name:  "在线视图里找不到的 node 名",
+			name:  "node name not found in the online view",
 			setup: func(t *testing.T, f *fixture) { f.onlineWithIdentity(t, nil) },
 			entry: "gpu-zzz",
 			want:  "not in the online view",
@@ -379,16 +381,16 @@ func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
 				ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
 			})
 			if err != nil {
-				t.Fatalf("推不出来是「整批拒绝」，不该是 RPC 错误: %v", err)
+				t.Fatalf("cannot infer a whole-batch rejection; must not be an RPC error: %v", err)
 			}
 			if resp.GetAccepted() != 0 || len(resp.GetSkipped()) == 0 {
-				t.Fatalf("应当整批拒绝：%+v", resp)
+				t.Fatalf("should reject the whole batch: %+v", resp)
 			}
 			if !strings.Contains(resp.GetSkipped()[0].GetReason(), c.want) {
-				t.Errorf("原因要能照做（缺 %q）：%s", c.want, resp.GetSkipped()[0].GetReason())
+				t.Errorf("the reason must be actionable (missing %q): %s", c.want, resp.GetSkipped()[0].GetReason())
 			}
 			if resp.GetBatchId() != "" || len(f.srv.batches.list()) != 0 {
-				t.Error("整批拒绝不该产生批次")
+				t.Error("a whole-batch rejection must not create a batch")
 			}
 		})
 	}
@@ -404,7 +406,7 @@ func TestSubmitRefusesMixedClustersWithoutFrom(t *testing.T) {
 	f.onlineWithIdentity(t, nil) // cluster-a
 	f.srv.sessions.hello(otherID, "gpu-b1", "198.51.100.8:45678", "0.0.0-test", f.member(func(id *nodefacts.Identity) {
 		id.CAFingerprint = strings.Repeat("b", 64) // cluster-b
-		id.ProxyUpstreams = []string{"192.0.2.2"}  // 且代理也指着 cluster-b：完整成员，不是搬家中
+		id.ProxyUpstreams = []string{"192.0.2.2"}  // proxy also points at cluster-b: full member, not migrating
 	}))
 	f.srv.sessions.heartbeat(otherID)
 	f.srv.sessions.attachChannel(otherID, contract.NewGRPCChannel(nil, "b-placeholder"))
@@ -415,13 +417,13 @@ func TestSubmitRefusesMixedClustersWithoutFrom(t *testing.T) {
 		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
 	})
 	if err != nil {
-		t.Fatalf("Submit 不该以 RPC 错误失败: %v", err)
+		t.Fatalf("Submit must not fail with an RPC error: %v", err)
 	}
 	if resp.GetAccepted() != 0 {
-		t.Fatalf("跨集群的一批必须整批拒绝：%+v", resp)
+		t.Fatalf("a batch spanning clusters must be rejected as a whole: %+v", resp)
 	}
 	if len(resp.GetSkipped()) == 0 || !strings.Contains(resp.GetSkipped()[0].GetReason(), "spans") {
-		t.Fatalf("原因要说清「分属两个集群」(spans two clusters)：%+v", resp.GetSkipped())
+		t.Fatalf("the reason must state \"spans two clusters\": %+v", resp.GetSkipped())
 	}
 }
 
@@ -441,7 +443,7 @@ func (f *fixture) onlineRealAgentWith(t *testing.T, mut func(*nodefacts.Identity
 	kp, certPEM := f.enrolled(t, ctx)
 	conn, err := f.dialWithCert(ctx, certPEM, kp)
 	if err != nil {
-		t.Fatalf("拨号失败: %v", err)
+		t.Fatalf("dial failed: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	client := wire.NewNodeAgentClient(conn)
@@ -455,15 +457,15 @@ func (f *fixture) onlineRealAgentWith(t *testing.T, mut func(*nodefacts.Identity
 		ProxyUpstreams:  id.ProxyUpstreams,
 	}
 	if _, err := client.Hello(ctx, req); err != nil {
-		t.Fatalf("Hello 失败: %v", err)
+		t.Fatalf("Hello failed: %v", err)
 	}
 	stream, err := client.ActionChannel(ctx)
 	if err != nil {
-		t.Fatalf("开动作流失败: %v", err)
+		t.Fatalf("failed to open action stream: %v", err)
 	}
 	go func() { _ = contract.ServeActionChannel(ctx, stream, handlers) }()
 	waitFor(t, func() bool {
 		v, ok := f.srv.NodeView(testMachineID)
 		return ok && v.HasChannel && contract.DeriveMembership(v.Identity, f.srv.reg).Known()
-	}, "等待动作流与身份就绪")
+	}, "waiting for the action stream and identity to be ready")
 }

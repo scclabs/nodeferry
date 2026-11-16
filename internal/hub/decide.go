@@ -109,7 +109,7 @@ type nodeStop struct {
 // 两种都要能直接从批次进度里读到——否则"这台怎么了"只能靠翻日志。
 func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions []contract.Action) (*decision, *nodeStop) {
 	blame := firstWindowAction(actions)
-	to, err := s.clusterOf(b.spec.ToCluster, "目标")
+	to, err := s.clusterOf(b.spec.ToCluster, "target")
 	if err != nil {
 		return nil, &nodeStop{Outcome: outcomeFailed, Action: blame, Reason: err.Error()}
 	}
@@ -123,7 +123,7 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 	facts, ok := res.Value.(nodefacts.Facts)
 	if !ok {
 		return nil, &nodeStop{Outcome: outcomeFailed, Action: contract.ActionFacts,
-			Reason: fmt.Sprintf("facts 回执解出来是 %T，不是节点事实", res.Value), Recorded: true}
+			Reason: fmt.Sprintf("facts receipt decoded as %T, not a node fact", res.Value), Recorded: true}
 	}
 
 	// 二、门禁。源集群可能不在注册表里（见 cutoverArgs），那时门禁少一条判据而不是判失败。
@@ -135,7 +135,7 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 	problems := s.gateFails(facts, srcAPIHost)
 	if len(problems) > 0 {
 		return nil, &nodeStop{Outcome: outcomeFailed, Action: blame,
-			Reason: "门禁不合格（形态偏离，需人工处理后重跑）：" + joinProblems(problems)}
+			Reason: "gate failed (shape drift; resolve manually and re-run): " + joinProblems(problems)}
 	}
 
 	// 三、定位。
@@ -179,22 +179,22 @@ func dropForDecision(loc contract.LocateResult, actions []contract.Action) map[c
 	case loc.Path == contract.PathVerifyOnly:
 		// 已是目标集群的完整成员：窗口动作一概不做（重开窗口等于把一台健康的机器拆了重建）。
 		if has(contract.ActionCutover) {
-			drop[contract.ActionCutover] = "节点已是目标集群的完整成员，不需要再开窗口（" + loc.Reason + "）"
+			drop[contract.ActionCutover] = "node is already a full member of the target cluster; no window needed (" + loc.Reason + "）"
 		}
 		// 例外：本地还留着窗口凭据时保留 join。这时的 join 不碰集群身份，只跑收尾
 		// （改 server、重启 kubelet、**删本地凭据**）——裁掉它就等于把明文 token 永远留在节点上。
 		// 判据来自事实（facts.JoinSpecPresent），不是拿“再跑一遍也没坏处”当借口。
 		if has(contract.ActionJoin) && loc.NextAction != contract.ActionJoin {
-			drop[contract.ActionJoin] = "节点已是目标集群的完整成员，不需要再加入（" + loc.Reason + "）"
+			drop[contract.ActionJoin] = "node is already a full member of the target cluster; no need to join (" + loc.Reason + "）"
 		}
 		if has(contract.ActionPrep) {
 			// prep 会重启 containerd：对一台好机器做这件事没有任何收益。
-			drop[contract.ActionPrep] = "节点已是目标集群的完整成员，不需要改运行时配置（" + loc.Reason + "）"
+			drop[contract.ActionPrep] = "node is already a full member of the target cluster; no runtime config change needed (" + loc.Reason + "）"
 		}
 	case loc.NextAction == contract.ActionJoin:
 		// 上一次中断在窗口内（代理已改指、只差 join）：向前走完，不要重跑 cutover。
 		if has(contract.ActionCutover) {
-			drop[contract.ActionCutover] = "代理已指向目标控制面，窗口已经开着：直接做完 join（" + loc.Reason + "）"
+			drop[contract.ActionCutover] = "proxy already points to the target control plane and the window is open: just finish the join (" + loc.Reason + "）"
 		}
 	}
 	return drop
@@ -208,7 +208,7 @@ func dropForDecision(loc contract.LocateResult, actions []contract.Action) map[c
 func (s *Server) dispatchRecorded(ctx context.Context, b *batch, n batchNode, a contract.Action, args any) TaskResult {
 	release, ok := s.acquireActionSlot(ctx, b, a)
 	if !ok {
-		res := TaskResult{State: contract.StateFailed, Reason: "批次被取消：没有取到并发许可"}
+		res := TaskResult{State: contract.StateFailed, Reason: "batch cancelled: no concurrency permit acquired"}
 		b.recordAction(s.batches, res)
 		return res
 	}
@@ -260,7 +260,7 @@ func formatActions(actions []contract.Action) string {
 		out += string(a)
 	}
 	if out == "" {
-		return "（空）"
+		return "(empty)"
 	}
 	return out
 }

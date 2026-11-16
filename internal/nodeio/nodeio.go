@@ -57,12 +57,12 @@ func (e *Env) WriteFile(path string, data []byte, mode os.FileMode) error {
 	full := e.Path(path)
 	dir := filepath.Dir(full)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("建目录 %s: %w", dir, err)
+		return fmt.Errorf("create directory %s: %w", dir, err)
 	}
 
 	tmp, err := os.CreateTemp(dir, ".nodeferry-tmp-*")
 	if err != nil {
-		return fmt.Errorf("在 %s 建临时文件: %w", dir, err)
+		return fmt.Errorf("create temp file in %s: %w", dir, err)
 	}
 	tmpName := tmp.Name()
 	// 失败路径一律清掉临时文件：留在现场的文件会让人以为配置已经写了一半。
@@ -74,17 +74,17 @@ func (e *Env) WriteFile(path string, data []byte, mode os.FileMode) error {
 
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return fmt.Errorf("写 %s: %w", tmpName, err)
+		return fmt.Errorf("write %s: %w", tmpName, err)
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		tmp.Close()
-		return fmt.Errorf("设 %s 权限 %v: %w", tmpName, mode, err)
+		return fmt.Errorf("set %s permissions %v: %w", tmpName, mode, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关 %s: %w", tmpName, err)
+		return fmt.Errorf("close %s: %w", tmpName, err)
 	}
 	if err := os.Rename(tmpName, full); err != nil {
-		return fmt.Errorf("把 %s 换成 %s: %w", tmpName, full, err)
+		return fmt.Errorf("replace %s with %s: %w", tmpName, full, err)
 	}
 	return nil
 }
@@ -92,7 +92,7 @@ func (e *Env) WriteFile(path string, data []byte, mode os.FileMode) error {
 // MkdirAll 建目录（含父目录）。
 func (e *Env) MkdirAll(path string, mode os.FileMode) error {
 	if err := os.MkdirAll(e.Path(path), mode); err != nil {
-		return fmt.Errorf("建目录 %s: %w", path, err)
+		return fmt.Errorf("create directory %s: %w", path, err)
 	}
 	return nil
 }
@@ -100,7 +100,7 @@ func (e *Env) MkdirAll(path string, mode os.FileMode) error {
 // Remove 删一个文件或空目录；不存在不算错（动作要幂等，重跑不该因为"已经删过了"失败）。
 func (e *Env) Remove(path string) error {
 	if err := os.Remove(e.Path(path)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("删 %s: %w", path, err)
+		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil
 }
@@ -119,14 +119,14 @@ func (e *Env) Remove(path string) error {
 func (e *Env) RemoveAll(path string) error {
 	clean := filepath.Clean(path)
 	if clean == "/" || clean == "." || clean == "" {
-		return fmt.Errorf("拒绝递归删除 %q：请求的就是节点根", path)
+		return fmt.Errorf("refusing recursive delete of %q: the requested path is the node root", path)
 	}
 	full := filepath.Clean(e.Path(path))
 	if full == "/" {
-		return fmt.Errorf("拒绝递归删除 %q：解析后是根目录 %s", path, full)
+		return fmt.Errorf("refusing recursive delete of %q: it resolves to the root directory %s", path, full)
 	}
 	if err := os.RemoveAll(full); err != nil {
-		return fmt.Errorf("递归删 %s: %w", path, err)
+		return fmt.Errorf("recursively remove %s: %w", path, err)
 	}
 	return nil
 }
@@ -134,7 +134,7 @@ func (e *Env) RemoveAll(path string) error {
 // Chmod 改权限位。
 func (e *Env) Chmod(path string, mode os.FileMode) error {
 	if err := os.Chmod(e.Path(path), mode); err != nil {
-		return fmt.Errorf("改 %s 权限为 %v: %w", path, mode, err)
+		return fmt.Errorf("change %s permissions to %v: %w", path, mode, err)
 	}
 	return nil
 }
@@ -148,10 +148,10 @@ func (e *Env) Symlink(target, link string) error {
 	}
 	// 链接已存在时先删：动作幂等，重跑不该报 "file exists"。
 	if err := os.Remove(e.Path(link)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("清掉旧链接 %s: %w", link, err)
+		return fmt.Errorf("clear old link %s: %w", link, err)
 	}
 	if err := os.Symlink(t, e.Path(link)); err != nil {
-		return fmt.Errorf("建链接 %s -> %s: %w", link, target, err)
+		return fmt.Errorf("create link %s -> %s: %w", link, target, err)
 	}
 	return nil
 }
@@ -163,7 +163,7 @@ func (e *Env) Symlink(target, link string) error {
 func (e *Env) CopyFile(src, dst string, mode os.FileMode) error {
 	data, ok := e.ReadFile(src)
 	if !ok {
-		return fmt.Errorf("复制的源文件读不到: %s", src)
+		return fmt.Errorf("source file to copy cannot be read: %s", src)
 	}
 	return e.WriteFile(dst, data, mode)
 }

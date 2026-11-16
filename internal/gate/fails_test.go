@@ -12,7 +12,7 @@ import (
 // 一旦这里返回了 notes 之类的非硬失败内容，agent 会拒绝一个本该执行的动作。
 func TestFailsOnHealthyNodeIsEmpty(t *testing.T) {
 	if fails := Fails(healthyEnv(), "192.0.2.21"); len(fails) != 0 {
-		t.Fatalf("前提齐全的节点不该有硬失败，实际: %v", fails)
+		t.Fatalf("a node with all prerequisites should have no hard failures, got: %v", fails)
 	}
 }
 
@@ -31,14 +31,14 @@ func TestFailsMatchesCheckOnBareNode(t *testing.T) {
 	viaFails := Fails(bare, "")
 
 	if len(viaFails) == 0 {
-		t.Fatal("裸机必须被判硬失败")
+		t.Fatal("bare metal must be judged a hard failure")
 	}
 	if strings.Join(viaFails, "\n") != strings.Join(viaCheck, "\n") {
-		t.Fatalf("Fails 与 Check 的硬失败不一致:\nFails=%v\nCheck=%v", viaFails, viaCheck)
+		t.Fatalf("hard failures from Fails and Check disagree:\nFails=%v\nCheck=%v", viaFails, viaCheck)
 	}
 	for i, line := range viaFails {
 		if strings.TrimSpace(line) == "" {
-			t.Fatalf("第 %d 条失败文案为空：空文案等于让 agent 拒绝得不明不白", i)
+			t.Fatalf("failure message #%d is empty: an empty message leaves the agent refusing without any explanation", i)
 		}
 	}
 }

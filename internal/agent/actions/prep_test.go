@@ -82,7 +82,7 @@ func (f *prepFixture) run(args contract.PrepArgs) contract.PrepResult {
 	f.t.Helper()
 	res, err := Prep(context.Background(), f.deps(), args)
 	if err != nil {
-		f.t.Fatalf("prep 不该失败: %v", err)
+		f.t.Fatalf("prep should not fail: %v", err)
 	}
 	return res
 }
@@ -93,7 +93,7 @@ func (f *prepFixture) content(path string) string {
 	f.t.Helper()
 	data, ok := f.env.ReadFile(path)
 	if !ok {
-		f.t.Fatalf("节点上读不到 %s", path)
+		f.t.Fatalf("cannot read %s on the node", path)
 	}
 	return string(data)
 }
@@ -106,21 +106,21 @@ func (f *prepFixture) backups() []string {
 func prepAssertList(t *testing.T, name string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
-		t.Fatalf("%s 不对\n实际: %q\n期望: %q", name, got, want)
+		t.Fatalf("%s wrong\ngot: %q\nwant: %q", name, got, want)
 	}
 }
 
 func prepAssertHas(t *testing.T, name string, got []string, want string) {
 	t.Helper()
 	if !slices.Contains(got, want) {
-		t.Fatalf("%s 里应包含 %q\n实际: %q", name, want, got)
+		t.Fatalf("%s should contain %q\ngot: %q", name, want, got)
 	}
 }
 
 func prepAssertNotHas(t *testing.T, name string, got []string, unwanted string) {
 	t.Helper()
 	if slices.Contains(got, unwanted) {
-		t.Fatalf("%s 里不该出现 %q\n实际: %q", name, unwanted, got)
+		t.Fatalf("%s should not contain %q\ngot: %q", name, unwanted, got)
 	}
 }
 
@@ -132,7 +132,7 @@ func TestPrepModulesSysctlDirsAndNilRuntime(t *testing.T) {
 
 	wantModules := "overlay\nbr_netfilter\nnf_conntrack\nnft_ct\ndummy\n"
 	if got := f.content(prepModulesLoadPath); got != wantModules {
-		t.Fatalf("%s 内容不对\n实际: %q\n期望: %q", prepModulesLoadPath, got, wantModules)
+		t.Fatalf("%s content wrong\ngot: %q\nwant: %q", prepModulesLoadPath, got, wantModules)
 	}
 
 	// 每个模块单独一条 modprobe（绝不 sh -c），dummy 那条必须带 numdummies=0。
@@ -144,17 +144,17 @@ func TestPrepModulesSysctlDirsAndNilRuntime(t *testing.T) {
 		"modprobe dummy numdummies=0",
 	} {
 		if n := f.count(line); n != 1 {
-			t.Fatalf("%q 应被调用 1 次，实际 %d 次", line, n)
+			t.Fatalf("%q should be called once, got %d", line, n)
 		}
 	}
 
 	// 内核参数：键与值逐项照抄旧脚本（顺带钉住注释行也在）。
-	wantSysctl := "# 节点接入用（与 kubespray preinstall 对齐）\n" +
+	wantSysctl := "# node join settings (aligned with kubespray preinstall)\n" +
 		"net.ipv4.ip_forward = 1\n" +
 		"net.bridge.bridge-nf-call-iptables = 1\n" +
 		"net.bridge.bridge-nf-call-arptables = 1\n" +
 		"net.bridge.bridge-nf-call-ip6tables = 1\n" +
-		"# kubelet protectKernelDefaults: true 会硬校验以下 6 项\n" +
+		"# kubelet protectKernelDefaults: true enforces the following 6 items\n" +
 		"kernel.keys.root_maxbytes = 25000000\n" +
 		"kernel.keys.root_maxkeys = 1000000\n" +
 		"kernel.panic = 10\n" +
@@ -163,21 +163,21 @@ func TestPrepModulesSysctlDirsAndNilRuntime(t *testing.T) {
 		"vm.panic_on_oom = 0\n" +
 		"fs.inotify.max_user_instances = 8192\n"
 	if got := f.content(prepSysctlPath); got != wantSysctl {
-		t.Fatalf("%s 内容不对\n实际:\n%s\n期望:\n%s", prepSysctlPath, got, wantSysctl)
+		t.Fatalf("%s content wrong\ngot:\n%s\nwant:\n%s", prepSysctlPath, got, wantSysctl)
 	}
 	if n := f.count("sysctl --system"); n != 1 {
-		t.Fatalf("sysctl --system 应被调用 1 次，实际 %d 次", n)
+		t.Fatalf("sysctl --system should be called once, got %d", n)
 	}
 	if n := f.count("timedatectl set-ntp true"); n != 1 {
-		t.Fatalf("timedatectl set-ntp true 应被调用 1 次，实际 %d 次", n)
+		t.Fatalf("timedatectl set-ntp true should be called once, got %d", n)
 	}
 
 	// swap 关着：不许碰 swapoff，也不许新建 /etc/fstab。
 	if n := f.count("swapoff -a"); n != 0 {
-		t.Fatalf("swap 关着时不该调 swapoff -a，实际 %d 次", n)
+		t.Fatalf("swapoff -a must not be called while swap is off, got %d", n)
 	}
 	if f.env.FileExists(prepFstabPath) {
-		t.Fatalf("swap 关着时不该建/改 %s", prepFstabPath)
+		t.Fatalf("%s must not be created or changed while swap is off", prepFstabPath)
 	}
 
 	for _, dir := range []string{
@@ -189,22 +189,22 @@ func TestPrepModulesSysctlDirsAndNilRuntime(t *testing.T) {
 		"/etc/containerd",
 	} {
 		if !f.env.DirExists(dir) {
-			t.Fatalf("%s 应已建立", dir)
+			t.Fatalf("%s should have been created", dir)
 		}
 	}
 
 	// Runtime 为空 = 本批次不带运行时配置：containerd 配置一个字节都不动，也不重启。
 	if f.env.FileExists(prepContainerdConfigPath) {
-		t.Fatalf("Runtime 为空时不该写 %s", prepContainerdConfigPath)
+		t.Fatalf("%s must not be written when Runtime is empty", prepContainerdConfigPath)
 	}
 	if got := f.backups(); len(got) != 0 {
-		t.Fatalf("Runtime 为空时不该有备份，实际 %q", got)
+		t.Fatalf("no backup should exist when Runtime is empty, got %q", got)
 	}
 	if n := f.count("systemctl restart containerd"); n != 0 {
-		t.Fatalf("Runtime 为空时不该重启 containerd，实际 %d 次", n)
+		t.Fatalf("containerd must not restart when Runtime is empty, got %d", n)
 	}
 	if res.ContainerdRestarted {
-		t.Fatal("Runtime 为空时 ContainerdRestarted 必须是 false")
+		t.Fatal("ContainerdRestarted must be false when Runtime is empty")
 	}
 
 	prepAssertList(t, "Applied", res.Applied, []string{
@@ -234,32 +234,32 @@ func TestPrepSecondRunIsIdempotent(t *testing.T) {
 
 	first := f.run(contract.PrepArgs{Runtime: &rt})
 	if !first.ContainerdRestarted {
-		t.Fatal("第一遍写了 config.toml，ContainerdRestarted 应为 true")
+		t.Fatal("first run wrote config.toml; ContainerdRestarted should be true")
 	}
 	if n := f.count("systemctl restart containerd"); n != 1 {
-		t.Fatalf("第一遍应重启 containerd 1 次，实际 %d 次", n)
+		t.Fatalf("first run should restart containerd once, got %d", n)
 	}
 	if got := f.content(prepContainerdConfigPath); got != desired {
-		t.Fatalf("写入内容不对: %q", got)
+		t.Fatalf("written content wrong: %q", got)
 	}
 
 	second := f.run(contract.PrepArgs{Runtime: &rt})
 	if second.ContainerdRestarted {
-		t.Fatal("第二遍内容一致，不该重启 containerd")
+		t.Fatal("second run content is identical; containerd must not restart")
 	}
 	if n := f.count("systemctl restart containerd"); n != 1 {
-		t.Fatalf("第二遍不该再重启 containerd，累计 %d 次", n)
+		t.Fatalf("second run must not restart containerd again, total %d", n)
 	}
 	if n := f.count("modprobe nf_conntrack"); n != 2 {
-		t.Fatalf("modprobe 每遍都该跑（模块可能被卸载过），累计 %d 次", n)
+		t.Fatalf("modprobe should run every time (modules may have been unloaded), total %d", n)
 	}
-	prepAssertList(t, "第二遍 Applied", second.Applied, []string{
+	prepAssertList(t, "second run Applied", second.Applied, []string{
 		"timedatectl set-ntp true (enabled NTP time sync)",
 	})
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/containerd/config.toml (content identical, not changed)")
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/modules-load.d/k8s.conf (content identical, modules already loaded)")
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/sysctl.d/99-kubernetes-cri.conf (content identical, re-applied with sysctl --system)")
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/opt/cni/bin (directory already exists)")
+	prepAssertHas(t, "second run Skipped", second.Skipped, "/etc/containerd/config.toml (content identical, not changed)")
+	prepAssertHas(t, "second run Skipped", second.Skipped, "/etc/modules-load.d/k8s.conf (content identical, modules already loaded)")
+	prepAssertHas(t, "second run Skipped", second.Skipped, "/etc/sysctl.d/99-kubernetes-cri.conf (content identical, re-applied with sysctl --system)")
+	prepAssertHas(t, "second run Skipped", second.Skipped, "/opt/cni/bin (directory already exists)")
 }
 
 // TestPrepSwapOnCommentsFstab 钉住"swap 开着才动"：swapoff -a 被调用一次，
@@ -271,20 +271,20 @@ func TestPrepSwapOnCommentsFstab(t *testing.T) {
 
 	res := f.run(contract.PrepArgs{})
 	if n := f.count("swapoff -a"); n != 1 {
-		t.Fatalf("swap 开着应调用 swapoff -a 1 次，实际 %d 次", n)
+		t.Fatalf("swap is on; swapoff -a should be called once, got %d", n)
 	}
 	want := "# /etc/fstab\n# UUID=swap-1 none swap sw 0 0\n# UUID=swap-2 none swap sw 0 0\n/dev/sda1 / ext4 defaults 0 0\n"
 	if got := f.content(prepFstabPath); got != want {
-		t.Fatalf("%s 内容不对\n实际: %q\n期望: %q", prepFstabPath, got, want)
+		t.Fatalf("%s content wrong\ngot: %q\nwant: %q", prepFstabPath, got, want)
 	}
 	prepAssertHas(t, "Applied", res.Applied, "/etc/fstab (ran swapoff -a, swap lines commented out)")
 
 	// 第二遍：事实仍说 swap 开着（假节点不因 swapoff 改变输出），但已注释的行不许再加一层前缀。
 	second := f.run(contract.PrepArgs{})
 	if got := f.content(prepFstabPath); got != want {
-		t.Fatalf("重跑后 %s 变了\n实际: %q\n期望: %q", prepFstabPath, got, want)
+		t.Fatalf("%s changed after rerun\ngot: %q\nwant: %q", prepFstabPath, got, want)
 	}
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/fstab (ran swapoff -a, no swap lines to comment out)")
+	prepAssertHas(t, "second run Skipped", second.Skipped, "/etc/fstab (ran swapoff -a, no swap lines to comment out)")
 }
 
 // TestPrepSwapOffLeavesEverythingAlone 钉住"关着就什么都不做"的两条判据路径。
@@ -296,19 +296,19 @@ func TestPrepSwapOffLeavesEverythingAlone(t *testing.T) {
 		wantOff  int
 	}{
 		{
-			name:     "swapon 报 0 个设备",
+			name:     "swapon reports 0 devices",
 			setup:    func(f *prepFixture) {},
 			wantNote: "/proc/swaps (swap is off, nothing to do)",
 		},
 		{
-			name: "没有 swapon 命令、/proc/swaps 也读不到",
+			name: "no swapon command, and /proc/swaps is unreadable too",
 			setup: func(f *prepFixture) {
 				delete(f.paths, "swapon")
 			},
 			wantNote: "/proc/swaps (cannot read swap state, treated as off (not changed))",
 		},
 		{
-			name: "没有 swapon 命令，靠 /proc/swaps 兜底判出开着",
+			name: "no swapon command; fall back to /proc/swaps to detect swap on",
 			setup: func(f *prepFixture) {
 				delete(f.paths, "swapon")
 				f.write(prepProcSwapsPath, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/sda2                               partition\t1048572\t0\t-2\n")
@@ -322,13 +322,13 @@ func TestPrepSwapOffLeavesEverythingAlone(t *testing.T) {
 			tc.setup(f)
 			res := f.run(contract.PrepArgs{})
 			if n := f.count("swapoff -a"); n != tc.wantOff {
-				t.Fatalf("swapoff -a 应调用 %d 次，实际 %d 次", tc.wantOff, n)
+				t.Fatalf("swapoff -a should be called %d times, got %d", tc.wantOff, n)
 			}
 			if tc.wantNote != "" {
 				prepAssertHas(t, "Skipped", res.Skipped, tc.wantNote)
 			}
 			if f.env.FileExists(prepFstabPath) {
-				t.Fatalf("没有 fstab 时不该被创建")
+				t.Fatalf("fstab must not be created when it does not exist")
 			}
 		})
 	}
@@ -344,20 +344,20 @@ func TestPrepContainerdConfigChangedBacksUpAndRestarts(t *testing.T) {
 	res := f.run(contract.PrepArgs{Runtime: &contract.RuntimeConfig{ConfigTOML: []byte(desired)}})
 
 	if got := f.content(prepContainerdConfigPath); got != desired {
-		t.Fatalf("新配置内容不对: %q", got)
+		t.Fatalf("new config content wrong: %q", got)
 	}
 	backups := f.backups()
 	if len(backups) != 1 || !strings.HasPrefix(backups[0], "config.toml.bak-") {
-		t.Fatalf("应出现 1 个 config.toml.bak-<unix秒> 备份，实际 %q", backups)
+		t.Fatalf("expected 1 config.toml.bak-<unix seconds> backup, got %q", backups)
 	}
 	if got := f.content("/etc/containerd/" + backups[0]); got != current {
-		t.Fatalf("备份里应是旧内容，实际 %q", got)
+		t.Fatalf("backup should contain the old content, got %q", got)
 	}
 	if n := f.count("systemctl restart containerd"); n != 1 {
-		t.Fatalf("config.toml 改了应重启 containerd 1 次，实际 %d 次", n)
+		t.Fatalf("config.toml changed; containerd should restart once, got %d", n)
 	}
 	if !res.ContainerdRestarted {
-		t.Fatal("config.toml 改了 ContainerdRestarted 应为 true")
+		t.Fatal("config.toml changed; ContainerdRestarted should be true")
 	}
 	foundApplied := false
 	for _, entry := range res.Applied {
@@ -366,7 +366,7 @@ func TestPrepContainerdConfigChangedBacksUpAndRestarts(t *testing.T) {
 		}
 	}
 	if !foundApplied {
-		t.Fatalf("Applied 里应有带备份路径的 config.toml 条目，实际 %q", res.Applied)
+		t.Fatalf("Applied should contain a config.toml entry with the backup path, got %q", res.Applied)
 	}
 }
 
@@ -387,10 +387,10 @@ func TestPrepCertsDPerPrefix(t *testing.T) {
 	res := f.run(contract.PrepArgs{Runtime: &rt})
 
 	if got := f.content("/etc/containerd/certs.d/registry.k8s.io/hosts.toml"); got != "server = \"https://registry.k8s.io\"\n" {
-		t.Fatalf("新前缀内容不对: %q", got)
+		t.Fatalf("new prefix content wrong: %q", got)
 	}
 	if got := f.content("/etc/containerd/certs.d/docker.io/hosts.toml"); got != "server = \"https://mirror.example.com\"\n" {
-		t.Fatalf("一致的前缀不该被改写: %q", got)
+		t.Fatalf("an identical prefix must not be rewritten: %q", got)
 	}
 	prepAssertHas(t, "Applied", res.Applied, "/etc/containerd/certs.d/registry.k8s.io/hosts.toml (written (certs.d does not need a containerd restart))")
 	prepAssertHas(t, "Skipped", res.Skipped, "/etc/containerd/certs.d/docker.io/hosts.toml (content identical, not changed)")
@@ -399,35 +399,35 @@ func TestPrepCertsDPerPrefix(t *testing.T) {
 
 	// certs.d 改了不重启：containerd 每次拉镜像时按前缀现查这个目录。
 	if n := f.count("systemctl restart containerd"); n != 0 {
-		t.Fatalf("只有 certs.d 变化时不该重启 containerd，实际 %d 次", n)
+		t.Fatalf("containerd must not restart when only certs.d changed, got %d", n)
 	}
 	if res.ContainerdRestarted {
-		t.Fatal("只有 certs.d 变化时 ContainerdRestarted 必须是 false")
+		t.Fatal("ContainerdRestarted must be false when only certs.d changed")
 	}
 }
 
 // TestPrepRejectsUnsafeRuntimeInput 钉住两个"拒绝写"的护栏：空配置与越界前缀。
 func TestPrepRejectsUnsafeRuntimeInput(t *testing.T) {
-	t.Run("空 config.toml 拒绝覆盖", func(t *testing.T) {
+	t.Run("empty config.toml: refuse to overwrite", func(t *testing.T) {
 		f := newPrepFixture(t)
 		_, err := Prep(context.Background(), f.deps(), contract.PrepArgs{
 			Runtime: &contract.RuntimeConfig{ConfigTOML: []byte("  \n")},
 		})
 		if err == nil || !strings.Contains(err.Error(), "is empty") {
-			t.Fatalf("空配置必须报错并点明原因，实际: %v", err)
+			t.Fatalf("empty config must error and state the reason, got: %v", err)
 		}
 		if f.env.FileExists(prepContainerdConfigPath) {
-			t.Fatal("拒绝之后不该留下 config.toml")
+			t.Fatal("config.toml must not be left behind after the refusal")
 		}
 		if n := f.count("systemctl restart containerd"); n != 0 {
-			t.Fatalf("拒绝之后不该重启 containerd，实际 %d 次", n)
+			t.Fatalf("containerd must not restart after the refusal, got %d", n)
 		}
 	})
 
 	// 前缀直接变成 certs.d 下的目录名：允许嵌套（containerd 2.x 的仓库路径前缀），
 	// 但任何能走出去的写法都必须被拦住。
 	for _, prefix := range []string{"../../etc/cron.d", "/etc/cron.d", "..", "", "a/../../b"} {
-		t.Run("拒绝前缀 "+strings.ReplaceAll(prefix, "/", "_"), func(t *testing.T) {
+		t.Run("reject prefix "+strings.ReplaceAll(prefix, "/", "_"), func(t *testing.T) {
 			f := newPrepFixture(t)
 			_, err := Prep(context.Background(), f.deps(), contract.PrepArgs{
 				Runtime: &contract.RuntimeConfig{
@@ -436,22 +436,22 @@ func TestPrepRejectsUnsafeRuntimeInput(t *testing.T) {
 				},
 			})
 			if err == nil || !strings.Contains(err.Error(), "invalid certs.d prefix") {
-				t.Fatalf("越界前缀 %q 必须报错，实际: %v", prefix, err)
+				t.Fatalf("out-of-bounds prefix %q must error, got: %v", prefix, err)
 			}
 			if got := f.env.Glob("/etc/containerd/certs.d/*/hosts.toml"); len(got) != 0 {
-				t.Fatalf("越界前缀不该写出任何 hosts.toml，实际 %q", got)
+				t.Fatalf("out-of-bounds prefix must not write any hosts.toml, got %q", got)
 			}
 		})
 	}
 
-	t.Run("嵌套的仓库路径前缀允许写入", func(t *testing.T) {
+	t.Run("nested registry path prefix is allowed to be written", func(t *testing.T) {
 		f := newPrepFixture(t)
 		f.run(contract.PrepArgs{Runtime: &contract.RuntimeConfig{
 			ConfigTOML: []byte("version = 3\n"),
 			CertsD:     map[string][]byte{"registry.example.com/proj": []byte("server = \"https://mirror.example.com\"\n")},
 		}})
 		if got := f.content("/etc/containerd/certs.d/registry.example.com/proj/hosts.toml"); got != "server = \"https://mirror.example.com\"\n" {
-			t.Fatalf("嵌套前缀的 hosts.toml 内容不对: %q", got)
+			t.Fatalf("nested prefix hosts.toml content wrong: %q", got)
 		}
 	})
 }
@@ -465,23 +465,23 @@ func TestPrepFailuresNameTheStep(t *testing.T) {
 		wantSubs []string
 	}{
 		{
-			name:     "模块加载失败点名模块",
+			name:     "module load failure names the module",
 			breakIt:  func(f *prepFixture) { delete(f.cmds, "modprobe nf_conntrack") },
 			wantSubs: []string{"nf_conntrack"},
 		},
 		{
-			name:     "sysctl 未生效点明命令与文件",
+			name:     "sysctl not in effect names the command and file",
 			breakIt:  func(f *prepFixture) { delete(f.cmds, "sysctl --system") },
 			wantSubs: []string{"sysctl --system", prepSysctlPath},
 		},
 		{
-			name:     "containerd 重启失败点明命令",
+			name:     "containerd restart failure names the command",
 			breakIt:  func(f *prepFixture) { delete(f.cmds, "systemctl restart containerd") },
 			args:     contract.PrepArgs{Runtime: &contract.RuntimeConfig{ConfigTOML: []byte("version = 3\n")}},
 			wantSubs: []string{"systemctl restart containerd"},
 		},
 		{
-			name:     "空运行时配置点明拒绝原因",
+			name:     "empty runtime config states the refusal reason",
 			breakIt:  func(f *prepFixture) {},
 			args:     contract.PrepArgs{Runtime: &contract.RuntimeConfig{ConfigTOML: []byte(" ")}},
 			wantSubs: []string{"is empty"},
@@ -493,11 +493,11 @@ func TestPrepFailuresNameTheStep(t *testing.T) {
 			tc.breakIt(f)
 			_, err := Prep(context.Background(), f.deps(), tc.args)
 			if err == nil {
-				t.Fatal("这一步失败时 prep 必须返回错误")
+				t.Fatal("prep must return an error when this step fails")
 			}
 			for _, sub := range tc.wantSubs {
 				if !strings.Contains(err.Error(), sub) {
-					t.Fatalf("错误里应出现 %q，实际: %v", sub, err)
+					t.Fatalf("error should contain %q, got: %v", sub, err)
 				}
 			}
 		})
@@ -506,44 +506,44 @@ func TestPrepFailuresNameTheStep(t *testing.T) {
 
 // TestPrepHostsHandling 钉住 /etc/hosts 的三种形态：可解析不动、不可解析补一行、且只补一次。
 func TestPrepHostsHandling(t *testing.T) {
-	t.Run("可解析时一字不动", func(t *testing.T) {
+	t.Run("resolvable: not a single byte changes", func(t *testing.T) {
 		f := newPrepFixture(t)
 		const hosts = "127.0.0.1 localhost\n"
 		f.write(prepHostsPath, hosts)
 		res := f.run(contract.PrepArgs{})
 		if got := f.content(prepHostsPath); got != hosts {
-			t.Fatalf("%s 不该被改：%q", prepHostsPath, got)
+			t.Fatalf("%s must not be changed: %q", prepHostsPath, got)
 		}
 		prepAssertHas(t, "Skipped", res.Skipped, "/etc/hosts (hostname gpu-1 already resolves)")
 	})
 
-	t.Run("不可解析时补一行且不重复", func(t *testing.T) {
+	t.Run("unresolvable: add one line without duplicating", func(t *testing.T) {
 		f := newPrepFixture(t)
-		delete(f.cmds, "getent hosts gpu-1") // 未登记 = 命令不存在 = 解析不了
+		delete(f.cmds, "getent hosts gpu-1") // not registered = command missing = cannot resolve
 		f.write(prepHostsPath, "127.0.0.1 localhost\n")
 		res := f.run(contract.PrepArgs{})
 		const want = "127.0.0.1 localhost\n127.0.1.1 gpu-1\n"
 		if got := f.content(prepHostsPath); got != want {
-			t.Fatalf("%s 内容不对\n实际: %q\n期望: %q", prepHostsPath, got, want)
+			t.Fatalf("%s content wrong\ngot: %q\nwant: %q", prepHostsPath, got, want)
 		}
 		prepAssertHas(t, "Applied", res.Applied, "/etc/hosts (appended 127.0.1.1 gpu-1)")
 
 		// 第二遍：getent 仍然不可用（非 glibc 的机器就是这种形态），靠"行已存在"保证幂等。
 		second := f.run(contract.PrepArgs{})
 		if got := f.content(prepHostsPath); got != want {
-			t.Fatalf("重跑后 %s 变了\n实际: %q\n期望: %q", prepHostsPath, got, want)
+			t.Fatalf("%s changed after rerun\ngot: %q\nwant: %q", prepHostsPath, got, want)
 		}
-		prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/hosts (127.0.1.1 gpu-1 already exists)")
+		prepAssertHas(t, "second run Skipped", second.Skipped, "/etc/hosts (127.0.1.1 gpu-1 already exists)")
 	})
 
-	t.Run("原文件没有结尾换行也不粘行", func(t *testing.T) {
+	t.Run("original file without trailing newline does not join lines", func(t *testing.T) {
 		f := newPrepFixture(t)
 		delete(f.cmds, "getent hosts gpu-1")
 		f.write(prepHostsPath, "127.0.0.1 localhost")
 		f.run(contract.PrepArgs{})
 		const want = "127.0.0.1 localhost\n127.0.1.1 gpu-1\n"
 		if got := f.content(prepHostsPath); got != want {
-			t.Fatalf("%s 内容不对\n实际: %q\n期望: %q", prepHostsPath, got, want)
+			t.Fatalf("%s content wrong\ngot: %q\nwant: %q", prepHostsPath, got, want)
 		}
 	})
 }
@@ -592,14 +592,14 @@ func TestPrepMergeContainerdConfig(t *testing.T) {
 		wantInjected bool
 	}{
 		{
-			name:         "current 有 nvidia 段与 conf.d imports、desired 没有 → 搬过去",
+			name:         "current has nvidia section and conf.d imports, desired has none → move them over",
 			desired:      desiredPlain,
 			current:      currentGPU,
 			want:         wantMergedGPU,
 			wantInjected: true,
 		},
 		{
-			name:         "两边都有等价段 → 不重复",
+			name:         "both sides have equivalent sections → no duplicates",
 			desired:      desiredFullGPU,
 			current:      currentGPU,
 			want:         desiredFullGPU,
@@ -608,7 +608,7 @@ func TestPrepMergeContainerdConfig(t *testing.T) {
 		{
 			// 段级去重（按规范表路径）而不是"desired 里有任意 nvidia 表就整体不搬"：
 			// desired 缺 .options 子表时把它补上，已有的主表那份不重复追加。
-			name:    "desired 只有 nvidia 主表、缺 .options 子表 → 只补子表",
+			name:    "desired has only the nvidia main table, missing .options subtable → add only the subtable",
 			desired: desiredWithGPU,
 			current: currentGPU,
 			want: desiredWithGPU +
@@ -617,35 +617,35 @@ func TestPrepMergeContainerdConfig(t *testing.T) {
 			wantInjected: true,
 		},
 		{
-			name:         "current 没有 nvidia → desired 原样",
+			name:         "current has no nvidia → desired unchanged",
 			desired:      desiredPlain,
 			current:      "version = 2\n[plugins]\n  foo = 1\n",
 			want:         desiredPlain,
 			wantInjected: false,
 		},
 		{
-			name:         "nvidia 子表大小写不同也认（与门禁同一判据）",
+			name:         "nvidia subtable with different case is still recognized (same gate check)",
 			desired:      "version = 2\n",
 			current:      "[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.NVIDIA]\n  runtime_type = \"x\"\n",
 			want:         "version = 2\n\n[plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.NVIDIA]\n  runtime_type = \"x\"\n",
 			wantInjected: true,
 		},
 		{
-			name:         "顶层 conf.d imports 插在第一张表之前",
+			name:         "top-level conf.d imports are inserted before the first table",
 			desired:      "version = 2\n[plugins]\n  key = 1\n",
 			current:      "imports = [\"/etc/containerd/conf.d/*.toml\"]\nversion = 2\n",
 			want:         "version = 2\nimports = [\"/etc/containerd/conf.d/*.toml\"]\n[plugins]\n  key = 1\n",
 			wantInjected: true,
 		},
 		{
-			name:         "desired 已有 conf.d imports → 不动",
+			name:         "desired already has conf.d imports → unchanged",
 			desired:      "imports = [\"/etc/containerd/conf.d/other.toml\"]\nversion = 2\n",
 			current:      "imports = [\"/etc/containerd/conf.d/*.toml\"]\n",
 			want:         "imports = [\"/etc/containerd/conf.d/other.toml\"]\nversion = 2\n",
 			wantInjected: false,
 		},
 		{
-			name:         "current 的 imports 引用别处 → 不算可忽略差异，不搬",
+			name:         "current imports reference elsewhere → not an ignorable difference, not moved",
 			desired:      "version = 2\n",
 			current:      "imports = [\"/root/mirror.toml\"]\n",
 			want:         "version = 2\n",
@@ -656,10 +656,10 @@ func TestPrepMergeContainerdConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, injected := prepMergeContainerdConfig([]byte(tc.desired), []byte(tc.current))
 			if string(got) != tc.want {
-				t.Fatalf("合并结果不对\n实际:\n%s\n期望:\n%s", got, tc.want)
+				t.Fatalf("merge result wrong\ngot:\n%s\nwant:\n%s", got, tc.want)
 			}
 			if injected != tc.wantInjected {
-				t.Fatalf("injected = %v，期望 %v", injected, tc.wantInjected)
+				t.Fatalf("injected = %v, want %v", injected, tc.wantInjected)
 			}
 		})
 	}
@@ -675,7 +675,7 @@ func TestPrepMarkerPredicates(t *testing.T) {
 	}
 	for _, tc := range paths {
 		if got := prepCanonicalTablePath(tc.line); got != tc.want {
-			t.Fatalf("prepCanonicalTablePath(%q) = %q，期望 %q", tc.line, got, tc.want)
+			t.Fatalf("prepCanonicalTablePath(%q) = %q, want %q", tc.line, got, tc.want)
 		}
 	}
 
@@ -692,7 +692,7 @@ func TestPrepMarkerPredicates(t *testing.T) {
 	}
 	for _, tc := range imports {
 		if got := prepIsConfDOnlyImports(tc.line); got != tc.want {
-			t.Fatalf("prepIsConfDOnlyImports(%q) = %v，期望 %v", tc.line, got, tc.want)
+			t.Fatalf("prepIsConfDOnlyImports(%q) = %v, want %v", tc.line, got, tc.want)
 		}
 	}
 }
@@ -723,11 +723,11 @@ func TestPrepKeepsNvidiaInjectionEndToEnd(t *testing.T) {
 		"imports = [\"/etc/containerd/conf.d/*.toml\"]",
 	} {
 		if !strings.Contains(written, must) {
-			t.Fatalf("写出去的配置丢了 nvidia 注入，缺 %q\n实际:\n%s", must, written)
+			t.Fatalf("written config lost the nvidia injection, missing %q\ngot:\n%s", must, written)
 		}
 	}
 	if !first.ContainerdRestarted {
-		t.Fatal("第一遍确实改了 config.toml，ContainerdRestarted 应为 true")
+		t.Fatal("first run did change config.toml; ContainerdRestarted should be true")
 	}
 	foundNote := false
 	for _, entry := range first.Applied {
@@ -736,21 +736,21 @@ func TestPrepKeepsNvidiaInjectionEndToEnd(t *testing.T) {
 		}
 	}
 	if !foundNote {
-		t.Fatalf("Applied 里应说明保留了 nvidia 注入，实际 %q", first.Applied)
+		t.Fatalf("Applied should say the nvidia injection was preserved, got %q", first.Applied)
 	}
 
 	second := f.run(contract.PrepArgs{Runtime: &rt})
 	if second.ContainerdRestarted {
-		t.Fatal("第二遍内容一致，不该重启 containerd")
+		t.Fatal("second run content is identical; containerd must not restart")
 	}
 	if got := f.content(prepContainerdConfigPath); got != written {
-		t.Fatalf("第二遍改了文件\n实际:\n%s\n期望:\n%s", got, written)
+		t.Fatalf("second run changed the file\ngot:\n%s\nwant:\n%s", got, written)
 	}
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/containerd/config.toml (content identical, not changed)")
+	prepAssertHas(t, "second run Skipped", second.Skipped, "/etc/containerd/config.toml (content identical, not changed)")
 	if n := f.count("systemctl restart containerd"); n != 1 {
-		t.Fatalf("两遍 prep 累计只应重启 1 次，实际 %d 次", n)
+		t.Fatalf("two prep runs should restart containerd only once in total, got %d", n)
 	}
 	if backups := f.backups(); len(backups) != 1 {
-		t.Fatalf("两遍 prep 应只留 1 个备份，实际 %q", backups)
+		t.Fatalf("two prep runs should leave only 1 backup, got %q", backups)
 	}
 }

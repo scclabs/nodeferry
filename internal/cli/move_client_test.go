@@ -108,19 +108,19 @@ func TestMoveWithSubmitsTheDefaultPipeline(t *testing.T) {
 		nodes: []string{"cn-1"}, from: "cluster-a", to: "cluster-b",
 	}, 0)
 	if err != nil {
-		t.Fatalf("搬运应当成功: %v", err)
+		t.Fatalf("move should succeed: %v", err)
 	}
 	if hub.gotRequest.GetActions() != nil {
-		t.Fatalf("move 不该自己指定动作序列（收到 %v）", hub.gotRequest.GetActions())
+		t.Fatalf("move must not pick the action sequence itself (got %v)", hub.gotRequest.GetActions())
 	}
 	if hub.gotRequest.GetFromCluster() != "cluster-a" || hub.gotRequest.GetToCluster() != "cluster-b" {
-		t.Fatalf("方向没传对: %+v", hub.gotRequest)
+		t.Fatalf("direction was not passed correctly: %+v", hub.gotRequest)
 	}
 	got := out.String()
 	for _, want := range []string{"accepted", "cn-1", "facts", stateText(string(contract.StateSucceeded)),
 		batchStateText("succeeded"), "succeeded 1"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("输出里应含 %q，实际:\n%s", want, got)
+			t.Errorf("output should contain %q, got:\n%s", want, got)
 		}
 	}
 }
@@ -131,21 +131,21 @@ func TestMoveWithWholeBatchRejectedIsNotExecuted(t *testing.T) {
 	hub := &fakeSubmitHub{
 		submitResp: &wire.SubmitResponse{
 			Accepted: 0,
-			Skipped:  []*wire.NodeSkip{{Node: "cn-1", Reason: "IP 10.0.0.9 上没有在线的 agent"}},
+			Skipped:  []*wire.NodeSkip{{Node: "cn-1", Reason: "no online agent on IP 10.0.0.9"}},
 		},
 	}
 	err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"cn-1"}, from: "a", to: "b"}, 0)
 	if err == nil {
-		t.Fatal("整批拒绝应当报错")
+		t.Fatal("a whole-batch rejection should return an error")
 	}
 	if !isSkipErr(err) {
-		t.Fatalf("整批拒绝必须是「未执行」（退出码 3），实际 %v", err)
+		t.Fatalf("a whole-batch rejection must be \"not executed\" (exit 3), got %v", err)
 	}
-	if !strings.Contains(errOut.String(), "没有在线的 agent") {
-		t.Fatalf("逐条原因必须打出来，实际 stderr:\n%s", errOut.String())
+	if !strings.Contains(errOut.String(), "no online agent") {
+		t.Fatalf("per-item reasons must be printed, stderr:\n%s", errOut.String())
 	}
-	if strings.Contains(out.String(), "已受理") {
-		t.Fatal("整批拒绝时不该打印已受理")
+	if strings.Contains(out.String(), "accepted:") {
+		t.Fatal("a whole-batch rejection must not print accepted")
 	}
 }
 
@@ -157,17 +157,17 @@ func TestMoveWithFailedNodesExitOne(t *testing.T) {
 		events:     []*wire.Event{{BatchId: "b-2", State: "failed", Unix: 100}},
 		statusResp: batchStatus("b-2", "failed",
 			nodeStatus("cn-1", "done", ""),
-			nodeStatus("cn-2", "failed", "kubeadm join 超时")),
+			nodeStatus("cn-2", "failed", "kubeadm join timed out")),
 	}
 	err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"cn-1", "cn-2"}, from: "a", to: "b"}, 0)
 	if err == nil || isSkipErr(err) {
-		t.Fatalf("有节点失败应当是失败（退 1），实际 %v", err)
+		t.Fatalf("a node failure should be a failure (exit 1), got %v", err)
 	}
-	if !strings.Contains(errOut.String(), "kubeadm join 超时") {
-		t.Fatalf("失败原因必须打出来，实际 stderr:\n%s", errOut.String())
+	if !strings.Contains(errOut.String(), "kubeadm join timed out") {
+		t.Fatalf("failure reasons must be printed, stderr:\n%s", errOut.String())
 	}
 	if !strings.Contains(out.String(), "succeeded 1, failed 1") {
-		t.Fatalf("汇总要能一眼看出哪几台成了，实际:\n%s", out.String())
+		t.Fatalf("the summary must show at a glance which nodes succeeded, got:\n%s", out.String())
 	}
 }
 
@@ -177,11 +177,11 @@ func TestMoveWithAllSkippedIsNotExecuted(t *testing.T) {
 	hub := &fakeSubmitHub{
 		submitResp: &wire.SubmitResponse{BatchId: "b-3", Accepted: 1},
 		events:     []*wire.Event{{BatchId: "b-3", State: "skipped", Unix: 100}},
-		statusResp: batchStatus("b-3", "skipped", nodeStatus("cn-1", "skipped", "熔断已触发：先查上一批为什么失败")),
+		statusResp: batchStatus("b-3", "skipped", nodeStatus("cn-1", "skipped", "circuit breaker tripped: first check why the previous batch failed")),
 	}
 	err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"cn-1"}, from: "a", to: "b"}, 0)
 	if err == nil || !isSkipErr(err) {
-		t.Fatalf("全部跳过应当是「未执行」（退 3），实际 %v", err)
+		t.Fatalf("all skipped should be \"not executed\" (exit 3), got %v", err)
 	}
 }
 
@@ -196,10 +196,10 @@ func TestMoveWithUnknownFinalStateIsNotFailure(t *testing.T) {
 	}
 	err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"cn-1"}, from: "a", to: "b"}, 0)
 	if err == nil {
-		t.Fatal("取不到最终状态应当报错")
+		t.Fatal("an unavailable final state should return an error")
 	}
 	if !strings.Contains(err.Error(), "result unknown") {
-		t.Fatalf("错误信息必须说清是「结果未知」而不是失败，实际 %v", err)
+		t.Fatalf("the error must say the result is unknown rather than failed, got %v", err)
 	}
 }
 
@@ -208,15 +208,15 @@ func TestMoveWithDetachDoesNotFollow(t *testing.T) {
 	app, out, _ := moveApp()
 	hub := &fakeSubmitHub{
 		submitResp: &wire.SubmitResponse{BatchId: "b-5", Accepted: 1},
-		watchErr:   errors.New("不该被调用"),
+		watchErr:   errors.New("must not be called"),
 	}
 	if err := app.moveWith(context.Background(), hub, moveRequest{
 		nodes: []string{"cn-1"}, from: "a", to: "b", detach: true,
 	}, 0); err != nil {
-		t.Fatalf("--detach 应当成功返回: %v", err)
+		t.Fatalf("--detach should return successfully: %v", err)
 	}
 	if !strings.Contains(out.String(), "nodeferry status --batch b-5") {
-		t.Fatalf("应当告诉人怎么看进度，实际:\n%s", out.String())
+		t.Fatalf("should tell the user how to follow progress, got:\n%s", out.String())
 	}
 }
 
@@ -224,19 +224,19 @@ func TestFollowBatchIgnoresOtherBatches(t *testing.T) {
 	// 订阅模型允许推别的批次：混进这次搬运的输出会让人以为"我的机器在动"。
 	app, out, _ := moveApp()
 	hub := &fakeSubmitHub{events: []*wire.Event{
-		{BatchId: "other", Node: "cn-9", Action: "cutover", State: "failed", Unix: 100, Message: "别的批次"},
+		{BatchId: "other", Node: "cn-9", Action: "cutover", State: "failed", Unix: 100, Message: "another batch"},
 		{BatchId: "b-6", Node: "cn-1", Action: "cutover", State: "succeeded", Unix: 101},
 		{BatchId: "b-6", State: "succeeded", Unix: 102},
 	}}
 	client := wire.HubSubmitClient(hub)
 	if err := app.followBatch(context.Background(), client, "b-6", out, 0); err != nil {
-		t.Fatalf("followBatch 失败: %v", err)
+		t.Fatalf("followBatch failed: %v", err)
 	}
-	if strings.Contains(out.String(), "别的批次") || strings.Contains(out.String(), "cn-9") {
-		t.Fatalf("别的批次的事件不该出现在输出里:\n%s", out.String())
+	if strings.Contains(out.String(), "another batch") || strings.Contains(out.String(), "cn-9") {
+		t.Fatalf("events from another batch must not appear in the output:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "cn-1  cutover "+stateText(string(contract.StateSucceeded))) {
-		t.Fatalf("本批次的事件应当逐行打出来:\n%s", out.String())
+		t.Fatalf("this batch's events should be printed line by line:\n%s", out.String())
 	}
 }
 
@@ -248,17 +248,17 @@ func TestIsBatchDoneEvent(t *testing.T) {
 		ev   *wire.Event
 		want bool
 	}{
-		{"动作成功不是批批次结束", &wire.Event{Action: "join", State: "succeeded"}, false},
-		{"动作失败不是批次结束", &wire.Event{Action: "cutover", State: "failed"}, false},
-		{"批次成功是结束", &wire.Event{State: "succeeded"}, true},
-		{"批次失败是结束", &wire.Event{State: "failed"}, true},
-		{"批次跳过是结束", &wire.Event{State: "skipped"}, true},
-		{"批次级 running 不是结束", &wire.Event{State: "running"}, false},
+		{"an action succeeding is not the batch ending", &wire.Event{Action: "join", State: "succeeded"}, false},
+		{"an action failing is not the batch ending", &wire.Event{Action: "cutover", State: "failed"}, false},
+		{"batch succeeded is the end", &wire.Event{State: "succeeded"}, true},
+		{"batch failed is the end", &wire.Event{State: "failed"}, true},
+		{"batch skipped is the end", &wire.Event{State: "skipped"}, true},
+		{"batch-level running is not the end", &wire.Event{State: "running"}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isBatchDoneEvent(tc.ev); got != tc.want {
-				t.Fatalf("isBatchDoneEvent = %v，期望 %v", got, tc.want)
+				t.Fatalf("isBatchDoneEvent = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -267,41 +267,41 @@ func TestIsBatchDoneEvent(t *testing.T) {
 func TestReadNodeListToleratesRealWorldInput(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nodes.txt")
-	content := "# 这一批是 8 卡的\n10.0.0.9\n\ncn-2   # 第二台\n0123456789abcdef0123456789abcdef\n"
+	content := "# this batch is the 8-GPU ones\n10.0.0.9\n\ncn-2   # second node\n0123456789abcdef0123456789abcdef\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("写清单失败: %v", err)
+		t.Fatalf("writing the manifest failed: %v", err)
 	}
 	nodes, err := readNodeList(path)
 	if err != nil {
-		t.Fatalf("读清单失败: %v", err)
+		t.Fatalf("reading the manifest failed: %v", err)
 	}
 	want := []string{"10.0.0.9", "cn-2", "0123456789abcdef0123456789abcdef"}
 	if len(nodes) != len(want) {
-		t.Fatalf("节点 = %v，期望 %v", nodes, want)
+		t.Fatalf("nodes = %v, want %v", nodes, want)
 	}
 	for i := range want {
 		if nodes[i] != want[i] {
-			t.Fatalf("第 %d 个 = %q，期望 %q", i, nodes[i], want[i])
+			t.Fatalf("entry %d = %q, want %q", i, nodes[i], want[i])
 		}
 	}
 }
 
 func TestMoveNodeInput(t *testing.T) {
 	if _, err := moveNodeInput([]string{"cn-1"}, "f.txt"); err == nil || !isUsageErr(err) {
-		t.Fatalf("--node 与 --nodes 同时给应当是用法错误，实际 %v", err)
+		t.Fatalf("--node and --nodes together should be a usage error, got %v", err)
 	}
 	if _, err := moveNodeInput(nil, ""); err == nil || !isUsageErr(err) {
-		t.Fatalf("没给机器应当是用法错误，实际 %v", err)
+		t.Fatalf("no machine given should be a usage error, got %v", err)
 	}
 	if _, err := moveNodeInput([]string{"  ", ""}, ""); err == nil || !isUsageErr(err) {
-		t.Fatalf("只给空白应当是用法错误，实际 %v", err)
+		t.Fatalf("whitespace-only input should be a usage error, got %v", err)
 	}
 	got, err := moveNodeInput([]string{" cn-1 ", "cn-2"}, "")
 	if err != nil {
-		t.Fatalf("正常输入不该报错: %v", err)
+		t.Fatalf("valid input must not fail: %v", err)
 	}
 	if len(got) != 2 || got[0] != "cn-1" {
-		t.Fatalf("节点 = %v（应当去掉空白）", got)
+		t.Fatalf("nodes = %v (whitespace should be stripped)", got)
 	}
 }
 
@@ -311,16 +311,16 @@ func TestMoveFollowPrintsOnlyContractStates(t *testing.T) {
 	app, out, _ := moveApp()
 	started := map[string]time.Time{}
 	app.printEvent(&wire.Event{Node: "cn-1", Action: "join", State: string(contract.StateRunning), Unix: 100}, out, started)
-	app.printEvent(&wire.Event{Node: "cn-1", Action: "join", State: string(contract.StateFailed), Unix: 130, Message: "kubeadm 报错"}, out, started)
+	app.printEvent(&wire.Event{Node: "cn-1", Action: "join", State: string(contract.StateFailed), Unix: 130, Message: "kubeadm error"}, out, started)
 	got := out.String()
 	if !strings.Contains(got, "join …") {
-		t.Errorf("进行中应当打成一行省略号:\n%s", got)
+		t.Errorf("in-progress should be printed as a single ellipsis line:\n%s", got)
 	}
-	if !strings.Contains(got, "kubeadm 报错") {
-		t.Errorf("失败原因应当显示:\n%s", got)
+	if !strings.Contains(got, "kubeadm error") {
+		t.Errorf("the failure reason should be shown:\n%s", got)
 	}
 	if !strings.Contains(got, "30s") {
-		t.Errorf("耗时应当从进行中那一刻算起（30s）:\n%s", got)
+		t.Errorf("elapsed time should count from the in-progress moment (30s):\n%s", got)
 	}
 }
 
@@ -335,24 +335,24 @@ func TestMoveWithOmitsFromAndEchoesTheInferredOne(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "move.json")
 	hub := &fakeSubmitHub{
 		submitResp: &wire.SubmitResponse{BatchId: "b-9", Accepted: 1, FromCluster: "cluster-a"},
-		watchErr:   errors.New("--detach 不该订阅事件流"),
+		watchErr:   errors.New("--detach must not subscribe to the event stream"),
 	}
 	if err := app.moveWith(context.Background(), hub, moveRequest{
 		nodes: []string{"cn-1"}, to: "cluster-b", detach: true, reportFile: report,
 	}, 0); err != nil {
-		t.Fatalf("--detach 应当成功返回: %v", err)
+		t.Fatalf("--detach should return successfully: %v", err)
 	}
 	if got := hub.gotRequest.GetFromCluster(); got != "" {
-		t.Errorf("--from 缺省时请求里必须留空（推断在 hub 侧），实际 %q", got)
+		t.Errorf("when --from is omitted the request must leave it empty (inference is on the hub side), got %q", got)
 	}
 	if !strings.Contains(out.String(), "direction: cluster-a → cluster-b (source cluster inferred from machine membership)") {
-		t.Errorf("方向要用 hub 推断出来的值并标明是推断，实际:\n%s", out.String())
+		t.Errorf("the direction must use the hub-inferred value and be labelled as inferred, got:\n%s", out.String())
 	}
 	raw, err := os.ReadFile(report)
 	if err != nil {
-		t.Fatalf("读报告失败: %v", err)
+		t.Fatalf("reading the report failed: %v", err)
 	}
 	if !strings.Contains(string(raw), `"from": "cluster-a"`) {
-		t.Errorf("报告里记的方向必须是推断值，实际:\n%s", raw)
+		t.Errorf("the direction recorded in the report must be the inferred value, got:\n%s", raw)
 	}
 }

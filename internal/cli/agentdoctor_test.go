@@ -20,12 +20,12 @@ func TestAgentDoctorUsageErrors(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"没有给目标", []string{"agent", "doctor"}},
-		{"--node 与 --from-file 同时给", []string{"agent", "doctor", "--node", "cn-1", "--from-file", "n.txt"}},
-		{"--local 带 --node", []string{"agent", "doctor", "--local", "--node", "cn-1"}},
-		{"--local 带 --report", []string{"agent", "doctor", "--local", "--report", "r.json"}},
-		{"--local 带 --ssh-key", []string{"agent", "doctor", "--local", "--ssh-key", "/k"}},
-		{"--local 带 --dry-run", []string{"agent", "doctor", "--local", "--dry-run"}},
+		{"no target given", []string{"agent", "doctor"}},
+		{"--node and --from-file together", []string{"agent", "doctor", "--node", "cn-1", "--from-file", "n.txt"}},
+		{"--local with --node", []string{"agent", "doctor", "--local", "--node", "cn-1"}},
+		{"--local with --report", []string{"agent", "doctor", "--local", "--report", "r.json"}},
+		{"--local with --ssh-key", []string{"agent", "doctor", "--local", "--ssh-key", "/k"}},
+		{"--local with --dry-run", []string{"agent", "doctor", "--local", "--dry-run"}},
 	}
 	for _, c := range cases {
 		roleHome(t)
@@ -34,7 +34,7 @@ func TestAgentDoctorUsageErrors(t *testing.T) {
 		root.SetArgs(c.args)
 		err := root.ExecuteContext(context.Background())
 		if err == nil || !isUsageErr(err) {
-			t.Errorf("%s：应当是用法错误（退出码 2），实际 %v", c.name, err)
+			t.Errorf("%s: should be a usage error (exit code 2), got %v", c.name, err)
 		}
 	}
 }
@@ -46,10 +46,10 @@ func TestAgentServiceLocalRequiresLocalFlag(t *testing.T) {
 	root.SetArgs([]string{"agent", "service", "--action", "status"})
 	err := root.ExecuteContext(context.Background())
 	if err == nil || !isUsageErr(err) {
-		t.Fatalf("agent service 只有节点本机形态，缺 --local 应当是用法错误，实际 %v", err)
+		t.Fatalf("agent service only has the on-node form; missing --local should be a usage error, got %v", err)
 	}
 	if !strings.Contains(err.Error(), "--local") {
-		t.Errorf("错误里要说清要加什么：%v", err)
+		t.Errorf("the error must say what to add: %v", err)
 	}
 }
 
@@ -58,9 +58,9 @@ func TestServiceUsageErrors(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"--node 与 --in 同时给", []string{"service", "status", "--node", "cn-1", "--in", "cluster-a"}},
-		{"status 却给了 --lines", []string{"service", "status", "--lines", "20"}},
-		{"restart 却给了 --lines", []string{"service", "restart", "--lines", "20"}},
+		{"--node and --in together", []string{"service", "status", "--node", "cn-1", "--in", "cluster-a"}},
+		{"status given --lines", []string{"service", "status", "--lines", "20"}},
+		{"restart given --lines", []string{"service", "restart", "--lines", "20"}},
 	}
 	for _, c := range cases {
 		roleHome(t)
@@ -69,7 +69,7 @@ func TestServiceUsageErrors(t *testing.T) {
 		root.SetArgs(c.args)
 		err := root.ExecuteContext(context.Background())
 		if err == nil || !isUsageErr(err) {
-			t.Errorf("%s：应当是用法错误（退出码 2），实际 %v", c.name, err)
+			t.Errorf("%s: should be a usage error (exit code 2), got %v", c.name, err)
 		}
 	}
 }
@@ -86,7 +86,7 @@ func TestLifecycleCommandsRejectUnknownFlags(t *testing.T) {
 		root := app.NewRootCmd()
 		root.SetArgs(args)
 		if err := root.ExecuteContext(context.Background()); err == nil || !isUsageErr(err) {
-			t.Errorf("%v：应当是用法错误（退出码 2），实际 %v", args, err)
+			t.Errorf("%v: should be a usage error (exit code 2), got %v", args, err)
 		}
 	}
 }
@@ -94,22 +94,22 @@ func TestLifecycleCommandsRejectUnknownFlags(t *testing.T) {
 func TestDoctorErrMapsExitCodes(t *testing.T) {
 	healthy := &lifecycle.DoctorResult{Nodes: []lifecycle.DoctorNode{{
 		Host:   "cn-1",
-		Checks: []lifecycle.Check{{Name: "服务", State: lifecycle.StepDone}},
+		Checks: []lifecycle.Check{{Name: "service", State: lifecycle.StepDone}},
 	}}}
 	if err := doctorErr(healthy, nil); err != nil {
-		t.Errorf("全过应当返回 nil，得到 %v", err)
+		t.Errorf("all passing should return nil, got %v", err)
 	}
 	// 有 FAIL（含"没装"）：退 1，不是 5——机器好好的，要人去装/去修。
 	broken := &lifecycle.DoctorResult{Nodes: []lifecycle.DoctorNode{{
 		Host:   "cn-1",
-		Checks: []lifecycle.Check{{Name: "服务", State: lifecycle.StepFailed, Reason: "没在跑"}},
+		Checks: []lifecycle.Check{{Name: "service", State: lifecycle.StepFailed, Reason: "not running"}},
 	}}}
 	err := doctorErr(broken, nil)
 	if code, ok := exitCodeOf(err); ok && code == exitcode.NodeUnreachable {
-		t.Errorf("体检发现问题不该退 5：%v", err)
+		t.Errorf("a health-check finding should not exit 5: %v", err)
 	}
 	if err == nil {
-		t.Fatal("有 FAIL 必须返回错误")
+		t.Fatal("a FAIL must return an error")
 	}
 	// 只是连不上：退 5。
 	dead := &lifecycle.DoctorResult{Nodes: []lifecycle.DoctorNode{{
@@ -117,7 +117,7 @@ func TestDoctorErrMapsExitCodes(t *testing.T) {
 	}}}
 	code, ok := exitCodeOf(doctorErr(dead, nil))
 	if !ok || code != exitcode.NodeUnreachable {
-		t.Errorf("只是连不上应当退 %d，得到 code=%d ok=%v", exitcode.NodeUnreachable, code, ok)
+		t.Errorf("unreachable should exit %d, got code=%d ok=%v", exitcode.NodeUnreachable, code, ok)
 	}
 }
 
@@ -130,8 +130,8 @@ func TestAgentDoctorReportRecordsChecksAsSteps(t *testing.T) {
 				Host: "cn-1", MachineID: "0123456789abcdef0123456789abcdef",
 				Started: started, Finished: time.Now(),
 				Checks: []lifecycle.Check{
-					{Name: "服务", State: lifecycle.StepDone, Reason: "在跑"},
-					{Name: "接入自检", State: lifecycle.StepSkipped, Reason: "服务在跑，不重复拨号"},
+					{Name: "service", State: lifecycle.StepDone, Reason: "running"},
+					{Name: "enrollment self-check", State: lifecycle.StepSkipped, Reason: "service running, no redundant dial"},
 				},
 			},
 			{
@@ -142,26 +142,26 @@ func TestAgentDoctorReportRecordsChecksAsSteps(t *testing.T) {
 	}
 	rep := newAgentDoctorReport(res, nil, started)
 	if rep.Kind != ReportKindAgentDoctor || rep.Schema != ReportSchema {
-		t.Fatalf("报告头不对：%+v", rep)
+		t.Fatalf("report header is wrong: %+v", rep)
 	}
 	first := rep.Operations[0]
 	if first.Action != ActionDoctor {
-		t.Errorf("action 应当是 %q（契约 §4 的词表）：%q", ActionDoctor, first.Action)
+		t.Errorf("action should be %q (contract §4 vocabulary): %q", ActionDoctor, first.Action)
 	}
 	if first.Result != lifecycle.StepDone || len(first.Steps) != 2 {
-		t.Errorf("体检项要进 steps[]：%+v", first)
+		t.Errorf("check items must go into steps[]: %+v", first)
 	}
 	if first.Steps[1].State != lifecycle.StepSkipped {
-		t.Error("skip 必须原样保留（把没查的说成查过就是假阴性）")
+		t.Error("skip must be kept as-is (calling an unchecked item checked is a false negative)")
 	}
 	if first.Changed {
-		t.Error("体检不改东西：changed 必须恒为 false")
+		t.Error("doctor changes nothing: changed must always be false")
 	}
 	if rep.Operations[1].Result != lifecycle.StepSkipped {
-		t.Errorf("连不上的机器记 skipped：%+v", rep.Operations[1])
+		t.Errorf("unreachable machines are recorded as skipped: %+v", rep.Operations[1])
 	}
 	if _, err := json.Marshal(rep); err != nil {
-		t.Fatalf("报告要能序列化: %v", err)
+		t.Fatalf("the report must serialize: %v", err)
 	}
 }
 
@@ -180,10 +180,10 @@ func TestNewServiceReportMapsActions(t *testing.T) {
 		}
 		rep := newServiceReport(verb, []string{"cn-1"}, res, nil, time.Now())
 		if rep.Kind != ReportKindService {
-			t.Errorf("%s：kind 应当是 %q", verb, ReportKindService)
+			t.Errorf("%s: kind should be %q", verb, ReportKindService)
 		}
 		if rep.Operations[0].Action != want {
-			t.Errorf("%s：action 应当是 %q，得到 %q", verb, want, rep.Operations[0].Action)
+			t.Errorf("%s: action should be %q, got %q", verb, want, rep.Operations[0].Action)
 		}
 	}
 }
@@ -191,20 +191,20 @@ func TestNewServiceReportMapsActions(t *testing.T) {
 func TestServiceErrMapsExitCodes(t *testing.T) {
 	ok := &lifecycle.ServiceResult{Nodes: []lifecycle.ServiceNodeResult{{Host: "cn-1"}}}
 	if err := serviceErr(ok, nil); err != nil {
-		t.Errorf("全成功应当 nil：%v", err)
+		t.Errorf("all success should be nil: %v", err)
 	}
 	dead := &lifecycle.ServiceResult{Nodes: []lifecycle.ServiceNodeResult{
 		{Host: "cn-1", Unreachable: true, Err: errors.New("ssh: no route to host")},
 	}}
 	code, ok2 := exitCodeOf(serviceErr(dead, nil))
 	if !ok2 || code != exitcode.NodeUnreachable {
-		t.Errorf("只有连不上应当退 %d：code=%d ok=%v", exitcode.NodeUnreachable, code, ok2)
+		t.Errorf("only unreachable should exit %d: code=%d ok=%v", exitcode.NodeUnreachable, code, ok2)
 	}
 	mixed := &lifecycle.ServiceResult{Nodes: []lifecycle.ServiceNodeResult{
 		{Host: "cn-1", Unreachable: true, Err: errors.New("ssh: no route to host")},
-		{Host: "cn-2", Err: errors.New("systemctl restart 失败")},
+		{Host: "cn-2", Err: errors.New("systemctl restart failed")},
 	}}
 	if code, ok := exitCodeOf(serviceErr(mixed, nil)); ok && code == exitcode.NodeUnreachable {
-		t.Errorf("混着失败必须优先报 1（有机器被碰过）：%d", code)
+		t.Errorf("mixed failures must report 1 first (a machine was touched): %d", code)
 	}
 }

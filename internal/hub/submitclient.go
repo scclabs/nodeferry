@@ -33,7 +33,7 @@ func (unixClientCreds) ClientHandshake(ctx context.Context, _ string, conn net.C
 }
 
 func (unixClientCreds) ServerHandshake(conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
-	return nil, nil, fmt.Errorf("提交面客户端不做服务端握手")
+	return nil, nil, fmt.Errorf("submit-plane client does not perform server-side handshake")
 }
 
 func (unixClientCreds) Info() credentials.ProtocolInfo {
@@ -59,7 +59,7 @@ func DialSubmit(ctx context.Context, socketPath string) (*grpc.ClientConn, error
 		grpc.WithTransportCredentials(unixClientCreds{}),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("构造提交面连接失败（%s）: %w", socketPath, err)
+		return nil, fmt.Errorf("failed to construct submit-plane connection (%s): %w", socketPath, err)
 	}
 	// 主动做一次连通性探测：`NewClient` 是惰性的，不探的话"hub 没在跑"会等到第一次
 	// RPC 才暴露，而调用方那时已经在准备参数、打印进度了——退出码 4 必须尽早出现。
@@ -67,7 +67,7 @@ func DialSubmit(ctx context.Context, socketPath string) (*grpc.ClientConn, error
 	defer cancelProbe()
 	if _, err := wire.NewHubSubmitClient(conn).Status(probeCtx, &wire.StatusRequest{}); err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("连不上 hub 的提交面 %s: %w", socketPath, err)
+		return nil, fmt.Errorf("cannot reach hub submit plane %s: %w", socketPath, err)
 	}
 	return conn, nil
 }

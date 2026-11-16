@@ -39,7 +39,7 @@ func (r *svcRunner) Run(_ context.Context, argv []string) (string, error) {
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, append([]string(nil), argv...))
 	if len(argv) == 0 {
-		return "", errors.New("空命令")
+		return "", errors.New("empty command")
 	}
 	switch {
 	case argv[0] == "systemctl" && len(argv) > 1 && argv[1] == "status":
@@ -101,10 +101,10 @@ func TestServiceStatusLocalInactiveIsStillAnAnswer(t *testing.T) {
 	run := &svcRunner{statusOut: "nodeferry-agent.service - Nodeferry agent\n   Active: inactive (dead)", statusErr: exitStatus(3)}
 	out, err := AgentServiceLocal(context.Background(), ServiceOptions{Action: ServiceStatus, Unit: systemd.AgentUnit, Runner: run})
 	if err != nil {
-		t.Fatalf("单元没在跑不是命令失败（现状不好也是成功回答）: %v", err)
+		t.Fatalf("a stopped unit is not a command failure (a bad state is still a successful answer): %v", err)
 	}
 	if !strings.Contains(out, "inactive") || !strings.Contains(out, "Active: inactive") {
-		t.Errorf("要把状态原文与结论都给出来：%s", out)
+		t.Errorf("must give both the raw status and the conclusion：%s", out)
 	}
 }
 
@@ -112,17 +112,17 @@ func TestServiceStatusLocalAbsentUnit(t *testing.T) {
 	run := &svcRunner{statusErr: exitStatus(4)}
 	_, err := AgentServiceLocal(context.Background(), ServiceOptions{Action: ServiceStatus, Unit: systemd.AgentUnit, Runner: run})
 	if err == nil {
-		t.Fatal("单元不存在要报出来（这台机器还没装）")
+		t.Fatal("a missing unit must be reported (this machine is not installed)")
 	}
 	if !strings.Contains(err.Error(), "agent install") {
-		t.Errorf("错误里要写清下一步怎么装：%v", err)
+		t.Errorf("the error must say how to install next：%v", err)
 	}
 }
 
 func TestServiceStatusLocalReportsUnavailableSystemd(t *testing.T) {
 	run := &svcRunner{statusErr: errors.New("exec: \"systemctl\": executable file not found in $PATH")}
 	if _, err := AgentServiceLocal(context.Background(), ServiceOptions{Action: ServiceStatus, Unit: systemd.AgentUnit, Runner: run}); err == nil {
-		t.Fatal("systemctl 都跑不了时必须失败（不能默默当成 inactive）")
+		t.Fatal("must fail when systemctl cannot run at all (must not silently count as inactive)")
 	}
 }
 
@@ -130,24 +130,24 @@ func TestServiceRestartLocalWaitsForActive(t *testing.T) {
 	run := &svcRunner{becomeActive: true}
 	out, err := AgentServiceLocal(context.Background(), ServiceOptions{Action: ServiceRestart, Unit: systemd.AgentUnit, Runner: run, Wait: 500 * time.Millisecond})
 	if err != nil {
-		t.Fatalf("重启失败: %v", err)
+		t.Fatalf("restart failed: %v", err)
 	}
 	if !run.has("systemctl", "restart", systemd.AgentUnit) {
-		t.Error("要真的调 systemctl restart")
+		t.Error("must actually call systemctl restart")
 	}
 	if !strings.Contains(out, "active") {
-		t.Errorf("结论要说清它现在在跑：%s", out)
+		t.Errorf("the conclusion must say it is running now：%s", out)
 	}
 }
 
 func TestServiceRestartLocalReportsNotActiveWithJournal(t *testing.T) {
-	run := &svcRunner{becomeActive: false, journal: "agent[1]: token 非法"}
+	run := &svcRunner{becomeActive: false, journal: "agent[1]: invalid token"}
 	_, err := AgentServiceLocal(context.Background(), ServiceOptions{Action: ServiceRestart, Unit: systemd.AgentUnit, Runner: run, Wait: 200 * time.Millisecond})
 	if err == nil {
-		t.Fatal("重启后没起来必须失败（systemctl 返回 0 不代表服务好了）")
+		t.Fatal("not coming up after restart must fail (systemctl returning 0 does not mean the service is healthy)")
 	}
 	if !strings.Contains(err.Error(), "active") {
-		t.Errorf("错误要说清“没变成 active”：%v", err)
+		t.Errorf("error must say 'did not become active'：%v", err)
 	}
 }
 
@@ -155,13 +155,13 @@ func TestServiceLogsLocalReturnsJournalText(t *testing.T) {
 	run := &svcRunner{journal: "line1\nline2"}
 	out, err := AgentServiceLocal(context.Background(), ServiceOptions{Action: ServiceLogs, Unit: systemd.AgentUnit, Runner: run, Lines: 20})
 	if err != nil {
-		t.Fatalf("取日志失败: %v", err)
+		t.Fatalf("failed to fetch logs: %v", err)
 	}
 	if !strings.Contains(out, "line2") {
-		t.Errorf("日志原文就是交付物：%s", out)
+		t.Errorf("the raw log text is the deliverable：%s", out)
 	}
 	if !run.has("journalctl", "-u", systemd.AgentUnit, "-n", "20") {
-		t.Error("要按 --lines 取行数")
+		t.Error("must fetch by --lines")
 	}
 }
 
@@ -172,16 +172,16 @@ func TestServiceLogsPrefersRunLogFile(t *testing.T) {
 		Action: ServiceLogs, Unit: systemd.HubUnit, Runner: run, Lines: 20, LogFile: "/root/.nodeferry/logs/hub-2026-11-20.log",
 	})
 	if err != nil {
-		t.Fatalf("取日志失败: %v", err)
+		t.Fatalf("failed to fetch logs: %v", err)
 	}
 	if !strings.Contains(out, "hub line B") || strings.Contains(out, "systemd noise") {
-		t.Errorf("应读运行日志文件而不是 journal：%s", out)
+		t.Errorf("should read the run log file rather than the journal：%s", out)
 	}
 	if !strings.Contains(out, "# source: /root/.nodeferry/logs/hub-2026-11-20.log") {
-		t.Errorf("要标明来源：%s", out)
+		t.Errorf("must state the source：%s", out)
 	}
 	if !run.has("tail", "-n", "20", "/root/.nodeferry/logs/hub-2026-11-20.log") {
-		t.Error("要按 --lines 取尾部")
+		t.Error("must take the tail by --lines")
 	}
 }
 
@@ -192,19 +192,19 @@ func TestServiceLogsFallsBackToJournalWhenFileMissing(t *testing.T) {
 		Action: ServiceLogs, Unit: systemd.HubUnit, Runner: run, Lines: 20, LogFile: "/root/.nodeferry/logs/hub-x.log",
 	})
 	if err != nil {
-		t.Fatalf("回退 journal 不应报错: %v", err)
+		t.Fatalf("journal fallback should not error: %v", err)
 	}
 	if !strings.Contains(out, "bad config") {
-		t.Errorf("回退时要带上 journal 原文：%s", out)
+		t.Errorf("fallback must include the raw journal text：%s", out)
 	}
 	if !strings.Contains(out, "run log file does not exist yet") {
-		t.Errorf("回退要说明来源：%s", out)
+		t.Errorf("fallback must state the source：%s", out)
 	}
 }
 
 func TestServiceRejectsUnknownAction(t *testing.T) {
 	if _, err := AgentServiceLocal(context.Background(), ServiceOptions{Action: "reload", Runner: &svcRunner{}}); err == nil {
-		t.Fatal("不认识的动作要拒绝")
+		t.Fatal("unknown actions must be refused")
 	}
 }
 
@@ -230,7 +230,7 @@ func (n *fakeServiceNode) RunStdin(_ context.Context, argv []string, _ []byte) (
 func (n *fakeServiceNode) Push(context.Context, string, string) error { return nil }
 
 func TestAgentServiceBuildsWhitelistedRemoteArgv(t *testing.T) {
-	node := &fakeServiceNode{out: "单元 x：active / enabled"}
+	node := &fakeServiceNode{out: "unit x: active / enabled"}
 	res, err := AgentService(context.Background(), ServiceRunOptions{
 		Targets:    []string{"cn-1"},
 		Action:     ServiceLogs,
@@ -239,20 +239,20 @@ func TestAgentServiceBuildsWhitelistedRemoteArgv(t *testing.T) {
 		OpenNode:   func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("执行失败: %v", err)
+		t.Fatalf("execution failed: %v", err)
 	}
 	want := []string{"/root/.nodeferry/bin/nodeferry", "agent", "service", "--local", "--action", "logs", "--lines", "20"}
 	got := node.commands[0]
 	if len(got) != len(want) {
-		t.Fatalf("远程 argv 不对：%v", got)
+		t.Fatalf("remote argv wrong：%v", got)
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Fatalf("远程 argv 第 %d 项应当是 %q：%v", i, want[i], got)
+			t.Fatalf("remote argv item %d should be %q：%v", i, want[i], got)
 		}
 	}
 	if res.Nodes[0].Output == "" || res.Failed() {
-		t.Errorf("节点输出要带回来：%+v", res.Nodes[0])
+		t.Errorf("node output must be returned：%+v", res.Nodes[0])
 	}
 }
 
@@ -264,9 +264,9 @@ func TestAgentServiceMarksUnreachable(t *testing.T) {
 		OpenNode: func(string) NodeSession { return &fakeServiceNode{err: dead} },
 	})
 	if err != nil {
-		t.Fatalf("执行失败: %v", err)
+		t.Fatalf("execution failed: %v", err)
 	}
 	if !res.Unreachable() || !res.Failed() {
-		t.Errorf("连不上要单独记：%+v", res.Nodes[0])
+		t.Errorf("unreachable must be recorded separately：%+v", res.Nodes[0])
 	}
 }

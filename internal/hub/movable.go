@@ -122,7 +122,7 @@ func cooldownRemainingOf(node *corev1.Node, cooldown time.Duration, now time.Tim
 	if left <= 0 {
 		return nil
 	}
-	secs := int64((left + time.Second - 1) / time.Second) // 向上取整
+	secs := int64((left + time.Second - 1) / time.Second) // round up
 	return &secs
 }
 

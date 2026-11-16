@@ -40,7 +40,7 @@ func (r *agentRunner) Run(_ context.Context, argv []string) (string, error) {
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, append([]string(nil), argv...))
 	if len(argv) == 0 {
-		return "", errors.New("空命令")
+		return "", errors.New("empty command")
 	}
 	switch {
 	case argv[0] == "systemctl" && len(argv) > 1 && argv[1] == "--version":
@@ -62,12 +62,12 @@ func (r *agentRunner) Run(_ context.Context, argv []string) (string, error) {
 		return "", nil
 	case len(argv) > 2 && argv[1] == "agent" && argv[2] == "run":
 		if r.checkEr != nil {
-			return "agent 自检输出", r.checkEr
+			return "agent self-check output", r.checkEr
 		}
 		if r.certOn != nil {
 			r.certOn()
 		}
-		return "已接入 hub", nil
+		return "enrolled with hub", nil
 	}
 	return "", nil
 }
@@ -197,7 +197,7 @@ func (f *agentFixture) opts(run Runner) LocalOptions {
 // selfBinary 造一份"刚被推上来的二进制"：内容随意，但它必须真的存在（要算 sha256、要复制）。
 func (f *agentFixture) selfBinary() string {
 	p := filepath.Join(filepath.Dir(f.idFile), "nodeferry-pushed")
-	_ = os.WriteFile(p, []byte("#!/bin/sh\n# 假二进制：只用来验证“内容一致就不重写”\n"), 0o755)
+	_ = os.WriteFile(p, []byte("#!/bin/sh\n# fake binary: only used to verify identical content is not rewritten\n"), 0o755)
 	return p
 }
 
@@ -205,58 +205,58 @@ func TestAgentInstallLocalEndToEnd(t *testing.T) {
 	f := newAgentFixture(t)
 	run := &agentRunner{certOn: func() {
 		if err := os.WriteFile(f.certPath, []byte("-----BEGIN CERTIFICATE-----\n"), 0o600); err != nil {
-			t.Errorf("写 agent.crt: %v", err)
+			t.Errorf("write agent.crt: %v", err)
 		}
 	}}
 
 	res, err := AgentInstallLocal(context.Background(), f.opts(run))
 	if err != nil {
-		t.Fatalf("安装失败: %v", err)
+		t.Fatalf("install failed: %v", err)
 	}
 	if !res.Changed() {
-		t.Error("全新节点上应当报告有改动")
+		t.Error("a fresh node should report changes")
 	}
 	if !res.SelfChecked {
-		t.Error("服务原本没在跑时应当跑一次 `agent run --once` 作接入自检")
+		t.Error("when the service was not running, should run once `agent run --once` as the enroll self-check")
 	}
 	if !res.Enrolled {
-		t.Error("自检成功后应当报告已入网（agent.crt 存在）")
+		t.Error("after a successful self-check it should report enrolled (agent.crt exists)")
 	}
 	if res.Service != ServiceActive {
-		t.Errorf("服务状态应为 %s，得到 %q（%s）", ServiceActive, res.Service, res.ServiceReason)
+		t.Errorf("service state should be %s, got %q (%s)", ServiceActive, res.Service, res.ServiceReason)
 	}
 	if res.MachineID != f.machineID {
-		t.Errorf("machine-id 应取自本机：want %s got %s", f.machineID, res.MachineID)
+		t.Errorf("machine-id should come from this machine：want %s got %s", f.machineID, res.MachineID)
 	}
 
 	// 二进制：内容一致（payload.Install 用 sha256 比对），且落在约定位置。
 	bin := filepath.Join(f.home, ".nodeferry", "bin", systemd.BinaryName)
 	if got, err := os.ReadFile(bin); err != nil || string(got) != mustRead(t, f.selfBinary()) {
-		t.Errorf("装好的二进制内容不对: %v", err)
+		t.Errorf("installed binary content is wrong: %v", err)
 	}
 	// 凭据：0600（它是身份本体）。
 	info, err := os.Stat(filepath.Join(f.home, ".nodeferry", "enroll.yaml"))
 	if err != nil {
-		t.Fatalf("凭据没落盘: %v", err)
+		t.Fatalf("credential not written to disk: %v", err)
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("凭据权限应为 0600，得到 %o", perm)
+		t.Errorf("credential permission should be 0600, got %o", perm)
 	}
 	// agent.yaml：hub 地址取自凭据（不另立一份来源）。
 	cfg, err := os.ReadFile(filepath.Join(f.home, ".nodeferry", "agent.yaml"))
 	if err != nil {
-		t.Fatalf("agent.yaml 没落盘: %v", err)
+		t.Fatalf("agent.yaml not written: %v", err)
 	}
 	if !strings.Contains(string(cfg), f.hub) {
-		t.Errorf("agent.yaml 里应当有 hub 地址 %s：\n%s", f.hub, cfg)
+		t.Errorf("agent.yaml should contain hub address %s：\n%s", f.hub, cfg)
 	}
 	// 单元：落在指定目录，且 ExecStart 指向刚装好的那份二进制。
 	unit, err := os.ReadFile(filepath.Join(f.unitDir, systemd.AgentUnit))
 	if err != nil {
-		t.Fatalf("单元没落盘: %v", err)
+		t.Fatalf("unit not written: %v", err)
 	}
 	if !strings.Contains(string(unit), bin+" agent run") {
-		t.Errorf("单元的 ExecStart 应当指向 %s：\n%s", bin, unit)
+		t.Errorf("the unit's ExecStart should point to %s：\n%s", bin, unit)
 	}
 }
 
@@ -264,23 +264,23 @@ func TestAgentInstallLocalRerunChangesNothing(t *testing.T) {
 	f := newAgentFixture(t)
 	first := &agentRunner{certOn: func() { _ = os.WriteFile(f.certPath, []byte("cert"), 0o600) }}
 	if _, err := AgentInstallLocal(context.Background(), f.opts(first)); err != nil {
-		t.Fatalf("第一次安装失败: %v", err)
+		t.Fatalf("first install failed: %v", err)
 	}
 
-	second := &agentRunner{active: true} // 服务已经在跑
+	second := &agentRunner{active: true} // service already running
 	res, err := AgentInstallLocal(context.Background(), f.opts(second))
 	if err != nil {
-		t.Fatalf("重跑失败: %v", err)
+		t.Fatalf("rerun failed: %v", err)
 	}
 	if res.Changed() {
-		t.Errorf("重跑不该改动任何东西：binary=%v token=%v config=%v unit=%v",
+		t.Errorf("rerun should change nothing：binary=%v token=%v config=%v unit=%v",
 			res.BinaryChanged, res.TokenChanged, res.ConfigChanged, res.UnitChanged)
 	}
 	if res.SelfChecked {
-		t.Error("服务已经在跑时不该再跑 `agent run --once`（那会与在跑的 agent 抢同一条会话）")
+		t.Error("should not run again while the service is running `agent run --once` (it would contend with the running agent for the same session)")
 	}
 	if second.has("systemctl", "restart", systemd.AgentUnit) {
-		t.Error("本轮无改动且服务在跑，不该重启服务")
+		t.Error("no changes this round and the service is running: should not restart the service")
 	}
 	sawLatest := false
 	for _, s := range res.Steps {
@@ -289,7 +289,7 @@ func TestAgentInstallLocalRerunChangesNothing(t *testing.T) {
 		}
 	}
 	if !sawLatest {
-		t.Errorf("重跑应当逐项报\"已是最新\"：%v", res.Steps)
+		t.Errorf("rerun should report each item as \"already up to date\"：%v", res.Steps)
 	}
 }
 
@@ -297,18 +297,18 @@ func TestAgentInstallLocalDryRunWritesNothing(t *testing.T) {
 	f := newAgentFixture(t)
 	run := &agentRunner{}
 	opts := f.opts(run)
-	opts.Token = nil // 探测不需要凭据
+	opts.Token = nil // probing needs no credential
 	opts.DryRun = true
 
 	res, err := AgentInstallLocal(context.Background(), opts)
 	if err != nil {
-		t.Fatalf("dry-run 失败: %v", err)
+		t.Fatalf("dry-run failed: %v", err)
 	}
 	if res.Changed() {
-		t.Error("dry-run 不该报告改动")
+		t.Error("dry-run should not report changes")
 	}
 	if res.Probe.MachineID != f.machineID || res.Probe.Unit != UnitAbsent || res.Probe.Installed {
-		t.Errorf("dry-run 应当只报现状：%+v", res.Probe)
+		t.Errorf("dry-run should only report current state：%+v", res.Probe)
 	}
 	for _, p := range []string{
 		filepath.Join(f.home, ".nodeferry", "bin", systemd.BinaryName),
@@ -317,11 +317,11 @@ func TestAgentInstallLocalDryRunWritesNothing(t *testing.T) {
 		filepath.Join(f.unitDir, systemd.AgentUnit),
 	} {
 		if _, err := os.Stat(p); err == nil {
-			t.Errorf("dry-run 不该写出 %s", p)
+			t.Errorf("dry-run should not write %s", p)
 		}
 	}
 	if run.has("systemctl", "restart", systemd.AgentUnit) {
-		t.Error("dry-run 不该动服务")
+		t.Error("dry-run should not touch the service")
 	}
 }
 
@@ -330,7 +330,7 @@ func TestAgentInstallLocalWithoutTokenRefuses(t *testing.T) {
 	opts := f.opts(&agentRunner{})
 	opts.Token = nil
 	if _, err := AgentInstallLocal(context.Background(), opts); err == nil {
-		t.Fatal("没有凭据时必须拒绝：hub 地址与信任锚都从凭据来")
+		t.Fatal("must refuse without a credential: hub address and trust anchor both come from the credential")
 	}
 }
 
@@ -339,10 +339,10 @@ func TestAgentInstallLocalSelfCheckFailureFailsInstall(t *testing.T) {
 	run := &agentRunner{checkEr: errors.New("connection refused")}
 	_, err := AgentInstallLocal(context.Background(), f.opts(run))
 	if err == nil {
-		t.Fatal("接入自检失败必须让整条命令失败：装完却连不上等于没装好")
+		t.Fatal("an enroll self-check failure must fail the whole command: installed but unreachable means not installed properly")
 	}
 	if !strings.Contains(err.Error(), "enrollment self-check failed") {
-		t.Errorf("错误文本要指出是哪一步：%v", err)
+		t.Errorf("the error text must say which step：%v", err)
 	}
 }
 
@@ -350,10 +350,10 @@ func TestProbeTextRoundTrip(t *testing.T) {
 	p := Probe{MachineID: "0123456789abcdef0123456789abcdef", Installed: true, Enrolled: false, Unit: UnitActive}
 	got, err := ParseProbe(p.Text())
 	if err != nil {
-		t.Fatalf("解析自己渲染的输出失败: %v", err)
+		t.Fatalf("failed to parse own rendered output: %v", err)
 	}
 	if got != p {
-		t.Errorf("往返不一致：want %+v got %+v", p, got)
+		t.Errorf("round trip mismatch: want %+v got %+v", p, got)
 	}
 }
 
@@ -365,10 +365,10 @@ func TestProbeChangedIsOptionalAndAuthoritative(t *testing.T) {
 	// 旧二进制：四行，没有 changed。
 	old, err := ParseProbe(base.Text())
 	if err != nil {
-		t.Fatalf("缺 changed 时不该报错（更旧的节点也要能回话）：%v", err)
+		t.Fatalf("missing changed should not error (older nodes must still answer)：%v", err)
 	}
 	if old.Changed != nil {
-		t.Errorf("节点没报 changed 时应当是「不知道」（nil），得到 %v", *old.Changed)
+		t.Errorf("when the node does not report changed it should be 'unknown' (nil), got %v", *old.Changed)
 	}
 
 	// 新二进制：报了就以它为准。
@@ -377,21 +377,21 @@ func TestProbeChangedIsOptionalAndAuthoritative(t *testing.T) {
 	withChanged.Changed = &yes
 	got, err := ParseProbe(withChanged.Text())
 	if err != nil {
-		t.Fatalf("解析带 changed 的输出失败: %v", err)
+		t.Fatalf("failed to parse output with changed: %v", err)
 	}
 	if got.Changed == nil || !*got.Changed {
-		t.Fatalf("changed=true 没解析出来：%+v", got)
+		t.Fatalf("changed=true was not parsed：%+v", got)
 	}
 
 	// 节点说没改动，就压过本机那四个标志位（本机那条路才用它们）。
 	local := &LocalResult{BinaryChanged: true, Probe: Probe{Changed: boolPtrFalse()}}
 	if local.Changed() {
-		t.Error("节点报 changed=false 时必须听节点的")
+		t.Error("when the node reports changed=false, trust the node")
 	}
 	// 节点没报时，退回本机的标志位。
 	fallback := &LocalResult{BinaryChanged: true}
 	if !fallback.Changed() {
-		t.Error("节点没报 changed 时要用本机标志位判断")
+		t.Error("when the node does not report changed, use the local flags")
 	}
 }
 
@@ -402,17 +402,17 @@ func TestParseProbeRejectsBrokenOutput(t *testing.T) {
 		name string
 		in   string
 	}{
-		{"未知键", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nfuture=1\n"},
-		{"缺键", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\n"},
-		{"重复键", "machineId=0123456789abcdef0123456789abcdef\nmachineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\n"},
-		{"machine-id 非法", "machineId=cn-1\ninstalled=false\nenrolled=false\nunit=absent\n"},
-		{"不是键值行", "nodeferry: 装好了\n"},
-		{"changed 不是布尔", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nchanged=yes\n"},
-		{"unit 取值非法", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=running\n"},
+		{"unknown key", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nfuture=1\n"},
+		{"missing key", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\n"},
+		{"duplicate key", "machineId=0123456789abcdef0123456789abcdef\nmachineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\n"},
+		{"invalid machine-id", "machineId=cn-1\ninstalled=false\nenrolled=false\nunit=absent\n"},
+		{"not a key=value line", "nodeferry: installed\n"},
+		{"changed not a bool", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nchanged=yes\n"},
+		{"invalid unit value", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=running\n"},
 	}
 	for _, c := range cases {
 		if _, err := ParseProbe(c.in); err == nil {
-			t.Errorf("%s：应当报错，但通过了", c.name)
+			t.Errorf("%s：should error but passed", c.name)
 		}
 	}
 }

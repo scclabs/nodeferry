@@ -182,8 +182,8 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 	if len(cfg.Clusters) == 0 {
-		return nil, errors.New("hub 配置里没有任何集群：迁移必须知道\"从哪来、到哪去\"，" +
-			"先跑 `nodeferry config init <kubeconfig>` 把集群登记进来（契约 contract-identity-protocol.md §5）")
+		return nil, errors.New("no clusters in hub config: migration must know \"where from and where to\", " +
+			"first run `nodeferry config init <kubeconfig>` to register the clusters (contract contract-identity-protocol.md §5)")
 	}
 	reg, err := registry.New(cfg.Clusters)
 	if err != nil {
@@ -191,11 +191,11 @@ func New(opts Options) (*Server, error) {
 	}
 	ca, err := identity.LoadCA(cfg.PKI.CACert, cfg.PKI.CAKey)
 	if err != nil {
-		return nil, fmt.Errorf("加载 hub CA 失败（先跑 `nodeferry ca init`）: %w", err)
+		return nil, fmt.Errorf("failed to load hub CA (run `nodeferry ca init` first): %w", err)
 	}
 	caPEM, err := os.ReadFile(cfg.PKI.CACert)
 	if err != nil {
-		return nil, fmt.Errorf("读 hub CA 证书 %s 失败: %w", cfg.PKI.CACert, err)
+		return nil, fmt.Errorf("failed to read hub CA certificate %s: %w", cfg.PKI.CACert, err)
 	}
 
 	allowed, allowedText := cfg.Identity.AllowedNetworks()
@@ -250,12 +250,12 @@ func (s *Server) NodeView(machineID string) (NodeView, bool) { return s.sessions
 func (s *Server) TLSConfig() (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey)
 	if err != nil {
-		return nil, fmt.Errorf("加载 hub 服务端证书 %s / 私钥 %s 失败: %w（先跑 `nodeferry ca init`；两者必须成对）",
+		return nil, fmt.Errorf("failed to load hub server certificate %s / key %s: %w (run `nodeferry ca init` first; the two must be a matching pair)",
 			s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey, err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(s.caPEM) {
-		return nil, fmt.Errorf("hub CA 证书 %s 解析不出任何证书：客户端链校验会退化成拒绝所有 agent", s.cfg.PKI.CACert)
+		return nil, fmt.Errorf("hub CA certificate %s yields no certificates: client chain validation would degrade into rejecting every agent", s.cfg.PKI.CACert)
 	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -296,21 +296,21 @@ func (s *Server) Serve(ctx context.Context) error {
 		// 门禁没开这件事必须**可见**：留空是允许的（很多环境下节点网段本来就只靠证书信任），
 		// 但"我们以为它开着"才是安全事故的开始。
 		s.log.Warn("enrollment CIDR gate is disabled (identity.allowedCIDRs is empty): any peer holding valid credentials can enroll from any network; " +
-			"若节点网段固定，建议配上它——身份仍由 machine-id 承担，这道门禁只防串台")
+			"if the node subnet is fixed, consider setting it: identity is still carried by machine-id; this gate only guards against cross-talk")
 	} else {
 		s.log.Info("enrollment CIDR gate enabled", "allowedCIDRs", s.allowedText)
 	}
 	addr := s.cfg.Listen.Addr()
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("%w\n排查：%s", err, listenHint(err, s.cfg.Listen))
+		return fmt.Errorf("%w\nhint: %s", err, listenHint(err, s.cfg.Listen))
 	}
 	// 打印的是**生效值**而不是配置原文：留空 = 跟随 hub 自身版本，这一层说反了会让人在
 	// "hub 升完、节点还是旧版本"的现场（真机遇到过）查错方向——日志里只看到 minAgentVersion=""
 	// 时，没人能判断那是"跟随自身"还是"没配"。
 	minAgent, err := s.cfg.EffectiveMinAgentVersion(version.Version)
 	if err != nil {
-		minAgent = "（配置不可用：" + err.Error() + "）"
+		minAgent = "(config unavailable: " + err.Error() + ")"
 	}
 	s.log.Info("hub listening", "addr", addr, "minAgentVersion", minAgent)
 	return s.ServeListener(ctx, lis)
@@ -320,13 +320,13 @@ func (s *Server) Serve(ctx context.Context) error {
 func listenHint(err error, l rolecfg.Listen) string {
 	switch {
 	case errors.Is(err, syscall.EADDRINUSE):
-		return fmt.Sprintf("地址 %s 已被占用：这台机器上已有进程在监听它（`lsof -nP -iTCP:%d -sTCP:LISTEN` 查是谁）。"+
-			"若那是另一个 hub，先确认它是不是你要的那个——两个 hub 抢同一个提交面会让 move 提交到其中一个却以为只有一个", l.Addr(), l.Port)
+		return fmt.Sprintf("address %s is already in use: a process on this machine is already listening on it (use `lsof -nP -iTCP:%d -sTCP:LISTEN` to find out who). "+
+			"if that is another hub, first confirm whether it is the one you want: two hubs competing for the same submit plane causes move to submit to one of them while believing there is only one", l.Addr(), l.Port)
 	case errors.Is(err, syscall.EADDRNOTAVAIL):
-		return fmt.Sprintf("地址 %s 不属于本机任何网卡：listen.address 必须是**本机持有**且节点能连到的 IP（契约 §4 要求 IP 字面量，"+
-			"不写 0.0.0.0 也不写域名），先 `ip addr` 核对一遍", l.Addr())
+		return fmt.Sprintf("address %s does not belong to any local network interface: listen.address must be an IP **held by this machine** and reachable by nodes (contract §4 requires a literal IP, "+
+			"do not write 0.0.0.0 or a hostname); first verify with `ip addr`", l.Addr())
 	default:
-		return "核对 nodeferry.yaml 的 listen.address / listen.port（必须是本机持有的具体 IP，端口默认 27443）以及本进程的权限"
+		return "check listen.address / listen.port in nodeferry.yaml (must be a specific IP held by this machine; port defaults to 27443) and this process's permissions"
 	}
 }
 
@@ -345,7 +345,7 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 	select {
 	case err := <-done:
 		if err != nil {
-			return fmt.Errorf("hub 服务退出: %w", err)
+			return fmt.Errorf("hub service exited: %w", err)
 		}
 		return nil
 	case <-ctx.Done():

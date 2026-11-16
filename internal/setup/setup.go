@@ -82,7 +82,7 @@ type Options struct {
 // 共用，都会在这里被拦住，而不是等到真正搬节点时才发现。
 func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Resolved, error) {
 	if len(kubeconfigPaths) == 0 {
-		return nil, errors.New("至少要给一个 kubeconfig 文件")
+		return nil, errors.New("at least one kubeconfig file is required")
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 15 * time.Second
@@ -97,24 +97,24 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 	for _, path := range kubeconfigPaths {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("读取 kubeconfig: %w", err)
+			return nil, fmt.Errorf("read kubeconfig: %w", err)
 		}
 		cfg, err := clientcmd.Load(data)
 		if err != nil {
-			return nil, fmt.Errorf("解析 kubeconfig %s: %w", path, err)
+			return nil, fmt.Errorf("parse kubeconfig %s: %w", path, err)
 		}
 		if len(cfg.Clusters) == 0 {
-			return nil, fmt.Errorf("kubeconfig %s 里没有任何集群", path)
+			return nil, fmt.Errorf("kubeconfig %s contains no clusters", path)
 		}
 		for _, clusterName := range sortedKeys(cfg.Clusters) {
 			name, how := names.take(clusterName, path)
 			c, err := clientFor(cfg, clusterName, name, opts.Timeout)
 			if err != nil {
-				return nil, fmt.Errorf("集群 %s（来自 %s）: %w", clusterName, path, err)
+				return nil, fmt.Errorf("cluster %s (from %s): %w", clusterName, path, err)
 			}
 			planes, err := controlPlanesOf(ctx, c)
 			if err != nil {
-				return nil, fmt.Errorf("集群 %s（来自 %s）: %w", name, path, err)
+				return nil, fmt.Errorf("cluster %s (from %s): %w", name, path, err)
 			}
 			resolved = append(resolved, Resolved{
 				Cluster: registry.Cluster{Name: name, ControlPlanes: planes, CAFingerprint: c.CAFingerprint()},
@@ -143,7 +143,7 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 		for i, r := range resolved {
 			fmt.Fprintf(&from, "\n  clusters[%d] ← %s", i, r.From)
 		}
-		return nil, fmt.Errorf("%w（集群身份来源：%s）", err, from.String())
+		return nil, fmt.Errorf("%w (identity source: %s)", err, from.String())
 	}
 	return resolved, nil
 }
@@ -152,9 +152,9 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 // "（cluster ）"——那是排查时最碍眼的一处。
 func fromLine(path, how, clusterName string) string {
 	if strings.TrimSpace(clusterName) == "" {
-		return fmt.Sprintf("%s：用%s（kubeconfig 里的 cluster 没有名字）", path, how)
+		return fmt.Sprintf("%s: using %s (the cluster in kubeconfig has no name)", path, how)
 	}
-	return fmt.Sprintf("%s：用%s（cluster %s）", path, how, clusterName)
+	return fmt.Sprintf("%s: using %s (cluster %s)", path, how, clusterName)
 }
 
 // clientFor 用 kubeconfig 里**指定**的 cluster 构造客户端。
@@ -176,7 +176,7 @@ func clientFor(cfg *clientcmdapi.Config, clusterName, displayName string, timeou
 	}
 	data, err := clientcmd.Write(one)
 	if err != nil {
-		return nil, fmt.Errorf("重组 kubeconfig: %w", err)
+		return nil, fmt.Errorf("reassemble kubeconfig: %w", err)
 	}
 	return cluster.New(cluster.Options{Name: displayName, Kubeconfig: data, Timeout: timeout})
 }
@@ -192,7 +192,7 @@ func authInfoFor(cfg *clientcmdapi.Config, clusterName string) (string, error) {
 	if ctx, ok := cfg.Contexts[cfg.CurrentContext]; ok && ctx.AuthInfo != "" {
 		return ctx.AuthInfo, nil
 	}
-	return "", errors.New("kubeconfig 里没有指向它的凭据（需要一个引用该 cluster 的 context）")
+	return "", errors.New("kubeconfig has no credentials pointing to it (a context referencing this cluster is needed)")
 }
 
 // controlPlanesOf 取整套控制面列表。
@@ -202,7 +202,7 @@ func authInfoFor(cfg *clientcmdapi.Config, clusterName string) (string, error) {
 func controlPlanesOf(ctx context.Context, c *cluster.Client) ([]string, error) {
 	nodes, err := c.Nodes(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("列控制面节点失败（需要可 list nodes 的凭据）: %w", err)
+		return nil, fmt.Errorf("failed to list control-plane nodes (requires credentials that can list nodes): %w", err)
 	}
 	var planes []string
 	for _, n := range nodes {
@@ -214,7 +214,7 @@ func controlPlanesOf(ctx context.Context, c *cluster.Client) ([]string, error) {
 		}
 	}
 	if len(planes) == 0 {
-		return nil, errors.New("API 里没有带控制面角色的节点（不是 kubeadm/kubespray 集群？）")
+		return nil, errors.New("the API has no nodes with the control-plane role (not a kubeadm/kubespray cluster?)")
 	}
 	sortIPs(planes)
 	return planes, nil
@@ -257,11 +257,11 @@ func (p *namePicker) take(clusterName, path string) (name, how string) {
 	if why == "" {
 		if !p.taken[clusterName] {
 			p.taken[clusterName] = true
-			return clusterName, "kubeconfig 里的 cluster 名"
+			return clusterName, "cluster name from kubeconfig"
 		}
-		why = "与已登记的集群名重复"
+		why = "duplicates an already registered cluster name"
 	}
-	base, from := fromPath(path), "文件路径"
+	base, from := fromPath(path), "file path"
 	candidate := base
 	// 这里只判"撞车/通用名"，不判 unusableName：带空格的名字换多少次序号都仍带空格，
 	// 把它写进循环条件会变成死循环。路径名本身带空格属于另一件事，交给运行期校验点名。
@@ -286,11 +286,11 @@ func (p *namePicker) take(clusterName, path string) (name, how string) {
 func unusableName(clusterName string) string {
 	switch {
 	case strings.TrimSpace(clusterName) == "":
-		return "cluster 名为空（kubeconfig 里 name 缺失或为空串）"
+		return "cluster name is empty (name is missing or empty in kubeconfig)"
 	case strings.ContainsAny(clusterName, " \t/"):
-		return "cluster 名含空格或斜杠"
+		return "cluster name contains spaces or slashes"
 	case genericNames[strings.ToLower(clusterName)]:
-		return "cluster 名过于通用"
+		return "cluster name is too generic"
 	}
 	return ""
 }

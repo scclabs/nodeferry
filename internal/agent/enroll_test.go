@@ -34,19 +34,19 @@ func TestRenewalDueBoundary(t *testing.T) {
 		now  time.Time
 		want bool
 	}{
-		{"刚签发", base, false},
-		{"用掉 50%", base.Add(50 * time.Hour), false},
-		{"用掉 69.9%", base.Add(69*time.Hour + 54*time.Minute), false},
-		{"正好 70%", base.Add(70 * time.Hour), false}, // 边界取"严格大于"：正好 70% 时不续期
-		{"用掉 70.1%", base.Add(70*time.Hour + 6*time.Minute), true},
-		{"用掉 95%", base.Add(95 * time.Hour), true},
-		{"已过期", base.Add(120 * time.Hour), true},
-		{"时钟早于 NotBefore", base.Add(-time.Hour), false}, // 时间不对时不该乱续期
+		{"just issued", base, false},
+		{"50% used", base.Add(50 * time.Hour), false},
+		{"69.9% used", base.Add(69*time.Hour + 54*time.Minute), false},
+		{"exactly 70%", base.Add(70 * time.Hour), false}, // boundary is "strictly greater than": no renewal at exactly 70%
+		{"70.1% used", base.Add(70*time.Hour + 6*time.Minute), true},
+		{"95% used", base.Add(95 * time.Hour), true},
+		{"expired", base.Add(120 * time.Hour), true},
+		{"clock before NotBefore", base.Add(-time.Hour), false}, // do not renew on a wrong clock
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := renewalDue(leaf, tc.now); got != tc.want {
-				t.Fatalf("renewalDue(%s) = %v，期望 %v", tc.name, got, tc.want)
+				t.Fatalf("renewalDue(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
 	}
@@ -55,10 +55,10 @@ func TestRenewalDueBoundary(t *testing.T) {
 	// 继续用一张看不懂的证书比去换一张新的更危险。
 	broken := &x509.Certificate{NotBefore: base, NotAfter: base.Add(-time.Hour)}
 	if !renewalDue(broken, base) {
-		t.Fatal("有效期非正的证书应当触发续期")
+		t.Fatal("a certificate with non-positive validity should trigger renewal")
 	}
 	if renewalDue(nil, base) {
-		t.Fatal("没有证书时不该说该续期：那种情况走的是入网，不是续期")
+		t.Fatal("no certificate should not mean renewal: that case goes through enrollment, not renewal")
 	}
 }
 
@@ -79,13 +79,13 @@ func TestInspectIdentity(t *testing.T) {
 		},
 	}
 
-	t.Run("证书与私钥都不在", func(t *testing.T) {
+	t.Run("neither certificate nor key present", func(t *testing.T) {
 		if got := inspectIdentity(cfg, testMachine); got.Enrolled {
-			t.Fatal("文件都不在时不该判成已入网")
+			t.Fatal("must not be judged enrolled when no files exist")
 		}
 	})
 
-	t.Run("只有证书没有私钥", func(t *testing.T) {
+	t.Run("certificate without private key", func(t *testing.T) {
 		certPEM, keyPEM := makeLeaf(t, ca, testMachine, 0)
 		if err := os.WriteFile(cfg.PKI.Cert, certPEM, 0o644); err != nil {
 			t.Fatal(err)
@@ -93,22 +93,22 @@ func TestInspectIdentity(t *testing.T) {
 		defer os.Remove(cfg.PKI.Cert)
 		_ = keyPEM
 		if got := inspectIdentity(cfg, testMachine); got.Enrolled {
-			t.Fatal("只有证书没有私钥时不该判成已入网")
+			t.Fatal("must not be judged enrolled with a certificate but no private key")
 		}
 	})
 
-	t.Run("证书属于另一台机器", func(t *testing.T) {
+	t.Run("certificate belongs to another machine", func(t *testing.T) {
 		certPEM, keyPEM := makeLeaf(t, ca, "ffffffffffffffffffffffffffffffff", 0)
 		if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
 			t.Fatal(err)
 		}
 		defer func() { os.Remove(cfg.PKI.Cert); os.Remove(cfg.PKI.Key) }()
 		if got := inspectIdentity(cfg, testMachine); got.Enrolled {
-			t.Fatal("证书身份不是本机时不该判成已入网：拿别人的身份连上去就是串台")
+			t.Fatal("must not be judged enrolled when the certificate identity is not this machine: connecting with another identity crosses wires")
 		}
 	})
 
-	t.Run("证书与私钥配套且身份是本机", func(t *testing.T) {
+	t.Run("certificate and key match and identity is this machine", func(t *testing.T) {
 		certPEM, keyPEM := makeLeaf(t, ca, testMachine, 0)
 		if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
 			t.Fatal(err)
@@ -116,10 +116,10 @@ func TestInspectIdentity(t *testing.T) {
 		defer func() { os.Remove(cfg.PKI.Cert); os.Remove(cfg.PKI.Key) }()
 		got := inspectIdentity(cfg, testMachine)
 		if !got.Enrolled {
-			t.Fatal("配套且身份正确时应当判成已入网")
+			t.Fatal("must be judged enrolled when the pair matches and the identity is correct")
 		}
 		if got.Leaf == nil || string(got.CertPEM) != string(certPEM) {
-			t.Fatal("判定结果里应当带上落盘的那张证书本身（后续要按它的 NotAfter 判续期）")
+			t.Fatal("the result should include the persisted certificate itself (renewal later checks its NotAfter)")
 		}
 	})
 }
@@ -143,7 +143,7 @@ func TestSaveIdentityPermissions(t *testing.T) {
 	}
 	certPEM, keyPEM := makeLeaf(t, ca, testMachine, 0)
 	if err := saveIdentity(cfg, certPEM, keyPEM, ca.CertPEM); err != nil {
-		t.Fatalf("saveIdentity 失败: %v", err)
+		t.Fatalf("saveIdentity failed: %v", err)
 	}
 
 	keyInfo, err := os.Stat(cfg.PKI.Key)
@@ -151,7 +151,7 @@ func TestSaveIdentityPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if perm := keyInfo.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("私钥权限必须是 0600，实际 %#o", perm)
+		t.Fatalf("private key permissions must be 0600, got %#o", perm)
 	}
 	certInfo, err := os.Stat(cfg.PKI.Cert)
 	if err != nil {
@@ -159,21 +159,21 @@ func TestSaveIdentityPermissions(t *testing.T) {
 	}
 	// 证书本身是公开材料（要给 hub 看），0644 是对的；关键是它不能被别人改写。
 	if perm := certInfo.Mode().Perm(); perm&0o022 != 0 {
-		t.Fatalf("证书不该对同组/其他用户可写（实际 %#o）", perm)
+		t.Fatalf("certificate must not be writable by group/others (got %#o)", perm)
 	}
 	caInfo, err := os.Stat(cfg.TrustAnchor.CACert)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if perm := caInfo.Mode().Perm(); perm != 0o644 {
-		t.Fatalf("信任锚应当是 0644（要能分发，但不能被任意用户改），实际 %#o", perm)
+		t.Fatalf("trust anchor should be 0644 (distributable, but not writable by arbitrary users), got %#o", perm)
 	}
 	dirInfo, err := os.Stat(filepath.Dir(cfg.PKI.Key))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
-		t.Fatalf("凭据目录权限必须是 0700，实际 %#o", perm)
+		t.Fatalf("credentials directory permissions must be 0700, got %#o", perm)
 	}
 }
 
@@ -203,7 +203,7 @@ func TestWriteTrustAnchorReplacesAtomically(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(got) != string(second.CertPEM) {
-		t.Fatal("第二次写入应当整份替换成新 CA")
+		t.Fatal("the second write should replace the whole CA with the new one")
 	}
 	// 目录里不该留下临时文件。
 	entries, err := os.ReadDir(dir)
@@ -215,7 +215,7 @@ func TestWriteTrustAnchorReplacesAtomically(t *testing.T) {
 		for _, e := range entries {
 			names = append(names, e.Name())
 		}
-		t.Fatalf("临时文件应当被清掉，目录里实际有 %v", names)
+		t.Fatalf("temporary files should be removed, directory still has %v", names)
 	}
 }
 
@@ -236,15 +236,15 @@ func TestVerifyAnchorRejectsMismatch(t *testing.T) {
 	}
 
 	if err := verifyAnchor(hubCA.CertPEM, wantFP); err != nil {
-		t.Fatalf("指纹一致时应当通过: %v", err)
+		t.Fatalf("should pass when the fingerprint matches: %v", err)
 	}
 	if err := verifyAnchor(otherCA.CertPEM, wantFP); err == nil {
-		t.Fatal("指纹不一致时必须拒绝")
+		t.Fatal("must reject when the fingerprint does not match")
 	} else if !strings.Contains(err.Error(), "refusing to write any credential") {
-		t.Fatalf("错误里应当明确说拒绝落盘：%v", err)
+		t.Fatalf("error should clearly say the credentials were rejected and not persisted: %v", err)
 	}
 	if err := verifyAnchor(nil, wantFP); err == nil {
-		t.Fatal("响应里没有 CA 时必须拒绝")
+		t.Fatal("must reject when the response has no CA")
 	}
 }
 
@@ -266,7 +266,7 @@ func TestVerifyIssuedCertRejectsForeignIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := verifyIssuedCert(good, testMachine, req); err != nil {
-		t.Fatalf("照本机 CSR 签发的证书应当通过: %v", err)
+		t.Fatalf("a certificate issued from this machine's CSR should pass: %v", err)
 	}
 
 	// 别人的身份：SAN 是另一台机器。
@@ -275,9 +275,9 @@ func TestVerifyIssuedCertRejectsForeignIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := verifyIssuedCert(foreign, testMachine, req); err == nil {
-		t.Fatal("身份不是本机的证书必须被拒绝")
+		t.Fatal("a certificate whose identity is not this machine must be rejected")
 	} else if !strings.Contains(err.Error(), "refusing to write") {
-		t.Fatalf("错误里应当说明拒绝落盘：%v", err)
+		t.Fatalf("error should say the credentials were rejected and not persisted: %v", err)
 	}
 
 	// 公钥不是本次 CSR 那把：拿着它连不上 hub，必须在入网这一步就失败。
@@ -290,9 +290,9 @@ func TestVerifyIssuedCertRejectsForeignIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := verifyIssuedCert(mismatched, testMachine, req); err == nil {
-		t.Fatal("公钥与本次 CSR 不一致的证书必须被拒绝")
+		t.Fatal("a certificate whose public key does not match this CSR must be rejected")
 	} else if !strings.Contains(err.Error(), "does not match this CSR") {
-		t.Fatalf("错误里应当说明公钥对不上：%v", err)
+		t.Fatalf("error should say the public key does not match: %v", err)
 	}
 }
 
@@ -301,29 +301,29 @@ func TestVerifyIssuedCertRejectsForeignIdentity(t *testing.T) {
 func TestNewCertificateRequestShape(t *testing.T) {
 	req, err := newCertificateRequest(testMachine)
 	if err != nil {
-		t.Fatalf("生成 CSR 失败: %v", err)
+		t.Fatalf("generate CSR: %v", err)
 	}
 	block, _ := pem.Decode(req.CSRPEM)
 	if block == nil {
-		t.Fatal("CSR 应当是 PEM 编码")
+		t.Fatal("CSR should be PEM encoded")
 	}
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
-		t.Fatalf("解析 CSR 失败: %v", err)
+		t.Fatalf("parse CSR: %v", err)
 	}
 	// 私钥必须是本次 CSR 里那把：hub 签出来的证书要配得上它。
 	if pub, ok := csr.PublicKey.(*ecdsa.PublicKey); !ok || !pub.Equal(&req.Key.PublicKey) {
-		t.Fatal("CSR 里的公钥与本机私钥不配套")
+		t.Fatal("the public key in the CSR does not match the local private key")
 	}
 	wantSAN, err := identity.SANURI(testMachine)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(csr.URIs) != 1 || csr.URIs[0].String() != wantSAN {
-		t.Fatalf("CSR 的 SAN 应当是 %s，实际 %v", wantSAN, csr.URIs)
+		t.Fatalf("CSR SAN should be %s, got %v", wantSAN, csr.URIs)
 	}
 	if req.Key == nil || req.Key.D == nil {
-		t.Fatal("CSR 必须带一把新生成的私钥（入网后的证书要与它配套）")
+		t.Fatal("the CSR must carry a newly generated private key (the issued certificate must match it)")
 	}
 	// 两次生成的私钥必须不同：复用私钥会让"换了机器但身份没换"变得可能。
 	other, err := newCertificateRequest(testMachine)
@@ -331,7 +331,7 @@ func TestNewCertificateRequestShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	if req.Key.D.Cmp(other.Key.D) == 0 {
-		t.Fatal("每次入网都应当新生成私钥，实际两次是同一把")
+		t.Fatal("each enrollment should generate a new private key, but two runs used the same one")
 	}
 }
 
@@ -340,7 +340,7 @@ func mustCSR(t *testing.T, machineID string) certificateRequest {
 	t.Helper()
 	req, err := newCertificateRequest(machineID)
 	if err != nil {
-		t.Fatalf("生成 CSR（%s）失败: %v", machineID, err)
+		t.Fatalf("generate CSR (%s): %v", machineID, err)
 	}
 	return req
 }

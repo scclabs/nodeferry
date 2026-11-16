@@ -34,15 +34,15 @@ var (
 func TestNewActionHandlersCoversWhitelist(t *testing.T) {
 	handlers := NewActionHandlers(actions.Deps{Node: nodeio.New(t.TempDir()), Host: "node-a", ToolsDir: "/tmp/tools"})
 	if missing := MissingActionHandlers(handlers); len(missing) > 0 {
-		t.Fatalf("适配层少了这些动作：%v", missing)
+		t.Fatalf("adapter is missing these actions: %v", missing)
 	}
 	if len(handlers) != len(contract.AllActions) {
-		t.Fatalf("实现表的动作数 %d 与白名单 %d 不一致：多出来的动作是接错线了",
+		t.Fatalf("number of actions in the implementation table %d does not match the allowlist %d: an extra action is wired incorrectly",
 			len(handlers), len(contract.AllActions))
 	}
 	for _, a := range contract.AllActions {
 		if handlers[a] == nil {
-			t.Fatalf("动作 %s 的实现是 nil", a)
+			t.Fatalf("implementation for action %s is nil", a)
 		}
 	}
 }
@@ -53,10 +53,10 @@ func TestMissingActionHandlersReportsGaps(t *testing.T) {
 	delete(full, contract.ActionVerify)
 	missing := MissingActionHandlers(full)
 	if len(missing) != 1 || missing[0] != contract.ActionVerify {
-		t.Fatalf("应当只缺 verify，实际 %v", missing)
+		t.Fatalf("only verify should be missing, got %v", missing)
 	}
 	if got := describeActions(missing); got != string(contract.ActionVerify) {
-		t.Fatalf("错误信息里的动作名应当是 %s，实际 %q", contract.ActionVerify, got)
+		t.Fatalf("action name in the error should be %s, got %q", contract.ActionVerify, got)
 	}
 }
 
@@ -72,15 +72,15 @@ func TestNewRejectsIncompleteActionHandlers(t *testing.T) {
 		}
 	}
 	if _, err := New(base()); err != nil {
-		t.Fatalf("六个动作齐全时 New 不该报错: %v", err)
+		t.Fatalf("New should not fail when all six actions are present: %v", err)
 	}
 
 	opts := base()
 	delete(opts.Actions, contract.ActionReset)
 	if _, err := New(opts); err == nil {
-		t.Fatal("少一个动作且 RequireAllActions 打开时，New 必须在构造期报错")
+		t.Fatal("New must fail at construction when an action is missing and RequireAllActions is enabled")
 	} else if !strings.Contains(err.Error(), string(contract.ActionReset)) {
-		t.Fatalf("错误里应当点名缺了哪个动作: %v", err)
+		t.Fatalf("error should name the missing action: %v", err)
 	}
 
 	// 关掉这个开关时允许不齐全：那是测试与灰度期的接缝（分发器仍会对未实现的动作回明确错误）。
@@ -88,7 +88,7 @@ func TestNewRejectsIncompleteActionHandlers(t *testing.T) {
 	partial.RequireAllActions = false
 	delete(partial.Actions, contract.ActionReset)
 	if _, err := New(partial); err != nil {
-		t.Fatalf("RequireAllActions 关闭时不该因为动作不齐而报错: %v", err)
+		t.Fatalf("New should not fail on missing actions when RequireAllActions is disabled: %v", err)
 	}
 }
 
@@ -101,10 +101,10 @@ func TestRequireAllActionsRejectsEmpty(t *testing.T) {
 		RequireAllActions: true,
 	})
 	if err == nil {
-		t.Fatal("一个动作都没接时 New 必须报错")
+		t.Fatal("New must fail when no action is wired")
 	}
 	if !strings.Contains(err.Error(), string(contract.ActionFacts)) {
-		t.Fatalf("错误里应当从 facts 开始点名: %v", err)
+		t.Fatalf("error should name the actions starting from facts: %v", err)
 	}
 }
 
@@ -123,11 +123,11 @@ func TestNewUsesFileJournalByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := ag.Journal().(*state.Journal); !ok {
-		t.Fatalf("默认进度账应当是文件版（*state.Journal），实际 %T", ag.Journal())
+		t.Fatalf("default progress journal should be the file-backed one (*state.Journal), got %T", ag.Journal())
 	}
 	rec := contract.NewActionState("batch-1/gpu-a1/prep", contract.ActionPrep, time.Now()).Running(time.Now())
 	if err := ag.Journal().Record(context.Background(), rec); err != nil {
-		t.Fatalf("记录进度失败: %v", err)
+		t.Fatalf("record progress: %v", err)
 	}
 	other, err := state.Open(dir)
 	if err != nil {
@@ -139,7 +139,7 @@ func TestNewUsesFileJournalByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !ok || got.State != contract.StateRunning {
-		t.Fatalf("另一份视图应当看到刚落盘的 running 记录，实际 ok=%v state=%v", ok, got.State)
+		t.Fatalf("another view should see the just-persisted running record, got ok=%v state=%v", ok, got.State)
 	}
 }
 
@@ -155,12 +155,12 @@ func TestNewCreatesStateDirOnFreshNode(t *testing.T) {
 		StateDir:  dir,
 	})
 	if err != nil {
-		t.Fatalf("StateDir 不存在时 New 应当自己建出来: %v", err)
+		t.Fatalf("New should create StateDir when it does not exist: %v", err)
 	}
 	now := time.Now()
 	rec := contract.NewActionState("batch-1/gpu-a1/prep", contract.ActionPrep, now).Running(now)
 	if err := ag.Journal().Record(context.Background(), rec); err != nil {
-		t.Fatalf("新目录里的第一次落账失败: %v", err)
+		t.Fatalf("first journal write in the new directory failed: %v", err)
 	}
 	other, err := state.Open(dir)
 	if err != nil {
@@ -168,7 +168,7 @@ func TestNewCreatesStateDirOnFreshNode(t *testing.T) {
 	}
 	defer other.Close()
 	if _, ok, err := other.Lookup(context.Background(), rec.ActionID); err != nil || !ok {
-		t.Fatalf("落账应当能在新目录里被读到（ok=%v err=%v）", ok, err)
+		t.Fatalf("the journal entry should be readable in the new directory (ok=%v err=%v)", ok, err)
 	}
 }
 
@@ -188,13 +188,13 @@ func TestInjectedMemoryJournalIsNotClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ag.Journal() != Journal(j) {
-		t.Fatal("注入的账应当被原样使用")
+		t.Fatal("the injected journal should be used as-is")
 	}
 	// 注入的账没有 Close 方法也不该出问题（closeJournal 按可选接口处理）。
 	closeJournal(j)
 	now := time.Now()
 	if err := j.Record(context.Background(), contract.NewActionState("a/b/prep", contract.ActionPrep, now).Running(now)); err != nil {
-		t.Fatalf("内存账在 closeJournal 之后仍应可用: %v", err)
+		t.Fatalf("in-memory journal should remain usable after closeJournal: %v", err)
 	}
 }
 
@@ -221,17 +221,17 @@ func TestFactsThroughDispatcher(t *testing.T) {
 		Action:   contract.ActionFacts,
 	})
 	if err != nil {
-		t.Fatalf("facts 经适配层应当执行成功: %v", err)
+		t.Fatalf("facts should execute successfully through the adapter: %v", err)
 	}
 	if len(payload) == 0 {
-		t.Fatal("facts 必须回一份可解码的事实（0 字节等于什么都没报）")
+		t.Fatal("facts must return a decodable fact set (0 bytes means nothing was reported)")
 	}
 	facts, err := contract.DecodeResult(contract.ActionFacts, payload)
 	if err != nil {
-		t.Fatalf("facts 的结果应当能被契约层解出来: %v", err)
+		t.Fatalf("the facts result should be decodable by the contract layer: %v", err)
 	}
 	if facts == nil {
-		t.Fatal("解出来的事实是 nil")
+		t.Fatal("decoded facts are nil")
 	}
 	// 同时确认这条成功是**落了账**的：回执的依据是本地进度，不是"函数返回了"。
 	stated, found, err := journal.Lookup(context.Background(), actionID)
@@ -239,7 +239,7 @@ func TestFactsThroughDispatcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !found || stated.State != contract.StateSucceeded {
-		t.Fatalf("facts 执行完应当在进度账里留一条 succeeded，实际 found=%v state=%v", found, stated.State)
+		t.Fatalf("after facts runs, the progress journal should hold a succeeded record, got found=%v state=%v", found, stated.State)
 	}
 }
 
@@ -254,19 +254,19 @@ func TestHandlersRejectWrongArgType(t *testing.T) {
 		args   any
 		word   string
 	}{
-		{contract.ActionPrep, contract.JoinArgs{}, "prep 的参数类型"},
-		{contract.ActionJoin, contract.ResetArgs{}, "join 的参数类型"},
-		{contract.ActionCutover, contract.VerifyArgs{}, "cutover 的参数类型"},
-		{contract.ActionVerify, contract.PrepArgs{}, "verify 的参数类型"},
-		{contract.ActionReset, contract.CutoverArgs{}, "reset 的参数类型"},
+		{contract.ActionPrep, contract.JoinArgs{}, "prep argument type"},
+		{contract.ActionJoin, contract.ResetArgs{}, "join argument type"},
+		{contract.ActionCutover, contract.VerifyArgs{}, "cutover argument type"},
+		{contract.ActionVerify, contract.PrepArgs{}, "verify argument type"},
+		{contract.ActionReset, contract.CutoverArgs{}, "reset argument type"},
 	}
 	for _, tc := range cases {
 		_, err := handlers[tc.action](context.Background(), tc.args)
 		if err == nil {
-			t.Fatalf("%s 拿到 %T 时必须报错", tc.action, tc.args)
+			t.Fatalf("%s must fail when given %T", tc.action, tc.args)
 		}
 		if !strings.Contains(err.Error(), tc.word) {
-			t.Fatalf("错误里应当说清是哪个动作、拿到了什么类型，实际: %v", err)
+			t.Fatalf("error should say which action and what type it received, got: %v", err)
 		}
 	}
 }
@@ -278,18 +278,18 @@ func TestActionDepsResolveDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if deps.Node == nil || deps.Node.Root != "" {
-		t.Fatalf("生产默认应当是真实节点（Root 为空字符串），实际 %+v", deps.Node)
+		t.Fatalf("production default should be a real node (empty Root), got %+v", deps.Node)
 	}
 	wantHost, _ := os.Hostname()
 	if deps.Host != wantHost {
-		t.Fatalf("Host 默认应当是本机 hostname %q，实际 %q", wantHost, deps.Host)
+		t.Fatalf("Host default should be the local hostname %q, got %q", wantHost, deps.Host)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := filepath.Join(home, ".nodeferry", "tools"); deps.ToolsDir != want {
-		t.Fatalf("ToolsDir 默认应当展开成 %q，实际 %q", want, deps.ToolsDir)
+		t.Fatalf("ToolsDir default should expand to %q, got %q", want, deps.ToolsDir)
 	}
 }
 
@@ -303,23 +303,23 @@ func TestExpandToolsDir(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"/opt/nodeferry/tools", "/opt/nodeferry/tools"}, // 绝对路径原样：不做任何查询
+		{"/opt/nodeferry/tools", "/opt/nodeferry/tools"}, // absolute path kept as-is: no lookup
 		{"~", home},
 		{"~/x", filepath.Join(home, "x")},
 		{"~/.nodeferry/tools", filepath.Join(home, ".nodeferry", "tools")},
-		{"/tmp/~backup", "/tmp/~backup"}, // 中间出现的 ~ 不是家目录，别猜
-		{"~user/x", "~user/x"},           // 别人的家目录不归我们展开
+		{"/tmp/~backup", "/tmp/~backup"}, // a ~ in the middle is not a home directory; do not guess
+		{"~user/x", "~user/x"},           // do not expand another user's home directory
 	}
 	for _, tc := range cases {
 		got, err := ExpandToolsDir(tc.in)
 		if err != nil {
-			t.Fatalf("ExpandToolsDir(%q) 报错: %v", tc.in, err)
+			t.Fatalf("ExpandToolsDir(%q) error: %v", tc.in, err)
 		}
 		if got != tc.want {
-			t.Fatalf("ExpandToolsDir(%q) = %q，期望 %q", tc.in, got, tc.want)
+			t.Fatalf("ExpandToolsDir(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 	if _, err := ExpandToolsDir("   "); err == nil {
-		t.Fatal("空白的工作目录必须报错，不能悄悄变成当前目录")
+		t.Fatal("a blank working directory must be an error, not silently become the current directory")
 	}
 }

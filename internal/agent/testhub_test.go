@@ -99,10 +99,10 @@ func (e *testEnv) writeTrustAnchorFile(t *testing.T, caPEM []byte) {
 	t.Helper()
 	dir := filepath.Join(e.root, "pki")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("建目录 %s 失败: %v", dir, err)
+		t.Fatalf("failed to create directory %s: %v", dir, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "hub-ca.crt"), caPEM, 0o644); err != nil {
-		t.Fatalf("写信任锚失败: %v", err)
+		t.Fatalf("failed to write trust anchor: %v", err)
 	}
 }
 
@@ -115,11 +115,11 @@ func (e *testEnv) writeEnrolledCert(t *testing.T, elapsed float64) *x509.Certifi
 	certPEM, keyPEM := makeLeaf(t, e.hub.ca, testMachine, elapsed)
 	pki := filepath.Join(e.root, "pki")
 	if err := identity.SaveCertKey(filepath.Join(pki, "agent.crt"), filepath.Join(pki, "agent.key"), certPEM, keyPEM); err != nil {
-		t.Fatalf("落客户端证书失败: %v", err)
+		t.Fatalf("failed to write client certificate: %v", err)
 	}
 	cert, err := identity.ParseCertPEM(certPEM)
 	if err != nil {
-		t.Fatalf("解析测试证书失败: %v", err)
+		t.Fatalf("failed to parse test certificate: %v", err)
 	}
 	return cert
 }
@@ -142,7 +142,7 @@ func (e *testEnv) writeTokenFile(t *testing.T, caPEM []byte, fingerprint, hub st
 	}
 	path := filepath.Join(e.root, "enroll.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("写 token 文件失败: %v", err)
+		t.Fatalf("failed to write token file: %v", err)
 	}
 	return path
 }
@@ -169,7 +169,7 @@ func startAgent(t *testing.T, opts Options) (*Agent, context.CancelFunc, <-chan 
 	t.Helper()
 	ag, err := New(opts)
 	if err != nil {
-		t.Fatalf("构造 agent 失败: %v", err)
+		t.Fatalf("failed to construct agent: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -185,7 +185,7 @@ func waitRun(t *testing.T, done <-chan error) error {
 	case err := <-done:
 		return err
 	case <-time.After(10 * time.Second):
-		t.Fatal("10s 内 agent.Run 没有返回")
+		t.Fatal("agent.Run did not return within 10s")
 		return nil
 	}
 }
@@ -259,15 +259,15 @@ func newFakeHub(t *testing.T) *fakeHub {
 	t.Helper()
 	ca, err := identity.NewCA("nodeferry-test-hub-ca")
 	if err != nil {
-		t.Fatalf("生成测试 CA 失败: %v", err)
+		t.Fatalf("failed to generate test CA: %v", err)
 	}
 	serverCertPEM, serverKeyPEM, err := ca.IssueServer([]string{"127.0.0.1"}, testLeafYear)
 	if err != nil {
-		t.Fatalf("签发测试服务端证书失败: %v", err)
+		t.Fatalf("failed to issue test server certificate: %v", err)
 	}
 	serverCert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
 	if err != nil {
-		t.Fatalf("装载测试服务端证书失败: %v", err)
+		t.Fatalf("failed to load test server certificate: %v", err)
 	}
 
 	h := &fakeHub{
@@ -284,7 +284,7 @@ func newFakeHub(t *testing.T) *fakeHub {
 	// 自签证书"也通过，那样这个假 hub 就再也替我们盯不住"入网首跳到底带没带身份"这件事。
 	clientPool := x509.NewCertPool()
 	if !clientPool.AppendCertsFromPEM(ca.CertPEM) {
-		t.Fatal("假 hub 的 CA 证书无法进客户端证书池")
+		t.Fatal("fake hub CA certificate could not be added to the client certificate pool")
 	}
 	h.srv = grpc.NewServer(grpc.Creds(credentials.NewTLS(&tls.Config{
 		Certificates: []tls.Certificate{serverCert},
@@ -325,14 +325,14 @@ func (h *fakeHub) dial(ctx context.Context, cfg dialConfig) (Pipe, error) {
 	if cfg.Fingerprint != "" {
 		anchorCert, err := identity.ParseCertPEM(cfg.CACertPEM)
 		if err != nil {
-			return nil, fmt.Errorf("假 hub 解析信任锚失败: %w", err)
+			return nil, fmt.Errorf("fake hub failed to parse trust anchor: %w", err)
 		}
 		got, err := identity.Fingerprint(identity.EncodeCertPEM(anchorCert.Raw))
 		if err != nil {
 			return nil, err
 		}
 		if !strings.EqualFold(got, cfg.Fingerprint) {
-			return nil, fmt.Errorf("信任锚指纹不符：%s != %s", got, cfg.Fingerprint)
+			return nil, fmt.Errorf("trust anchor fingerprint mismatch: %s != %s", got, cfg.Fingerprint)
 		}
 	}
 	conn, err := grpc.NewClient("passthrough:///bufconn",
@@ -361,7 +361,7 @@ func (h *fakeHub) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.Hell
 	if !accept {
 		return &wire.HelloResponse{
 			Accepted:                  false,
-			Reason:                    "machine-id 不在预登记名单内",
+			Reason:                    "machine-id is not on the pre-registered list",
 			MinSupportedBinaryVersion: "9.9.9",
 			HubBinaryVersion:          "9.9.9",
 		}, nil
@@ -465,7 +465,7 @@ func (h *fakeHub) ActionChannel(stream wire.NodeAgent_ActionChannelServer) error
 		out = ctx.Err()
 	case <-sc.fail:
 		// 用例要求"掐断这条流"：直接返回，客户端会看到流被中止。
-		out = fmt.Errorf("用例主动断开动作流")
+		out = fmt.Errorf("test case deliberately closed the action stream")
 	}
 	cancel()
 	h.mu.Lock()
@@ -502,7 +502,7 @@ func (h *fakeHub) streamOutgoing(ctx context.Context, stream wire.NodeAgent_Acti
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-sc.fail:
-			return fmt.Errorf("用例主动断开动作流")
+			return fmt.Errorf("test case deliberately closed the action stream")
 		case env := <-sc.sendToAgent:
 			if err := stream.Send(env); err != nil {
 				return err
@@ -525,12 +525,12 @@ func (h *fakeHub) sendAction(t *testing.T, env *wire.Envelope) {
 	sc := h.stream
 	h.mu.Unlock()
 	if sc == nil {
-		t.Fatalf("还没有建立动作流，无法下发动作 %s", env.GetActionId())
+		t.Fatalf("action stream not established yet, cannot dispatch action %s", env.GetActionId())
 	}
 	select {
 	case sc.sendToAgent <- env:
 	case <-time.After(5 * time.Second):
-		t.Fatalf("5s 内没能把动作 %s 推给 agent", env.GetActionId())
+		t.Fatalf("failed to push action %s to agent within 5s", env.GetActionId())
 	}
 }
 
@@ -545,7 +545,7 @@ func (h *fakeHub) waitReceipt(t *testing.T, actionID string) *wire.Envelope {
 				return env
 			}
 		case <-deadline:
-			t.Fatalf("10s 内没有收到 actionId=%s 的回执", actionID)
+			t.Fatalf("no receipt for actionId=%s within 10s", actionID)
 			return nil
 		}
 	}
@@ -566,11 +566,11 @@ func (h *fakeHub) waitIdentityReport(t *testing.T) *wire.IdentityReport {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if len(h.identities) == 0 {
-			t.Fatal("收到了身份重新声明的信号，但账上没有记录")
+			t.Fatal("received identity re-declaration signal, but no record in the journal")
 		}
 		return h.identities[len(h.identities)-1]
 	case <-time.After(10 * time.Second):
-		t.Fatal("10s 内 agent 没有重新声明身份")
+		t.Fatal("agent did not re-declare identity within 10s")
 		return nil
 	}
 }
@@ -581,7 +581,7 @@ func (h *fakeHub) waitStream(t *testing.T) {
 	select {
 	case <-h.streamEstablished:
 	case <-time.After(10 * time.Second):
-		t.Fatal("10s 内 agent 没有建立动作流")
+		t.Fatal("agent did not establish action stream within 10s")
 	}
 }
 
@@ -592,7 +592,7 @@ func (h *fakeHub) dropStream(t *testing.T) {
 	sc := h.stream
 	h.mu.Unlock()
 	if sc == nil {
-		t.Fatal("当前没有动作流可以掐断")
+		t.Fatal("no action stream to cut right now")
 	}
 	select {
 	case <-sc.fail:
@@ -733,15 +733,15 @@ func makeLeaf(t *testing.T, ca *identity.CA, machineID string, elapsed float64) 
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("生成测试私钥失败: %v", err)
+		t.Fatalf("failed to generate test private key: %v", err)
 	}
 	sanURI, err := identity.SANURI(machineID)
 	if err != nil {
-		t.Fatalf("生成 SAN 失败: %v", err)
+		t.Fatalf("failed to generate SAN: %v", err)
 	}
 	u, err := url.Parse(sanURI)
 	if err != nil {
-		t.Fatalf("解析 SAN 失败: %v", err)
+		t.Fatalf("failed to parse SAN: %v", err)
 	}
 	now := time.Now()
 	notBefore := now.Add(-time.Duration(elapsed * float64(testLeafYear)))
@@ -757,11 +757,11 @@ func makeLeaf(t *testing.T, ca *identity.CA, machineID string, elapsed float64) 
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &key.PublicKey, ca.Key)
 	if err != nil {
-		t.Fatalf("签发测试客户端证书失败: %v", err)
+		t.Fatalf("failed to issue test client certificate: %v", err)
 	}
 	keyPEM, err = identity.EncodeKeyPEM(key)
 	if err != nil {
-		t.Fatalf("编码测试私钥失败: %v", err)
+		t.Fatalf("failed to encode test private key: %v", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), keyPEM
 }
@@ -772,7 +772,7 @@ func (h *fakeHub) sendActionFrame(t *testing.T, actionID string, action contract
 	t.Helper()
 	payload, err := contract.EncodeArgs(action, args)
 	if err != nil {
-		t.Fatalf("编码动作 %s 的参数失败: %v", action, err)
+		t.Fatalf("failed to encode arguments for action %s: %v", action, err)
 	}
 	h.sendAction(t, &wire.Envelope{
 		ActionId: actionID,
@@ -799,7 +799,7 @@ func wireActionFor(t *testing.T, a contract.Action) wire.Action {
 	case contract.ActionReset:
 		return wire.Action_RESET
 	default:
-		t.Fatalf("用例写了一个不在白名单内的动作 %q", a)
+		t.Fatalf("test case wrote an action not on the allowlist: %q", a)
 		return wire.Action_UNSPECIFIED
 	}
 }

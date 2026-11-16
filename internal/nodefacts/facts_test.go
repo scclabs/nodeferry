@@ -43,14 +43,14 @@ func TestKubeadmJoinTokenHashEqualsPubkeyFingerprint(t *testing.T) {
 	pemBytes := selfSignedCA(t)
 	fp, err := FingerprintFromCertPEM(pemBytes)
 	if err != nil {
-		t.Fatalf("指纹计算失败: %v", err)
+		t.Fatalf("fingerprint computation failed: %v", err)
 	}
 	hash, err := KubeadmJoinTokenHashFromPEM(pemBytes)
 	if err != nil {
-		t.Fatalf("join hash 计算失败: %v", err)
+		t.Fatalf("join hash computation failed: %v", err)
 	}
 	if hash != "sha256:"+fp {
-		t.Fatalf("join hash(%s) 必须等于 sha256:+公钥指纹(%s)", hash, fp)
+		t.Fatalf("join hash(%s) must equal sha256: + public key fingerprint (%s)", hash, fp)
 	}
 	cert, err := parseCert(pemBytes)
 	if err != nil {
@@ -58,7 +58,7 @@ func TestKubeadmJoinTokenHashEqualsPubkeyFingerprint(t *testing.T) {
 	}
 	derSum := sha256.Sum256(cert.Raw)
 	if hash == "sha256:"+hex.EncodeToString(derSum[:]) {
-		t.Fatal("join hash 不应该是证书 DER 的 sha256")
+		t.Fatal("join hash must not be the sha256 of the certificate DER")
 	}
 }
 
@@ -67,12 +67,12 @@ func TestKubeadmJoinTokenHashEqualsPubkeyFingerprint(t *testing.T) {
 func TestValidateToolsDirRejectsUnresolvedTilde(t *testing.T) {
 	for _, bad := range []string{"~", "~/.nodeferry/tools"} {
 		if err := validateToolsDir(bad); err == nil {
-			t.Errorf("validateToolsDir(%q) 应当报错", bad)
+			t.Errorf("validateToolsDir(%q) should return an error", bad)
 		}
 	}
 	for _, good := range []string{"/root/.nodeferry/tools", "/srv/nodeferry", ""} {
 		if err := validateToolsDir(good); err != nil {
-			t.Errorf("validateToolsDir(%q) 不应报错: %v", good, err)
+			t.Errorf("validateToolsDir(%q) should not return an error: %v", good, err)
 		}
 	}
 }
@@ -95,31 +95,31 @@ func TestFactsIdentityCarriesEveryMembershipInput(t *testing.T) {
 	}
 	got := facts.Identity()
 	if !got.CollectedAt.Equal(at) {
-		t.Errorf("CollectedAt = %v，期望 %v（hub 靠它做单调合并）", got.CollectedAt, at)
+		t.Errorf("CollectedAt = %v, want %v (hub relies on it for monotonic merging)", got.CollectedAt, at)
 	}
 	if got.CAFingerprint != facts.CAFingerprint {
-		t.Errorf("CAFingerprint = %q，期望 %q", got.CAFingerprint, facts.CAFingerprint)
+		t.Errorf("CAFingerprint = %q, want %q", got.CAFingerprint, facts.CAFingerprint)
 	}
 	if !got.KubeletConf {
-		t.Error("KubeletConf 丢了：它是「身份齐不齐」的第一个输入")
+		t.Error("KubeletConf was dropped: it is the first input to the identity-complete check")
 	}
 	if got.ClientCertCN != facts.ClientCertCN {
-		t.Errorf("ClientCertCN = %q，期望 %q", got.ClientCertCN, facts.ClientCertCN)
+		t.Errorf("ClientCertCN = %q, want %q", got.ClientCertCN, facts.ClientCertCN)
 	}
 	if !got.KubeletActive {
-		t.Error("KubeletState=active 必须映射成 KubeletActive=true")
+		t.Error("KubeletState=active must map to KubeletActive=true")
 	}
 	if len(got.ProxyUpstreams) != 1 || got.ProxyUpstreams[0] != "192.0.2.2" {
-		t.Errorf("ProxyUpstreams = %v，期望 [192.0.2.2]", got.ProxyUpstreams)
+		t.Errorf("ProxyUpstreams = %v, want [192.0.2.2]", got.ProxyUpstreams)
 	}
 	if !got.JoinSpecPresent {
-		t.Error("JoinSpecPresent 丢了：窗口内的机器会被误判成完整成员")
+		t.Error("JoinSpecPresent was dropped: machines inside the window would be misjudged as full members")
 	}
 
 	// KubeletState 不是 active（含"拿不到"被记成 unknown）时，绝不能映射成 active。
 	for _, state := range []string{"inactive", "unknown", ""} {
 		if (Facts{KubeletState: state}).Identity().KubeletActive {
-			t.Errorf("KubeletState=%q 不该映射成 active", state)
+			t.Errorf("KubeletState=%q must not map to active", state)
 		}
 	}
 }
@@ -129,12 +129,12 @@ func TestFactsIdentityCarriesEveryMembershipInput(t *testing.T) {
 // time.Unix(0, 0) 是 1970-01-01，不是 Go 的零值 Time：写成 IsZero 会把"没带"读成"1970 年采的"。
 func TestIdentityHasCollectedAtRejectsEpochZero(t *testing.T) {
 	if (Identity{}).HasCollectedAt() {
-		t.Error("零值摘要没有采集时刻")
+		t.Error("zero-value summary has no collection time")
 	}
 	if (Identity{CollectedAt: time.Unix(0, 0)}).HasCollectedAt() {
-		t.Error("collected_at_unix=0 是「没带」，不许当成 1970 年采的")
+		t.Error("collected_at_unix=0 means 'not provided' and must not be treated as collected in 1970")
 	}
 	if !(Identity{CollectedAt: time.Unix(1, 0)}).HasCollectedAt() {
-		t.Error("带了一个真实时刻就该算「带了」")
+		t.Error("a real timestamp must count as provided")
 	}
 }

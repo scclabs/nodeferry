@@ -23,10 +23,10 @@ func home(t *testing.T) string {
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("建目录失败: %v", err)
+		t.Fatalf("failed to create directory: %v", err)
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("写文件 %s 失败: %v", path, err)
+		t.Fatalf("failed to write file %s: %v", path, err)
 	}
 }
 
@@ -53,7 +53,7 @@ func TestPathsAreUnderNodeferryDir(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if got != tc.want {
-			t.Errorf("%s = %q，期望 %q", tc.name, got, tc.want)
+			t.Errorf("%s = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 
@@ -62,7 +62,7 @@ func TestPathsAreUnderNodeferryDir(t *testing.T) {
 		t.Fatalf("KubeconfigPath: %v", err)
 	}
 	if kc != filepath.Join(want, "kubeconfig", "cluster-a.conf") {
-		t.Errorf("KubeconfigPath = %q，期望 %q", kc, filepath.Join(want, "kubeconfig", "cluster-a.conf"))
+		t.Errorf("KubeconfigPath = %q, want %q", kc, filepath.Join(want, "kubeconfig", "cluster-a.conf"))
 	}
 }
 
@@ -72,7 +72,7 @@ func TestKubeconfigPathRejectsUnsafeClusterName(t *testing.T) {
 	// 而"哪个集群的凭据"必须能从约定里读出来（契约 §5.2）。
 	for _, name := range []string{"", "  ", "../cluster-a", "a/b", `a\b`, ".."} {
 		if got, err := rolecfg.KubeconfigPath(name); err == nil {
-			t.Errorf("集群名 %q 应当被拒绝，却得到 %q", name, got)
+			t.Errorf("cluster name %q should be rejected, got %q", name, got)
 		}
 	}
 }
@@ -89,7 +89,7 @@ func TestExpand(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := rolecfg.Expand(tc.in); got != tc.want {
-			t.Errorf("Expand(%q) = %q，期望 %q", tc.in, got, tc.want)
+			t.Errorf("Expand(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -111,31 +111,31 @@ func TestDurationParsesHumanReadableAndSeconds(t *testing.T) {
 	for _, tc := range cases {
 		var c cfg
 		if err := yamlUnmarshal(t, tc.yaml, &c); err != nil {
-			t.Fatalf("%q 解析失败: %v", tc.yaml, err)
+			t.Fatalf("%q failed to parse: %v", tc.yaml, err)
 		}
 		if got := c.Timeout.String(); got != tc.want {
-			t.Errorf("%q → %s，期望 %s", tc.yaml, got, tc.want)
+			t.Errorf("%q → %s, want %s", tc.yaml, got, tc.want)
 		}
 	}
 
 	var c cfg
-	if err := yamlUnmarshal(t, "timeout: 半小时", &c); err == nil {
-		t.Error("非法时长必须报错，而不是静默当成 0")
+	if err := yamlUnmarshal(t, "timeout: half-hour", &c); err == nil {
+		t.Error("an invalid duration must be an error, not silently treated as 0")
 	}
 	if err := yamlUnmarshal(t, "timeout: [30s]", &c); err == nil {
-		t.Error("非法类型必须报错")
+		t.Error("an invalid type must be an error")
 	}
 }
 
 func TestLogValidateAndEnvOverride(t *testing.T) {
 	for _, ok := range []rolecfg.Log{{Level: "debug", Format: "text"}, {Level: "error", Format: "json"}} {
 		if err := ok.Validate(); err != nil {
-			t.Errorf("%+v 应当合法: %v", ok, err)
+			t.Errorf("%+v should be valid: %v", ok, err)
 		}
 	}
 	for _, bad := range []rolecfg.Log{{Level: "trace", Format: "text"}, {Level: "info", Format: "logfmt"}} {
 		if err := bad.Validate(); err == nil {
-			t.Errorf("%+v 应当非法", bad)
+			t.Errorf("%+v should be invalid", bad)
 		}
 	}
 
@@ -148,24 +148,24 @@ func TestLogValidateAndEnvOverride(t *testing.T) {
 	}
 	// 环境变量 > 文件：排障时临时改一下不该还要去改文件。
 	if got.Config.Log.Level != "debug" || got.Config.Log.Format != "json" {
-		t.Errorf("环境变量没有压过文件: %+v", got.Config.Log)
+		t.Errorf("environment variables did not override the file: %+v", got.Config.Log)
 	}
 }
 
 func TestLogLoggerIsUniform(t *testing.T) {
 	var buf bytes.Buffer
 	log := rolecfg.Log{Level: "info", Format: "json"}
-	log.Logger(&buf).Info("开始执行", "node", "gpu-a1")
+	log.Logger(&buf).Info("starting", "node", "gpu-a1")
 	out := buf.String()
 	if !strings.Contains(out, `"msg"`) || !strings.Contains(out, "gpu-a1") {
-		t.Errorf("json 日志缺少结构化字段: %q", out)
+		t.Errorf("json log is missing structured fields: %q", out)
 	}
 
 	buf.Reset()
 	text := rolecfg.Log{Level: "info", Format: "text"}
-	text.Logger(&buf).Info("开始执行", "node", "gpu-a1")
+	text.Logger(&buf).Info("starting", "node", "gpu-a1")
 	if out := buf.String(); !strings.Contains(out, "msg=") || strings.Contains(out, "{") {
-		t.Errorf("text 日志格式不对: %q", out)
+		t.Errorf("text log format is wrong: %q", out)
 	}
 }
 
@@ -177,38 +177,38 @@ func TestEachFileReadsOnlyItsOwnKeys(t *testing.T) {
 	writeFile(t, agentPath, "listen:\n  address: 192.0.2.10\n  port: 27443\n")
 	_, err := rolecfg.LoadAgent(rolecfg.Options{})
 	if err == nil {
-		t.Fatal("agent.yaml 里的 hub 键必须报错：静默忽略会让「按角色取子集」名存实亡")
+		t.Fatal("the hub key in agent.yaml must be an error: silently ignoring it would make per-role subsets meaningless")
 	}
 	if !strings.Contains(err.Error(), "listen") || !strings.Contains(err.Error(), "agent") {
-		t.Errorf("报错应当指出写错的键与角色，实际: %v", err)
+		t.Errorf("the error should name the misspelled key and the role, got: %v", err)
 	}
 
 	// 反向串味同样必须报错：把 agent 的键写进执行机配置。
 	writeFile(t, mustPath(t, rolecfg.HubPath), "heartbeat: 30s\n")
 	if _, err := rolecfg.LoadHub(rolecfg.Options{}); err == nil {
-		t.Fatal("nodeferry.yaml 里的 agent 键必须报错")
+		t.Fatal("the agent key in nodeferry.yaml must be an error")
 	}
 
 	// 纯写错一个键名（拼写错误）也必须报错，而不是用默认值继续跑。
 	writeFile(t, mustPath(t, rolecfg.HubPath), "sokcet: ~/.nodeferry/hub.sock\n")
 	if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err == nil {
-		t.Fatal("拼错的键必须报错")
+		t.Fatal("a misspelled key must be an error")
 	}
 
 	// move 的设置现在住在执行机配置的 move: 子段里——它必须合法（不再算"串味"）。
 	writeFile(t, mustPath(t, rolecfg.HubPath), "move:\n  timeout: 30m\n")
 	client, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
-		t.Fatalf("nodeferry.yaml 的 move: 子段应当合法: %v", err)
+		t.Fatalf("the move: section of nodeferry.yaml should be valid: %v", err)
 	}
 	if client.Config.Move.Timeout.Std() != 30*time.Minute {
-		t.Errorf("move.timeout = %s，期望 30m", client.Config.Move.Timeout)
+		t.Errorf("move.timeout = %s, want 30m", client.Config.Move.Timeout)
 	}
 
 	// 超时太小同样是错的：1ms 只会让每次调用都失败（要么不写 = 不限制）。
 	writeFile(t, mustPath(t, rolecfg.HubPath), "move:\n  timeout: 1ms\n")
 	if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err == nil {
-		t.Fatal("move.timeout 太小必须报错")
+		t.Fatal("a too-small move.timeout must be an error")
 	}
 }
 
@@ -217,29 +217,29 @@ func TestExplicitPathMustExistButDefaultMayNot(t *testing.T) {
 
 	// 显式指定的路径不存在 = 写错了，必须报错（否则会静默用默认值跑起来）。
 	if _, err := rolecfg.LoadHubClient(rolecfg.Options{Path: filepath.Join(dir, "nope.yaml")}); err == nil {
-		t.Fatal("显式路径不存在时必须报错")
+		t.Fatal("a missing explicit path must be an error")
 	}
 
 	// 默认落点不存在是正常的：还没生成配置的机器上，命令要能给出该写哪个文件。
 	got, err := rolecfg.LoadHubClient(rolecfg.Options{})
 	if err != nil {
-		t.Fatalf("默认落点缺失不该报错: %v", err)
+		t.Fatalf("a missing default location should not be an error: %v", err)
 	}
 	if got.Exists {
-		t.Error("Exists 应当为 false")
+		t.Error("Exists should be false")
 	}
 	if got.Config.Socket != mustPath(t, rolecfg.SocketPath) {
-		t.Errorf("缺文件时应当用默认 socket，实际 %q", got.Config.Socket)
+		t.Errorf("with the file missing the default socket should be used, got %q", got.Config.Socket)
 	}
 	if !strings.Contains(rolecfg.MissingHint(got.Path), "config init") {
-		t.Errorf("缺文件提示应当告诉人怎么办: %q", rolecfg.MissingHint(got.Path))
+		t.Errorf("the missing-file hint should tell the user what to do: %q", rolecfg.MissingHint(got.Path))
 	}
 }
 
 func TestPathsNeedHome(t *testing.T) {
 	t.Setenv("HOME", "")
 	if _, err := rolecfg.Dir(); err == nil {
-		t.Error("取不到 $HOME 时必须报错：配置落点不能靠猜")
+		t.Error("without $HOME an error must be returned: the config location cannot be guessed")
 	}
 }
 
@@ -248,7 +248,7 @@ func mustPath(t *testing.T, f func() (string, error)) string {
 	t.Helper()
 	p, err := f()
 	if err != nil {
-		t.Fatalf("取默认路径失败: %v", err)
+		t.Fatalf("failed to get the default path: %v", err)
 	}
 	return p
 }

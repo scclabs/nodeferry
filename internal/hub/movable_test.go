@@ -45,7 +45,7 @@ func (f *fixture) movable(t *testing.T, withMovable bool) (*wire.NodeStatus, str
 	t.Helper()
 	resp := f.status(t, withMovable)
 	if len(resp.GetNodes()) != 1 {
-		t.Fatalf("在线视图应当只有 1 台，实际 %d 台", len(resp.GetNodes()))
+		t.Fatalf("online view should have exactly 1 node, got %d", len(resp.GetNodes()))
 	}
 	n := resp.GetNodes()[0]
 	return n, n.GetMovable(), n.GetMovableReason()
@@ -56,7 +56,7 @@ func (f *fixture) status(t *testing.T, withMovable bool) *wire.StatusResponse {
 	t.Helper()
 	resp, err := f.srv.Status(context.Background(), &wire.StatusRequest{WithMovable: withMovable})
 	if err != nil {
-		t.Fatalf("Status 失败: %v", err)
+		t.Fatalf("Status failed: %v", err)
 	}
 	return resp
 }
@@ -72,10 +72,10 @@ func TestMovableYesWhenEverythingChecksOut(t *testing.T) {
 	}
 	_, movable, reason := f.movable(t, true)
 	if movable != MovableYes {
-		t.Fatalf("可迁移 = %q（%s），期望 yes", movable, reason)
+		t.Fatalf("movable = %q (%s), expected yes", movable, reason)
 	}
 	if !strings.Contains(reason, "cluster-a") {
-		t.Errorf("原因里应当点明归属集群，实际 %q", reason)
+		t.Errorf("the reason should name the owning cluster, got %q", reason)
 	}
 }
 
@@ -92,12 +92,12 @@ func TestMovableUnknownWhenInferredSourceHasNoRegistration(t *testing.T) {
 
 	_, movable, reason := f.movable(t, true)
 	if movable != MovableUnknown {
-		t.Fatalf("可迁移 = %q（%s），期望 unknown", movable, reason)
+		t.Fatalf("movable = %q (%s), expected unknown", movable, reason)
 	}
 	// 理由要能照做：点明矛盾（源集群里没有登记）、给出采集时刻与下一步。
 	for _, want := range []string{"has no Node record for this machine", "identity summary", testName} {
 		if !strings.Contains(reason, want) {
-			t.Errorf("原因里应当含 %q，实际 %q", want, reason)
+			t.Errorf("the reason should contain %q, got %q", want, reason)
 		}
 	}
 }
@@ -111,7 +111,7 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 		inReason string
 	}{
 		{
-			name: "不在线",
+			name: "offline",
 			setup: func(t *testing.T, f *fixture) {
 				f.srv.sessions.hello(testMachineID, testName, "", "0.0.0-test", f.member(nil))
 				// 心跳"过期"：把判定窗口压到负数，比拨时钟干净（fixture 的 now 是固定值）。
@@ -121,7 +121,7 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 			want: MovableNo, inReason: "offline",
 		},
 		{
-			name: "在线但还没有动作流",
+			name: "online but no action stream yet",
 			setup: func(t *testing.T, f *fixture) {
 				f.srv.sessions.hello(testMachineID, testName, "", "0.0.0-test", f.member(nil))
 				f.srv.sessions.heartbeat(testMachineID)
@@ -129,7 +129,7 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 			want: MovableNo, inReason: "action stream",
 		},
 		{
-			name: "归属认不出（老 agent 没上报身份）",
+			name: "membership unrecognized (old agent did not report identity)",
 			setup: func(t *testing.T, f *fixture) {
 				f.srv.sessions.hello(testMachineID, testName, "", "0.0.0-test", nodefacts.Identity{})
 				f.srv.sessions.heartbeat(testMachineID)
@@ -138,21 +138,21 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 			want: MovableNo, inReason: "unknown",
 		},
 		{
-			name: "身份不齐（join 半途）",
+			name: "identity incomplete (join halfway)",
 			setup: func(t *testing.T, f *fixture) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.ClientCertCN = "" })
 			},
 			want: MovableNo, inReason: "identity incomplete",
 		},
 		{
-			name: "搬家中（窗口里）",
+			name: "migrating (inside the window)",
 			setup: func(t *testing.T, f *fixture) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.JoinSpecPresent = true })
 			},
 			want: MovableNo, inReason: "migrating",
 		},
 		{
-			name: "位置不明（认不出的 CA）",
+			name: "location unknown (unrecognized CA)",
 			setup: func(t *testing.T, f *fixture) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) {
 					id.CAFingerprint = strings.Repeat("f", 64)
@@ -168,10 +168,10 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 			tc.setup(t, f)
 			_, movable, reason := f.movable(t, true)
 			if movable != tc.want {
-				t.Fatalf("可迁移 = %q，期望 %q（原因：%s）", movable, tc.want, reason)
+				t.Fatalf("movable = %q, expected %q (reason: %s)", movable, tc.want, reason)
 			}
 			if !strings.Contains(reason, tc.inReason) {
-				t.Errorf("原因 %q 里应当出现 %q：展示层直接照抄它", reason, tc.inReason)
+				t.Errorf("reason %q should contain %q: the display layer copies it verbatim", reason, tc.inReason)
 			}
 		})
 	}
@@ -186,13 +186,13 @@ func TestMovableUnknownWhenCriterionUnreadable(t *testing.T) {
 		sourceNodes func(string) (nodeReader, error)
 	}{
 		{
-			name:        "拿不到源集群的登记凭据",
-			sourceNodes: func(string) (nodeReader, error) { return nil, errors.New("集群 API 连不上") },
+			name:        "cannot get the source cluster's registered credentials",
+			sourceNodes: func(string) (nodeReader, error) { return nil, errors.New("cluster API unreachable") },
 		},
 		{
-			name: "凭据可用，但这一台读不出来（API 报错）",
+			name: "credentials available, but this node cannot be read (API error)",
 			sourceNodes: func(string) (nodeReader, error) {
-				return fakeNodes{err: errors.New("API 不可达")}, nil
+				return fakeNodes{err: errors.New("API unreachable")}, nil
 			},
 		},
 	}
@@ -204,10 +204,10 @@ func TestMovableUnknownWhenCriterionUnreadable(t *testing.T) {
 
 			_, movable, reason := f.movable(t, true)
 			if movable != MovableUnknown {
-				t.Fatalf("判据读不到时可迁移 = %q（%s），必须是 unknown——判据读不到不能当通过", movable, reason)
+				t.Fatalf("movable when the criteria cannot be read = %q (%s), must be unknown: an unreadable criterion must not count as a pass", movable, reason)
 			}
 			if !strings.Contains(reason, "unreadable") {
-				t.Errorf("unknown 的原因要说清 unreadable，实际 %q", reason)
+				t.Errorf("the unknown reason must state unreadable, got %q", reason)
 			}
 		})
 	}
@@ -224,10 +224,10 @@ func TestMovableNoDuringCooldown(t *testing.T) {
 	}
 	_, movable, reason := f.movable(t, true)
 	if movable != MovableNo {
-		t.Fatalf("冷却期内可迁移 = %q（%s），期望 no", movable, reason)
+		t.Fatalf("movable during cooldown = %q (%s), expected no", movable, reason)
 	}
 	if !strings.Contains(reason, "cooldown") {
-		t.Errorf("冷却的原因里应当点明冷却，实际 %q", reason)
+		t.Errorf("the cooldown reason should name the cooldown, got %q", reason)
 	}
 }
 
@@ -242,15 +242,15 @@ func TestMovableNoWhenAlreadyInRunningBatch(t *testing.T) {
 		Nodes:       []batchNode{{Entry: testName, MachineID: testMachineID, Name: testName}},
 		Concurrency: 1,
 	}); err != nil {
-		t.Fatalf("造批次失败: %v", err)
+		t.Fatalf("failed to create batch: %v", err)
 	}
 
 	_, movable, reason := f.movable(t, true)
 	if movable != MovableNo {
-		t.Fatalf("已在跑的批次里可迁移 = %q（%s），期望 no", movable, reason)
+		t.Fatalf("movable in a running batch = %q (%s), expected no", movable, reason)
 	}
 	if !strings.Contains(reason, "batch") {
-		t.Errorf("原因里应当点明 batch 占用，实际 %q", reason)
+		t.Errorf("the reason should name the batch that holds it, got %q", reason)
 	}
 }
 
@@ -270,13 +270,13 @@ func TestStatusDoesNotJudgeMovable(t *testing.T) {
 
 	node, movable, _ := f.movable(t, false)
 	if movable != "" {
-		t.Errorf("status 不该判可迁移，实际给了 %q", movable)
+		t.Errorf("status must not judge movability, got %q", movable)
 	}
 	if reads != 0 {
-		t.Errorf("status 不该读集群 API（读了 %d 次）：它必须保持\"一眼看清现状\"", reads)
+		t.Errorf("status must not read the cluster API (read %d times): it must stay \"see the state at a glance\"", reads)
 	}
 	if node.GetIdentityAtUnix() == 0 {
-		t.Error("归属相关的字段仍要出现（它来自 agent 自报的摘要，不查集群 API）")
+		t.Error("membership fields must still appear (they come from the agent's self-reported digest, not the cluster API)")
 	}
 }
 
@@ -295,18 +295,18 @@ func TestStatusCarriesIdentityFields(t *testing.T) {
 		{"MigratingTo", node.GetMigratingTo(), ""},
 	} {
 		if c.got != c.want {
-			t.Errorf("%s = %q，期望 %q", c.name, c.got, c.want)
+			t.Errorf("%s = %q, expected %q", c.name, c.got, c.want)
 		}
 	}
 	if !node.GetHasChannel() {
-		t.Error("HasChannel 应当为真：动作流已经建立")
+		t.Error("HasChannel should be true: the action stream is established")
 	}
 	if node.GetIdentityAtUnix() != f.now.Unix() {
-		t.Errorf("摘要采集时间 = %d，期望 %d（展示时要注明它的时刻）",
+		t.Errorf("digest collection time = %d, expected %d (display must note its time)",
 			node.GetIdentityAtUnix(), f.now.Unix())
 	}
 	if f.status(t, false).GetHubStartedUnix() == 0 {
-		t.Error("hub 启动时间必须给出：它是「批次为什么没了」的直接答案")
+		t.Error("hub start time must be provided: it is the direct answer to \"why did the batch disappear\"")
 	}
 }
 
@@ -319,13 +319,13 @@ func TestMovableMigratingShowsBothEnds(t *testing.T) {
 	})
 	node, movable, reason := f.movable(t, true)
 	if node.GetMembership() != string(contract.MembershipMigrating) {
-		t.Fatalf("membership = %q，期望 migrating", node.GetMembership())
+		t.Fatalf("membership = %q, expected migrating", node.GetMembership())
 	}
 	if node.GetMigratingFrom() != "cluster-a" || node.GetMigratingTo() != "cluster-b" {
-		t.Errorf("搬家的两头 = %q→%q，期望 cluster-a→cluster-b",
+		t.Errorf("migration endpoints = %q→%q, expected cluster-a→cluster-b",
 			node.GetMigratingFrom(), node.GetMigratingTo())
 	}
 	if movable != MovableNo {
-		t.Errorf("搬家中不该算可迁移，实际 %q（%s）", movable, reason)
+		t.Errorf("migrating must not count as movable, got %q (%s)", movable, reason)
 	}
 }

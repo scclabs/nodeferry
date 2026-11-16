@@ -15,6 +15,6 @@ import (
 // 内核 uid 断言），少一半就不该启动——本仓库的其他平台相关能力（如 nodefacts 的
 // 若干读取）也是这个口径：不支持就明说。
 func peerUID(net.Conn) (int, error) {
-	return 0, fmt.Errorf("本机提交面的 uid 鉴权由内核提供（Linux SO_PEERCRED / macOS LOCAL_PEERCRED），"+
-		"当前平台 %s 上没有实现：请让 hub 跑在 Linux（生产）或 macOS（开发）上", runtime.GOOS)
+	return 0, fmt.Errorf("uid authentication for the local submit plane is provided by the kernel (Linux SO_PEERCRED / macOS LOCAL_PEERCRED), "+
+		"not implemented on the current platform %s: run the hub on Linux (production) or macOS (development)", runtime.GOOS)
 }

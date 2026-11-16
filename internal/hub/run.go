@@ -179,7 +179,7 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 		//     更糟的是它有一瞬间是有效的。
 		if isWindowAction(a) && !windowHeld {
 			if !b.window.acquire(ctx) {
-				s.recordSyntheticFailure(b, n, a, "批次被取消：没有取到窗口许可")
+				s.recordSyntheticFailure(b, n, a, "batch cancelled: no window permit acquired")
 				return outcomeFailed
 			}
 			windowHeld = true
@@ -201,7 +201,7 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 		// 会让"某台在中途失败"变成一次归还遗漏，而那正是最难查的一类卡死。
 		release, ok := s.acquireActionSlot(ctx, b, a)
 		if !ok {
-			s.recordSyntheticFailure(b, n, a, "批次被取消：没有取到并发许可")
+			s.recordSyntheticFailure(b, n, a, "batch cancelled: no concurrency permit acquired")
 			if isWindowAction(a) {
 				b.breaker.recordB(n.Entry, false, s.now())
 			}
@@ -334,9 +334,9 @@ func (s *Server) argsFor(ctx context.Context, b *batch, d *decision, a contract.
 		// reset 不在默认流水线内：能走到这里说明调用方在动作序列里显式点名要它。
 		return s.resetArgs(b), nil
 	default:
-		return nil, fmt.Errorf("%s 的参数装配属于切片2（现取运行时配置 / 目标集群引用 / bootstrap token）："+
-			"批次循环现在只自动装配 facts。要单独验证「能不能下发」，用 `nodeferry hub dispatch --node <id|名字> --action %s`——"+
-			"它走的是同一条下发链路（同一个 Submit、同一个调度器），不是第二条通路", a, a)
+		return nil, fmt.Errorf("argument assembly for %s belongs to slice 2 (fetch runtime config / target cluster reference / bootstrap token now): "+
+			"the batch loop currently auto-assembles only facts. To verify on its own whether it can be dispatched, use `nodeferry hub dispatch --node <id|name> --action %s`: "+
+			"it uses the same dispatch path (same Submit, same scheduler), not a second route", a, a)
 	}
 }
 
@@ -433,8 +433,8 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	errs := make(chan error, 2)
-	go func() { errs <- wrapServe("节点面", srv.Serve(nodeLis)) }()
-	go func() { errs <- wrapServe("提交面", submitSrv.Serve(submitLis)) }()
+	go func() { errs <- wrapServe("node plane", srv.Serve(nodeLis)) }()
+	go func() { errs <- wrapServe("submit plane", submitSrv.Serve(submitLis)) }()
 	s.log.Info("hub ready", "listen", s.cfg.Listen.Addr(), "socket", mustPath(s))
 
 	select {
@@ -457,13 +457,13 @@ func (s *Server) listenNode() (net.Listener, error) {
 	addr := s.cfg.Listen.Addr()
 	if len(s.allowed) == 0 {
 		s.log.Warn("enrollment CIDR gate is disabled (identity.allowedCIDRs is empty): any peer holding valid credentials can enroll from any network; " +
-			"若节点网段固定，建议配上它——身份仍由 machine-id 承担，这道门禁只防串台")
+			"if the node subnet is fixed, consider setting it: identity is still carried by machine-id; this gate only guards against cross-talk")
 	} else {
 		s.log.Info("enrollment CIDR gate enabled", "allowedCIDRs", s.allowedText)
 	}
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("%w\n排查：%s", err, listenHint(err, s.cfg.Listen))
+		return nil, fmt.Errorf("%w\nhint: %s", err, listenHint(err, s.cfg.Listen))
 	}
 	return lis, nil
 }
@@ -472,7 +472,7 @@ func wrapServe(what string, err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%s退出: %w", what, err)
+	return fmt.Errorf("%s exited: %w", what, err)
 }
 
 func (s *Server) shutdown(servers ...*grpc.Server) {

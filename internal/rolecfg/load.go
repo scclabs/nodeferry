@@ -20,7 +20,7 @@ type Loaded[T any] struct {
 
 // MissingHint 是"配置文件不存在"时的统一提示。
 func MissingHint(path string) string {
-	return fmt.Sprintf("配置文件 %s 还不存在：可以手写，也可以先跑 `nodeferry config init` 生成基础骨架", path)
+	return fmt.Sprintf("config file %s does not exist yet: write it by hand, or run `nodeferry config init` first to generate a skeleton", path)
 }
 
 func envOf(opts Options) func(string) string {
@@ -50,7 +50,7 @@ func LoadHub(opts Options) (Loaded[Hub], error) {
 		return out, nil
 	}
 	if err := h.Validate(); err != nil {
-		return out, fmt.Errorf("hub 配置 %s 不可用: %w", path, err)
+		return out, fmt.Errorf("hub config %s is unusable: %w", path, err)
 	}
 	return out, nil
 }
@@ -72,7 +72,7 @@ func LoadAgent(opts Options) (Loaded[Agent], error) {
 		return out, nil
 	}
 	if err := a.Validate(); err != nil {
-		return out, fmt.Errorf("agent 配置 %s 不可用: %w", path, err)
+		return out, fmt.Errorf("agent config %s is unusable: %w", path, err)
 	}
 	return out, nil
 }
@@ -116,7 +116,7 @@ func LoadHubClient(opts Options) (Loaded[HubClient], error) {
 	}
 	errs = append(errs, c.Move.validate())
 	if err := errors.Join(errs...); err != nil {
-		return out, fmt.Errorf("执行机配置 %s 不可用: %w", path, err)
+		return out, fmt.Errorf("executor config %s is unusable: %w", path, err)
 	}
 	return out, nil
 }

@@ -119,7 +119,7 @@ func cutoverTestCertPEM(t *testing.T) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("生成测试密钥失败: %v", err)
+		t.Fatalf("generate test key failed: %v", err)
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
@@ -132,7 +132,7 @@ func cutoverTestCertPEM(t *testing.T) []byte {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		t.Fatalf("签发测试证书失败: %v", err)
+		t.Fatalf("sign test certificate failed: %v", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
@@ -174,7 +174,7 @@ func cutoverGatedNode(t *testing.T) *fakeNode {
 	n.write("/etc/containerd/config.toml", cutoverTestContainerdToml)
 	n.write("/etc/containerd/certs.d/registry.k8s.io/hosts.toml", "server = \"https://mirror.invalid\"\n")
 	if err := n.node().WriteFile("/usr/bin/runc", []byte("#!/bin/true\n"), 0o755); err != nil {
-		t.Fatalf("造 runc 失败: %v", err)
+		t.Fatalf("create runc failed: %v", err)
 	}
 
 	// —— C CNI 与本地代理 ——
@@ -253,7 +253,7 @@ func readNodeFile(t *testing.T, n *fakeNode, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(n.root, path))
 	if err != nil {
-		t.Fatalf("读 %s 失败: %v", path, err)
+		t.Fatalf("read %s failed: %v", path, err)
 	}
 	return data
 }
@@ -274,25 +274,25 @@ func TestCutoverGateFailureChangesNothing(t *testing.T) {
 
 	res, err := Cutover(context.Background(), cutoverTestDeps(n), cutoverArgs(nil))
 	if err == nil {
-		t.Fatal("门禁不过时必须报错")
+		t.Fatal("must return an error when the gate fails")
 	}
 	if !strings.Contains(err.Error(), "local gate did not pass") || !strings.Contains(err.Error(), "no files changed") {
-		t.Fatalf("错误信息必须点明是门禁拦下且未改动任何文件，实际: %v", err)
+		t.Fatalf("error must state that the gate blocked it and no files were changed, got: %v", err)
 	}
 	if res != (contract.CutoverResult{}) {
-		t.Fatalf("门禁不过时结果必须是零值，实际: %+v", res)
+		t.Fatalf("result must be zero value when the gate fails, got: %+v", res)
 	}
 	if got := readNodeFile(t, n, "/etc/nginx/nginx.conf"); string(got) != string(beforeConf) {
-		t.Fatalf("门禁不过时 nginx.conf 被改了:\n got=%q\nwant=%q", got, beforeConf)
+		t.Fatalf("nginx.conf was changed although the gate failed:\n got=%q\nwant=%q", got, beforeConf)
 	}
 	if got := readNodeFile(t, n, "/etc/kubernetes/kubelet.conf"); string(got) != string(beforeKubeletConf) {
-		t.Fatalf("门禁不过时 kubelet.conf 被改了:\n got=%q\nwant=%q", got, beforeKubeletConf)
+		t.Fatalf("kubelet.conf was changed although the gate failed:\n got=%q\nwant=%q", got, beforeKubeletConf)
 	}
 	if n.node().DirExists(cutoverTestToolsDir + "/backup") {
-		t.Fatal("门禁不过时不该建备份目录")
+		t.Fatal("backup directory must not be created when the gate fails")
 	}
 	if n.node().FileExists(filepath.Join(cutoverTestToolsDir, joinSpecFile)) {
-		t.Fatal("门禁不过时不该写 join 凭据")
+		t.Fatal("join credential must not be written when the gate fails")
 	}
 }
 
@@ -306,10 +306,10 @@ func TestCutoverFullFlow(t *testing.T) {
 
 	res, err := Cutover(context.Background(), deps, cutoverArgs(&join))
 	if err != nil {
-		t.Fatalf("通过的树上 cutover 不该失败: %v", err)
+		t.Fatalf("cutover should not fail on a passing tree: %v", err)
 	}
 	if !res.OldIdentityRemoved || !res.ProxyRepointed {
-		t.Fatalf("收尾状态应为 旧身份已删 + 代理已改指，实际: %+v", res)
+		t.Fatalf("final state should be old identity removed + proxy repointed, got: %+v", res)
 	}
 
 	// —— 清场：命令层面钉死"确实动手了，且用的是固定 endpoint" ——
@@ -320,7 +320,7 @@ func TestCutoverFullFlow(t *testing.T) {
 				return
 			}
 		}
-		t.Fatalf("没有执行 %q；已执行的命令:\n  %s", line, strings.Join(*calls, "\n  "))
+		t.Fatalf("did not run %q; commands run:\n  %s", line, strings.Join(*calls, "\n  "))
 	}
 	mustCall("systemctl stop kubelet")
 	mustCall("crictl --runtime-endpoint unix:///run/containerd/containerd.sock rm -f c1 c2")
@@ -337,11 +337,11 @@ func TestCutoverFullFlow(t *testing.T) {
 		"/var/lib/kubelet/plugins/nfs.csi.k8s.io/csi.sock",
 	} {
 		if env.FileExists(gone) {
-			t.Fatalf("清场后 %s 应已删除", gone)
+			t.Fatalf("%s should be deleted after cleanup", gone)
 		}
 	}
 	if !env.DirExists("/etc/cni/net.d") {
-		t.Fatal("只清空 /etc/cni/net.d 的内容，目录本身必须保留（下一轮门禁要用）")
+		t.Fatal("only the contents of /etc/cni/net.d should be cleared; the directory itself must be kept (the next gate round needs it)")
 	}
 
 	// —— purge：删旧身份，保留 kubespray 侧与代理文件 ——
@@ -354,7 +354,7 @@ func TestCutoverFullFlow(t *testing.T) {
 		filepath.Join(cutoverKubeletDir, "kubeadm-flags.env"),
 	} {
 		if env.FileExists(gone) {
-			t.Fatalf("purge 后 %s 应已删除", gone)
+			t.Fatalf("%s should be deleted after purge", gone)
 		}
 	}
 	for _, kept := range []string{
@@ -365,58 +365,58 @@ func TestCutoverFullFlow(t *testing.T) {
 		"/etc/containerd/config.toml",
 	} {
 		if !env.FileExists(kept) {
-			t.Fatalf("purge 必须保留 %s", kept)
+			t.Fatalf("purge must keep %s", kept)
 		}
 	}
 
 	// —— 改指：渲染 + 备份 + checksum ——
 	conf := string(readNodeFile(t, n, cutoverNginxConfPath))
 	if !strings.Contains(conf, "    server "+cutoverTestTargetHost+":6443;\n") {
-		t.Fatalf("nginx.conf 的 upstream 应指向目标 %s，实际:\n%s", cutoverTestTargetHost, conf)
+		t.Fatalf("nginx.conf upstream should point to target %s, got:\n%s", cutoverTestTargetHost, conf)
 	}
 	if strings.Contains(conf, cutoverTestOldCP) {
-		t.Fatalf("nginx.conf 里不该再出现旧控制面地址 %s:\n%s", cutoverTestOldCP, conf)
+		t.Fatalf("nginx.conf must no longer contain the old control-plane address %s:\n%s", cutoverTestOldCP, conf)
 	}
 	if !strings.Contains(conf, "listen        127.0.0.1:6443;") {
-		t.Fatalf("模板必须逐字对齐（listen 行不见了）:\n%s", conf)
+		t.Fatalf("template must be rendered verbatim (listen line is missing):\n%s", conf)
 	}
 
 	// checksum 独立算一遍：不调实现里的任何函数。
 	sum := sha256.Sum256([]byte(conf))
 	manifest := string(readNodeFile(t, n, cutoverProxyManifestPath))
 	if !strings.Contains(manifest, `nginx-cfg-checksum: "`+hex.EncodeToString(sum[:])+`"`) {
-		t.Fatalf("清单里的 checksum 必须等于实际 nginx.conf 的 sha256(%s)，实际清单:\n%s",
+		t.Fatalf("checksum in the manifest must equal sha256 of the actual nginx.conf (%s), manifest:\n%s",
 			hex.EncodeToString(sum[:]), manifest)
 	}
 	if !strings.Contains(manifest, "image: "+cutoverTestProxyImage) {
-		t.Fatalf("清单镜像应取节点事实里的 %s，实际:\n%s", cutoverTestProxyImage, manifest)
+		t.Fatalf("manifest image should come from node facts (%s), got:\n%s", cutoverTestProxyImage, manifest)
 	}
 
 	// 备份：旧文件副本，内容与被覆盖前逐字节一致。
 	entries := env.ListDir(cutoverTestToolsDir + "/backup")
 	if len(entries) != 1 || !strings.HasPrefix(entries[0], "proxy-") {
-		t.Fatalf("应恰好有一个 proxy-<unix秒> 备份目录，实际: %v", entries)
+		t.Fatalf("expected exactly one proxy-<unix seconds> backup directory, got: %v", entries)
 	}
 	backupDir := filepath.Join(cutoverTestToolsDir, "backup", entries[0])
 	if got := readNodeFile(t, n, filepath.Join(backupDir, "nginx.conf")); string(got) != cutoverTestOldNginxConf {
-		t.Fatalf("备份的 nginx.conf 与旧文件不一致:\n got=%q\nwant=%q", got, cutoverTestOldNginxConf)
+		t.Fatalf("backed-up nginx.conf does not match the old file:\n got=%q\nwant=%q", got, cutoverTestOldNginxConf)
 	}
 	if got := readNodeFile(t, n, filepath.Join(backupDir, "nginx-proxy.yml")); string(got) != cutoverTestOldProxyManifest {
-		t.Fatalf("备份的 nginx-proxy.yml 与旧文件不一致:\n got=%q\nwant=%q", got, cutoverTestOldProxyManifest)
+		t.Fatalf("backed-up nginx-proxy.yml does not match the old file:\n got=%q\nwant=%q", got, cutoverTestOldProxyManifest)
 	}
 
 	// —— 窗口内凭据：落盘且 0600 ——
 	specPath := joinSpecPath(deps)
 	st, statErr := os.Stat(filepath.Join(n.root, specPath))
 	if statErr != nil {
-		t.Fatalf("args.Join != nil 时必须落盘 join 凭据: %v", statErr)
+		t.Fatalf("join credential must be written to disk when args.Join != nil: %v", statErr)
 	}
 	if perm := st.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("join 凭据权限应为 600，实际 %o", perm)
+		t.Fatalf("join credential permissions should be 600, got %o", perm)
 	}
 	got, ok, err := readJoinSpec(deps)
 	if err != nil || !ok || got != join {
-		t.Fatalf("落盘的凭据必须能读回同一份: ok=%v err=%v got=%+v", ok, err, got)
+		t.Fatalf("the stored credential must read back identically: ok=%v err=%v got=%+v", ok, err, got)
 	}
 }
 
@@ -431,45 +431,45 @@ func TestCutoverIsDirectionallyIdempotent(t *testing.T) {
 	join := cutoverJoinSpec()
 
 	if _, err := Cutover(context.Background(), deps, cutoverArgs(&join)); err != nil {
-		t.Fatalf("第一次 cutover 失败: %v", err)
+		t.Fatalf("first cutover failed: %v", err)
 	}
 	specPath := filepath.Join(n.root, joinSpecPath(deps))
 	firstStat, err := os.Stat(specPath)
 	if err != nil {
-		t.Fatalf("第一次应写入凭据: %v", err)
+		t.Fatalf("first run should write the credential: %v", err)
 	}
 	firstBackups := env.ListDir(cutoverTestToolsDir + "/backup")
 
 	// 节点真的被停过了：cutoverNodeEnv 的命令表模型会在 stop 之后把 is-active 改成 inactive。
 	if got := env.Output(context.Background(), "systemctl", "is-active", "kubelet"); got != "inactive" {
-		t.Fatalf("第一次 cutover 应把 kubelet 停掉，is-active 实际为 %q", got)
+		t.Fatalf("first cutover should stop kubelet; is-active reports %q", got)
 	}
 	// 重启计数：第二次运行不该再出现任何破坏性命令。
 	before := len(*calls)
 
 	res, err := Cutover(context.Background(), deps, cutoverArgs(&join))
 	if err != nil {
-		t.Fatalf("旧身份已不存在**不是错误**（这正是本动作的正常出口），第二次运行失败: %v", err)
+		t.Fatalf("an already-removed old identity is **not an error** (this is the normal exit of this action); second run failed: %v", err)
 	}
 	if !res.OldIdentityRemoved || !res.ProxyRepointed {
-		t.Fatalf("重试应得到同样的结论（收尾实际状态），实际: %+v", res)
+		t.Fatalf("retry should yield the same conclusion (actual final state), got: %+v", res)
 	}
 	for _, c := range (*calls)[before:] {
 		for _, forbidden := range []string{"systemctl stop", "--runtime-endpoint", "nft delete", "ip link del"} {
 			if strings.Contains(c, forbidden) {
-				t.Fatalf("已完成状态下不该再动节点，却执行了 %q", c)
+				t.Fatalf("node must not be touched once completed, but %q was executed", c)
 			}
 		}
 	}
 	if got := env.ListDir(cutoverTestToolsDir + "/backup"); len(got) != len(firstBackups) {
-		t.Fatalf("第二次不该再备份，备份目录从 %v 变成 %v", firstBackups, got)
+		t.Fatalf("second run must not back up again; backup directories changed from %v to %v", firstBackups, got)
 	}
 	secondStat, err := os.Stat(specPath)
 	if err != nil {
-		t.Fatalf("凭据应仍在: %v", err)
+		t.Fatalf("credential should still exist: %v", err)
 	}
 	if !secondStat.ModTime().Equal(firstStat.ModTime()) {
-		t.Fatalf("内容一致的凭据不该被重写（mtime 变了）: %v → %v", firstStat.ModTime(), secondStat.ModTime())
+		t.Fatalf("a credential with identical content must not be rewritten (mtime changed): %v → %v", firstStat.ModTime(), secondStat.ModTime())
 	}
 }
 
@@ -482,20 +482,20 @@ func TestCutoverHalfwayRepointsProxyOnly(t *testing.T) {
 	// 但代理还指着源集群。
 	for _, gone := range []string{cutoverKubeletConfPath, cutoverBootstrapConfPath, cutoverCACertPath} {
 		if err := env.Remove(gone); err != nil {
-			t.Fatalf("造半途现场失败: %v", err)
+			t.Fatalf("set up mid-way state failed: %v", err)
 		}
 	}
 	n.cmd("systemctl is-active kubelet", "inactive\n")
 
 	res, err := Cutover(context.Background(), cutoverTestDeps(n), cutoverArgs(nil))
 	if err != nil {
-		t.Fatalf("半途现场应能继续向前（只补代理改指）: %v", err)
+		t.Fatalf("a mid-way state should be able to continue forward (only repoint the proxy): %v", err)
 	}
 	if !res.OldIdentityRemoved || !res.ProxyRepointed {
-		t.Fatalf("结果应为 已删 + 已改指，实际: %+v", res)
+		t.Fatalf("result should be removed + repointed, got: %+v", res)
 	}
 	if strings.Contains(string(readNodeFile(t, n, cutoverNginxConfPath)), cutoverTestOldCP) {
-		t.Fatal("代理应已改指目标")
+		t.Fatal("proxy should have been repointed to the target")
 	}
 	// purge 被跳过的证据：这些文件只由 purge/清场删除，半途路径必须留下它们。
 	for _, kept := range []string{
@@ -504,7 +504,7 @@ func TestCutoverHalfwayRepointsProxyOnly(t *testing.T) {
 		"/etc/cni/net.d/10-cilium.conf",
 	} {
 		if !env.FileExists(kept) {
-			t.Fatalf("旧身份已不在时只补代理改指，不该再清场/清身份，但 %s 被删了", kept)
+			t.Fatalf("when the old identity is already gone only the proxy repoint should run; no cleanup/identity removal, but %s was deleted", kept)
 		}
 	}
 }
@@ -517,13 +517,13 @@ func TestCutoverWithoutJoinSpecIsDegradedButNotAnError(t *testing.T) {
 
 	res, err := Cutover(context.Background(), deps, cutoverArgs(nil))
 	if err != nil {
-		t.Fatalf("args.Join == nil 是退化路径，不该报错: %v", err)
+		t.Fatalf("args.Join == nil is a degraded path and should not error: %v", err)
 	}
 	if !res.OldIdentityRemoved || !res.ProxyRepointed {
-		t.Fatalf("退化路径仍应完成窗口内的节点侧动作，实际: %+v", res)
+		t.Fatalf("the degraded path should still complete the in-window node-side actions, got: %+v", res)
 	}
 	if deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("args.Join == nil 时不该落盘任何凭据")
+		t.Fatal("no credential should be written to disk when args.Join == nil")
 	}
 }
 
@@ -542,23 +542,23 @@ func TestCutoverHygieneSkipsMissingTools(t *testing.T) {
 
 	rep, err := cutoverHygiene(context.Background(), deps)
 	if err != nil {
-		t.Fatalf("缺工具不该让清场失败: %v", err)
+		t.Fatalf("a missing tool should not fail cleanup: %v", err)
 	}
 	if !rep.StoppedKubelet {
-		t.Fatal("kubelet 在跑，清场应把它停掉")
+		t.Fatal("kubelet is running; cleanup should stop it")
 	}
 	joined := strings.Join(rep.Skipped, "\n")
 	for _, want := range []string{"nft is not installed", "crictl is not installed"} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("跳过的清理必须写清原因（缺 %q），实际 Skipped:\n%s", want, joined)
+			t.Fatalf("skipped cleanup must state the reason (missing %q), got Skipped:\n%s", want, joined)
 		}
 	}
 	// 缺 crictl 时容器清理被跳过，但文件系统层面的清理照做。
 	if rep.RemovedContainers != 0 || rep.RemovedPodSandboxes != 0 {
-		t.Fatalf("crictl 不在时不该报告清理过容器/Pod: %+v", rep)
+		t.Fatalf("must not report cleaned containers/pods when crictl is absent: %+v", rep)
 	}
 	if deps.Node.FileExists("/etc/cni/net.d/10-cilium.conf") {
-		t.Fatal("crictl 缺失不该连累 CNI 目录清理")
+		t.Fatal("a missing crictl must not block CNI directory cleanup")
 	}
 }
 
@@ -571,10 +571,10 @@ func TestCutoverSucceedsWithoutCrictl(t *testing.T) {
 
 	res, err := Cutover(context.Background(), deps, cutoverArgs(nil))
 	if err != nil {
-		t.Fatalf("没有 crictl 不该让 cutover 失败: %v", err)
+		t.Fatalf("missing crictl should not fail cutover: %v", err)
 	}
 	if !res.OldIdentityRemoved || !res.ProxyRepointed {
-		t.Fatalf("结果应为 已删 + 已改指，实际: %+v", res)
+		t.Fatalf("result should be removed + repointed, got: %+v", res)
 	}
 }
 
@@ -595,15 +595,15 @@ table ip6 nat
 	}
 	gotTables := cutoverParseNftTables(nftIn)
 	if len(gotTables) != len(wantTables) {
-		t.Fatalf("nft 表解析条数不对: %+v", gotTables)
+		t.Fatalf("wrong number of parsed nft tables: %+v", gotTables)
 	}
 	for i := range wantTables {
 		if gotTables[i] != wantTables[i] {
-			t.Fatalf("第 %d 张表解析不对: got=%+v want=%+v", i, gotTables[i], wantTables[i])
+			t.Fatalf("table %d parsed incorrectly: got=%+v want=%+v", i, gotTables[i], wantTables[i])
 		}
 	}
 	if cutoverIsOldClusterTable("filter") || !cutoverIsOldClusterTable("cilium") || !cutoverIsOldClusterTable("kube-proxy") {
-		t.Fatal("旧集群 nft 表的判据只认表名里的 cilium / kube-proxy")
+		t.Fatal("the old-cluster nft table check must only match cilium / kube-proxy in table names")
 	}
 
 	linksIn := `1: lo: <LOOPBACK,UP> mtu 65536
@@ -617,7 +617,7 @@ table ip6 nat
 	gotLinks := cutoverParseCiliumLinks(linksIn)
 	wantLinks := []string{"cilium_host", "cilium_net", "cilium_vxlan", "lxc1234"}
 	if strings.Join(gotLinks, ",") != strings.Join(wantLinks, ",") {
-		t.Fatalf("网卡挑选不对: got=%v want=%v", gotLinks, wantLinks)
+		t.Fatalf("NIC selection wrong: got=%v want=%v", gotLinks, wantLinks)
 	}
 }
 
@@ -629,10 +629,10 @@ func TestCutoverRejectsUnusableArgs(t *testing.T) {
 	bad := cutoverArgs(nil)
 	bad.To.APIServer = "https:///nohost"
 	if _, err := Cutover(context.Background(), deps, bad); err == nil {
-		t.Fatal("目标 APIServer 解析不出主机时必须报错")
+		t.Fatal("must error when the target APIServer host cannot be parsed")
 	}
 	if string(readNodeFile(t, n, cutoverNginxConfPath)) != string(before) {
-		t.Fatal("参数不合法时不该改任何文件")
+		t.Fatal("no files should be changed when arguments are invalid")
 	}
 }
 
@@ -650,17 +650,17 @@ func TestCutoverEmptyProxyImageIsRejectedBeforeTouchingAnything(t *testing.T) {
 
 	_, err := Cutover(context.Background(), deps, cutoverArgs(&contract.JoinSpec{}))
 	if err == nil {
-		t.Fatal("读不出代理镜像时必须报错")
+		t.Fatal("must error when the proxy image cannot be read")
 	}
 	if !strings.Contains(err.Error(), "local gate did not pass") || !strings.Contains(err.Error(), "no files changed") {
-		t.Fatalf("错误信息必须说清是门禁拦下且未改动任何文件: %v", err)
+		t.Fatalf("error must state that the gate blocked it and no files were changed: %v", err)
 	}
 	if string(readNodeFile(t, n, cutoverNginxConfPath)) != string(beforeConf) ||
 		string(readNodeFile(t, n, cutoverKubeletConfPath)) != string(beforeKubeletConf) {
-		t.Fatal("镜像缺失时不该改任何文件（更不该已经删了旧身份）")
+		t.Fatal("no files should be changed when the image is missing (and the old identity must not already be removed)")
 	}
 	if deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("被拒绝的执行不该落盘凭据")
+		t.Fatal("a rejected run must not write credentials to disk")
 	}
 }
 
@@ -668,21 +668,21 @@ func TestCutoverEmptyProxyImageIsRejectedBeforeTouchingAnything(t *testing.T) {
 // 造一个 kubelet 停不下来的现场：hygiene 必须当场失败，而不是继续去删身份。
 func TestCutoverFailureSaysWhereItStopped(t *testing.T) {
 	n := cutoverGatedNode(t)
-	delete(n.cmds, "systemctl stop kubelet") // 停不下来（命令缺失 → execNotFound）
+	delete(n.cmds, "systemctl stop kubelet") // cannot be stopped (command missing → execNotFound)
 	deps := cutoverTestDeps(n)
 
 	_, err := Cutover(context.Background(), deps, cutoverArgs(nil))
 	if err == nil {
-		t.Fatal("kubelet 停不下来时必须失败")
+		t.Fatal("must fail when kubelet cannot be stopped")
 	}
 	for _, want := range []string{"hygiene", "node state", "does not roll back"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("失败信息缺少 %q，实际:\n%v", want, err)
+			t.Fatalf("failure message is missing %q, got:\n%v", want, err)
 		}
 	}
 	// 停不下来就不该继续删身份：旧身份与旧集群是唯一的退路。
 	if !deps.Node.FileExists(cutoverKubeletConfPath) {
-		t.Fatal("清场失败时不该继续 purge（旧身份是唯一的退路）")
+		t.Fatal("purge must not continue after a cleanup failure (the old identity is the only way back)")
 	}
 }
 
@@ -691,20 +691,20 @@ func TestCutoverRenderIsPure(t *testing.T) {
 	a := cutoverRenderNginxConf([]string{cutoverTestTargetHost})
 	b := cutoverRenderNginxConf([]string{cutoverTestTargetHost})
 	if string(a) != string(b) {
-		t.Fatal("同样的输入必须渲染出同样的字节")
+		t.Fatal("identical input must render identical bytes")
 	}
 	if !strings.Contains(string(a), "    server "+cutoverTestTargetHost+":6443;\n") {
-		t.Fatalf("upstream 行不对:\n%s", a)
+		t.Fatalf("upstream line wrong:\n%s", a)
 	}
 	if strings.Count(string(a), "server "+cutoverTestTargetHost) != 1 {
-		t.Fatal("一个控制面就只该有一行 server（不能重复）")
+		t.Fatal("a single control plane should yield exactly one server line (no duplicates)")
 	}
 	pod := cutoverRenderNginxPod(cutoverTestProxyImage, "abc123")
 	if !strings.Contains(string(pod), `nginx-cfg-checksum: "abc123"`) {
-		t.Fatalf("checksum 没写进清单:\n%s", pod)
+		t.Fatalf("checksum not written into the manifest:\n%s", pod)
 	}
 	if !strings.Contains(string(pod), "image: "+cutoverTestProxyImage) {
-		t.Fatalf("镜像没写进清单:\n%s", pod)
+		t.Fatalf("image not written into the manifest:\n%s", pod)
 	}
 }
 
@@ -719,20 +719,20 @@ func TestCutoverRenderNginxConfSortsControlPlanes(t *testing.T) {
 
 	for _, host := range []string{"192.0.2.21", "192.0.2.22"} {
 		if !strings.Contains(string(a), "    server "+host+":6443;\n") {
-			t.Fatalf("控制面 %s 应写进 upstream:\n%s", host, a)
+			t.Fatalf("control plane %s should be written into upstream:\n%s", host, a)
 		}
 	}
 	if string(a) != string(b) {
-		t.Fatalf("乱序输入必须渲染出同一份字节:\n got=%q\nwant=%q", b, a)
+		t.Fatalf("out-of-order input must render identical bytes:\n got=%q\nwant=%q", b, a)
 	}
 	if strings.Index(string(a), "192.0.2.21") > strings.Index(string(a), "192.0.2.22") {
-		t.Fatalf("upstream 必须有序（否则 checksum 会随下发顺序分叉）:\n%s", a)
+		t.Fatalf("upstream must be sorted (otherwise the checksum would diverge with delivery order):\n%s", a)
 	}
 
 	// 去重：同一个控制面给两次也只写一行。
 	dup := cutoverRenderNginxConf([]string{"192.0.2.21:6443", "192.0.2.21:6443"})
 	if strings.Count(string(dup), "server 192.0.2.21:6443;") != 1 {
-		t.Fatalf("重复的控制面应去重:\n%s", dup)
+		t.Fatalf("duplicate control planes should be deduplicated:\n%s", dup)
 	}
 }
 
@@ -744,27 +744,27 @@ func TestCutoverTargetUpstreams(t *testing.T) {
 		ControlPlanes: []string{"192.0.2.22:6443", "https://192.0.2.23:6443"},
 	})
 	if err != nil {
-		t.Fatalf("解析控制面失败: %v", err)
+		t.Fatalf("parsing control planes failed: %v", err)
 	}
 	if strings.Join(got, ",") != "192.0.2.22,192.0.2.23" {
-		t.Fatalf("ControlPlanes 应优先且只取主机部分，实际: %v", got)
+		t.Fatalf("ControlPlanes should take priority and keep only the host part, got: %v", got)
 	}
 
 	// ControlPlanes 为空：回落到单个 APIServer（退化情形）。
 	got, err = cutoverTargetUpstreams(contract.TargetRef{APIServer: "https://192.0.2.21:6443"})
 	if err != nil {
-		t.Fatalf("回落 APIServer 失败: %v", err)
+		t.Fatalf("fallback to APIServer failed: %v", err)
 	}
 	if strings.Join(got, ",") != "192.0.2.21" {
-		t.Fatalf("ControlPlanes 为空时应回落成 APIServer 单个入口，实际: %v", got)
+		t.Fatalf("when ControlPlanes is empty it should fall back to the single APIServer entry, got: %v", got)
 	}
 
 	// 两边都给不出主机：必须报错（不能渲染空 upstream）。
 	if _, err := cutoverTargetUpstreams(contract.TargetRef{}); err == nil {
-		t.Fatal("两边都为空时必须报错")
+		t.Fatal("must error when both are empty")
 	}
 	if _, err := cutoverTargetUpstreams(contract.TargetRef{ControlPlanes: []string{""}}); err == nil {
-		t.Fatal("ControlPlanes 里有解析不出主机的项时必须报错")
+		t.Fatal("must error when a ControlPlanes entry has no parsable host")
 	}
 }
 
@@ -779,31 +779,31 @@ func TestCutoverRepointsToAllControlPlanes(t *testing.T) {
 
 	res, err := Cutover(context.Background(), deps, args)
 	if err != nil {
-		t.Fatalf("多控制面 cutover 不该失败: %v", err)
+		t.Fatalf("multi-control-plane cutover should not fail: %v", err)
 	}
 	if !res.ProxyRepointed {
-		t.Fatalf("收尾时应已改指全部控制面，实际: %+v", res)
+		t.Fatalf("all control planes should be repointed at the end, got: %+v", res)
 	}
 	conf := string(readNodeFile(t, n, cutoverNginxConfPath))
 	for _, host := range []string{"192.0.2.21", "192.0.2.22"} {
 		if !strings.Contains(conf, "    server "+host+":6443;\n") {
-			t.Fatalf("控制面 %s 应在 nginx.conf 里:\n%s", host, conf)
+			t.Fatalf("control plane %s should be in nginx.conf:\n%s", host, conf)
 		}
 	}
 	sum := sha256.Sum256([]byte(conf))
 	manifest := string(readNodeFile(t, n, cutoverProxyManifestPath))
 	if !strings.Contains(manifest, `nginx-cfg-checksum: "`+hex.EncodeToString(sum[:])+`"`) {
-		t.Fatal("多控制面渲染的 checksum 也必须等于实际 nginx.conf 的 sha256")
+		t.Fatal("the checksum rendered for multiple control planes must also equal sha256 of the actual nginx.conf")
 	}
 
 	before := len(*calls)
 	if _, err := Cutover(context.Background(), deps, args); err != nil {
-		t.Fatalf("重跑应直接返回已完成: %v", err)
+		t.Fatalf("a rerun should return completed directly: %v", err)
 	}
 	for _, c := range (*calls)[before:] {
 		for _, forbidden := range []string{"systemctl stop", "--runtime-endpoint", "nft delete", "ip link del"} {
 			if strings.Contains(c, forbidden) {
-				t.Fatalf("代理已指全部控制面时不该再动节点，却执行了 %q", c)
+				t.Fatalf("node must not be touched once the proxy points at all control planes, but %q was executed", c)
 			}
 		}
 	}
@@ -817,9 +817,9 @@ func TestCutoverEmptyToolsDirIsRejected(t *testing.T) {
 
 	_, err := Cutover(context.Background(), deps, cutoverArgs(nil))
 	if err == nil {
-		t.Fatal("ToolsDir 为空时必须拒绝执行")
+		t.Fatal("must refuse to run when ToolsDir is empty")
 	}
 	if !strings.Contains(err.Error(), "ToolsDir") {
-		t.Fatalf("错误信息必须点明 ToolsDir，实际: %v", err)
+		t.Fatalf("error must name ToolsDir, got: %v", err)
 	}
 }

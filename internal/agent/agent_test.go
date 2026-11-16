@@ -31,31 +31,31 @@ func TestHelloRejectedStopsRun(t *testing.T) {
 
 	err := waitRun(t, done)
 	if err == nil {
-		t.Fatal("Hello 被拒时 Run 应当返回错误，实际返回 nil")
+		t.Fatal("Run should return an error when Hello is rejected, got nil")
 	}
 	// 必须是**可判定**的拒绝类型：Run 靠它把"被拒"与"连不上"分开（前者不重试）。
 	var rejected *HelloRejectedError
 	if !errors.As(err, &rejected) {
-		t.Fatalf("错误应当是 *HelloRejectedError（Run 据此判定不再重试），实际 %T: %v", err, err)
+		t.Fatalf("error should be *HelloRejectedError (Run uses it to stop retrying), got %T: %v", err, err)
 	}
-	if rejected.Reason != "machine-id 不在预登记名单内" || rejected.MinSupportedBinaryVersion != "9.9.9" {
-		t.Fatalf("错误里应当带上 hub 给的原因与最低版本，实际 %+v", rejected)
+	if rejected.Reason != "machine-id is not on the pre-registered list" || rejected.MinSupportedBinaryVersion != "9.9.9" {
+		t.Fatalf("error should carry the hub-provided reason and minimum version, got %+v", rejected)
 	}
 	for _, want := range []string{
-		"machine-id 不在预登记名单内", // hub 给的原因必须原样带出来（节点日志要能照抄）
-		"9.9.9",               // min_supported_binary_version 必须在错误里
+		"machine-id is not on the pre-registered list", // the hub-provided reason must be carried through verbatim (node logs must be copyable)
+		"9.9.9", // min_supported_binary_version must be in the error
 	} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("错误里缺少 %q：%v", want, err)
+			t.Fatalf("error is missing %q: %v", want, err)
 		}
 	}
 
 	hellos, _, _, _, reports := env.hub.counters()
 	if hellos != 1 {
-		t.Fatalf("Hello 应当只被调用 1 次（拒绝后不再重试），实际 %d 次", hellos)
+		t.Fatalf("Hello should be called once (no retry after rejection), got %d", hellos)
 	}
 	if reports != 0 {
-		t.Fatalf("被拒之后不应再上报进度，实际上报 %d 次", reports)
+		t.Fatalf("no progress should be reported after rejection, got %d reports", reports)
 	}
 }
 
@@ -75,7 +75,7 @@ func TestHelloCarriesMachineIDAndProtocol(t *testing.T) {
 	got := append([]string(nil), env.hub.machineIDs...)
 	env.hub.mu.Unlock()
 	if len(got) == 0 || got[0] != testMachine {
-		t.Fatalf("Hello 应该携带本机 machine-id %s，实际 %v", testMachine, got)
+		t.Fatalf("Hello should carry the local machine-id %s, got %v", testMachine, got)
 	}
 }
 
@@ -95,7 +95,7 @@ func TestEnrollWritesCertKeyAndCA(t *testing.T) {
 
 	_, _, enrolls, _, _ := env.hub.counters()
 	if enrolls != 1 {
-		t.Fatalf("首次入网应当只调一次 Enroll，实际 %d 次", enrolls)
+		t.Fatalf("first enrollment should call Enroll exactly once, got %d", enrolls)
 	}
 
 	certPath := filepath.Join(env.root, "pki", "agent.crt")
@@ -104,34 +104,34 @@ func TestEnrollWritesCertKeyAndCA(t *testing.T) {
 
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
-		t.Fatalf("读落盘证书 %s 失败: %v", certPath, err)
+		t.Fatalf("read persisted certificate %s: %v", certPath, err)
 	}
 	if got, err := identity.MachineIDFromCertPEM(certPEM); err != nil || got != testMachine {
-		t.Fatalf("落盘证书的身份应当是 %s，实际 %q（err=%v）", testMachine, got, err)
+		t.Fatalf("persisted certificate identity should be %s, got %q (err=%v)", testMachine, got, err)
 	}
 
 	info, err := os.Stat(keyPath)
 	if err != nil {
-		t.Fatalf("读落盘私钥 %s 失败: %v", keyPath, err)
+		t.Fatalf("read persisted private key %s: %v", keyPath, err)
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("私钥权限必须是 0600，实际 %#o", perm)
+		t.Fatalf("private key permissions must be 0600, got %#o", perm)
 	}
 
 	caOnDisk, err := os.ReadFile(caPath)
 	if err != nil {
-		t.Fatalf("读落盘 CA %s 失败: %v", caPath, err)
+		t.Fatalf("read persisted CA %s: %v", caPath, err)
 	}
 	// 写下去的必须是 token 里那张 CA（逐字节比较：指纹相等是必要不充分条件，
 	// 而这里要断言的正是"原样落盘"）。
 	if string(caOnDisk) != string(env.hub.ca.CertPEM) {
-		t.Fatal("落盘的信任锚与 token 文件里的 CA 内容不一致")
+		t.Fatal("persisted trust anchor does not match the CA in the token file")
 	}
 
 	// 入网完成后同一份配置应当被判成"已入网"。
 	inspection := inspectIdentity(opts.Config, testMachine)
 	if !inspection.Enrolled {
-		t.Fatal("入网落盘之后本地身份应当可用，实际仍被判为未入网")
+		t.Fatal("local identity should be usable after enrollment is persisted, but it is still judged not enrolled")
 	}
 	_ = tokenPath
 }
@@ -146,11 +146,11 @@ func TestEnrollRejectsMismatchedCAFingerprint(t *testing.T) {
 	// 但与 hub 实际出示的 CA 不符。
 	otherCA, err := identity.NewCA("nodeferry-token-ca")
 	if err != nil {
-		t.Fatalf("生成另一套 CA 失败: %v", err)
+		t.Fatalf("generate another CA: %v", err)
 	}
 	otherFP, err := identity.Fingerprint(otherCA.CertPEM)
 	if err != nil {
-		t.Fatalf("计算指纹失败: %v", err)
+		t.Fatalf("compute fingerprint: %v", err)
 	}
 	env.writeTokenFile(t, env.hub.ca.CertPEM, otherFP, "")
 
@@ -158,13 +158,13 @@ func TestEnrollRejectsMismatchedCAFingerprint(t *testing.T) {
 
 	gerr := waitRun(t, done)
 	if gerr == nil {
-		t.Fatal("信任锚指纹不符时 Run 必须失败，实际返回 nil")
+		t.Fatal("Run must fail when the trust anchor fingerprint mismatches, got nil")
 	}
 	// 这条路径的失败点在**读 token 文件**时：文件里 caFingerprint 与 caCert 都对不上，
 	// LoadTokenFile 会在建立任何连接之前就拒绝（更早、更省事）。
 	// 入网响应与信任锚不一致的那道校验由 TestEnrollAlreadyEnrolledRejectsForeignCA 兼住。
 	if !strings.Contains(gerr.Error(), "does not match caCert") {
-		t.Fatalf("错误里应当指出 token 文件的指纹与证书不一致：%v", gerr)
+		t.Fatalf("error should point out that the token file fingerprint does not match the certificate: %v", gerr)
 	}
 
 	for _, p := range []string{
@@ -173,7 +173,7 @@ func TestEnrollRejectsMismatchedCAFingerprint(t *testing.T) {
 		filepath.Join(env.root, "pki", "hub-ca.crt"),
 	} {
 		if _, err := os.Stat(p); err == nil {
-			t.Fatalf("指纹不符时 %s 不该被写出来", p)
+			t.Fatalf("%s must not be written when the fingerprint mismatches", p)
 		}
 	}
 }
@@ -191,10 +191,10 @@ func TestEnrollAlreadyEnrolledRejectsForeignCA(t *testing.T) {
 	_, _, done := startAgent(t, env.defaults())
 	gerr := waitRun(t, done)
 	if gerr == nil {
-		t.Fatal("already_enrolled 响应里带的是另一套 CA，Run 必须失败")
+		t.Fatal("already_enrolled response carries a different CA; Run must fail")
 	}
 	if !strings.Contains(gerr.Error(), "refusing to write any credential") {
-		t.Fatalf("错误里应当说明拒绝落盘凭据：%v", gerr)
+		t.Fatalf("error should say the credentials were rejected and not persisted: %v", gerr)
 	}
 }
 
@@ -213,20 +213,20 @@ func TestEnrollAlreadyEnrolledIsNotFailure(t *testing.T) {
 	cancel()
 	// 取消之后 Run 返回 context.Canceled 是正常的收尾；关键是它不是因为 already_enrolled 而失败。
 	if err := waitRun(t, done); !errors.Is(err, context.Canceled) {
-		t.Fatalf("already_enrolled 不是失败，取消后 Run 应当只返回 context.Canceled，实际 %v", err)
+		t.Fatalf("already_enrolled is not a failure; after cancel Run should return only context.Canceled, got %v", err)
 	}
 
 	_, _, enrolls, _, _ := env.hub.counters()
 	if enrolls != 1 {
-		t.Fatalf("应当只调一次 Enroll，实际 %d 次", enrolls)
+		t.Fatalf("Enroll should be called once, got %d", enrolls)
 	}
 	// 证书必须真的落盘了（回放回来的证书也算数，否则每次启动都会再入网一次）。
 	certPEM, err := os.ReadFile(filepath.Join(env.root, "pki", "agent.crt"))
 	if err != nil {
-		t.Fatalf("already_enrolled 的响应也必须落盘: %v", err)
+		t.Fatalf("the already_enrolled response must also be persisted: %v", err)
 	}
 	if got, err := identity.MachineIDFromCertPEM(certPEM); err != nil || got != testMachine {
-		t.Fatalf("落盘证书的身份应当是 %s，实际 %q（err=%v）", testMachine, got, err)
+		t.Fatalf("persisted certificate identity should be %s, got %q (err=%v)", testMachine, got, err)
 	}
 }
 
@@ -242,7 +242,7 @@ func TestNewRejectsHeartbeatOutOfRange(t *testing.T) {
 			StateDir:  t.TempDir(),
 		}
 		if _, err := New(opts); err == nil {
-			t.Fatalf("心跳 %s 越界时 New 应当报错", d)
+			t.Fatalf("New should fail for out-of-range heartbeat %s", d)
 		}
 	}
 	for _, d := range []time.Duration{rolecfg.MinHeartbeat, rolecfg.DefaultHeartbeat, rolecfg.MaxHeartbeat} {
@@ -252,7 +252,7 @@ func TestNewRejectsHeartbeatOutOfRange(t *testing.T) {
 			StateDir:  t.TempDir(),
 		}
 		if _, err := New(opts); err != nil {
-			t.Fatalf("心跳 %s 在允许范围内，New 不该报错: %v", d, err)
+			t.Fatalf("heartbeat %s is within range; New should not fail: %v", d, err)
 		}
 	}
 }
@@ -276,13 +276,13 @@ func TestSessionAfterEnrollRunsOnVerifiedMTLS(t *testing.T) {
 	env.hub.waitStream(t)
 
 	if got := env.hub.enrollPeerCertCounts(); len(got) != 1 || got[0] != 0 {
-		t.Fatalf("入网首跳不该带客户端证书，实际每次 Enroll 的证书张数 %v", got)
+		t.Fatalf("the first enrollment hop must not carry a client certificate; certificate counts per Enroll: %v", got)
 	}
 	if got := env.hub.helloVerifiedIDsSnapshot(); len(got) == 0 || got[0] != testMachine {
-		t.Fatalf("入网之后的会话必须是**链已校验**的 mTLS（身份 %s），实际 %v", testMachine, got)
+		t.Fatalf("the session after enrollment must be mTLS with a verified chain (identity %s), got %v", testMachine, got)
 	}
 	if got := env.hub.eventLog(); len(got) != 2 || got[0] != "enroll" || got[1] != "hello" {
-		t.Fatalf("次序应当是先入网再上好身份的会话（enroll → hello），实际 %v", got)
+		t.Fatalf("order should be enroll first, then the session with identity (enroll → hello), got %v", got)
 	}
 }
 
@@ -306,7 +306,7 @@ func TestRenewOnSeventyPercent(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("10s 内 agent 没有触发续期（证书已用到 95%）")
+			t.Fatal("agent did not trigger renewal within 10s (certificate is at 95% of its lifetime)")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
@@ -314,14 +314,14 @@ func TestRenewOnSeventyPercent(t *testing.T) {
 	// 续期成功后证书会被替换：新证书的 NotAfter 必须晚于旧证书。
 	newPEM, err := os.ReadFile(filepath.Join(env.root, "pki", "agent.crt"))
 	if err != nil {
-		t.Fatalf("读续期后的证书失败: %v", err)
+		t.Fatalf("read renewed certificate: %v", err)
 	}
 	newCert, err := identity.ParseCertPEM(newPEM)
 	if err != nil {
-		t.Fatalf("解析续期后的证书失败: %v", err)
+		t.Fatalf("parse renewed certificate: %v", err)
 	}
 	if !newCert.NotAfter.After(oldCert.NotAfter) {
-		t.Fatalf("续期后证书的 NotAfter 应当更晚：旧 %s，新 %s", oldCert.NotAfter, newCert.NotAfter)
+		t.Fatalf("renewed certificate NotAfter should be later: old %s, new %s", oldCert.NotAfter, newCert.NotAfter)
 	}
 	cancel()
 	_ = waitRun(t, done)
@@ -340,7 +340,7 @@ func TestNoRenewWhenFresh(t *testing.T) {
 	_ = waitRun(t, done)
 
 	if _, _, _, renews, _ := env.hub.counters(); renews != 0 {
-		t.Fatalf("刚签发的证书不该触发续期，实际续期 %d 次", renews)
+		t.Fatalf("a freshly issued certificate must not trigger renewal, got %d renewals", renews)
 	}
 }
 
@@ -362,9 +362,9 @@ func TestOnSessionReadyFiresOncePerSession(t *testing.T) {
 	defer func() { cancel(); _ = waitRun(t, done) }()
 	env.hub.waitStream(t)
 
-	waitSignal(t, ready, "第一次会话就绪")
+	waitSignal(t, ready, "first session ready")
 	env.hub.dropStream(t)
-	waitSignal(t, ready, "重连后的第二次会话就绪")
+	waitSignal(t, ready, "second session ready after reconnect")
 }
 
 // waitSignal 等一个就绪信号（带超时）。
@@ -373,7 +373,7 @@ func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	select {
 	case <-ch:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("10s 内没有等到%s", what)
+		t.Fatalf("no %s within 10s", what)
 	}
 }
 
@@ -399,7 +399,7 @@ func TestHeartbeatInterval(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("8s 内心跳不到 3 次，实际 %d 次", beats)
+			t.Fatalf("fewer than 3 heartbeats within 8s, got %d", beats)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -426,7 +426,7 @@ func TestRunKeepsRetryingWhenDialTimesOut(t *testing.T) {
 	var dials atomic.Int32
 	opts.Dial = func(_ context.Context, cfg dialConfig) (Pipe, error) {
 		dials.Add(1)
-		return nil, fmt.Errorf("连接 hub %s 超时/失败（10s 内未就绪）: %w", cfg.Hub, context.DeadlineExceeded)
+		return nil, fmt.Errorf("connect to hub %s timed out or failed (not ready within 10s): %w", cfg.Hub, context.DeadlineExceeded)
 	}
 	// 退避钉到毫秒级：这条用例要问的是"会不会重连"，不是"等了多久"。
 	opts.Backoff = backoff.Config{Base: time.Millisecond, Max: 2 * time.Millisecond, Factor: 2, Jitter: 0}
@@ -436,16 +436,16 @@ func TestRunKeepsRetryingWhenDialTimesOut(t *testing.T) {
 	for dials.Load() < 2 && time.Now().Before(deadline) {
 		select {
 		case err := <-done:
-			t.Fatalf("拨号超时之后 Run 直接返回了（err=%v）：它必须退避重连。"+
-				"真机上这一条的表现就是「hub 一挂，agent 静默退出」", err)
+			t.Fatalf("Run returned right after a dial timeout (err=%v): it must back off and reconnect. "+
+				"on real hardware this shows up as \"hub goes down, agent silently exits\"", err)
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
 	if got := dials.Load(); got < 2 {
-		t.Fatalf("5s 内只拨了 %d 次：拨号超时被当成了收尾，没有重连", got)
+		t.Fatalf("only %d dial attempts within 5s: a dial timeout was treated as shutdown, with no reconnect", got)
 	}
 	cancel()
 	if err := waitRun(t, done); !errors.Is(err, context.Canceled) {
-		t.Fatalf("取消之后 Run 应当只返回 context.Canceled，实际 %v", err)
+		t.Fatalf("after cancel Run should return only context.Canceled, got %v", err)
 	}
 }

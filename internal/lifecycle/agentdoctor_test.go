@@ -32,7 +32,7 @@ func doctorFixture(t *testing.T) (*agentFixture, *agentRunner) {
 		_ = os.WriteFile(filepath.Join(pki, "hub-ca.crt"), []byte("ca"), 0o644)
 	}}
 	if _, err := AgentInstallLocal(context.Background(), f.opts(run)); err != nil {
-		t.Fatalf("夹具安装失败: %v", err)
+		t.Fatalf("fixture install failed: %v", err)
 	}
 	return f, run
 }
@@ -59,25 +59,25 @@ func TestAgentDoctorLocalHealthyNode(t *testing.T) {
 	f, run := doctorFixture(t)
 	res, err := AgentDoctorLocal(context.Background(), f.doctorOpts(run))
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if res.Failed() {
-		t.Fatalf("这台节点应当是健康的，却有失败项：%s", res.Text())
+		t.Fatalf("this node should be healthy but has failed checks：%s", res.Text())
 	}
 	if res.MachineID != f.machineID {
-		t.Errorf("machine-id 应当是本机的那一份：want %s got %s", f.machineID, res.MachineID)
+		t.Errorf("machine-id should be the local one：want %s got %s", f.machineID, res.MachineID)
 	}
 	for _, name := range []string{"machine identity", "config", "project root", "enrollment credential", "agent private key", "service"} {
 		if _, ok := checkState(res, name); !ok {
-			t.Errorf("缺了检查项 %q：%s", name, res.Text())
+			t.Errorf("missing check %q：%s", name, res.Text())
 		}
 	}
 	// 服务在跑：接入自检必须是 skip（不是 ok）——把没查的东西说成好的最误事。
 	if state, ok := checkState(res, "enrollment self-check"); !ok || state != StepSkipped {
-		t.Errorf("服务在跑时接入自检应当记 skip，得到 %q（%s）", state, res.Text())
+		t.Errorf("enroll self-check should be recorded as skip while the service is running, got %q（%s）", state, res.Text())
 	}
 	if !strings.Contains(res.Text(), "skip") {
-		t.Errorf("人读输出要能看出有项目被跳过：%s", res.Text())
+		t.Errorf("human-readable output should show skipped items：%s", res.Text())
 	}
 }
 
@@ -89,17 +89,17 @@ func TestAgentDoctorLocalFindsLoosePermissions(t *testing.T) {
 	}
 	res, err := AgentDoctorLocal(context.Background(), f.doctorOpts(run))
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if !res.Failed() {
-		t.Fatal("凭据是 0644（同机任何用户都能拿走身份）必须报问题")
+		t.Fatal("credential at 0644 (any local user can take the identity) must be reported")
 	}
 	state, ok := checkState(res, "enrollment credential")
 	if !ok || state != StepFailed {
-		t.Errorf("入网凭据那一项应当失败，得到 %q", state)
+		t.Errorf("enrollment credential check should fail, got %q", state)
 	}
 	if !strings.Contains(res.Text(), "0600") {
-		t.Errorf("报问题时要写清该改成什么权限：%s", res.Text())
+		t.Errorf("the report must say what permission to set：%s", res.Text())
 	}
 }
 
@@ -110,13 +110,13 @@ func TestAgentDoctorLocalAcceptsCertModeButNotLooseKey(t *testing.T) {
 	f, run := doctorFixture(t)
 	res, err := AgentDoctorLocal(context.Background(), f.doctorOpts(run))
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if state, _ := checkState(res, "agent certificate"); state != StepDone {
-		t.Errorf("证书 0644 是正常的，不该报问题，得到 %q（%s）", state, res.Text())
+		t.Errorf("cert at 0644 is normal and should not be reported, got %q（%s）", state, res.Text())
 	}
 	if state, _ := checkState(res, "agent private key"); state != StepDone {
-		t.Errorf("私钥 0600 应当通过，得到 %q", state)
+		t.Errorf("private key at 0600 should pass, got %q", state)
 	}
 
 	loose, looseRun := doctorFixture(t)
@@ -125,11 +125,11 @@ func TestAgentDoctorLocalAcceptsCertModeButNotLooseKey(t *testing.T) {
 	}
 	res, err = AgentDoctorLocal(context.Background(), loose.doctorOpts(looseRun))
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	state, ok := checkState(res, "agent private key")
 	if !ok || state != StepFailed {
-		t.Errorf("私钥 0644 必须报问题（那才是能冒用身份的钥匙），得到 %q（%s）", state, res.Text())
+		t.Errorf("private key at 0644 must be reported (that is the key that can impersonate the identity), got %q（%s）", state, res.Text())
 	}
 }
 
@@ -138,19 +138,19 @@ func TestAgentDoctorLocalRunsSelfCheckWhenServiceStopped(t *testing.T) {
 	stopped := &agentRunner{} // 服务没在跑
 	res, err := AgentDoctorLocal(context.Background(), f.doctorOpts(stopped))
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if state, _ := checkState(res, "service"); state != StepFailed {
-		t.Errorf("服务没在跑应当报问题，得到 %q", state)
+		t.Errorf("stopped service should report a problem, got %q", state)
 	}
 	if state, _ := checkState(res, "enrollment self-check"); state != StepDone {
-		t.Errorf("服务没在跑时应当真的连一次 hub（记 done），得到 %q（%s）", state, res.Text())
+		t.Errorf("when the service is not running it should really contact the hub once (record done), got %q（%s）", state, res.Text())
 	}
 	if !stopped.has(f.doctorOpts(stopped).SelfPath, "agent", "run") {
-		t.Error("接入自检要跑的就是节点上那份二进制")
+		t.Error("the enroll self-check must run the on-node binary")
 	}
 	if !run.has("systemctl", "restart", systemd.AgentUnit) {
-		t.Error("体检不该重启服务——它是只读的")
+		t.Error("doctor should not restart the service; it is read-only")
 	}
 }
 
@@ -160,10 +160,10 @@ func TestAgentDoctorLocalMissingBinary(t *testing.T) {
 	opts.SelfPath = filepath.Join(f.home, "nope", systemd.BinaryName)
 	res, err := AgentDoctorLocal(context.Background(), opts)
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if state, _ := checkState(res, "enrollment self-check"); state != StepFailed {
-		t.Errorf("找不到二进制应当报问题，得到 %q", state)
+		t.Errorf("missing binary should report a problem, got %q", state)
 	}
 }
 
@@ -172,23 +172,23 @@ func TestParseDoctorLocalRejectsBrokenOutput(t *testing.T) {
 		name string
 		in   string
 	}{
-		{"空输出", ""},
-		{"不是 JSON", "体检通过，一切正常\n"},
-		{"没有检查项", `{"machineId":"0123456789abcdef0123456789abcdef","checks":[]}`},
-		{"状态不认识", `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"service","state":"maybe"}]}`},
+		{"empty output", ""},
+		{"not JSON", "doctor passed, all good\n"},
+		{"no checks", `{"machineId":"0123456789abcdef0123456789abcdef","checks":[]}`},
+		{"unknown state", `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"service","state":"maybe"}]}`},
 	}
 	for _, c := range cases {
 		if _, err := ParseDoctorLocal(c.in); err == nil {
-			t.Errorf("%s：应当报错，但通过了", c.name)
+			t.Errorf("%s：should error but passed", c.name)
 		}
 	}
 	ok := `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"service","state":"failed","reason":"not running"}]}`
 	parsed, err := ParseDoctorLocal(ok)
 	if err != nil {
-		t.Fatalf("合法结论应当解析成功: %v", err)
+		t.Fatalf("valid verdict should parse: %v", err)
 	}
 	if !parsed.Failed() || parsed.MachineID == "" {
-		t.Errorf("解析结果不对：%+v", parsed)
+		t.Errorf("parse result wrong：%+v", parsed)
 	}
 }
 
@@ -209,7 +209,7 @@ func TestDoctorLocalJSONRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(parsed.Checks) != 2 || parsed.Checks[0].Name != "service" || parsed.Checks[1].State != StepSkipped {
-		t.Errorf("往返不一致：%+v", parsed)
+		t.Errorf("round trip mismatch：%+v", parsed)
 	}
 }
 
@@ -263,16 +263,16 @@ func TestAgentDoctorParsesRemoteChecks(t *testing.T) {
 		OpenNode:   func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if res.Failed() || res.Unreachable() {
-		t.Errorf("健康的节点不该报失败：%+v", res.Nodes[0])
+		t.Errorf("healthy node should not report failure：%+v", res.Nodes[0])
 	}
 	if !node.ran("/root/.nodeferry/bin/nodeferry", "agent", "doctor", "--local") {
-		t.Errorf("执行机要调的就是节点本机那条命令：%v", node.commands)
+		t.Errorf("the executor should call exactly the on-node command：%v", node.commands)
 	}
 	if res.Nodes[0].MachineID == "" || res.Nodes[0].Started.IsZero() || res.Nodes[0].Finished.IsZero() {
-		t.Errorf("报告要的字段不能空：%+v", res.Nodes[0])
+		t.Errorf("report fields must not be empty：%+v", res.Nodes[0])
 	}
 }
 
@@ -284,16 +284,16 @@ func TestAgentDoctorTreatsMissingBinaryAsFinding(t *testing.T) {
 		OpenNode: func(string) NodeSession { return &doctorNode{err: notFound} },
 	})
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if !res.Nodes[0].NotInstalled {
-		t.Error("命令找不到 = 这台机器没装（要人去装），不是工具故障")
+		t.Error("command not found = machine not installed (a human must install it), not a tool failure")
 	}
 	if res.Nodes[0].Unreachable {
-		t.Error("没装不是连不上：SSH 是通的")
+		t.Error("not installed is not unreachable: SSH works")
 	}
 	if !res.Failed() || res.Unreachable() {
-		t.Errorf("没装应当算问题（退 1），不算连不上（退 5）")
+		t.Errorf("not installed should count as a problem (exit 1), not unreachable (exit 5)")
 	}
 }
 
@@ -304,10 +304,10 @@ func TestAgentDoctorMarksUnreachableNode(t *testing.T) {
 		OpenNode: func(string) NodeSession { return &doctorNode{err: dead} },
 	})
 	if err != nil {
-		t.Fatalf("体检失败: %v", err)
+		t.Fatalf("doctor failed: %v", err)
 	}
 	if !res.Unreachable() || res.Nodes[0].NotInstalled {
-		t.Errorf("连不上要单独记：%+v", res.Nodes[0])
+		t.Errorf("unreachable must be recorded separately：%+v", res.Nodes[0])
 	}
 }
 
@@ -319,13 +319,13 @@ func TestAgentDoctorDryRunTouchesNothing(t *testing.T) {
 		OpenNode: func(string) NodeSession { return node },
 	})
 	if err != nil {
-		t.Fatalf("dry-run 失败: %v", err)
+		t.Fatalf("dry-run failed: %v", err)
 	}
 	if len(node.commands) != 0 {
-		t.Errorf("dry-run 不该碰节点：%v", node.commands)
+		t.Errorf("dry-run should not touch the node：%v", node.commands)
 	}
 	if res.Nodes[0].Checks[0].State != StepSkipped {
-		t.Errorf("dry-run 的结论应当是 skip：%+v", res.Nodes[0])
+		t.Errorf("dry-run verdict should be skip：%+v", res.Nodes[0])
 	}
 }
 
@@ -334,9 +334,9 @@ func TestExitCodeReadsRealExitStatus(t *testing.T) {
 	err := exec.Command("sh", "-c", "exit 3").Run()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) {
-		t.Skip("本机 sh 不可用，跳过")
+		t.Skip("local sh unavailable, skipping")
 	}
 	if got := exitCode(commandError([]string{"systemctl", "status"}, "inactive", err)); got != 3 {
-		t.Errorf("退出码应当被读出来，得到 %d", got)
+		t.Errorf("exit code should be read, got %d", got)
 	}
 }

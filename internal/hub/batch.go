@@ -24,7 +24,7 @@ import (
 //
 // 为什么整批拒绝而不是排队：一次迁移必须能从退出码判断"这次到底动了几台"。
 // 排队会让第二次提交在**别的时间**开始执行，而人以为它是立刻开始的。
-var ErrBatchRunning = errors.New("已有批次在运行")
+var ErrBatchRunning = errors.New("a batch is already running")
 
 // Task 是一次单动作派发。
 //
@@ -84,7 +84,7 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
 	ch, ok := s.sessions.channel(t.MachineID)
 	if !ok {
 		res.State = contract.StateUnknown
-		res.Reason = fmt.Sprintf("这台 agent 现在没有可用的动作流（machine-id %s）：动作没有送达，无法判断节点动没动手", t.MachineID)
+		res.Reason = fmt.Sprintf("this agent has no usable action stream now (machine-id %s): the action was not delivered, so it cannot be determined whether the node acted", t.MachineID)
 		return res
 	}
 	ch.SetBatchID(t.BatchID)
@@ -129,7 +129,7 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
 func (s *Server) absorbFactsIdentity(machineID string, value any) {
 	facts, ok := value.(nodefacts.Facts)
 	if !ok {
-		return // 不是 facts 的回执（别的动作不带这份事实），什么都不做
+		return // not a facts receipt (other actions do not carry this fact); do nothing
 	}
 	if !s.sessions.updateIdentity(machineID, facts.Identity()) {
 		return
@@ -149,7 +149,7 @@ func failedVerifyChecks(checks []contract.CheckResult) []string {
 		}
 		detail := strings.TrimSpace(c.Detail)
 		if detail == "" {
-			detail = "没有给出原因"
+			detail = "no reason given"
 		}
 		out = append(out, c.Name+"（"+detail+"）")
 	}
@@ -172,7 +172,7 @@ func classifyDispatchError(err error) (contract.State, string) {
 	case errors.Is(err, contract.ErrChannelClosed),
 		errors.Is(err, context.Canceled),
 		errors.Is(err, context.DeadlineExceeded):
-		return contract.StateUnknown, fmt.Sprintf("等待回执时动作流中断或等待被取消：结果未知，不得当成失败，也不得盲目重发（%v）", err)
+		return contract.StateUnknown, fmt.Sprintf("action stream broke or the wait was cancelled while awaiting the receipt: result unknown; must not be treated as a failure, nor blindly re-sent (%v)", err)
 	default:
 		return contract.StateFailed, err.Error()
 	}
@@ -181,7 +181,7 @@ func classifyDispatchError(err error) (contract.State, string) {
 // batchNode 是受理后**钉死**的一台机器（契约 §3.3：批次的清单条目在受理时就变成 machine-id，
 // B 段不再解析）。
 type batchNode struct {
-	Entry     string // 清单原文（报告里回显，便于人对照自己写的清单）
+	Entry     string // original manifest line (echoed in reports so people can compare against the list they wrote)
 	MachineID string
 	Name      string
 }
@@ -263,7 +263,7 @@ func (bs *batches) create(spec BatchSpec) (*batch, error) {
 	bs.mu.Lock()
 	defer bs.mu.Unlock()
 	if _, exists := bs.byID[spec.ID]; exists {
-		return nil, fmt.Errorf("批次 ID %s 已存在（hub 内存里还有它的运行态）：换一个 ID，或等它跑完——同一个批次 ID 重复提交会让 actionId 撞车", spec.ID)
+		return nil, fmt.Errorf("batch ID %s already exists (its runtime state is still in hub memory): use a different ID, or wait for it to finish; resubmitting the same batch ID causes actionId collisions", spec.ID)
 	}
 	b := &batch{
 		spec:      spec,
@@ -393,7 +393,7 @@ func (b *batch) recordAction(bs *batches, res TaskResult) {
 		if err != nil {
 			// 结果已经拿回来了，只是压不回线格式。这时**不能**记 failed：那会把
 			// "做成了"报成"做坏了"。记 unknown 并带上编码错误（问题在 hub 这侧）。
-			rec = rec.Unknown("动作成功但结果无法编码: "+err.Error(), res.Finished)
+			rec = rec.Unknown("action succeeded but the result cannot be encoded: "+err.Error(), res.Finished)
 		} else {
 			rec = rec.Succeeded(payload, res.Finished)
 		}
@@ -429,7 +429,7 @@ func (b *batch) finish(bs *batches, state string) {
 		Unix:    bs.now().Unix(),
 		BatchId: b.spec.ID,
 		State:   state,
-		Message: "批次结束",
+		Message: "batch finished",
 	})
 }
 
@@ -456,7 +456,7 @@ func (b *batch) snapshot() *wire.BatchStatus {
 			if err != nil {
 				// 进度记录都是 hub 自己刚构造的，编码失败意味着本包与契约脱节。
 				// Status 只是观察面，不该因此整体失败——但要让人看见这条不可读。
-				np.Reason = fmt.Sprintf("%s [hub 无法把进度搬回线格式: %v]", np.Reason, err)
+				np.Reason = fmt.Sprintf("%s [hub cannot convert progress back to wire format: %v]", np.Reason, err)
 			} else {
 				np.Actions = ws
 			}

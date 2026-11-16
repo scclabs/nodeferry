@@ -22,7 +22,7 @@ func assertSame(t *testing.T, what string, want, got any) {
 	t.Helper()
 	// 只比字段与瞬间：空切片与 nil 在样本里不出现（样本是满字段的），所以不需要 EquateEmpty。
 	if diff := cmp.Diff(want, got, timeComparer); diff != "" {
-		t.Errorf("%s 不一致（want → got）：\n%s", what, diff)
+		t.Errorf("%s mismatch (want → got):\n%s", what, diff)
 	}
 }
 
@@ -33,24 +33,24 @@ func TestCodecRoundTrip(t *testing.T) {
 			args := sampleArgs(a)
 			payload, err := EncodeArgs(a, args)
 			if err != nil {
-				t.Fatalf("参数编码失败: %v", err)
+				t.Fatalf("argument encoding failed: %v", err)
 			}
 			gotArgs, err := DecodeArgs(a, payload)
 			if err != nil {
-				t.Fatalf("参数解码失败: %v", err)
+				t.Fatalf("argument decoding failed: %v", err)
 			}
-			assertSame(t, "参数", args, gotArgs)
+			assertSame(t, "arguments", args, gotArgs)
 
 			res := sampleResult(a)
 			payload, err = EncodeResult(a, res)
 			if err != nil {
-				t.Fatalf("结果编码失败: %v", err)
+				t.Fatalf("result encoding failed: %v", err)
 			}
 			gotRes, err := DecodeResult(a, payload)
 			if err != nil {
-				t.Fatalf("结果解码失败: %v", err)
+				t.Fatalf("result decoding failed: %v", err)
 			}
-			assertSame(t, "结果", res, gotRes)
+			assertSame(t, "result", res, gotRes)
 		})
 	}
 }
@@ -58,24 +58,24 @@ func TestCodecRoundTrip(t *testing.T) {
 // TestCodecRejectsTypeMismatch 断言"不匹配就报错"：宽容在这里等于把结果记到别的动作名下。
 func TestCodecRejectsTypeMismatch(t *testing.T) {
 	if _, err := EncodeArgs(ActionPrep, ResetArgs{}); err == nil {
-		t.Error("prep 接受了 reset 的参数，应当报错")
+		t.Error("prep accepted reset's arguments, should error")
 	}
 	if _, err := EncodeResult(ActionReset, PrepResult{}); err == nil {
-		t.Error("reset 接受了 prep 的结果，应当报错")
+		t.Error("reset accepted prep's result, should error")
 	}
 	if _, err := EncodeArgs("bogus", FactsArgs{}); err == nil {
-		t.Error("未知动作的参数被接受了，应当报错")
+		t.Error("unknown action's arguments were accepted, should error")
 	}
 	if _, err := DecodeResult("bogus", nil); err == nil {
-		t.Error("未知动作的结果被解码了，应当报错")
+		t.Error("unknown action's result was decoded, should error")
 	}
 
 	_, err := EncodeArgs(ActionPrep, ResetArgs{})
 	if err == nil {
-		t.Fatal("期望报错")
+		t.Fatal("expected an error")
 	}
 	if !strings.Contains(err.Error(), "prep") {
-		t.Errorf("错误信息里应当出现动作名，便于定位：%v", err)
+		t.Errorf("the error should include the action name to aid diagnosis: %v", err)
 	}
 }
 
@@ -84,13 +84,13 @@ func TestZeroResultTypes(t *testing.T) {
 	for _, a := range AllActions {
 		z := ZeroResult(a)
 		if z == nil {
-			t.Fatalf("动作 %s 没有零值结果", a)
+			t.Fatalf("action %s has no zero-value result", a)
 		}
 		if want := reflect.TypeOf(sampleResult(a)); reflect.TypeOf(z) != want {
-			t.Errorf("动作 %s 的零值类型是 %T，期望 %v", a, z, want)
+			t.Errorf("action %s: zero-value type is %T, want %v", a, z, want)
 		}
 	}
 	if ZeroResult("bogus") != nil {
-		t.Error("未知动作不该有零值结果")
+		t.Error("unknown action should have no zero-value result")
 	}
 }

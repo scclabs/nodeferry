@@ -67,19 +67,19 @@ func RenderAgent(o UnitOptions) (string, error) {
 
 // hubUnitTemplate 是 hub 单元的唯一实现（此前那份 deploy/systemd/nodeferry-hub.service 已在 P6 删除）；
 // 注释留在这里是因为每条都是真机踩出来的，不是装饰。
-const hubUnitTemplate = `# nodeferry hub 的 systemd 单元（执行机生产形态；由 nodeferry hub init 成文并安装）
+const hubUnitTemplate = `# nodeferry hub systemd unit (production form on the execution machine; written and installed by nodeferry hub init)
 #
-# 为什么必须写 Environment=HOME=：两台机器的配置固定从 ~/.nodeferry/ 找（internal/rolecfg 的落点
-# 常量），而 systemd 交给进程的 HOME 未必是运行用户的家目录——真机 2026-11-14 踩过：单元里不写它，
-# nodeferry.yaml 与凭据一个都找不到。
+# Why Environment=HOME= is required: both machines look up their config under ~/.nodeferry/ (the location constant in internal/rolecfg),
+# but the HOME systemd hands the process is not necessarily the running user's home directory. Hit on a real machine on 2026-11-14: without it in the unit,
+# nodeferry.yaml and the credentials are not found at all.
 #
-# 日志：日常运维看 ~/.nodeferry/logs/hub-YYYY-MM-DD.log（nodeferry service logs 读的就是它）。
-# 这里刻意不设 StandardOutput：stderr 仍进 journal，作为启动失败（配置坏、端口占用）时的兜底出口。
+# Logs: for day-to-day operations, see ~/.nodeferry/logs/hub-YYYY-MM-DD.log (this is what nodeferry service logs reads).
+# StandardOutput is deliberately not set here: stderr still goes to the journal, as the fallback when startup fails (bad config, port in use).
 #
-# hub **不需要 root**：配置校验阶段就会拒绝特权端口（<1024）与其余端口禁区。以 root 跑是
-# **目录约定**（/root/.nodeferry）；换成别的用户时，HOME 与 ExecStart 的路径由 hub init 一起改。
+# The hub **does not need root**: config validation already rejects privileged ports (<1024) and other forbidden ports. Running as root is
+# a **directory convention** (/root/.nodeferry); when switching to another user, hub init updates the HOME and ExecStart paths together.
 [Unit]
-Description=nodeferry hub（执行机上的唯一调度者：本机提交面 unix socket + 节点面 mTLS）
+Description=nodeferry hub (the sole scheduler on the execution machine: local submission unix socket + node-facing mTLS)
 Documentation=https://github.com/scclabs/nodeferry/blob/main/docs/runbook.md
 After=network-online.target
 Wants=network-online.target
@@ -89,15 +89,15 @@ Type=simple
 Environment=HOME=%s
 ExecStart=%s hub serve
 Restart=always
-# 5 秒而不是 2 秒：socket 被占用时 hub 会拒绝启动（就是"已经有一个 hub 在跑"的判据），
-# 配上 Restart=always 会变成每 2 秒一次的抢跑；拉长间隔后，systemd 的启动限流会把它
-# 停在 failed 上——那正是"配置错了要人来看"的状态，而不是安静地空转。
+# 5 seconds rather than 2: when the socket is in use, the hub refuses to start (this is the "a hub is already running" check),
+# combined with Restart=always it would become a race every 2 seconds; with a longer interval, systemd's start rate limiting will keep it
+# stuck in failed, which is exactly the state for "config is wrong, a human should look", rather than quietly spinning.
 RestartSec=5
-# 收到 SIGTERM 会温和收尾：在途 RPC 最多等几秒，然后强停并删掉 socket。
-# 上限给足，避免 systemd 在收尾中间 SIGKILL——那会留下一个谁也连不上的 socket 文件。
+# On SIGTERM it shuts down gently: in-flight RPCs get up to a few seconds, then it force-stops and removes the socket.
+# The limit is generous to keep systemd from sending SIGKILL mid-shutdown, which would leave a socket file nobody can connect to.
 TimeoutStopSec=30
 KillSignal=SIGTERM
-# 一个 hub 同时持有全部节点的 mTLS 连接与心跳（几百台的量级）。
+# One hub holds the mTLS connections and heartbeats of all nodes at once (on the order of hundreds of machines).
 LimitNOFILE=65536
 
 [Install]
@@ -106,18 +106,18 @@ WantedBy=multi-user.target
 
 // agentUnitTemplate 是 agent 单元的唯一实现（此前那份 deploy/systemd/nodeferry-agent.service 已在 P6 删除）；关键差异是 TimeoutStopSec=600
 // 与刻意不设 UMask，理由见下面两处注释。
-const agentUnitTemplate = `# nodeferry agent 的 systemd 单元（节点生产形态；由 nodeferry agent install 成文并安装）
+const agentUnitTemplate = `# nodeferry agent systemd unit (production form on a node; written and installed by nodeferry agent install)
 #
-# 为什么必须写 Environment=HOME=：agent.yaml 与状态、PKI 目录都按 ~/.nodeferry/ 找
-# （internal/rolecfg 的落点常量），而 systemd 交给进程的 HOME 未必是运行用户的家目录。
+# Why Environment=HOME= is required: agent.yaml, state and the PKI directory are all looked up under ~/.nodeferry/
+# (the location constant in internal/rolecfg), but the HOME systemd hands the process is not necessarily the running user's home directory.
 #
-# agent 必须以 root 跑：它要写 /etc/kubernetes 与 /etc/containerd、重启 containerd、停/起 kubelet
-# （那是"换掉节点集群身份"这件事本身要求的，不是 nodeferry 多要了权限）。
+# The agent must run as root: it writes /etc/kubernetes and /etc/containerd, restarts containerd, and stops/starts kubelet
+# (this is what "replacing the node's cluster identity" itself requires; nodeferry is not asking for extra privileges).
 #
-# 刻意**不给** kubelet.service / containerd.service 写 After=/Wants=/Requires=：agent 的工作
-# 就是停 kubelet、重启 containerd，加一条依赖关系等于让 systemd 与 agent 互相拉扯。
+# Deliberately **no** After=/Wants=/Requires= for kubelet.service / containerd.service: the agent's job
+# is to stop kubelet and restart containerd; adding a dependency would make systemd and the agent pull against each other.
 [Unit]
-Description=nodeferry agent（节点侧执行器：只出站 mTLS，不监听任何端口）
+Description=nodeferry agent (node-side executor: outbound mTLS only, listens on no ports)
 Documentation=https://github.com/scclabs/nodeferry/blob/main/docs/runbook.md
 After=network-online.target
 Wants=network-online.target
@@ -128,18 +128,18 @@ Environment=HOME=%s
 ExecStart=%s agent run
 Restart=always
 RestartSec=5
-# **本单元最要紧的一行**：agent 收到 SIGTERM 会让手上的动作跑到收尾（不再接新动作），
-# 而 ` + "`join`" + ` 里 kubeadm 会在发现阶段自己重试，最坏 300 秒整才返回。半途被 SIGKILL 的后果是
-# "旧身份已删、join 没完成"的中间态，只能人工救。systemd 默认 90 秒会在窗口中间动手，
-# 所以这里必须比最坏动作更长（300 秒发现阶段 + 收尾余量）。
+# **The most important line in this unit**: on SIGTERM the agent lets in-hand actions run to completion (no new actions accepted),
+# and during ` + "`join`" + ` kubeadm retries on its own during discovery, returning at worst after a full 300 seconds. Being SIGKILLed midway leads to
+# an intermediate state of "old identity deleted, join not finished" that only a human can recover. systemd's default of 90 seconds would act mid-window,
+# so the timeout here must exceed the worst-case action (300-second discovery phase + shutdown margin).
 TimeoutStopSec=600
 KillSignal=SIGTERM
-# 日志：日常运维看 ~/.nodeferry/logs/agent-YYYY-MM-DD.log；stderr 仍进 journal 作为启动兜底（同 hub 单元）。
-# 动作会起 kubeadm / containerd / nginx-proxy 等子进程，句柄上限给足。
+# Logs: for day-to-day operations, see ~/.nodeferry/logs/agent-YYYY-MM-DD.log; stderr still goes to the journal as the startup fallback (same as the hub unit).
+# Actions spawn child processes such as kubeadm / containerd / nginx-proxy, so the file-handle limit is generous.
 LimitNOFILE=65536
-# 刻意**不设** UMask：动作写入的每个文件权限都由代码显式指定（join 凭据与日志 0600、CA 0644…），
-# 代码甚至会在写完后自查 join-spec.json 必须是 0600。用一个更严的 umask"顺手加固"，只会让
-# kubeadm/kubelet 生成的文件带上没验过的权限——那类问题要到集群起来之后才炸。
+# Deliberately **no** UMask: the code explicitly sets the permissions of every file the actions write (join credentials and logs 0600, CA 0644, ...),
+# and the code even self-checks after writing that join-spec.json must be 0600. A stricter umask "hardening" would only make
+# the files generated by kubeadm/kubelet carry unverified permissions, and that kind of problem only blows up after the cluster is up.
 
 [Install]
 WantedBy=multi-user.target

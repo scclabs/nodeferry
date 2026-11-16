@@ -67,14 +67,14 @@ type discoverRow struct {
 // runNodesDiscover 执行 `nodes --discover`。
 func (a *App) runNodesDiscover(ctx context.Context, args []string, inCluster string, movable, why, plain bool) error {
 	if inCluster == "" {
-		return usagef("--discover 必须给 --in <集群>：候选来自那个集群的 API Node 列表，没有集群就无从发现")
+		return usagef("--discover requires --in <cluster>: candidates come from that cluster's API Node list; without a cluster there is nothing to discover")
 	}
 	if movable || why {
-		return usagef("--discover 是资产发现（列出这个集群有哪些机器、哪些还没接入），" +
-			"不和 --movable / --why 一起用：那两问的是 hub 的在线视图")
+		return usagef("--discover is asset discovery (lists the machines in this cluster and which are not yet joined), " +
+			"do not combine with --movable / --why: those ask about the hub online view")
 	}
 	if len(args) > 0 {
-		return usagef("--discover 不接受位置参数：它列的是整个集群的 Node（要单看一台就用不带 --discover 的 nodes <名字>）")
+		return usagef("--discover takes no positional arguments: it lists every Node in the cluster (to inspect one machine, use nodes <name> without --discover)")
 	}
 	loaded, err := rolecfg.LoadHub(rolecfg.Options{})
 	if err != nil {
@@ -84,7 +84,7 @@ func (a *App) runNodesDiscover(ctx context.Context, args []string, inCluster str
 	names, ok := clusterNames()
 	if ok {
 		if _, known := namesMap(names)[inCluster]; !known {
-			return exitcode.Wrap(exitcode.Usage, fmt.Errorf("未知集群 %q（可用: %s）", inCluster, strings.Join(names, ", ")))
+			return exitcode.Wrap(exitcode.Usage, fmt.Errorf("unknown cluster %q (available: %s)", inCluster, strings.Join(names, ", ")))
 		}
 	}
 	cli, err := hub.ClusterClient(loaded.Config, inCluster)
@@ -93,7 +93,7 @@ func (a *App) runNodesDiscover(ctx context.Context, args []string, inCluster str
 	}
 	nodes, err := cli.Nodes(ctx)
 	if err != nil {
-		return fmt.Errorf("列取集群 %s 的节点失败（--discover 只读集群 API，不走 SSH）: %w", inCluster, err)
+		return fmt.Errorf("failed to list nodes of cluster %s (--discover only reads the cluster API, no SSH): %w", inCluster, err)
 	}
 	online, err := a.onlineRows(ctx)
 	if err != nil {
@@ -116,8 +116,8 @@ func (a *App) onlineRows(ctx context.Context) ([]nodeRow, error) {
 	conn, err := hub.DialSubmit(ctx, loaded.Config.Socket)
 	if err != nil {
 		return nil, exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有发现任何候选。--discover 的候选来自集群 API，但“哪些已经接入”只有 hub 知道"+
-				"（对齐不上就是候选，猜错会让人去重装已经在跑的机器）；提交面 socket 只有一份，本机读的是 %s",
+			"%w\nno candidates were found. --discover candidates come from the cluster API, but only the hub knows which are already joined "+
+				"(an unmatched machine is a candidate; a wrong guess would make someone reinstall a machine that is already running); there is only one submit-surface socket, and this host reads %s",
 			err, loaded.Path))
 	}
 	defer func() { _ = conn.Close() }()

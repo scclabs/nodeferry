@@ -176,7 +176,7 @@ func joinNewCA(t *testing.T) ([]byte, string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("造 CA 私钥失败: %v", err)
+		t.Fatalf("generate CA private key failed: %v", err)
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
@@ -189,12 +189,12 @@ func joinNewCA(t *testing.T) ([]byte, string) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		t.Fatalf("签 CA 证书失败: %v", err)
+		t.Fatalf("sign CA certificate failed: %v", err)
 	}
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	fp, err := nodefacts.FingerprintFromCertPEM(pemBytes)
 	if err != nil {
-		t.Fatalf("算 CA 指纹失败: %v", err)
+		t.Fatalf("compute CA fingerprint failed: %v", err)
 	}
 	return pemBytes, fp
 }
@@ -204,7 +204,7 @@ func joinClientCert(t *testing.T, cn string) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("造客户端私钥失败: %v", err)
+		t.Fatalf("generate client private key failed: %v", err)
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
@@ -216,7 +216,7 @@ func joinClientCert(t *testing.T, cn string) []byte {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		t.Fatalf("签客户端证书失败: %v", err)
+		t.Fatalf("sign client certificate failed: %v", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
@@ -227,7 +227,7 @@ func joinLogFiles(t *testing.T, n *fakeNode, logsDir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(n.root, strings.TrimPrefix(logsDir, "/")))
 	if err != nil {
-		t.Fatalf("读 join 日志目录失败: %v", err)
+		t.Fatalf("read join log directory failed: %v", err)
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -259,17 +259,17 @@ func TestJoinEndpointIsKubeadmDialect(t *testing.T) {
 		{"  https://192.0.2.10:6443/  ", "192.0.2.10:6443"},
 	} {
 		if got := joinEndpoint(tc.in); got != tc.want {
-			t.Errorf("joinEndpoint(%q) = %q，期望 %q", tc.in, got, tc.want)
+			t.Errorf("joinEndpoint(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 
 	spec := contract.JoinSpec{URL: "https://192.0.2.10:6443", Token: "aaa.bbb", CACertHash: "sha256:cc"}
 	args := joinKubeadmArgs(spec)
 	if len(args) < 2 || args[0] != "join" || args[1] != "192.0.2.10:6443" {
-		t.Fatalf("kubeadm 参数里的端点 = %v，期望 join 192.0.2.10:6443", args)
+		t.Fatalf("endpoint in kubeadm args = %v, want join 192.0.2.10:6443", args)
 	}
 	if line := strings.Join(args, " "); strings.Contains(line, "https://") {
-		t.Fatalf("kubeadm 的参数里不该出现带 scheme 的地址: %s", line)
+		t.Fatalf("kubeadm args must not contain an address with a scheme: %s", line)
 	}
 }
 
@@ -284,7 +284,7 @@ func TestJoinPrefersHubSpecOverLocalFile(t *testing.T) {
 	stale.CACertHash = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	stale.ServerOverride = "stale.example:6443"
 	if err := writeJoinSpec(deps, stale); err != nil {
-		t.Fatalf("造本地旧凭据失败: %v", err)
+		t.Fatalf("create stale local credential failed: %v", err)
 	}
 
 	hub := joinTestSpec()
@@ -292,26 +292,26 @@ func TestJoinPrefersHubSpecOverLocalFile(t *testing.T) {
 
 	res, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: hub})
 	if err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 
 	got := joinFirstWithPrefix(rec.all(), "kubeadm join")
 	if !strings.Contains(got, "--token "+hub.Token) {
-		t.Fatalf("命令行应使用 hub 下发的新 token，实际: %s", got)
+		t.Fatalf("command line should use the new token issued by hub, got: %s", got)
 	}
 	if strings.Contains(got, stale.Token) {
-		t.Fatalf("命令行不该出现本地文件里的旧 token，实际: %s", got)
+		t.Fatalf("command line must not contain the old token from the local file, got: %s", got)
 	}
 	if !strings.Contains(got, "--discovery-token-ca-cert-hash "+hub.CACertHash) {
-		t.Fatalf("命令行应使用 hub 下发的 CA hash，实际: %s", got)
+		t.Fatalf("command line should use the CA hash issued by hub, got: %s", got)
 	}
 	// server 改写用的一定是 hub 的 ServerOverride，不是本地文件里的。
 	conf, _ := node.ReadFile(joinKubeletConfPath)
 	if !strings.Contains(string(conf), "server: https://localhost:6443") {
-		t.Fatalf("server 应按 hub 的 ServerOverride 改写，实际文件:\n%s", conf)
+		t.Fatalf("server should be rewritten per hub's ServerOverride, file contents:\n%s", conf)
 	}
 	if !res.KubeletConfGenerated {
-		t.Fatal("kubelet.conf 已生成，结果应报 true")
+		t.Fatal("kubelet.conf was generated; result should report true")
 	}
 }
 
@@ -325,19 +325,19 @@ func TestJoinUsesLocalSpecWhenHubSendsNone(t *testing.T) {
 	local := joinTestSpec()
 	local.Token = "local1.1111111111111111"
 	if err := writeJoinSpec(deps, local); err != nil {
-		t.Fatalf("造本地凭据失败: %v", err)
+		t.Fatalf("create local credential failed: %v", err)
 	}
 	node, rec := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
 
 	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{}); err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 	got := joinFirstWithPrefix(rec.all(), "kubeadm join")
 	if !strings.Contains(got, "--token "+local.Token) {
-		t.Fatalf("命令行应使用本地凭据里的 token，实际: %s", got)
+		t.Fatalf("command line should use the token from the local credential, got: %s", got)
 	}
 	if deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("join 成功后本地凭据必须被删除")
+		t.Fatal("local credential must be deleted after a successful join")
 	}
 }
 
@@ -351,15 +351,15 @@ func TestJoinWithoutAnyCredentials(t *testing.T) {
 
 	_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{})
 	if err == nil {
-		t.Fatal("两边都没有凭据时必须报错")
+		t.Fatal("must error when there is no credential on either side")
 	}
 	for _, want := range []string{"never received credentials issued by cutover", joinSpecFile, deps.Host} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("错误信息应含 %q，实际: %v", want, err)
+			t.Fatalf("error should contain %q, got: %v", want, err)
 		}
 	}
 	if joinKubeadmCalled(rec.all()) {
-		t.Fatal("没有凭据时不该跑 kubeadm")
+		t.Fatal("kubeadm must not run without a credential")
 	}
 }
 
@@ -386,13 +386,13 @@ func TestJoinClearsKubeadmsLeftoverBootstrapConf(t *testing.T) {
 
 	node, rec := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
 	if _, err := Join(context.Background(), depsWithNode(specDeps(n), node), contract.JoinArgs{Spec: spec}); err != nil {
-		t.Fatalf("残留的 bootstrap kubeconfig 不该挡住这次 join: %v", err)
+		t.Fatalf("a leftover bootstrap kubeconfig must not block this join: %v", err)
 	}
 	if _, ok := node.ReadFile(joinBootstrapConfPath); ok {
-		t.Fatal("join 收尾必须把 kubeadm 的 bootstrap kubeconfig 删掉（它里面是明文 token）")
+		t.Fatal("join cleanup must delete kubeadm's bootstrap kubeconfig (it holds a plaintext token)")
 	}
 	if !joinKubeadmCalled(rec.all()) {
-		t.Fatal("这一次应当真的跑 kubeadm")
+		t.Fatal("kubeadm should actually run this time")
 	}
 }
 
@@ -411,15 +411,15 @@ func TestJoinReportsWhenLeftoverBootstrapCannotBeRemoved(t *testing.T) {
 	// 让"删不掉"这件事真的发生：把父目录设成只读（删目录项需要写权限）。
 	dir := filepath.Dir(filepath.Join(n.root, joinBootstrapConfPath))
 	if err := os.Chmod(dir, 0o555); err != nil {
-		t.Fatalf("改目录权限失败: %v", err)
+		t.Fatalf("change directory permissions failed: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	_, err := Join(context.Background(), depsWithNode(specDeps(n), node), contract.JoinArgs{Spec: spec})
 	if err == nil {
-		t.Fatal("删不掉残留凭据时必须报错（明文 token 还在节点上）")
+		t.Fatal("must error when a leftover credential cannot be deleted (the plaintext token would still be on the node)")
 	}
 	if !strings.Contains(err.Error(), joinBootstrapConfPath) {
-		t.Fatalf("错误信息要点明是哪个文件: %v", err)
+		t.Fatalf("error must name the file: %v", err)
 	}
 }
 
@@ -429,18 +429,18 @@ func TestJoinRejectsHalfSpecFromHub(t *testing.T) {
 	deps := specDeps(n)
 	node, rec := joinRecordedNode(n, nil)
 
-	half := contract.JoinSpec{URL: "192.0.2.11:6443"} // 缺 token、缺 CA hash
+	half := contract.JoinSpec{URL: "192.0.2.11:6443"} // missing token and CA hash
 	_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: half})
 	if err == nil {
-		t.Fatal("半份凭据必须报错")
+		t.Fatal("a half-complete credential must error")
 	}
 	for _, want := range []string{"the join credentials issued by the hub are incomplete", "token", "caCertHash"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("错误信息应含 %q，实际: %v", want, err)
+			t.Fatalf("error should contain %q, got: %v", want, err)
 		}
 	}
 	if joinKubeadmCalled(rec.all()) {
-		t.Fatal("凭据不完整时不该跑 kubeadm")
+		t.Fatal("kubeadm must not run with an incomplete credential")
 	}
 }
 
@@ -462,7 +462,7 @@ func TestJoinKubeadmCommandLineIsExact(t *testing.T) {
 	node, rec := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
 
 	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{}); err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 	got := joinFirstWithPrefix(rec.all(), "kubeadm join")
 	want := "kubeadm join 192.0.2.11:6443" +
@@ -474,7 +474,7 @@ func TestJoinKubeadmCommandLineIsExact(t *testing.T) {
 		"FileAvailable--etc-kubernetes-pki-ca.crt," +
 		"Port-10250"
 	if got != want {
-		t.Fatalf("kubeadm 命令行不对:\n got=%s\nwant=%s", got, want)
+		t.Fatalf("kubeadm command line wrong:\n got=%s\nwant=%s", got, want)
 	}
 }
 
@@ -504,17 +504,17 @@ func TestJoinAnnouncesTheSilentStep(t *testing.T) {
 	deps.Logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 
 	if _, err := Join(context.Background(), deps, contract.JoinArgs{}); err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 	if len(lines) != 1 || !strings.Contains(lines[0], "kubeadm join") {
-		t.Fatalf("慢步骤应当只有一条提示，且说清是哪一步，实际: %v", lines)
+		t.Fatalf("a slow step should produce exactly one hint that names the step, got: %v", lines)
 	}
 	if !announcedBeforeKubeadm {
-		t.Fatal("提示必须在 kubeadm 真正开跑之前打出来，否则它解释不了那段安静")
+		t.Fatal("the hint must be printed before kubeadm actually starts, otherwise it cannot explain the silence")
 	}
 	// 提示里不能出现 token：这类日志会被人原样贴进工单。
 	if strings.Contains(lines[0], joinTestSpec().Token) {
-		t.Fatalf("过程日志里不该出现 token: %s", lines[0])
+		t.Fatalf("token must not appear in the progress log: %s", lines[0])
 	}
 }
 
@@ -529,7 +529,7 @@ func TestJoinDoesNotPassUnverifiedKubeadmFlags(t *testing.T) {
 	line := strings.Join(joinKubeadmArgs(joinTestSpec()), " ")
 	for _, banned := range []string{"--discovery-timeout", "--timeout"} {
 		if strings.Contains(line, banned) {
-			t.Fatalf("kubeadm 参数里出现了没在真机验过的旗标 %s：%s", banned, line)
+			t.Fatalf("kubeadm args contain a flag not verified on real hardware %s: %s", banned, line)
 		}
 	}
 }
@@ -539,11 +539,11 @@ func TestJoinFailureHintNamesTheReclaimedToken(t *testing.T) {
 	kubeadmOut := "error execution phase preflight: couldn't validate the identity of the API Server: " +
 		"could not find a JWS signature in the cluster-info ConfigMap for token ID \"29bexn\""
 	if got := joinFailureHint(kubeadmOut); !strings.Contains(got, "bootstrap token") {
-		t.Fatalf("这条报错的含义应当被说清（token 已不可用），实际补的是 %q", got)
+		t.Fatalf("the meaning of this error should be explained (token no longer valid), but got %q", got)
 	}
 	for _, other := range []string{"", "connection refused", "permission denied"} {
 		if got := joinFailureHint(other); got != "" {
-			t.Fatalf("认不出来的失败不该瞎猜，输入 %q 得到 %q", other, got)
+			t.Fatalf("unrecognized failures must not be guessed; input %q produced %q", other, got)
 		}
 	}
 }
@@ -564,10 +564,10 @@ func TestJoinPassesKubeadmOutputToTheHint(t *testing.T) {
 
 	_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: joinTestSpec()})
 	if err == nil {
-		t.Fatal("kubeadm join 失败时 Join 必须报错")
+		t.Fatal("Join must error when kubeadm join fails")
 	}
 	if !strings.Contains(err.Error(), "bootstrap token") {
-		t.Fatalf("这条报错的真因应当被补在错误里（token 已不可用），实际: %v", err)
+		t.Fatalf("the root cause of this error should be added to the error (token no longer valid), got: %v", err)
 	}
 }
 
@@ -586,15 +586,15 @@ func TestJoinRequiresContainerdActive(t *testing.T) {
 
 	_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{})
 	if err == nil {
-		t.Fatal("containerd 未 active 必须报错")
+		t.Fatal("must error when containerd is not active")
 	}
 	for _, want := range []string{"containerd", "active", "prep", joinCRISocket} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("错误信息应含 %q，实际: %v", want, err)
+			t.Fatalf("error should contain %q, got: %v", want, err)
 		}
 	}
 	if joinKubeadmCalled(rec.all()) {
-		t.Fatal("containerd 未起来时不该跑 kubeadm")
+		t.Fatal("kubeadm must not run when containerd is not up")
 	}
 }
 
@@ -611,19 +611,19 @@ func TestJoinRequiresKubeadm(t *testing.T) {
 
 	_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{})
 	if err == nil {
-		t.Fatal("kubeadm 不在 PATH 时必须报错")
+		t.Fatal("must error when kubeadm is not in PATH")
 	}
 	for _, want := range []string{"kubeadm not found", "old cluster", "target cluster"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("错误信息应含 %q，实际: %v", want, err)
+			t.Fatalf("error should contain %q, got: %v", want, err)
 		}
 	}
 	if joinKubeadmCalled(rec.all()) {
-		t.Fatal("kubeadm 不在 PATH 时不该去跑它")
+		t.Fatal("must not try to run kubeadm when it is not in PATH")
 	}
 	// 失败路径必须保留凭据（重试要用）。
 	if !deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("失败时本地凭据必须保留")
+		t.Fatal("local credential must be kept on failure")
 	}
 }
 
@@ -640,19 +640,19 @@ func TestJoinSuccessFinalizesAndDropsCredentials(t *testing.T) {
 
 	res, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{})
 	if err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 
 	conf, ok := node.ReadFile(joinKubeletConfPath)
 	if !ok {
-		t.Fatal("kubelet.conf 应存在")
+		t.Fatal("kubelet.conf should exist")
 	}
 	// ServerOverride 为空之外的默认路径在另一个用例里钉；这里给的是显式的 localhost:6443。
 	if !strings.Contains(string(conf), "    server: https://localhost:6443") {
-		t.Fatalf("server 应被改写为 https://localhost:6443，实际:\n%s", conf)
+		t.Fatalf("server should be rewritten to https://localhost:6443, got:\n%s", conf)
 	}
 	if strings.Contains(string(conf), "192.0.2.11") {
-		t.Fatalf("改写后不该还留着控制面 IP，实际:\n%s", conf)
+		t.Fatalf("control-plane IP must not remain after the rewrite, got:\n%s", conf)
 	}
 
 	// 备份存在且内容是被改写**之前**的原件。
@@ -667,11 +667,11 @@ func TestJoinSuccessFinalizesAndDropsCredentials(t *testing.T) {
 		}
 	}
 	if backup == "" {
-		t.Fatalf("改写前必须留备份，实际目录: %v", entries)
+		t.Fatalf("a backup must be kept before rewriting, directory contents: %v", entries)
 	}
 	backupData, _ := node.ReadFile(filepath.Join("/etc/kubernetes", backup))
 	if !strings.Contains(string(backupData), "server: https://192.0.2.11:6443") {
-		t.Fatalf("备份应是被改写之前的原件，实际:\n%s", backupData)
+		t.Fatalf("the backup should be the original before the rewrite, got:\n%s", backupData)
 	}
 
 	// 收尾三条命令都要跑到，且顺序是 daemon-reload → enable → restart。
@@ -691,17 +691,17 @@ func TestJoinSuccessFinalizesAndDropsCredentials(t *testing.T) {
 	}
 	wantUnits := []string{"systemctl daemon-reload", "systemctl enable kubelet", "systemctl restart kubelet"}
 	if strings.Join(unitLines, "|") != strings.Join(wantUnits, "|") {
-		t.Fatalf("收尾命令不对:\n got=%v\nwant=%v", unitLines, wantUnits)
+		t.Fatalf("cleanup commands wrong:\n got=%v\nwant=%v", unitLines, wantUnits)
 	}
 	if strings.Contains(strings.Join(lines, "|"), "systemctl daemon-reload kubelet") {
-		t.Fatal("daemon-reload 不能带单元名：systemd 会以 \"Too many arguments.\" 失败")
+		t.Fatal("daemon-reload must not take unit names: systemd fails with \"Too many arguments.\"")
 	}
 
 	if deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("成功后必须删除本地凭据（明文 token 不长期驻留）")
+		t.Fatal("local credential must be deleted after success (plaintext token must not persist)")
 	}
 	if !res.KubeletConfGenerated {
-		t.Fatal("kubelet.conf 就位，结果应报 true")
+		t.Fatal("kubelet.conf is in place; result should report true")
 	}
 }
 
@@ -725,15 +725,15 @@ func TestJoinLeavesServerAloneWhenOverrideEmpty(t *testing.T) {
 
 	res, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{})
 	if err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 	conf, _ := node.ReadFile(joinKubeletConfPath)
 	if string(conf) != original {
-		t.Fatalf("ServerOverride 为空时不该动 server，want %q got %q", original, string(conf))
+		t.Fatalf("server must not be changed when ServerOverride is empty, want %q got %q", original, string(conf))
 	}
 	// 该重启还是要重启：kubelet 得加载新身份，这与"改不改 server"是两件事。
 	if joinFirstWithPrefix(rec.all(), "systemctl restart kubelet") == "" {
-		t.Fatal("即便不改 server，join 之后也必须重启 kubelet")
+		t.Fatal("kubelet must be restarted after join even when server is not changed")
 	}
 	// 没改写就不该留备份（只查 server 没变会放过"备份完又写回原值"的实现）。
 	entries, err := os.ReadDir(filepath.Join(n.root, "etc/kubernetes"))
@@ -742,11 +742,11 @@ func TestJoinLeavesServerAloneWhenOverrideEmpty(t *testing.T) {
 	}
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), "kubelet.conf.bak-") {
-			t.Fatalf("没改写就不该留备份，实际存在 %s", e.Name())
+			t.Fatalf("no backup should be kept without a rewrite, but %s exists", e.Name())
 		}
 	}
 	if !res.KubeletConfGenerated {
-		t.Fatal("kubelet.conf 就位，结果应报 true")
+		t.Fatal("kubelet.conf is in place; result should report true")
 	}
 }
 
@@ -764,11 +764,11 @@ func TestJoinUsesExplicitServerOverride(t *testing.T) {
 	node, _ := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
 
 	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{}); err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 	conf, _ := node.ReadFile(joinKubeletConfPath)
 	if !strings.Contains(string(conf), "server: https://127.0.0.1:7443") {
-		t.Fatalf("server 应用 ServerOverride 的值，实际:\n%s", conf)
+		t.Fatalf("server should use the ServerOverride value, got:\n%s", conf)
 	}
 }
 
@@ -786,21 +786,21 @@ func TestJoinWrites0600Log(t *testing.T) {
 	node, _ := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
 
 	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{}); err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 	names := joinLogFiles(t, n, deps.LogsDir)
 	if len(names) != 1 {
-		t.Fatalf("应恰好有一个 join 日志，实际: %v", names)
+		t.Fatalf("expected exactly one join log, got: %v", names)
 	}
 	if !strings.HasPrefix(names[0], "kubeadm-join-") || !strings.HasSuffix(names[0], ".log") {
-		t.Fatalf("日志文件名不对: %s", names[0])
+		t.Fatalf("wrong log file name: %s", names[0])
 	}
 	st, err := os.Stat(filepath.Join(n.root, "var/lib/nodeferry/logs", names[0]))
 	if err != nil {
-		t.Fatalf("日志文件应存在: %v", err)
+		t.Fatalf("log file should exist: %v", err)
 	}
 	if perm := st.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("日志权限应为 600（里面有 kubeadm 打出的带 token 的 join 命令），实际 %o", perm)
+		t.Fatalf("log permissions should be 600 (it contains the join command with the token printed by kubeadm), got %o", perm)
 	}
 }
 
@@ -822,40 +822,40 @@ func TestJoinFailureKeepsCredentialsAndReportsLog(t *testing.T) {
 
 	_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{})
 	if err == nil {
-		t.Fatal("kubeadm join 失败时 Join 必须报错")
+		t.Fatal("Join must error when kubeadm join fails")
 	}
 	names := joinLogFiles(t, n, deps.LogsDir)
 	if len(names) != 1 {
-		t.Fatalf("失败也要留日志，实际: %v", names)
+		t.Fatalf("a failure must also leave a log, got: %v", names)
 	}
 	logPath := filepath.Join(deps.LogsDir, names[0])
 	if !strings.Contains(err.Error(), logPath) {
-		t.Fatalf("失败错误里应含完整日志路径 %s，实际: %v", logPath, err)
+		t.Fatalf("the failure error should contain the full log path %s, got: %v", logPath, err)
 	}
 	if !strings.Contains(err.Error(), "certificate signed by unknown authority") {
-		t.Fatalf("失败错误里应附日志尾部（结论在这里），实际: %v", err)
+		t.Fatalf("the failure error should include the log tail (the conclusion is there), got: %v", err)
 	}
 	if !strings.Contains(err.Error(), "kubeadm join failed") {
-		t.Fatalf("错误应点明是 kubeadm join 失败，实际: %v", err)
+		t.Fatalf("error should state that kubeadm join failed, got: %v", err)
 	}
 	// 认不出来的失败不该被补上"token 已不可用"那句人话：宁可少说，不要瞎猜。
 	if strings.Contains(err.Error(), "bootstrap token") {
-		t.Fatalf("这条失败与 token 无关，错误里不该出现 token 提示: %v", err)
+		t.Fatalf("this failure is unrelated to the token; the error must not contain a token hint: %v", err)
 	}
 	// 明文 token 不许出现在错误信息里。
 	if strings.Contains(err.Error(), joinTestSpec().Token) {
-		t.Fatalf("错误信息里出现了明文 token: %v", err)
+		t.Fatalf("plaintext token appeared in the error message: %v", err)
 	}
 	// 日志里有 kubeadm 的输出，但没有我们的命令行回显（token 不进日志）。
 	logData, _ := node.ReadFile(logPath)
 	if !strings.Contains(string(logData), "certificate signed by unknown authority") {
-		t.Fatalf("日志应收录 kubeadm 输出，实际:\n%s", logData)
+		t.Fatalf("the log should capture kubeadm output, got:\n%s", logData)
 	}
 	if strings.Contains(string(logData), joinTestSpec().Token) {
-		t.Fatalf("日志里出现了明文 token:\n%s", logData)
+		t.Fatalf("plaintext token appeared in the log:\n%s", logData)
 	}
 	if !deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("失败路径**必须**保留凭据，否则重试没有下半程可走")
+		t.Fatal("the failure path **must** keep the credential, otherwise a retry has no second half to continue")
 	}
 }
 
@@ -866,24 +866,24 @@ func TestJoinLogTailIsTruncatedToTail(t *testing.T) {
 	deps := specDeps(n)
 	node := n.node()
 
-	head := strings.Repeat("很长的前置阶段输出\n", 5000)
-	tail := "error execution phase preflight: token 无效"
+	head := strings.Repeat("long preflight-phase output\n", 5000)
+	tail := "error execution phase preflight: token invalid"
 	if err := node.WriteFile("/var/lib/nodeferry/logs/kubeadm-join-1.log", []byte(head+tail), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got := joinTail(depsWithNode(deps, node), "/var/lib/nodeferry/logs/kubeadm-join-1.log")
 	if !strings.HasSuffix(got, tail) {
-		t.Fatalf("截断必须保留尾部，实际结尾: %.80q", got)
+		t.Fatalf("truncation must keep the tail, got ending: %.80q", got)
 	}
 	if !strings.HasPrefix(got, "…(earlier output omitted)") {
-		t.Fatalf("截断应有省略标记，实际开头: %.40q", got)
+		t.Fatalf("truncation should have an elision marker, got beginning: %.40q", got)
 	}
 	if len(got) > joinLogTailMax+64 {
-		t.Fatalf("截断后仍过长: %d 字节", len(got))
+		t.Fatalf("still too long after truncation: %d bytes", len(got))
 	}
 	// 日志读不到时要说明白，不能静默给空串。
-	if got := joinTail(depsWithNode(deps, node), "/var/lib/nodeferry/logs/不存在.log"); !strings.Contains(got, "could not be read") {
-		t.Fatalf("日志读不到时应明说，实际: %q", got)
+	if got := joinTail(depsWithNode(deps, node), "/var/lib/nodeferry/logs/missing.log"); !strings.Contains(got, "could not be read") {
+		t.Fatalf("an unreadable log should be stated explicitly, got: %q", got)
 	}
 }
 
@@ -918,10 +918,10 @@ func TestJoinRerunsKubeadmWhenIdentityIsHalfDone(t *testing.T) {
 	node, rec := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
 
 	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: spec}); err != nil {
-		t.Fatalf("半程状态重试必须能把 join 做完: %v", err)
+		t.Fatalf("retrying a half-done state must be able to finish the join: %v", err)
 	}
 	if !joinKubeadmCalled(rec.all()) {
-		t.Fatal("只有 kubelet.conf、没有客户端证书时**必须**重跑 kubeadm，不能跳过")
+		t.Fatal("with only kubelet.conf and no client certificate, kubeadm **must** rerun and must not be skipped")
 	}
 }
 
@@ -953,21 +953,21 @@ func TestJoinIdempotentWhenAlreadyTargetClusterMember(t *testing.T) {
 
 	res, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: spec})
 	if err != nil {
-		t.Fatalf("已是目标集群成员时不该报错（旧实现在这里直接 die）: %v", err)
+		t.Fatalf("already a member of the target cluster must not error (the old implementation died here): %v", err)
 	}
 	if joinKubeadmCalled(rec.all()) {
-		t.Fatalf("已是目标集群成员时不该再跑 kubeadm，实际命令: %v", rec.all())
+		t.Fatalf("already a member of the target cluster must not rerun kubeadm, commands run: %v", rec.all())
 	}
 	if !res.KubeletConfGenerated {
-		t.Fatal("kubelet.conf 已在，结果应报 KubeletConfGenerated=true")
+		t.Fatal("kubelet.conf already present; result should report KubeletConfGenerated=true")
 	}
 	// 仍然做了收尾：server 被改写（幂等路径也要对齐代理入口）。
 	conf, _ := node.ReadFile(joinKubeletConfPath)
 	if !strings.Contains(string(conf), "server: https://localhost:6443") {
-		t.Fatalf("幂等路径也应改写 server，实际:\n%s", conf)
+		t.Fatalf("the idempotent path should also rewrite server, got:\n%s", conf)
 	}
 	if deps.Node.FileExists(joinSpecPath(deps)) {
-		t.Fatal("幂等成功路径也要删凭据")
+		t.Fatal("the idempotent success path must also delete the credential")
 	}
 }
 
@@ -985,8 +985,8 @@ func TestJoinRejectsForeignClusterIdentity(t *testing.T) {
 		name    string
 		writeCA bool
 	}{
-		{name: "CA 属于另一个集群", writeCA: true},
-		{name: "CA 不存在", writeCA: false},
+		{name: "CA belongs to another cluster", writeCA: true},
+		{name: "CA does not exist", writeCA: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1005,10 +1005,10 @@ func TestJoinRejectsForeignClusterIdentity(t *testing.T) {
 			// 现场是"一个**完整**的外来身份"：kubelet.conf 与客户端证书都在。
 			// 只有 kubelet.conf 属于"join 半程"，那种现场走的是重跑 kubeadm 的路。
 			joinWriteClientCert(t, deps)
-			spec := joinTestSpec() // 它的 CA hash 与上面这张 CA 不同
+			spec := joinTestSpec() // its CA hash differs from the CA above
 			if tc.writeCA {
 				if spec.CACertHash == "sha256:"+fp {
-					t.Fatal("用例现场自相矛盾：两个 CA 指纹不该相同")
+					t.Fatal("test fixture is self-contradictory: the two CA fingerprints must differ")
 				}
 			}
 			if err := writeJoinSpec(deps, spec); err != nil {
@@ -1018,7 +1018,7 @@ func TestJoinRejectsForeignClusterIdentity(t *testing.T) {
 
 			_, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{Spec: spec})
 			if err == nil {
-				t.Fatal("身份不属于目标集群时必须报错，不能直接跑收尾")
+				t.Fatal("must error when the identity does not belong to the target cluster; cleanup must not run directly")
 			}
 			// 两种现场的错误正文不同，但都必须点明"需要先 reset/cutover"。
 			wants := []string{"reset/cutover"}
@@ -1029,15 +1029,15 @@ func TestJoinRejectsForeignClusterIdentity(t *testing.T) {
 			}
 			for _, want := range wants {
 				if !strings.Contains(err.Error(), want) {
-					t.Fatalf("错误信息应含 %q，实际: %v", want, err)
+					t.Fatalf("error should contain %q, got: %v", want, err)
 				}
 			}
 			if joinKubeadmCalled(rec.all()) {
-				t.Fatalf("身份不属于目标集群时不该跑 kubeadm（会覆盖现场），实际: %v", rec.all())
+				t.Fatalf("kubeadm must not run when the identity does not belong to the target cluster (it would overwrite the state), got: %v", rec.all())
 			}
 			// 凭据保留：人工 reset/cutover 之后重试还要用。
 			if !deps.Node.FileExists(joinSpecPath(deps)) {
-				t.Fatal("失败时凭据必须保留")
+				t.Fatal("credential must be kept on failure")
 			}
 		})
 	}
@@ -1059,10 +1059,10 @@ func TestJoinTreatsEmptyKubeletConfAsMissing(t *testing.T) {
 	node, rec := joinRecordedNode(n, joinKubeadmWritesConf(n, "server: https://192.0.2.11:6443\n"))
 
 	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{}); err != nil {
-		t.Fatalf("join 不该失败: %v", err)
+		t.Fatalf("join should not fail: %v", err)
 	}
 	if !joinKubeadmCalled(rec.all()) {
-		t.Fatal("空的 kubelet.conf 必须当成没有身份，要重跑 kubeadm")
+		t.Fatal("an empty kubelet.conf must be treated as no identity; kubeadm must rerun")
 	}
 }
 
@@ -1088,10 +1088,10 @@ func TestJoinNodeRegisteredProxyCriteria(t *testing.T) {
 		cn       string
 		want     bool
 	}{
-		{name: "三条都满足", kubelet: "active", hostname: "exec-01", cn: "system:node:exec-01", want: true},
-		{name: "kubelet 没起来", kubelet: "inactive", hostname: "exec-01", cn: "system:node:exec-01", want: false},
-		{name: "证书 CN 不是本机节点名", kubelet: "active", hostname: "exec-01", cn: "system:node:other-node", want: false},
-		{name: "读不到节点名", kubelet: "active", hostname: "", cn: "system:node:exec-01", want: false},
+		{name: "all three conditions met", kubelet: "active", hostname: "exec-01", cn: "system:node:exec-01", want: true},
+		{name: "kubelet not running", kubelet: "inactive", hostname: "exec-01", cn: "system:node:exec-01", want: false},
+		{name: "certificate CN is not this node name", kubelet: "active", hostname: "exec-01", cn: "system:node:other-node", want: false},
+		{name: "node name cannot be read", kubelet: "active", hostname: "", cn: "system:node:exec-01", want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1112,7 +1112,7 @@ func TestJoinNodeRegisteredProxyCriteria(t *testing.T) {
 				}
 			}
 			if got := joinCheckRegistered(context.Background(), deps); got != tc.want {
-				t.Fatalf("NodeRegistered 代理判据: got=%v want=%v（kubelet=%s hostname=%s cn=%s）",
+				t.Fatalf("NodeRegistered proxy check: got=%v want=%v (kubelet=%s hostname=%s cn=%s)",
 					got, tc.want, tc.kubelet, tc.hostname, tc.cn)
 			}
 		})
@@ -1140,7 +1140,7 @@ func TestJoinNodeRegisteredFalseWhenHealthzBad(t *testing.T) {
 		t.Fatal(err)
 	}
 	if joinCheckRegistered(context.Background(), deps) {
-		t.Fatal("healthz 不通时 NodeRegistered 必须是 false")
+		t.Fatal("NodeRegistered must be false when healthz is unreachable")
 	}
 }
 
@@ -1158,13 +1158,13 @@ func TestJoinHealthzOKProbesHTTPSWithSelfSignedCert(t *testing.T) {
 	defer srv.Close()
 	joinHealthzURL = srv.URL + "/healthz"
 	if !joinHealthzOK(context.Background()) {
-		t.Fatal("自签 https 的 healthz=ok 必须判通")
+		t.Fatal("healthz=ok over self-signed https must count as passing")
 	}
 
 	// 指向一个没在监听的端口：探针必须给出 false，而不是卡住（超时由 joinHTTPTimeout 兜）。
 	joinHealthzURL = "https://127.0.0.1:1/healthz"
 	if joinHealthzOK(context.Background()) {
-		t.Fatal("探不通时必须是 false")
+		t.Fatal("must be false when the probe fails")
 	}
 }
 
@@ -1180,35 +1180,35 @@ func TestJoinReplaceServerLine(t *testing.T) {
 		wantOut     string
 	}{
 		{
-			name:        "普通行",
+			name:        "plain line",
 			content:     "apiVersion: v1\nclusters:\n- cluster:\n    server: https://192.0.2.11:6443\n",
 			want:        "https://localhost:6443",
 			wantChanged: true,
 			wantOut:     "apiVersion: v1\nclusters:\n- cluster:\n    server: https://localhost:6443\n",
 		},
 		{
-			name:        "已经是目标值则一个字节都不动",
+			name:        "already the target value: not a single byte changes",
 			content:     "    server: https://localhost:6443\n",
 			want:        "https://localhost:6443",
 			wantChanged: false,
 			wantOut:     "    server: https://localhost:6443\n",
 		},
 		{
-			name:        "没有 server 行就原样返回",
+			name:        "no server line: returned unchanged",
 			content:     "apiVersion: v1\nkind: Config\n",
 			want:        "https://localhost:6443",
 			wantChanged: false,
 			wantOut:     "apiVersion: v1\nkind: Config\n",
 		},
 		{
-			name:        "顶格无缩进",
+			name:        "no indentation",
 			content:     "server: https://10.0.0.1:6443\n",
 			want:        "https://localhost:6443",
 			wantChanged: true,
 			wantOut:     "server: https://localhost:6443\n",
 		},
 		{
-			name:        "多行里只改 server 行",
+			name:        "only the server line is changed among many",
 			content:     "server: https://10.0.0.1:6443\ncertificate-authority-data: AAA\n",
 			want:        "https://localhost:6443",
 			wantChanged: true,
@@ -1222,7 +1222,7 @@ func TestJoinReplaceServerLine(t *testing.T) {
 				t.Fatalf("changed: got=%v want=%v", changed, tc.wantChanged)
 			}
 			if got != tc.wantOut {
-				t.Fatalf("内容不对:\n got=%q\nwant=%q", got, tc.wantOut)
+				t.Fatalf("content wrong:\n got=%q\nwant=%q", got, tc.wantOut)
 			}
 		})
 	}
@@ -1239,7 +1239,7 @@ func TestJoinRewriteServerIsIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := joinRewriteServer(depsWithNode(deps, node), "localhost:6443"); err != nil {
-		t.Fatalf("改写应是幂等的: %v", err)
+		t.Fatalf("rewrite should be idempotent: %v", err)
 	}
 	entries, err := os.ReadDir(filepath.Join(n.root, "etc/kubernetes"))
 	if err != nil {
@@ -1247,7 +1247,7 @@ func TestJoinRewriteServerIsIdempotent(t *testing.T) {
 	}
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), "kubelet.conf.bak-") {
-			t.Fatalf("已经是对的值时不该留备份，实际: %v", entries)
+			t.Fatalf("no backup should be kept when the value is already correct, got: %v", entries)
 		}
 	}
 }

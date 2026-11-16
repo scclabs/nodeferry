@@ -33,7 +33,7 @@ type breaker struct {
 	// 触发的那台（第二台）本身可能只是被共同前提拖下水的受害者。
 	runStart  string
 	trippedAt time.Time
-	trippedBy string // 触发时的起点条目（报告里要指名道姓）
+	trippedBy string // the starting entry at the moment of tripping (named explicitly in reports)
 }
 
 func newBreaker() *breaker { return &breaker{} }
@@ -72,9 +72,9 @@ func (b *breaker) allowWindow() (bool, string) {
 	if b.consecutive < breakerThreshold {
 		return true, ""
 	}
-	return false, fmt.Sprintf("熔断已触发：连续 %d 台在 B 段（cutover/join）失败（从 %s 开始，触发于 %s）；"+
-		"已在窗口内的节点会正常收尾。本次不再放行新节点进窗口——先查清共同前提（引导 token、代理镜像、apiserver 可达性），"+
-		"确认恢复后重新提交本批次即可继续（动作幂等，重复跑不会重复改动）",
+	return false, fmt.Sprintf("circuit breaker tripped: %d consecutive nodes failed in phase B (cutover/join) (starting from %s, tripped at %s); "+
+		"nodes already in the window will finish normally. No new nodes are admitted to the window from here on: first check the common preconditions (bootstrap token, proxy image, apiserver reachability), "+
+		"once recovered, resubmit this batch to continue (actions are idempotent; re-running will not repeat changes)",
 		b.consecutive, dashIfEmpty(b.trippedBy), b.trippedAt.UTC().Format(time.RFC3339))
 }
 
@@ -100,7 +100,7 @@ func (b *breaker) state() (consecutive int, tripped bool, by string) {
 // dashIfEmpty 让空字符串在文本里显形（报告里 "从  开始" 会让人以为漏了数据）。
 func dashIfEmpty(s string) string {
 	if s == "" {
-		return "（未知条目）"
+		return "(unknown entry)"
 	}
 	return s
 }

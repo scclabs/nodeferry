@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -190,14 +191,19 @@ func isUsageErr(err error) bool {
 	for _, s := range []string{
 		"unknown flag", "unknown command", "unknown shorthand flag",
 		"required flag", "flag needs an argument", "invalid argument",
-		"accepts ", "requires at least", "requires exactly",
+		"requires at least", "requires exactly",
 	} {
 		if strings.Contains(msg, s) {
 			return true
 		}
 	}
-	return false
+	// cobra's arg-count errors: "accepts N arg(s), received M" and
+	// "accepts at most|between ... arg(s)...". Match that shape only, so
+	// config-file errors that happen to contain "accepts " stay out.
+	return cobraArgCountRE.MatchString(msg)
 }
+
+var cobraArgCountRE = regexp.MustCompile(`^accepts (at most |between )?\d+.*arg\(s\)`)
 
 // noArgs 替代 cobra 自带的参数校验器：cobra 的默认错误会被当成普通失败（退出码 1），
 // 而"多给了参数"属于用法错误，应当是 2。

@@ -80,7 +80,7 @@ const (
 func Dir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return "", errors.New("找不到用户主目录（$HOME）：nodeferry 的配置固定放在 ~/.nodeferry/ 下，不猜位置")
+		return "", errors.New("cannot find the home directory ($HOME): nodeferry config always lives under ~/.nodeferry/, no guessing")
 	}
 	return filepath.Join(home, DirName), nil
 }
@@ -129,10 +129,10 @@ func KubeconfigDir() (string, error) { return pathIn(KubeconfigDirName) }
 func KubeconfigPath(cluster string) (string, error) {
 	name := strings.TrimSpace(cluster)
 	if name == "" {
-		return "", errors.New("集群名为空：kubeconfig 的落点是「目录 + 集群名 + .conf」，名字不能省")
+		return "", errors.New("cluster name is empty: the kubeconfig path is dir + cluster name + .conf, the name is required")
 	}
 	if strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
-		return "", fmt.Errorf("集群名 %q 不能包含路径分隔符（它是文件名的一部分）", cluster)
+		return "", fmt.Errorf("cluster name %q must not contain a path separator (it is part of the file name)", cluster)
 	}
 	return pathIn(KubeconfigDirName, name+".conf")
 }
@@ -163,18 +163,18 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	if node.Tag == "!!int" {
 		var secs int
 		if err := node.Decode(&secs); err != nil {
-			return fmt.Errorf("时间必须是时长字符串或秒数: %w", err)
+			return fmt.Errorf("must be a duration string or a number of seconds: %w", err)
 		}
 		*d = Duration(time.Duration(secs) * time.Second)
 		return nil
 	}
 	var s string
 	if err := node.Decode(&s); err != nil {
-		return fmt.Errorf("时间必须是时长字符串（示例 30s / 2m / 1h）或秒数: %w", err)
+		return fmt.Errorf("must be a duration string (e.g. 30s / 2m / 1h) or a number of seconds: %w", err)
 	}
 	v, err := time.ParseDuration(s)
 	if err != nil {
-		return fmt.Errorf("时间格式非法 %q（示例 30s / 2m / 1h；纯数字视为秒）: %w", s, err)
+		return fmt.Errorf("invalid time format %q (e.g. 30s / 2m / 1h; a bare number means seconds): %w", s, err)
 	}
 	*d = Duration(v)
 	return nil
@@ -205,12 +205,12 @@ func (l Log) Validate() error {
 	switch l.Level {
 	case "debug", "info", "warn", "error":
 	default:
-		errs = append(errs, fmt.Errorf("log.level %q 非法（debug/info/warn/error）", l.Level))
+		errs = append(errs, fmt.Errorf("log.level %q is invalid (debug/info/warn/error)", l.Level))
 	}
 	switch l.Format {
 	case "text", "json":
 	default:
-		errs = append(errs, fmt.Errorf("log.format %q 非法（text/json）", l.Format))
+		errs = append(errs, fmt.Errorf("log.format %q is invalid (text/json)", l.Format))
 	}
 	return errors.Join(errs...)
 }
@@ -279,13 +279,13 @@ func readConfig(opts Options, defaultPath func() (string, error), out any, role 
 		dec := yaml.NewDecoder(bytes.NewReader(data))
 		dec.KnownFields(true)
 		if err := dec.Decode(out); err != nil {
-			return path, true, fmt.Errorf("解析 %s 角色的配置文件 %s 失败: %w"+
-				"（每个角色的文件只认自己的键：写错的键、别的角色的键都会被拒绝，见 internal/rolecfg 的包注释）",
+			return path, true, fmt.Errorf("failed to parse config file %s for the %s role: %w"+
+				"(each role's file only accepts its own keys: misspelled keys and keys of other roles are rejected, see the package comment in internal/rolecfg)",
 				role, path, err)
 		}
 		return path, true, nil
 	case explicit || !os.IsNotExist(err):
-		return path, false, fmt.Errorf("读取 %s 角色的配置文件 %s 失败: %w", role, path, err)
+		return path, false, fmt.Errorf("failed to read config file %s for the %s role: %w", role, path, err)
 	default:
 		return path, false, nil
 	}
@@ -298,22 +298,22 @@ func readConfig(opts Options, defaultPath func() (string, error), out any, role 
 func saveYAML(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("创建配置目录 %s 失败: %w", dir, err)
+		return fmt.Errorf("failed to create config directory %s: %w", dir, err)
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	if err := enc.Encode(v); err != nil {
-		return fmt.Errorf("序列化配置失败: %w", err)
+		return fmt.Errorf("failed to serialize config: %w", err)
 	}
 	if err := enc.Close(); err != nil {
-		return fmt.Errorf("序列化配置失败: %w", err)
+		return fmt.Errorf("failed to serialize config: %w", err)
 	}
 	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("写入配置文件 %s 失败: %w", path, err)
+		return fmt.Errorf("failed to write config file %s: %w", path, err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("收紧配置文件 %s 的权限失败: %w", path, err)
+		return fmt.Errorf("failed to tighten permissions of config file %s: %w", path, err)
 	}
 	return nil
 }
@@ -326,13 +326,13 @@ func validatePathLike(field, p string) error {
 	v := strings.TrimSpace(p)
 	switch {
 	case v == "":
-		return fmt.Errorf("%s 不能为空", field)
+		return fmt.Errorf("%s must not be empty", field)
 	case v == "~" || strings.HasPrefix(v, "~/"):
 		return nil
 	case filepath.IsAbs(v):
 		return nil
 	default:
-		return fmt.Errorf("%s %q 必须是绝对路径或以 ~/ 开头（相对路径会随进程的工作目录变）", field, p)
+		return fmt.Errorf("%s %q must be an absolute path or start with ~/ (a relative path changes with the process working directory)", field, p)
 	}
 }
 
@@ -340,14 +340,14 @@ func validatePathLike(field, p string) error {
 func validateHostPort(field, addr string) error {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {
-		return fmt.Errorf("%s %q 不是 host:port 形态（示例 192.0.2.10:27443）: %w", field, addr, err)
+		return fmt.Errorf("%s %q is not in host:port form (e.g. 192.0.2.10:27443): %w", field, addr, err)
 	}
 	if strings.TrimSpace(host) == "" {
-		return fmt.Errorf("%s %q 缺少主机部分", field, addr)
+		return fmt.Errorf("%s %q is missing the host part", field, addr)
 	}
 	p, err := net.LookupPort("tcp", port)
 	if err != nil || p < 1 || p > 65535 {
-		return fmt.Errorf("%s %q 的端口非法（要 1-65535）", field, addr)
+		return fmt.Errorf("%s %q has an invalid port (must be 1-65535)", field, addr)
 	}
 	return nil
 }

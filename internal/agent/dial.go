@@ -90,16 +90,16 @@ func Dial(ctx context.Context, cfg dialConfig) (Pipe, error) {
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("建立到 hub %s 的连接失败: %w", cfg.Hub, err)
+		return nil, fmt.Errorf("failed to connect to hub %s: %w", cfg.Hub, err)
 	}
 	if err := waitReady(dialCtx, conn); err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("连接 hub %s 超时/失败（%s 内未就绪）: %w", cfg.Hub, timeout, err)
+		return nil, fmt.Errorf("connecting to hub %s timed out or failed (not ready within %s): %w", cfg.Hub, timeout, err)
 	}
 	// serverName 已经在 tlsCfg 里；这里只做一次断言，避免"配置好了却忘了用"。
 	if serverName == "" {
 		_ = conn.Close()
-		return nil, fmt.Errorf("hub 地址 %q 取不出主机名：TLS 校验需要它（证书 SAN 与实际连接地址必须对得上）", cfg.Hub)
+		return nil, fmt.Errorf("cannot extract a host name from hub address %q: TLS verification needs it (certificate SAN must match the actual connection address)", cfg.Hub)
 	}
 	return newConnPipe(conn), nil
 }
@@ -128,17 +128,17 @@ func waitReady(ctx context.Context, conn *grpc.ClientConn) error {
 func tlsConfig(cfg dialConfig) (*tls.Config, string, error) {
 	host, _, err := net.SplitHostPort(cfg.Hub)
 	if err != nil || strings.TrimSpace(host) == "" {
-		return nil, "", fmt.Errorf("hub 地址 %q 不是 host:port 形态: %w（默认端口 27443，见契约 §4）", cfg.Hub, err)
+		return nil, "", fmt.Errorf("hub address %q is not in host:port form: %w (default port 27443, see contract §4)", cfg.Hub, err)
 	}
 	anchor := strings.TrimSpace(string(cfg.CACertPEM))
 	if anchor == "" {
 		// 这是"连上了就信"的唯一入口，必须在这里堵死。
-		return nil, "", errors.New("没有信任锚（hub CA 证书为空）：拒绝建立连接。首次入网前信任锚来自 token 文件，" +
-			"入网后来自 trustAnchor.caCert；两者都没有时不许连接——不校验就等于谁都能冒充 hub")
+		return nil, "", errors.New("no trust anchor (hub CA certificate is empty): refusing to connect. Before the first enrollment the trust anchor comes from the token file, " +
+			"after enrollment it comes from trustAnchor.caCert; without either, connecting is not allowed, because skipping verification would let anyone impersonate the hub")
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM([]byte(anchor)) {
-		return nil, "", fmt.Errorf("信任锚不是可用的 PEM 证书：%d 字节内容解析不出任何证书（常见原因：把私钥、CSR、DER 或空文件当成了 CA 证书）", len(anchor))
+		return nil, "", fmt.Errorf("trust anchor is not a usable PEM certificate: %d bytes yield no certificate (common causes: a private key, CSR, DER, or empty file was used as the CA certificate)", len(anchor))
 	}
 
 	wantFP := strings.ToLower(strings.TrimSpace(cfg.Fingerprint))
@@ -155,16 +155,16 @@ func tlsConfig(cfg dialConfig) (*tls.Config, string, error) {
 	if wantFP != "" {
 		anchorCert, err := identity.ParseCertPEM(cfg.CACertPEM)
 		if err != nil {
-			return nil, "", fmt.Errorf("信任锚指纹校验需要先解析信任锚证书: %w", err)
+			return nil, "", fmt.Errorf("verifying the trust anchor fingerprint requires parsing the trust anchor certificate first: %w", err)
 		}
 		got, err := identity.Fingerprint(identity.EncodeCertPEM(anchorCert.Raw))
 		if err != nil {
-			return nil, "", fmt.Errorf("计算信任锚证书指纹失败: %w", err)
+			return nil, "", fmt.Errorf("failed to compute trust anchor certificate fingerprint: %w", err)
 		}
 		if !strings.EqualFold(got, wantFP) {
-			return nil, "", fmt.Errorf("信任锚证书的指纹 %s 与配置里写的 %s 不一致：拒绝连接。"+
-				"这说明本地这份 CA 文件不是配置所指向的那份（拿错备份、被改过，或换过 CA 但配置没同步）；"+
-				"继续连下去就等于把「信任哪个 hub」交给了一个不受控的文件", got, wantFP)
+			return nil, "", fmt.Errorf("trust anchor certificate fingerprint %s does not match the configured %s: refusing to connect. "+
+				"this means the local CA file is not the one the configuration points to (wrong backup, modified, or CA replaced without updating the config); "+
+				"continuing would hand the choice of which hub to trust to an uncontrolled file", got, wantFP)
 		}
 	}
 
@@ -184,12 +184,12 @@ func tlsConfig(cfg dialConfig) (*tls.Config, string, error) {
 		// hub 侧的 VerifyClientCertIfGiven 因此看到的就是"未入网"这一种形态。
 		// 注意 MachineID 在这里**用不上**：首跳的身份是应用层的事（token + 预登记 machine-id）。
 	case cfg.ClientCert == "" || cfg.ClientKey == "":
-		return nil, "", fmt.Errorf("客户端证书与私钥必须同时提供（cert=%q key=%q）：只有一半说明配置写漏了，"+
-			"不能靠另一半猜出身份", cfg.ClientCert, cfg.ClientKey)
+		return nil, "", fmt.Errorf("client certificate and private key must be provided together (cert=%q key=%q): providing only one means the config is incomplete, "+
+			"identity must not be guessed from the other half", cfg.ClientCert, cfg.ClientKey)
 	default:
 		cert, err := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
 		if err != nil {
-			return nil, "", fmt.Errorf("加载客户端证书 %s / 私钥 %s 失败: %w（两者必须是同一套；私钥权限应为 0600）",
+			return nil, "", fmt.Errorf("failed to load client certificate %s / private key %s: %w (they must be a matching pair; private key permissions should be 0600)",
 				cfg.ClientCert, cfg.ClientKey, err)
 		}
 		out.Certificates = []tls.Certificate{cert}
@@ -201,10 +201,10 @@ func tlsConfig(cfg dialConfig) (*tls.Config, string, error) {
 func readTrustAnchor(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("读信任锚证书 %s 失败: %w（它是 agent 确认对面是 hub 的唯一依据，没有它拒绝连接）", path, err)
+		return nil, fmt.Errorf("failed to read trust anchor certificate %s: %w (it is the only basis for the agent to confirm the peer is the hub; without it, refusing to connect)", path, err)
 	}
 	if len(strings.TrimSpace(string(data))) == 0 {
-		return nil, fmt.Errorf("信任锚证书 %s 是空文件：空信任锚等于不校验，拒绝连接", path)
+		return nil, fmt.Errorf("trust anchor certificate %s is an empty file: an empty trust anchor is equivalent to no verification, refusing to connect", path)
 	}
 	return data, nil
 }

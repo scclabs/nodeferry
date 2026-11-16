@@ -62,15 +62,15 @@ func nodesFixture() *wire.StatusResponse {
 
 	a1 := node("cn01", "m1", "maas", string(contract.MembershipAssigned))
 	// cn01 在跑的批次里：不能搬。
-	a1.Movable, a1.MovableReason = hub.MovableNo, "这台在本轮批次里（批次锁期间不能重复提交）"
+	a1.Movable, a1.MovableReason = hub.MovableNo, "this node is in the current batch (cannot be resubmitted while the batch lock is held)"
 	a2 := node("cn02", "m2", "maas", string(contract.MembershipAssigned))
-	a2.Movable, a2.MovableReason = hub.MovableYes, "maas 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
+	a2.Movable, a2.MovableReason = hub.MovableYes, "complete maas member; cooldown passed (source cluster Node age ≥ 2h)"
 	b1 := node("cn03", "m3", "mlops", string(contract.MembershipAssigned))
-	b1.Movable, b1.MovableReason = hub.MovableYes, "mlops 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
+	b1.Movable, b1.MovableReason = hub.MovableYes, "complete mlops member; cooldown passed (source cluster Node age ≥ 2h)"
 	b2 := node("cn04", "m4", "mlops", string(contract.MembershipAssigned))
 	b2.Movable, b2.MovableReason = hub.MovableUnknown, "cooling check unreadable (needs mlops cluster API)"
 	un := node("cn05", "m5", "", string(contract.MembershipUnassigned))
-	un.Movable, un.MovableReason = hub.MovableNo, "归属不是完整成员（未接入）"
+	un.Movable, un.MovableReason = hub.MovableNo, "membership is not complete (not attached)"
 	add(a1)
 	add(a2)
 	add(b1)
@@ -100,10 +100,10 @@ func TestNodesAsksHubForMovable(t *testing.T) {
 	startNodesFace(t, face)
 
 	if _, _, err := runNodesCmd(t); err != nil {
-		t.Fatalf("nodes 不该失败: %v", err)
+		t.Fatalf("nodes must not fail: %v", err)
 	}
 	if face.gotWithMovable == nil || !*face.gotWithMovable {
-		t.Fatalf("nodes 必须要求 with_movable=true（实际 %v）", face.gotWithMovable)
+		t.Fatalf("nodes must require with_movable=true (got %v)", face.gotWithMovable)
 	}
 }
 
@@ -113,23 +113,23 @@ func TestNodesColumnsAndSummary(t *testing.T) {
 
 	out, _, err := runNodesCmd(t, "--movable")
 	if err != nil {
-		t.Fatalf("nodes --movable 不该失败: %v", err)
+		t.Fatalf("nodes --movable must not fail: %v", err)
 	}
-	// 带筛选时：一行说筛出了什么，一行说全体分布（否则"筛出 2 台"会让人以为总共就 2 台）。
+	// With a filter: one line says what was selected, one line gives the overall distribution (otherwise "filtered 2" would look like the total).
 	if !strings.Contains(out, "filtered 2 (maas 1 / mlops 1); movable 2") {
-		t.Errorf("汇总行不对:\n%s", out)
+		t.Errorf("summary line is wrong:\n%s", out)
 	}
 	if !strings.Contains(out, "all 5 (maas 2 / mlops 2 / unassigned 1)") {
-		t.Errorf("筛选时要给出全体分布:\n%s", out)
+		t.Errorf("filtered output must include the overall distribution:\n%s", out)
 	}
 	for _, want := range []string{"name", "cluster", "movable", "reason", "cn02", "movable"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("输出里应当有 %q:\n%s", want, out)
+			t.Errorf("output should contain %q:\n%s", want, out)
 		}
 	}
-	// 未知不算可迁移：cn04 不能出现在 --movable 的表里。
+	// Unknown is not movable: cn04 must not appear in the --movable table.
 	if strings.Contains(out, "cn04") {
-		t.Errorf("--movable 不该把\"未知\"算进来:\n%s", out)
+		t.Errorf("--movable must not include \"unknown\" entries:\n%s", out)
 	}
 }
 
@@ -139,10 +139,10 @@ func TestNodesPointQuery(t *testing.T) {
 
 	out, _, err := runNodesCmd(t, "cn03")
 	if err != nil {
-		t.Fatalf("点查 cn03 不该失败: %v", err)
+		t.Fatalf("lookup of cn03 must not fail: %v", err)
 	}
 	if !strings.Contains(out, "cn03") || strings.Contains(out, "cn01") {
-		t.Errorf("点查应当只给出 cn03:\n%s", out)
+		t.Errorf("lookup should return only cn03:\n%s", out)
 	}
 
 	// 点查未命中 = 失败（退 1）：脚本里 `nodes cn99 --plain` 拿到空输出却退 0，
@@ -150,13 +150,13 @@ func TestNodesPointQuery(t *testing.T) {
 	out, errOut, err := runNodesCmd(t, "cn99")
 	code, ok := exitcode.Of(err)
 	if !ok || code != exitcode.Failure {
-		t.Fatalf("点查未命中应当退 1，实际 code=%d ok=%v err=%v", code, ok, err)
+		t.Fatalf("a lookup miss should exit 1, got code=%d ok=%v err=%v", code, ok, err)
 	}
 	if !strings.Contains(errOut, "cn99") {
-		t.Errorf("未命中的条目要点名打在 stderr:\n%s", errOut)
+		t.Errorf("missed entries must be named on stderr:\n%s", errOut)
 	}
 	if strings.Contains(out, "cn03") {
-		t.Errorf("点查未命中时不该打出别的节点:\n%s", out)
+		t.Errorf("a lookup miss must not print other nodes:\n%s", out)
 	}
 }
 
@@ -169,10 +169,10 @@ func TestNodesUnknownClusterIsUsageError(t *testing.T) {
 	_, _, err := runNodesCmd(t, "--in", "mlop")
 	code, ok := exitcode.Of(err)
 	if !ok || code != exitcode.Usage {
-		t.Fatalf("未知集群名应当退 2，实际 code=%d ok=%v err=%v", code, ok, err)
+		t.Fatalf("an unknown cluster name should exit 2, got code=%d ok=%v err=%v", code, ok, err)
 	}
 	if err == nil || !strings.Contains(err.Error(), "maas") || !strings.Contains(err.Error(), "mlops") {
-		t.Fatalf("错误里要列出可用集群名，实际 %v", err)
+		t.Fatalf("the error must list the available cluster names, got %v", err)
 	}
 }
 
@@ -180,20 +180,20 @@ func TestNodesEmptyFilterIsSuccess(t *testing.T) {
 	// "筛出来是空的"是正常结果（退 0）：mlops 里没有可迁移的机器不是错误。
 	resp := &wire.StatusResponse{HubVersion: "0.0.0-test"}
 	b1 := node("cn03", "m3", "mlops", string(contract.MembershipAssigned))
-	b1.Movable, b1.MovableReason = hub.MovableNo, "agent 不在线（最后心跳 2026-11-17T10:00:00Z）"
+	b1.Movable, b1.MovableReason = hub.MovableNo, "agent is offline (last heartbeat 2026-11-17T10:00:00Z)"
 	resp.Nodes = append(resp.Nodes, b1)
 	face := &nodesSubmitFace{resp: resp}
 	startNodesFace(t, face)
 
 	out, errOut, err := runNodesCmd(t, "--in", "mlops", "--movable", "--plain")
 	if err != nil {
-		t.Fatalf("筛出空不该失败: %v", err)
+		t.Fatalf("an empty filter result must not fail: %v", err)
 	}
 	if strings.TrimSpace(out) != "" {
-		t.Errorf("--plain 的 stdout 必须只有清单条目，实际 %q", out)
+		t.Errorf("--plain stdout must contain only manifest entries, got %q", out)
 	}
 	if !strings.Contains(errOut, "0") {
-		t.Errorf("筛出空时要在 stderr 说一声:\n%s", errOut)
+		t.Errorf("an empty filter result must say so on stderr:\n%s", errOut)
 	}
 }
 
@@ -203,14 +203,14 @@ func TestNodesPlainIsAPasteReadyList(t *testing.T) {
 
 	out, errOut, err := runNodesCmd(t, "--in", "mlops", "--movable", "--plain")
 	if err != nil {
-		t.Fatalf("nodes --plain 不该失败: %v", err)
+		t.Fatalf("nodes --plain must not fail: %v", err)
 	}
 	if out != "cn03\n" {
-		t.Fatalf("--plain 输出 = %q，期望 \"cn03\\n\"（每行一台）", out)
+		t.Fatalf("--plain output = %q, want \"cn03\\n\" (one node per line)", out)
 	}
 	// 注释在 stderr，而且注释里给了"细看 --why"的下一步。
 	if !strings.Contains(errOut, "#") || !strings.Contains(errOut, "--why") {
-		t.Errorf("stderr 应当是给人看的注释:\n%s", errOut)
+		t.Errorf("stderr should be human-readable comments:\n%s", errOut)
 	}
 	// 真的当成 move 的清单读一遍：这份输出是拿去干活的。
 	path := filepath.Join(t.TempDir(), "nodes.txt")
@@ -219,10 +219,10 @@ func TestNodesPlainIsAPasteReadyList(t *testing.T) {
 	}
 	entries, err := readNodeList(path)
 	if err != nil {
-		t.Fatalf("--plain 的输出必须能被 `move --nodes` 读进来: %v", err)
+		t.Fatalf("--plain output must be readable by `move --nodes`: %v", err)
 	}
 	if len(entries) != 1 || entries[0] != "cn03" {
-		t.Fatalf("清单条目 = %v，期望 [cn03]", entries)
+		t.Fatalf("manifest entries = %v, want [cn03]", entries)
 	}
 }
 
@@ -233,14 +233,14 @@ func TestNodesWhyAndPlainTogether(t *testing.T) {
 	// --why 与 --plain 同时给：stdout 仍是干净清单，依据不混进去（否则清单就废了）。
 	out, _, err := runNodesCmd(t, "--in", "maas", "--why", "--plain")
 	if err != nil {
-		t.Fatalf("nodes --why --plain 不该失败: %v", err)
+		t.Fatalf("nodes --why --plain must not fail: %v", err)
 	}
 	if strings.Contains(out, "identity=") {
-		t.Fatalf("--plain 时依据不能混进 stdout（那会被当成清单条目）:\n%s", out)
+		t.Fatalf("with --plain, the reasons must not leak into stdout (they would be read as manifest entries):\n%s", out)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		if strings.Contains(line, "=") || strings.Contains(line, "｜") {
-			t.Errorf("stdout 里出现了非条目内容: %q", line)
+			t.Errorf("stdout contains non-entry content: %q", line)
 		}
 	}
 }
@@ -254,30 +254,30 @@ func TestNodesExplainsAnEmptyMovableSelection(t *testing.T) {
 	// cn04 是 mlops 的完整成员，但冷却判据读不到 → 不算可迁移（unknown）。
 	out, _, err := runNodesCmd(t, "cn04", "--movable")
 	if err != nil {
-		t.Fatalf("点查一台 unknown 不该失败: %v", err)
+		t.Fatalf("looking up an unknown node must not fail: %v", err)
 	}
 	if !strings.Contains(out, "passed the movable check") {
-		t.Fatalf("筛出空时要解释为什么:\n%s", out)
+		t.Fatalf("an empty filter result must explain why:\n%s", out)
 	}
 	if !strings.Contains(out, "cooling check unreadable") || !strings.Contains(out, "cn04") {
-		t.Fatalf("解释里要逐台给出原因:\n%s", out)
+		t.Fatalf("the explanation must give a reason per node:\n%s", out)
 	}
 
 	// `--plain`：解释只能走 stderr，stdout 保持是（空的）清单。
 	out, errOut, err := runNodesCmd(t, "cn04", "--movable", "--plain")
 	if err != nil {
-		t.Fatalf("点查一台 unknown 不该失败: %v", err)
+		t.Fatalf("looking up an unknown node must not fail: %v", err)
 	}
 	if strings.TrimSpace(out) != "" {
-		t.Fatalf("--plain 的 stdout 必须仍然是空清单，实际 %q", out)
+		t.Fatalf("--plain stdout must remain an empty manifest, got %q", out)
 	}
 	if !strings.Contains(errOut, "passed the movable check") {
-		t.Fatalf("--plain 时解释要走 stderr:\n%s", errOut)
+		t.Fatalf("with --plain, the explanation must go to stderr:\n%s", errOut)
 	}
 
 	// 不判可迁移时不解释（没要求判定，就没有「为什么没通过」这回事）。
 	out, _, _ = runNodesCmd(t, "cn04")
-	if strings.Contains(out, "没有通过可迁移判据") {
-		t.Fatalf("没要求判可迁移时不该出现这段解释:\n%s", out)
+	if strings.Contains(out, "none of these") {
+		t.Fatalf("the movable explanation must not appear when movable was not requested:\n%s", out)
 	}
 }

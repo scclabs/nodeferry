@@ -61,13 +61,13 @@ func runGates(f nodefacts.Facts, srcHost string) (problems, notes []string, oks 
 func TestPreconditionsHealthyNodePasses(t *testing.T) {
 	problems, notes, oks := runGates(healthyEnv(), "192.0.2.21")
 	if len(problems) != 0 {
-		t.Fatalf("健康节点不应有硬失败，实际: %#v", problems)
+		t.Fatalf("a healthy node should have no hard failures, got: %#v", problems)
 	}
 	if len(notes) != 0 {
-		t.Fatalf("健康节点不应有形态偏离，实际: %#v", notes)
+		t.Fatalf("a healthy node should have no shape deviations, got: %#v", notes)
 	}
 	if oks != 4 {
-		t.Fatalf("四节判据都应打一行 ok，实际 %d 行", oks)
+		t.Fatalf("all four checks should each print one ok line, got %d lines", oks)
 	}
 }
 
@@ -80,25 +80,25 @@ func TestPreconditionsHardFailures(t *testing.T) {
 		wantSub string
 	}{
 		{"cgroup v1", func(f *nodefacts.Facts) { f.Env.CgroupVersion = "tmpfs" }, "cgroup"},
-		{"内核过旧", func(f *nodefacts.Facts) { f.Env.KernelRelease = "5.4.0-150-generic" }, "5.13"},
-		{"内核读不到", func(f *nodefacts.Facts) { f.Env.KernelRelease = "" }, "cannot read kernel version"},
-		{"swap 未关", func(f *nodefacts.Facts) { f.Env.SwapOn = 2 }, "swap"},
-		{"swap 读不到", func(f *nodefacts.Facts) { f.Env.SwapOn = -1 }, "cannot read swap state"},
-		{"没有 nft", func(f *nodefacts.Facts) { f.Env.NftOK = false }, "nft"},
-		{"主机名不可解析", func(f *nodefacts.Facts) { f.Env.HostResolvable = false }, "cannot be resolved"},
-		{"sysctl 不符", func(f *nodefacts.Facts) { f.Env.Sysctl["vm.overcommit_memory"] = "0" }, "kernel parameters do not match"},
-		{"sysctl 读不到", func(f *nodefacts.Facts) { delete(f.Env.Sysctl, "kernel.panic") }, "kernel.panic"},
-		{"containerd 未运行", func(f *nodefacts.Facts) { f.Env.ContainerdActive = false }, "containerd"},
-		{"cgroup driver 不匹配", func(f *nodefacts.Facts) { f.Env.ContainerdSystemdCgroup = false }, "SystemdCgroup"},
-		{"缺镜像加速", func(f *nodefacts.Facts) { f.Env.RegistryMirror = false }, "hosts.toml"},
-		{"runc 不可执行", func(f *nodefacts.Facts) { f.Env.RuncOK = false }, "runc"},
-		{"缺 CNI 插件", func(f *nodefacts.Facts) { f.Env.CNIBins = []string{"loopback"} }, "missing CNI plugin"},
-		{"缺 CNI 目录", func(f *nodefacts.Facts) { f.Env.CNIConfDir = false }, "/etc/cni/net.d"},
-		{"缺 nginx-proxy", func(f *nodefacts.Facts) { f.Env.ProxyManifest = false }, "nginx-proxy.yml"},
-		{"upstream 为空", func(f *nodefacts.Facts) { f.ProxyUpstreams = nil }, "upstream is empty"},
-		{"代理镜像读不出来", func(f *nodefacts.Facts) { f.Env.ProxyImage = "" }, "cannot read image"},
-		{"缺 kubelet 配置", func(f *nodefacts.Facts) { f.Env.KubeletConfig = false }, kubeletConfigPath},
-		{"kubelet cgroupDriver 不是 systemd", func(f *nodefacts.Facts) { f.Env.KubeletCgroupDriver = "cgroupfs" }, "cgroupDriver"},
+		{"kernel too old", func(f *nodefacts.Facts) { f.Env.KernelRelease = "5.4.0-150-generic" }, "5.13"},
+		{"kernel unreadable", func(f *nodefacts.Facts) { f.Env.KernelRelease = "" }, "cannot read kernel version"},
+		{"swap not off", func(f *nodefacts.Facts) { f.Env.SwapOn = 2 }, "swap"},
+		{"swap state unreadable", func(f *nodefacts.Facts) { f.Env.SwapOn = -1 }, "cannot read swap state"},
+		{"no nft", func(f *nodefacts.Facts) { f.Env.NftOK = false }, "nft"},
+		{"hostname not resolvable", func(f *nodefacts.Facts) { f.Env.HostResolvable = false }, "cannot be resolved"},
+		{"sysctl mismatch", func(f *nodefacts.Facts) { f.Env.Sysctl["vm.overcommit_memory"] = "0" }, "kernel parameters do not match"},
+		{"sysctl unreadable", func(f *nodefacts.Facts) { delete(f.Env.Sysctl, "kernel.panic") }, "kernel.panic"},
+		{"containerd not running", func(f *nodefacts.Facts) { f.Env.ContainerdActive = false }, "containerd"},
+		{"cgroup driver mismatch", func(f *nodefacts.Facts) { f.Env.ContainerdSystemdCgroup = false }, "SystemdCgroup"},
+		{"missing registry mirror", func(f *nodefacts.Facts) { f.Env.RegistryMirror = false }, "hosts.toml"},
+		{"runc not executable", func(f *nodefacts.Facts) { f.Env.RuncOK = false }, "runc"},
+		{"missing CNI plugin", func(f *nodefacts.Facts) { f.Env.CNIBins = []string{"loopback"} }, "missing CNI plugin"},
+		{"missing CNI directory", func(f *nodefacts.Facts) { f.Env.CNIConfDir = false }, "/etc/cni/net.d"},
+		{"missing nginx-proxy", func(f *nodefacts.Facts) { f.Env.ProxyManifest = false }, "nginx-proxy.yml"},
+		{"upstream empty", func(f *nodefacts.Facts) { f.ProxyUpstreams = nil }, "upstream is empty"},
+		{"proxy image unreadable", func(f *nodefacts.Facts) { f.Env.ProxyImage = "" }, "cannot read image"},
+		{"missing kubelet config", func(f *nodefacts.Facts) { f.Env.KubeletConfig = false }, kubeletConfigPath},
+		{"kubelet cgroupDriver is not systemd", func(f *nodefacts.Facts) { f.Env.KubeletCgroupDriver = "cgroupfs" }, "cgroupDriver"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,10 +106,10 @@ func TestPreconditionsHardFailures(t *testing.T) {
 			tc.mutate(&f)
 			problems, _, _ := runGates(f, "192.0.2.21")
 			if len(problems) == 0 {
-				t.Fatalf("应被拦下，但没有产生任何硬失败")
+				t.Fatalf("should have been blocked, but produced no hard failure")
 			}
 			if !containsSub(problems, tc.wantSub) {
-				t.Fatalf("硬失败信息里应包含 %q，实际: %#v", tc.wantSub, problems)
+				t.Fatalf("hard-failure message should contain %q, got: %#v", tc.wantSub, problems)
 			}
 		})
 	}
@@ -123,15 +123,15 @@ func TestPreconditionsShapeDeviationsAreNotes(t *testing.T) {
 		mutate  func(*nodefacts.Facts)
 		wantSub string
 	}{
-		{"证书目录非基线", func(f *nodefacts.Facts) { f.Env.PkiLayout = "/etc/kubernetes/pki" }, "certificate directory"},
-		{"无 kubelet.env", func(f *nodefacts.Facts) { f.Env.KubeletEnv = false }, "kubelet.env"},
-		{"二进制位置不同", func(f *nodefacts.Facts) { f.Env.KubeletUnitBin = "/usr/bin/kubelet" }, "/usr/bin/kubelet"},
-		{"未开 protectKernelDefaults", func(f *nodefacts.Facts) { f.Env.ProtectKernelDefaults = false }, "protectKernelDefaults"},
-		{"开了 serverTLSBootstrap", func(f *nodefacts.Facts) { f.Env.ServerTLSBootstrap = true }, "CSR"},
-		{"containerd 未开机自启", func(f *nodefacts.Facts) { f.Env.ContainerdEnabled = false }, "enabled to start on boot"},
-		{"config_path 取不到（按默认根判）", func(f *nodefacts.Facts) { f.Env.ContainerdConfigPath = "" }, "config_path"},
-		{"上游不含注册表控制面", func(f *nodefacts.Facts) { f.ProxyUpstreams = []string{"10.0.0.9"} }, "does not include the control plane"},
-		{"代理镜像不在本地", func(f *nodefacts.Facts) { f.Env.ProxyImageLocal = "0" }, "kubelet will pull it over the network during join"},
+		{"certificate directory off baseline", func(f *nodefacts.Facts) { f.Env.PkiLayout = "/etc/kubernetes/pki" }, "certificate directory"},
+		{"no kubelet.env", func(f *nodefacts.Facts) { f.Env.KubeletEnv = false }, "kubelet.env"},
+		{"binary location differs", func(f *nodefacts.Facts) { f.Env.KubeletUnitBin = "/usr/bin/kubelet" }, "/usr/bin/kubelet"},
+		{"protectKernelDefaults not enabled", func(f *nodefacts.Facts) { f.Env.ProtectKernelDefaults = false }, "protectKernelDefaults"},
+		{"serverTLSBootstrap enabled", func(f *nodefacts.Facts) { f.Env.ServerTLSBootstrap = true }, "CSR"},
+		{"containerd not enabled on boot", func(f *nodefacts.Facts) { f.Env.ContainerdEnabled = false }, "enabled to start on boot"},
+		{"config_path unavailable (judged by default root)", func(f *nodefacts.Facts) { f.Env.ContainerdConfigPath = "" }, "config_path"},
+		{"upstream does not include the registry control plane", func(f *nodefacts.Facts) { f.ProxyUpstreams = []string{"10.0.0.9"} }, "does not include the control plane"},
+		{"proxy image not local", func(f *nodefacts.Facts) { f.Env.ProxyImageLocal = "0" }, "kubelet will pull it over the network during join"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,10 +139,10 @@ func TestPreconditionsShapeDeviationsAreNotes(t *testing.T) {
 			tc.mutate(&f)
 			problems, notes, _ := runGates(f, "192.0.2.21")
 			if len(problems) != 0 {
-				t.Fatalf("形态偏离不应阻断，实际硬失败: %#v", problems)
+				t.Fatalf("shape deviation must not block, got hard failures: %#v", problems)
 			}
 			if !containsSub(notes, tc.wantSub) {
-				t.Fatalf("提示里应包含 %q，实际: %#v", tc.wantSub, notes)
+				t.Fatalf("notice should contain %q, got: %#v", tc.wantSub, notes)
 			}
 		})
 	}
@@ -155,10 +155,10 @@ func TestPreconditionsClientCAFileMissingIsNote(t *testing.T) {
 	f.Env.KubeletClientCAFile = ""
 	problems, notes, _ := runGates(f, "")
 	if len(problems) != 0 {
-		t.Fatalf("clientCAFile 缺失不应阻断，实际: %#v", problems)
+		t.Fatalf("missing clientCAFile must not block, got: %#v", problems)
 	}
 	if !containsSub(notes, "clientCAFile") {
-		t.Fatalf("应提示 clientCAFile 缺失，实际: %#v", notes)
+		t.Fatalf("should notice missing clientCAFile, got: %#v", notes)
 	}
 }
 
@@ -179,7 +179,7 @@ func TestParseMajorMinor(t *testing.T) {
 	for _, tc := range cases {
 		maj, min, ok := parseMajorMinor(tc.in)
 		if ok != tc.ok || maj != tc.maj || min != tc.min {
-			t.Errorf("parseMajorMinor(%q) = (%d,%d,%v)，期望 (%d,%d,%v)", tc.in, maj, min, ok, tc.maj, tc.min, tc.ok)
+			t.Errorf("parseMajorMinor(%q) = (%d,%d,%v), want (%d,%d,%v)", tc.in, maj, min, ok, tc.maj, tc.min, tc.ok)
 		}
 	}
 }
@@ -194,7 +194,7 @@ func TestHostOf(t *testing.T) {
 	}
 	for in, want := range cases {
 		if got := HostOf(in); got != want {
-			t.Errorf("HostOf(%q) = %q，期望 %q", in, got, want)
+			t.Errorf("HostOf(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -232,7 +232,7 @@ func TestBareOSNodeIsRejectedWithFullList(t *testing.T) {
 		}
 	}
 	if len(problems) < 15 {
-		t.Fatalf("裸机应被全部环境类前提拦下，实际只有 %d 条: %#v", len(problems), problems)
+		t.Fatalf("bare metal should be blocked by all environment prerequisites, but only %d were reported: %#v", len(problems), problems)
 	}
-	t.Logf("裸机预检共 %d 条:\n  - %s", len(problems), strings.Join(problems, "\n  - "))
+	t.Logf("bare-metal precheck reported %d items:\n  - %s", len(problems), strings.Join(problems, "\n  - "))
 }

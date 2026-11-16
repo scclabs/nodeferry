@@ -30,19 +30,19 @@ func testCluster() registry.Cluster {
 func TestJoinTokenHashFromFingerprint(t *testing.T) {
 	got, err := joinTokenHashFromFingerprint(testCAFingerprint)
 	if err != nil {
-		t.Fatalf("换算失败: %v", err)
+		t.Fatalf("conversion failed: %v", err)
 	}
 	if got != "sha256:"+testCAFingerprint {
-		t.Fatalf("hash = %q，期望 sha256: 前缀 + 原指纹", got)
+		t.Fatalf("hash = %q, expected sha256: prefix + original fingerprint", got)
 	}
 	// 大小写与前缀都要容忍：这个值在配置里被人手抄过一遍，形态不该决定成败。
 	if got, err := joinTokenHashFromFingerprint("  SHA256:" + strings.ToUpper(testCAFingerprint) + " "); err != nil || got != "sha256:"+testCAFingerprint {
-		t.Fatalf("大写/带前缀的输入应当归一化: %q %v", got, err)
+		t.Fatalf("uppercase/prefixed input should be normalized: %q %v", got, err)
 	}
 	// 坏形态必须拦住：短的、非 hex 的、空的。
 	for _, bad := range []string{"", "abc", strings.Repeat("z", 64), strings.Repeat("a", 62)} {
 		if _, err := joinTokenHashFromFingerprint(bad); err == nil {
-			t.Errorf("指纹 %q 应当被拒绝", bad)
+			t.Errorf("fingerprint %q should be rejected", bad)
 		}
 	}
 }
@@ -59,7 +59,7 @@ func TestJoinURLFor(t *testing.T) {
 		{"10.0.0.11/", "10.0.0.11:6443"},
 	} {
 		if got := joinURLFor(tc.in); got != tc.want {
-			t.Errorf("joinURLFor(%q) = %q，期望 %q", tc.in, got, tc.want)
+			t.Errorf("joinURLFor(%q) = %q, expected %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -73,64 +73,64 @@ func TestJoinSpecForRejectsHalfCredentials(t *testing.T) {
 		{},
 	} {
 		if _, err := joinSpecFor(to, tok, nil); err == nil {
-			t.Errorf("token %+v 应当被拒绝", tok)
+			t.Errorf("token %+v should be rejected", tok)
 		}
 	}
 	spec, err := joinSpecFor(to, cluster.BootstrapToken{ID: "abc123", Secret: "0123456789abcdef"}, nil)
 	if err != nil {
-		t.Fatalf("正常 token 不该失败: %v", err)
+		t.Fatalf("valid token must not fail: %v", err)
 	}
 	if spec.Token != "abc123.0123456789abcdef" {
-		t.Fatalf("token 形态错: %q", spec.Token)
+		t.Fatalf("malformed token: %q", spec.Token)
 	}
 	if spec.CACertHash != "sha256:"+testCAFingerprint {
-		t.Fatalf("CA hash 形态错: %q", spec.CACertHash)
+		t.Fatalf("malformed CA hash: %q", spec.CACertHash)
 	}
 	// ServerOverride 必须显式下发 localhost:6443（空 = 不改写 kubelet.conf 的 server）。
 	if spec.ServerOverride != nodeLocalAPIServer {
-		t.Fatalf("ServerOverride = %q，契约要求 hub 显式下发节点本地入口", spec.ServerOverride)
+		t.Fatalf("ServerOverride = %q; the contract requires the hub to explicitly dispatch the node-local entry point", spec.ServerOverride)
 	}
 	// 没有 CA 材料（旧 hub 形态）不该被拒绝：它是自愈材料，不是凭据。
 	if spec.CACertPEM != "" {
-		t.Fatalf("没有下放 CA 时 CACertPEM 该是空的，实际 %d 字节", len(spec.CACertPEM))
+		t.Fatalf("CACertPEM must be empty when no CA is handed out, got %d bytes", len(spec.CACertPEM))
 	}
 	// 端点形态（kubeadm 直接可用），不是 https:// 开头的 URL：见 TestJoinURLFor 的理由。
 	if spec.URL != "10.0.0.11:6443" {
-		t.Fatalf("URL = %q，期望 kubeadm 的端点形态", spec.URL)
+		t.Fatalf("URL = %q, expected the kubeadm endpoint form", spec.URL)
 	}
 }
 
 func TestVerifyArgsUseNodeLocalEntry(t *testing.T) {
 	args := verifyArgsFor(testCluster())
 	if args.Expect.APIServer != nodeLocalAPIServer {
-		t.Fatalf("Expect.APIServer = %q：契约 §2.5 要求节点本地入口，下发控制面 IP 会假失败", args.Expect.APIServer)
+		t.Fatalf("Expect.APIServer = %q: contract §2.5 requires the node-local entry point; dispatching the control-plane IP would cause false failures", args.Expect.APIServer)
 	}
 	if args.Expect.CAFingerprint != testCAFingerprint {
 		t.Fatalf("Expect.CAFingerprint = %q", args.Expect.CAFingerprint)
 	}
 	if args.PullImages {
-		t.Fatal("PullImages 默认必须是 false")
+		t.Fatal("PullImages must default to false")
 	}
 }
 
 func TestTargetRefCarriesControlPlanes(t *testing.T) {
 	ref := targetRefFor(testCluster())
 	if len(ref.ControlPlanes) != 2 {
-		t.Fatalf("ControlPlanes = %v：丢了它，agent 只会把 nginx 代理指向一台控制面", ref.ControlPlanes)
+		t.Fatalf("ControlPlanes = %v: without it the agent would only point the nginx proxy at a single control plane", ref.ControlPlanes)
 	}
 	// 拷贝而不是共享底层数组：调用方改动这份 slice 不该改到注册表。
 	ref.ControlPlanes[0] = "0.0.0.0"
 	if to := testCluster(); to.ControlPlanes[0] == "0.0.0.0" {
-		t.Fatal("targetRefFor 与注册表共享了底层数组")
+		t.Fatal("targetRefFor shares its backing array with the registry")
 	}
 	if ref.Name != "cluster-a" || ref.APIServer != "10.0.0.11" || ref.CAFingerprint != testCAFingerprint {
-		t.Fatalf("TargetRef 字段错: %+v", ref)
+		t.Fatalf("TargetRef field wrong: %+v", ref)
 	}
 }
 
 func TestOldCPForAbsentSourceCluster(t *testing.T) {
 	if got := oldCPFor(registry.Cluster{}, false); got != "" {
-		t.Fatalf("取不到源集群时 OldCP 必须是空串（门禁会把它当作不阻断的形态偏离），得到 %q", got)
+		t.Fatalf("OldCP must be empty when the source cluster cannot be read (the gate treats it as a non-blocking shape deviation), got %q", got)
 	}
 	if got := oldCPFor(testCluster(), true); got != "10.0.0.11" {
 		t.Fatalf("OldCP = %q", got)
@@ -139,10 +139,10 @@ func TestOldCPForAbsentSourceCluster(t *testing.T) {
 
 func TestMachineIDEntryNormalizes(t *testing.T) {
 	if got := machineIDEntry("0123456789ABCDEF0123456789ABCDEF"); got != strings.ToLower("0123456789ABCDEF0123456789ABCDEF") {
-		t.Fatalf("machine-id 应当被规范成小写: %q", got)
+		t.Fatalf("machine-id should be normalized to lowercase: %q", got)
 	}
 	if got := machineIDEntry("node-a"); got != "node-a" {
-		t.Fatalf("非 machine-id 原样返回: %q", got)
+		t.Fatalf("non-machine-id returned unchanged: %q", got)
 	}
 }
 
@@ -162,25 +162,25 @@ func TestJoinSpecCarriesTheCACertForSelfHealing(t *testing.T) {
 
 	spec, err := joinSpecFor(to, tok, caPEM)
 	if err != nil {
-		t.Fatalf("带 CA 的正常装配不该失败: %v", err)
+		t.Fatalf("normal assembly with a CA must not fail: %v", err)
 	}
 	if spec.CACertPEM != string(caPEM) {
-		t.Fatalf("CA PEM 没被带上（%d 字节 vs %d）", len(spec.CACertPEM), len(caPEM))
+		t.Fatalf("CA PEM was not carried (%d bytes vs %d)", len(spec.CACertPEM), len(caPEM))
 	}
 	if spec.CACertHash != "sha256:"+fp {
-		t.Fatalf("CA hash 与这份 CA 的指纹不一致: %q vs %s", spec.CACertHash, fp)
+		t.Fatalf("CA hash does not match this CA's fingerprint: %q vs %s", spec.CACertHash, fp)
 	}
 
 	// 指纹对不上：拒绝整批（登记凭据与注册表打架）。
 	bad := testCluster()
 	bad.CAFingerprint = strings.Repeat("a", 64)
-	if _, err := joinSpecFor(bad, tok, caPEM); err == nil || !strings.Contains(err.Error(), "不一致") {
-		t.Fatalf("CA 指纹与注册表不一致时应当拒绝，实际 err=%v", err)
+	if _, err := joinSpecFor(bad, tok, caPEM); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("must reject when the CA fingerprint does not match the registry, got err=%v", err)
 	}
 
 	// 读不出来的"CA"：同样是拒绝，而不是把它下放给节点。
-	if _, err := joinSpecFor(to, tok, []byte("这不是证书")); err == nil {
-		t.Fatalf("不是合法 PEM 的 CA 应当被拒绝")
+	if _, err := joinSpecFor(to, tok, []byte("not a certificate")); err == nil {
+		t.Fatalf("a CA that is not valid PEM must be rejected")
 	}
 }
 
@@ -189,20 +189,20 @@ func testCAPEM(t *testing.T) ([]byte, string) {
 	t.Helper()
 	ca, err := identity.NewCA("nodeferry-test-cluster-ca")
 	if err != nil {
-		t.Fatalf("造 CA 失败: %v", err)
+		t.Fatalf("failed to create CA: %v", err)
 	}
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "ca.crt")
 	if err := ca.SaveNew(certPath, filepath.Join(dir, "ca.key")); err != nil {
-		t.Fatalf("落盘 CA 失败: %v", err)
+		t.Fatalf("failed to write CA to disk: %v", err)
 	}
 	pemBytes, err := os.ReadFile(certPath)
 	if err != nil {
-		t.Fatalf("读 CA 失败: %v", err)
+		t.Fatalf("failed to read CA: %v", err)
 	}
 	fp, err := cluster.FingerprintFromCertPEM(pemBytes)
 	if err != nil {
-		t.Fatalf("算 CA 指纹失败: %v", err)
+		t.Fatalf("failed to compute CA fingerprint: %v", err)
 	}
 	return pemBytes, fp
 }

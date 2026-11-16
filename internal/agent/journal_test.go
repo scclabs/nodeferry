@@ -24,7 +24,7 @@ func TestMemoryJournalOverwritesByActionID(t *testing.T) {
 		contract.NewActionState("act-1", contract.ActionJoin, now).Running(now),
 	} {
 		if err := j.Record(ctx, st); err != nil {
-			t.Fatalf("Record 失败: %v", err)
+			t.Fatalf("Record failed: %v", err)
 		}
 	}
 	pending, err := j.Pending(ctx)
@@ -32,13 +32,13 @@ func TestMemoryJournalOverwritesByActionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(pending) != 1 {
-		t.Fatalf("同一个 actionId 应当只有一条记录，实际 %d 条：%v", len(pending), pending)
+		t.Fatalf("the same actionId should have only one record, got %d: %v", len(pending), pending)
 	}
 	if pending[0].State != contract.StateRunning {
-		t.Fatalf("最后一次写入的状态应当是 running，实际 %s", pending[0].State)
+		t.Fatalf("the last write's state should be running, got %s", pending[0].State)
 	}
 
-	if err := j.Record(ctx, contract.NewActionState("act-1", contract.ActionJoin, now).Succeeded([]byte("结果"), now)); err != nil {
+	if err := j.Record(ctx, contract.NewActionState("act-1", contract.ActionJoin, now).Succeeded([]byte("result"), now)); err != nil {
 		t.Fatal(err)
 	}
 	pending, err = j.Pending(ctx)
@@ -46,17 +46,17 @@ func TestMemoryJournalOverwritesByActionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(pending) != 0 {
-		t.Fatalf("终态之后不该再列在未完成里，实际 %v", pending)
+		t.Fatalf("a terminal state should not be listed as pending afterwards, got %v", pending)
 	}
 	stated, found, err := j.Lookup(ctx, "act-1")
 	if err != nil || !found {
-		t.Fatalf("lookup 应当找得到（found=%v err=%v）", found, err)
+		t.Fatalf("lookup should find it (found=%v err=%v)", found, err)
 	}
 	if stated.State != contract.StateSucceeded {
-		t.Fatalf("终态应当是 succeeded，实际 %s", stated.State)
+		t.Fatalf("terminal state should be succeeded, got %s", stated.State)
 	}
-	if string(stated.Result) != "结果" {
-		t.Fatalf("结果应当是最后写入的那份，实际 %q", stated.Result)
+	if string(stated.Result) != "result" {
+		t.Fatalf("result should be the last one written, got %q", stated.Result)
 	}
 }
 
@@ -68,35 +68,35 @@ func TestMemoryJournalPendingExcludesTerminal(t *testing.T) {
 	mustRecord(t, j, contract.NewActionState("pending", contract.ActionReset, now))
 	mustRecord(t, j, contract.NewActionState("running", contract.ActionReset, now).Running(now))
 	mustRecord(t, j, contract.NewActionState("succeeded", contract.ActionReset, now).Succeeded([]byte{}, now))
-	mustRecord(t, j, contract.NewActionState("failed", contract.ActionReset, now).Failed("炸了", now))
-	mustRecord(t, j, contract.NewActionState("unknown", contract.ActionReset, now).Unknown("连接断了", now))
+	mustRecord(t, j, contract.NewActionState("failed", contract.ActionReset, now).Failed("boom", now))
+	mustRecord(t, j, contract.NewActionState("unknown", contract.ActionReset, now).Unknown("connection lost", now))
 
 	pending, err := j.Pending(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(pending) != 2 {
-		t.Fatalf("未完成的应当只有 pending 与 running 两条，实际 %d 条：%v", len(pending), pending)
+		t.Fatalf("pending should contain only the pending and running entries, got %d: %v", len(pending), pending)
 	}
 	// 顺序稳定（按写入顺序）：上报顺序不该随 map 迭代顺序抖动。
 	if pending[0].ActionID != "pending" || pending[1].ActionID != "running" {
-		t.Fatalf("未完成记录的次序应当与写入次序一致，实际 %s, %s", pending[0].ActionID, pending[1].ActionID)
+		t.Fatalf("pending order should match write order, got %s, %s", pending[0].ActionID, pending[1].ActionID)
 	}
 	for _, want := range []string{"succeeded", "failed", "unknown"} {
 		if _, found, _ := j.Lookup(ctx, want); !found {
-			t.Fatalf("%s 应当仍在账本里（只是不在 Pending 里）", want)
+			t.Fatalf("%s should still be in the journal (just not in Pending)", want)
 		}
 	}
 }
 
 func TestMemoryJournalLookupMissing(t *testing.T) {
 	j := NewMemoryJournal()
-	_, found, err := j.Lookup(context.Background(), "从来没记过")
+	_, found, err := j.Lookup(context.Background(), "never recorded")
 	if err != nil {
-		t.Fatalf("查一条不存在的记录不该报错: %v", err)
+		t.Fatalf("looking up a nonexistent record should not error: %v", err)
 	}
 	if found {
-		t.Fatal("不存在的 actionId 不该被找到")
+		t.Fatal("a nonexistent actionId should not be found")
 	}
 }
 
@@ -108,14 +108,14 @@ func TestMemoryJournalRecordRequiresActionID(t *testing.T) {
 	j := NewMemoryJournal()
 	err := j.Record(context.Background(), contract.ActionState{Action: contract.ActionReset, State: contract.StateRunning})
 	if err == nil {
-		t.Fatal("缺少 actionId 的记录必须报错")
+		t.Fatal("a record missing actionId must return an error")
 	}
 	pending, perr := j.Pending(context.Background())
 	if perr != nil {
 		t.Fatal(perr)
 	}
 	if len(pending) != 0 {
-		t.Fatalf("报错的记录不该进账，实际 %d 条", len(pending))
+		t.Fatalf("a record that failed should not be journaled, got %d", len(pending))
 	}
 }
 
@@ -127,7 +127,7 @@ func TestMemoryJournalHandsOutCopies(t *testing.T) {
 	ctx := context.Background()
 	j := NewMemoryJournal()
 	now := time.Now()
-	mustRecord(t, j, contract.NewActionState("act-1", contract.ActionReset, now).Succeeded([]byte("原始"), now))
+	mustRecord(t, j, contract.NewActionState("act-1", contract.ActionReset, now).Succeeded([]byte("original"), now))
 
 	stated, _, err := j.Lookup(ctx, "act-1")
 	if err != nil {
@@ -138,8 +138,8 @@ func TestMemoryJournalHandsOutCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(again.Result) != "原始" {
-		t.Fatalf("调用方改副本不该影响账本，实际 %q", again.Result)
+	if string(again.Result) != "original" {
+		t.Fatalf("modifying the copy by the caller should not affect the journal, got %q", again.Result)
 	}
 
 	pending := []contract.ActionState{contract.NewActionState("act-2", contract.ActionReset, now).Running(now)}
@@ -148,9 +148,9 @@ func TestMemoryJournalHandsOutCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got[0].ActionID = "被改了"
+	got[0].ActionID = "modified"
 	if _, found, _ := j.Lookup(ctx, "act-2"); !found {
-		t.Fatal("改 Pending 交出来的副本不该影响账本")
+		t.Fatal("modifying the copy returned by Pending should not affect the journal")
 	}
 }
 
@@ -165,7 +165,7 @@ func TestMemoryJournalLastWriteWins(t *testing.T) {
 	j := NewMemoryJournal()
 	now := time.Now()
 
-	mustRecord(t, j, contract.NewActionState("act-1", contract.ActionReset, now).Succeeded([]byte("新"), now))
+	mustRecord(t, j, contract.NewActionState("act-1", contract.ActionReset, now).Succeeded([]byte("new"), now))
 	// 一条 UpdatedAtUnix 更旧的记录：文件版应当忽略它，内存版会覆盖。
 	older := contract.NewActionState("act-1", contract.ActionReset, now.Add(-time.Hour)).Running(now.Add(-time.Hour))
 	mustRecord(t, j, older)
@@ -175,13 +175,13 @@ func TestMemoryJournalLastWriteWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	if stated.State != contract.StateRunning {
-		t.Fatalf("内存版是后写覆盖（文件版才需要忽略更旧的写入），实际状态 %s", stated.State)
+		t.Fatalf("the in-memory version is last-write-wins (only the file version needs to ignore older writes); state is %s", stated.State)
 	}
 }
 
 func mustRecord(t *testing.T, j Journal, st contract.ActionState) {
 	t.Helper()
 	if err := j.Record(context.Background(), st); err != nil {
-		t.Fatalf("Record(%s) 失败: %v", st.ActionID, err)
+		t.Fatalf("Record(%s) failed: %v", st.ActionID, err)
 	}
 }

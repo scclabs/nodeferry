@@ -64,7 +64,7 @@ func (j *MemoryJournal) Record(_ context.Context, st contract.ActionState) error
 		// 没有幂等键的记录进不了账：它既不能被上报（hub 对不上号），也不能被幂等回放。
 		// 这里报错而不是静默丢弃，是因为调用方唯一可能的来源就是"外壳合法"的动作帧，
 		// 真走到这里说明上游漏了校验，是编程错误。
-		return fmt.Errorf("动作进度缺少 actionId：它既是幂等键也是上报的去重键，不能记账")
+		return fmt.Errorf("action progress is missing actionId: it is both the idempotency key and the report dedup key, so it cannot be recorded")
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()

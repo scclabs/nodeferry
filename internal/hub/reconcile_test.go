@@ -22,12 +22,12 @@ func TestReconcileUnknownByReportedState(t *testing.T) {
 	b, err := f.srv.batches.create(BatchSpec{ID: "b-rec", Concurrency: 1,
 		Nodes: []batchNode{{Entry: testName, MachineID: testMachineID, Name: testName}}})
 	if err != nil {
-		t.Fatalf("建批次失败: %v", err)
+		t.Fatalf("failed to create batch: %v", err)
 	}
 	actionID := contract.ActionID("b-rec", contract.Node{Name: testName, MachineID: testMachineID}, contract.ActionCutover)
 	b.recordAction(f.srv.batches, TaskResult{
 		BatchID: "b-rec", MachineID: testMachineID, Name: testName, Action: contract.ActionCutover,
-		State: contract.StateUnknown, Reason: "等待回执时动作流中断", Started: f.now, Finished: f.now,
+		State: contract.StateUnknown, Reason: "action stream broke while awaiting receipt", Started: f.now, Finished: f.now,
 	})
 
 	// 节点补报：那个动作其实成功了。
@@ -35,17 +35,17 @@ func TestReconcileUnknownByReportedState(t *testing.T) {
 		contract.NewActionState(actionID, contract.ActionCutover, f.now).Succeeded([]byte{}, f.now),
 	})
 	if updated != 1 || mismatched != 0 || orphan != 0 {
-		t.Fatalf("对账结果 = updated %d / mismatched %d / orphan %d，期望 1/0/0", updated, mismatched, orphan)
+		t.Fatalf("reconcile result = updated %d / mismatched %d / orphan %d, expected 1/0/0", updated, mismatched, orphan)
 	}
 	b.mu.Lock()
 	got := b.progress[0].actions[0].State
 	nodeState := b.progress[0].state
 	b.mu.Unlock()
 	if got != contract.StateSucceeded {
-		t.Fatalf("动作状态 = %q，期望 succeeded（节点是「它自己动没动手」的权威）", got)
+		t.Fatalf("action state = %q, expected succeeded (the node is the authority on whether it acted)", got)
 	}
 	if nodeState != "done" {
-		t.Fatalf("节点状态 = %q，期望 done", nodeState)
+		t.Fatalf("node state = %q, expected done", nodeState)
 	}
 }
 
@@ -55,7 +55,7 @@ func TestReconcileMismatchIsVisible(t *testing.T) {
 	b, err := f.srv.batches.create(BatchSpec{ID: "b-rec2", Concurrency: 1,
 		Nodes: []batchNode{{Entry: testName, MachineID: testMachineID, Name: testName}}})
 	if err != nil {
-		t.Fatalf("建批次失败: %v", err)
+		t.Fatalf("failed to create batch: %v", err)
 	}
 	actionID := contract.ActionID("b-rec2", contract.Node{Name: testName, MachineID: testMachineID}, contract.ActionJoin)
 	b.recordAction(f.srv.batches, TaskResult{
@@ -63,16 +63,16 @@ func TestReconcileMismatchIsVisible(t *testing.T) {
 		State: contract.StateSucceeded, Value: contract.JoinResult{}, Started: f.now, Finished: f.now,
 	})
 	updated, mismatched, _ := f.srv.batches.reconcile(testMachineID, []contract.ActionState{
-		contract.NewActionState(actionID, contract.ActionJoin, f.now).Failed("kubeadm join 报错", f.now),
+		contract.NewActionState(actionID, contract.ActionJoin, f.now).Failed("kubeadm join error", f.now),
 	})
 	if updated != 0 || mismatched != 1 {
-		t.Fatalf("对账结果 = updated %d / mismatched %d，期望 0/1", updated, mismatched)
+		t.Fatalf("reconcile result = updated %d / mismatched %d, expected 0/1", updated, mismatched)
 	}
 	b.mu.Lock()
 	got := b.progress[0].actions[0]
 	b.mu.Unlock()
-	if got.State != contract.StateFailed || got.FailureReason() != "kubeadm join 报错" {
-		t.Fatalf("不一致时应当以节点为准: %+v", got)
+	if got.State != contract.StateFailed || got.FailureReason() != "kubeadm join error" {
+		t.Fatalf("on mismatch the node must be authoritative: %+v", got)
 	}
 }
 
@@ -82,11 +82,11 @@ func TestReconcileOrphansDoNotFail(t *testing.T) {
 	f := newFixture(t)
 	states := []contract.ActionState{
 		contract.NewActionState("b-unknown/e/"+string(contract.ActionFacts), contract.ActionFacts, f.now),
-		contract.NewActionState("没有斜杠", contract.ActionFacts, f.now),
+		contract.NewActionState("no-slash", contract.ActionFacts, f.now),
 	}
 	updated, mismatched, orphan := f.srv.batches.reconcile(testMachineID, states)
 	if updated != 0 || mismatched != 0 || orphan != len(states) {
-		t.Fatalf("孤儿补报应当全部计入 orphan: %d/%d/%d", updated, mismatched, orphan)
+		t.Fatalf("all orphan reports should count as orphan: %d/%d/%d", updated, mismatched, orphan)
 	}
 }
 
@@ -110,7 +110,7 @@ func TestReportStateReconcilesOverTheWire(t *testing.T) {
 		Actions: []wire.Action{wire.Action_CUTOVER},
 	})
 	if snap.GetState() != "failed" {
-		t.Fatalf("准备阶段应当失败，实际 %q", snap.GetState())
+		t.Fatalf("preparation phase should fail, got %q", snap.GetState())
 	}
 	batchID := snap.GetBatchId()
 
@@ -120,10 +120,10 @@ func TestReportStateReconcilesOverTheWire(t *testing.T) {
 		contract.NewActionState(actionID, contract.ActionCutover, f.now).Succeeded([]byte{}, f.now),
 	})
 	if err != nil {
-		t.Fatalf("编码补报失败: %v", err)
+		t.Fatalf("failed to encode late report: %v", err)
 	}
 	if _, err := client.ReportState(ctx, &wire.ReportStateRequest{MachineId: testMachineID, States: payload}); err != nil {
-		t.Fatalf("ReportState 失败: %v", err)
+		t.Fatalf("ReportState failed: %v", err)
 	}
 
 	b, _ := f.srv.batches.get(batchID)
@@ -132,10 +132,10 @@ func TestReportStateReconcilesOverTheWire(t *testing.T) {
 	state := b.progress[0].state
 	b.mu.Unlock()
 	if got != contract.StateSucceeded {
-		t.Fatalf("补报后动作状态 = %q，期望 succeeded", got)
+		t.Fatalf("action state after late report = %q, expected succeeded", got)
 	}
 	if state != "done" {
-		t.Fatalf("补报后节点状态 = %q，期望 done", state)
+		t.Fatalf("node state after late report = %q, expected done", state)
 	}
 }
 
@@ -172,7 +172,7 @@ func TestWindowClosesAtJoinNotAtVerify(t *testing.T) {
 			contract.ActionJoin, contract.ActionVerify},
 	})
 	if err != nil {
-		t.Fatalf("建批次失败: %v", err)
+		t.Fatalf("failed to create batch: %v", err)
 	}
 	var outcome nodeOutcome
 	finished := make(chan struct{})
@@ -184,21 +184,21 @@ func TestWindowClosesAtJoinNotAtVerify(t *testing.T) {
 	select {
 	case <-verifyStarted:
 	case <-time.After(5 * time.Second):
-		t.Fatal("verify 没有开始：流水线没走到验收")
+		t.Fatal("verify did not start: the pipeline never reached acceptance")
 	}
 	if held := len(b.window.slots); held != 0 {
-		t.Fatalf("join 成功后窗口许可应当已经归还，实际还占着 %d 个（验收会把窗口拖长）", held)
+		t.Fatalf("after a successful join the window permit should be released, but %d are still held (acceptance would stretch the window)", held)
 	}
 	close(verifyRelease)
 	select {
 	case <-finished:
 	case <-time.After(5 * time.Second):
-		t.Fatal("流水线没有结束")
+		t.Fatal("pipeline did not finish")
 	}
 	if outcome != outcomeDone {
-		t.Fatalf("这台机器的结局 = %v，期望 done", outcome)
+		t.Fatalf("this machine's outcome = %v, expected done", outcome)
 	}
 	if got := agent.callCount(contract.ActionVerify); got != 1 {
-		t.Fatalf("verify 应当跑 1 次，实际 %d 次", got)
+		t.Fatalf("verify should run once, got %d times", got)
 	}
 }

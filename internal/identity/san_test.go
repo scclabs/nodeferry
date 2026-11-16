@@ -20,11 +20,11 @@ func TestSANURI(t *testing.T) {
 		want      string
 		wantErr   bool
 	}{
-		{"规范值直接拼", testMachineID, "nodeferry://node/" + testMachineID, false},
-		{"UUID 形态先规范化", "01234567-89AB-CDEF-0123-456789ABCDEF", "nodeferry://node/" + testMachineID, false},
-		{"带换行先规范化", testMachineID + "\n", "nodeferry://node/" + testMachineID, false},
-		{"非法 machine-id 报错", "gpu-b2", "", true},
-		{"空 machine-id 报错", "", "", true},
+		{"canonical value concatenated directly", testMachineID, "nodeferry://node/" + testMachineID, false},
+		{"UUID form normalized first", "01234567-89AB-CDEF-0123-456789ABCDEF", "nodeferry://node/" + testMachineID, false},
+		{"trailing newline normalized first", testMachineID + "\n", "nodeferry://node/" + testMachineID, false},
+		{"invalid machine-id: error", "gpu-b2", "", true},
+		{"empty machine-id: error", "", "", true},
 	}
 
 	for _, tc := range cases {
@@ -32,28 +32,28 @@ func TestSANURI(t *testing.T) {
 			got, err := SANURI(tc.machineID)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("SANURI(%q) 应当报错，却返回 %q", tc.machineID, got)
+					t.Fatalf("SANURI(%q) should fail, but returned %q", tc.machineID, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("SANURI(%q) 应当通过，却报错: %v", tc.machineID, err)
+				t.Fatalf("SANURI(%q) should pass, but failed: %v", tc.machineID, err)
 			}
 			if got != tc.want {
-				t.Fatalf("SANURI(%q) = %q，期望 %q", tc.machineID, got, tc.want)
+				t.Fatalf("SANURI(%q) = %q, want %q", tc.machineID, got, tc.want)
 			}
 			// 生成出来的字符串必须能被解析回来：证书里的 SAN 就是字符串形态，
 			// 拼装与解析一旦分叉，签出的证书在自检时会取不到身份。
 			u, err := url.Parse(got)
 			if err != nil {
-				t.Fatalf("url.Parse(%q) 失败: %v", got, err)
+				t.Fatalf("url.Parse(%q) failed: %v", got, err)
 			}
 			back, err := MachineIDFromURLs([]*url.URL{u})
 			if err != nil {
-				t.Fatalf("把 SANURI 的结果解析回来失败: %v", err)
+				t.Fatalf("failed to parse SANURI result back: %v", err)
 			}
 			if back != testMachineID {
-				t.Fatalf("解析回来得到 %q，期望 %q", back, testMachineID)
+				t.Fatalf("parsed back to %q, want %q", back, testMachineID)
 			}
 		})
 	}
@@ -66,7 +66,7 @@ func mustParseURLs(t *testing.T, raw ...string) []*url.URL {
 	for _, s := range raw {
 		u, err := url.Parse(s)
 		if err != nil {
-			t.Fatalf("测试数据 %q 不是合法 URL: %v", s, err)
+			t.Fatalf("test data %q is not a valid URL: %v", s, err)
 		}
 		out = append(out, u)
 	}
@@ -81,14 +81,14 @@ func TestMachineIDFromURLs(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{"单个匹配", mustParseURLs(t, SANPrefix+testMachineID), testMachineID, false},
-		{"混合其它 URI 时仍能取到", mustParseURLs(t, "https://example.com/whatever", SANPrefix+testMachineID), testMachineID, false},
-		{"重复且一致不报错", mustParseURLs(t, SANPrefix+testMachineID, SANPrefix+testMachineID), testMachineID, false},
-		{"两个不同身份报错", mustParseURLs(t, SANPrefix+testMachineID, SANPrefix+testMachineID2), "", true},
-		{"没有匹配报错", mustParseURLs(t, "spiffe://cluster.local/ns/default"), "", true},
-		{"空列表报错", nil, "", true},
-		{"host 不是 node 报错", mustParseURLs(t, "nodeferry://other/"+testMachineID), "", true},
-		{"路径里的值非法报错", mustParseURLs(t, SANPrefix+"gpu-b2"), "", true},
+		{"single match", mustParseURLs(t, SANPrefix+testMachineID), testMachineID, false},
+		{"still found when mixed with other URIs", mustParseURLs(t, "https://example.com/whatever", SANPrefix+testMachineID), testMachineID, false},
+		{"duplicate and consistent: no error", mustParseURLs(t, SANPrefix+testMachineID, SANPrefix+testMachineID), testMachineID, false},
+		{"two different identities: error", mustParseURLs(t, SANPrefix+testMachineID, SANPrefix+testMachineID2), "", true},
+		{"no match: error", mustParseURLs(t, "spiffe://cluster.local/ns/default"), "", true},
+		{"empty list: error", nil, "", true},
+		{"host not node: error", mustParseURLs(t, "nodeferry://other/"+testMachineID), "", true},
+		{"invalid value in path: error", mustParseURLs(t, SANPrefix+"gpu-b2"), "", true},
 	}
 
 	for _, tc := range cases {
@@ -96,15 +96,15 @@ func TestMachineIDFromURLs(t *testing.T) {
 			got, err := MachineIDFromURLs(tc.uris)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("应当报错，却返回 %q", got)
+					t.Fatalf("should fail, but returned %q", got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("应当通过，却报错: %v", err)
+				t.Fatalf("should pass, but failed: %v", err)
 			}
 			if got != tc.want {
-				t.Fatalf("得到 %q，期望 %q", got, tc.want)
+				t.Fatalf("got %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -116,11 +116,11 @@ func testClientCertPEM(t *testing.T, ca *CA, machineID string) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("生成客户端私钥失败: %v", err)
+		t.Fatalf("generating client key failed: %v", err)
 	}
 	certPEM, err := ca.IssueClient(machineID, &key.PublicKey, DefaultLeafValidity)
 	if err != nil {
-		t.Fatalf("签发客户端证书失败: %v", err)
+		t.Fatalf("issuing client cert failed: %v", err)
 	}
 	return certPEM
 }
@@ -133,22 +133,22 @@ func TestMachineIDFromIssuedCert(t *testing.T) {
 
 	cert, err := ParseCertPEM(certPEM)
 	if err != nil {
-		t.Fatalf("解析签出的证书失败: %v", err)
+		t.Fatalf("parsing issued cert failed: %v", err)
 	}
 	got, err := MachineIDFromCert(cert)
 	if err != nil {
-		t.Fatalf("从证书取 machine-id 失败: %v", err)
+		t.Fatalf("failed to get machine-id from cert: %v", err)
 	}
 	if got != testMachineID {
-		t.Fatalf("MachineIDFromCert = %q，期望 %q", got, testMachineID)
+		t.Fatalf("MachineIDFromCert = %q, want %q", got, testMachineID)
 	}
 
 	gotPEM, err := MachineIDFromCertPEM(certPEM)
 	if err != nil {
-		t.Fatalf("从 PEM 取 machine-id 失败: %v", err)
+		t.Fatalf("failed to get machine-id from PEM: %v", err)
 	}
 	if gotPEM != got {
-		t.Fatalf("两条路径结果不一致：PEM 路径 %q，cert 路径 %q", gotPEM, got)
+		t.Fatalf("paths disagree: PEM path %q, cert path %q", gotPEM, got)
 	}
 }
 
@@ -159,46 +159,46 @@ func TestMachineIDFromCertWithoutIdentity(t *testing.T) {
 	certPEM := testClientCertPEM(t, testCA(t), testMachineID)
 	cert, err := ParseCertPEM(certPEM)
 	if err != nil {
-		t.Fatalf("解析签出的证书失败: %v", err)
+		t.Fatalf("parsing issued cert failed: %v", err)
 	}
 	// 现场抹掉 URIs，模拟"某张没有身份 SAN 的证书"（例如手工用 openssl 签的）。
 	cert.URIs = nil
 	if _, err := MachineIDFromCert(cert); err == nil {
-		t.Fatal("没有身份 URI 的证书必须报错")
+		t.Fatal("cert without identity URI must error")
 	}
 	if _, err := MachineIDFromCert(nil); err == nil {
-		t.Fatal("nil 证书必须报错")
+		t.Fatal("nil cert must error")
 	}
 }
 
 // TestMachineIDFromCSR 用 x509.CreateCertificateRequest 造 CSR，SAN 走 URIs 字段。
 func TestMachineIDFromCSR(t *testing.T) {
-	t.Run("带身份 URI 的 CSR", func(t *testing.T) {
+	t.Run("CSR with identity URI", func(t *testing.T) {
 		_, csrPEM := testCSR(t, "01234567-89AB-CDEF-0123-456789ABCDEF")
 		csr, err := ParseTestCSR(csrPEM)
 		if err != nil {
-			t.Fatalf("解析 CSR 失败: %v", err)
+			t.Fatalf("parsing CSR failed: %v", err)
 		}
 		got, err := MachineIDFromCSR(csr)
 		if err != nil {
-			t.Fatalf("从 CSR 取 machine-id 失败: %v", err)
+			t.Fatalf("failed to get machine-id from CSR: %v", err)
 		}
 		if got != testMachineID {
-			t.Fatalf("MachineIDFromCSR = %q，期望规范化后的 %q", got, testMachineID)
+			t.Fatalf("MachineIDFromCSR = %q, want normalized %q", got, testMachineID)
 		}
 	})
 
-	t.Run("没有身份 URI 的 CSR 报错", func(t *testing.T) {
-		_, csrPEM := testCSR(t) // 不给任何 machine-id
+	t.Run("CSR without identity URI: error", func(t *testing.T) {
+		_, csrPEM := testCSR(t) // no machine-id given
 		csr, err := ParseTestCSR(csrPEM)
 		if err != nil {
-			t.Fatalf("解析 CSR 失败: %v", err)
+			t.Fatalf("parsing CSR failed: %v", err)
 		}
 		if _, err := MachineIDFromCSR(csr); err == nil {
-			t.Fatal("没有身份 URI 的 CSR 必须报错")
+			t.Fatal("CSR without identity URI must error")
 		}
 		if _, err := MachineIDFromCSR(nil); err == nil {
-			t.Fatal("nil CSR 必须报错")
+			t.Fatal("nil CSR must error")
 		}
 	})
 }
@@ -209,15 +209,15 @@ func TestParseCertPEMRejectsNonCert(t *testing.T) {
 		name string
 		in   []byte
 	}{
-		{"空字节", nil},
-		{"裸文本", []byte("这不是证书")},
-		{"私钥 PEM", pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("x")})},
-		{"CERIFICATE 块内不是 DER", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not-der")})},
+		{"empty bytes", nil},
+		{"plain text", []byte("this is not a certificate")},
+		{"private key PEM", pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("x")})},
+		{"CERTIFICATE block is not DER", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not-der")})},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := ParseCertPEM(tc.in); err == nil {
-				t.Fatal("非法输入必须报错")
+				t.Fatal("invalid input must error")
 			}
 		})
 	}
@@ -228,10 +228,10 @@ func TestParseCertPEMRejectsNonCert(t *testing.T) {
 func TestParseCertPEMErrorMessageIsActionable(t *testing.T) {
 	_, err := ParseCertPEM(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte("x")}))
 	if err == nil {
-		t.Fatal("私钥 PEM 当作证书解析必须报错")
+		t.Fatal("parsing private key PEM as a cert must error")
 	}
 	if !strings.Contains(err.Error(), "EC PRIVATE KEY") {
-		t.Errorf("错误信息里应点名实际的 PEM 块类型，便于发现文件写反；实际: %v", err)
+		t.Errorf("error should name the actual PEM block type to catch swapped files; got: %v", err)
 	}
 }
 
@@ -241,7 +241,7 @@ func testCSR(t *testing.T, machineIDs ...string) (*x509.CertificateRequest, []by
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		t.Fatalf("生成 CSR 私钥失败: %v", err)
+		t.Fatalf("generating CSR key failed: %v", err)
 	}
 	tmpl := &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: "nodeferry-agent"},
@@ -249,21 +249,21 @@ func testCSR(t *testing.T, machineIDs ...string) (*x509.CertificateRequest, []by
 	for _, id := range machineIDs {
 		uri, err := SANURI(id)
 		if err != nil {
-			t.Fatalf("构造 CSR 的 SAN URI 失败: %v", err)
+			t.Fatalf("failed to build CSR SAN URI: %v", err)
 		}
 		u, err := url.Parse(uri)
 		if err != nil {
-			t.Fatalf("解析 SAN URI %q 失败: %v", uri, err)
+			t.Fatalf("parsing SAN URI %q failed: %v", uri, err)
 		}
 		tmpl.URIs = append(tmpl.URIs, u)
 	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, tmpl, key)
 	if err != nil {
-		t.Fatalf("生成 CSR 失败: %v", err)
+		t.Fatalf("generating CSR failed: %v", err)
 	}
 	csr, err := x509.ParseCertificateRequest(der)
 	if err != nil {
-		t.Fatalf("解析刚生成的 CSR 失败: %v", err)
+		t.Fatalf("parsing the freshly generated CSR failed: %v", err)
 	}
 	return csr, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 }

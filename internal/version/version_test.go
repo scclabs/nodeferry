@@ -19,44 +19,44 @@ func TestParse(t *testing.T) {
 		{in: "1.0.0+build.7", want: Semver{Major: 1, Meta: "build.7"}},
 		{in: "1.0.0-rc.1+build.7", want: Semver{Major: 1, Pre: "rc.1", Meta: "build.7"}},
 
-		{in: "", wantErr: "版本号为空"},
-		{in: "v0.6.1", wantErr: "v 前缀"},
-		{in: "V1.0.0", wantErr: "v 前缀"},
-		{in: "1.2", wantErr: "不是三段"},
-		{in: "1.2.3.4", wantErr: "不是三段"},
-		{in: "1.2.x", wantErr: "只能是十进制数字"},
-		{in: "1.2.", wantErr: "为空"},
-		{in: "01.2.3", wantErr: "前导零"},
-		{in: "1.0.0-", wantErr: "预发布标识为空"},
-		{in: "1.0.0-rc..1", wantErr: "空的标识符"},
-		{in: "1.0.0-rc 1", wantErr: "非法字符"},
-		{in: "1.0.0+", wantErr: "构建元数据为空"},
+		{in: "", wantErr: "version is empty"},
+		{in: "v0.6.1", wantErr: "v prefix"},
+		{in: "V1.0.0", wantErr: "v prefix"},
+		{in: "1.2", wantErr: "is not three parts"},
+		{in: "1.2.3.4", wantErr: "is not three parts"},
+		{in: "1.2.x", wantErr: "must be decimal digits only"},
+		{in: "1.2.", wantErr: "is empty"},
+		{in: "01.2.3", wantErr: "leading zeros"},
+		{in: "1.0.0-", wantErr: "pre-release identifier is empty"},
+		{in: "1.0.0-rc..1", wantErr: "empty identifier"},
+		{in: "1.0.0-rc 1", wantErr: "illegal character"},
+		{in: "1.0.0+", wantErr: "build metadata is empty"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
 			got, err := Parse(tc.in)
 			if tc.wantErr != "" {
 				if err == nil {
-					t.Fatalf("Parse(%q) 应当报错（期望提示里含 %q），实际通过并得到 %+v", tc.in, tc.wantErr, got)
+					t.Fatalf("Parse(%q) should fail (expected message to contain %q), but it passed with %+v", tc.in, tc.wantErr, got)
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) {
-					t.Errorf("Parse(%q) 的错误信息没说到点子上：%v（期望含 %q）", tc.in, err, tc.wantErr)
+					t.Errorf("Parse(%q)  error message is off target: %v (expected to contain %q)", tc.in, err, tc.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("Parse(%q) 失败: %v", tc.in, err)
+				t.Fatalf("Parse(%q) failed: %v", tc.in, err)
 			}
 			if got != tc.want {
-				t.Errorf("Parse(%q) = %+v，期望 %+v", tc.in, got, tc.want)
+				t.Errorf("Parse(%q) = %+v, want %+v", tc.in, got, tc.want)
 			}
 			// 往返：String 出来的东西必须还能解析回同一个值（日志与报告里出现的就是它）。
 			again, err := Parse(got.String())
 			if err != nil {
-				t.Fatalf("Parse(%q.String()) 失败: %v", tc.in, err)
+				t.Fatalf("Parse(%q.String()) failed: %v", tc.in, err)
 			}
 			if again != got {
-				t.Errorf("往返不一致：%+v → %q → %+v", got, got.String(), again)
+				t.Errorf("round trip mismatch: %+v → %q → %+v", got, got.String(), again)
 			}
 		})
 	}
@@ -88,20 +88,20 @@ func TestCompare(t *testing.T) {
 		t.Run(tc.a+"_"+tc.b, func(t *testing.T) {
 			got, err := Compare(tc.a, tc.b)
 			if err != nil {
-				t.Fatalf("Compare(%q, %q) 失败: %v", tc.a, tc.b, err)
+				t.Fatalf("Compare(%q, %q) failed: %v", tc.a, tc.b, err)
 			}
 			if got != tc.want {
-				t.Errorf("Compare(%q, %q) = %d，期望 %d", tc.a, tc.b, got, tc.want)
+				t.Errorf("Compare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
 			}
 			// 反对称：反过来必须是相反数。
 			if back, err := Compare(tc.b, tc.a); err != nil || back != -tc.want {
-				t.Errorf("Compare(%q, %q) = %d（err=%v），期望 %d", tc.b, tc.a, back, err, -tc.want)
+				t.Errorf("Compare(%q, %q) = %d (err=%v), want %d", tc.b, tc.a, back, err, -tc.want)
 			}
 		})
 	}
 
 	if _, err := Compare("1.2.3", "x"); err == nil {
-		t.Error("任一侧不是版本号时应当报错，而不是当成相等或更小")
+		t.Error("an error must be returned when either side is not a version, not treated as equal or smaller")
 	}
 }
 
@@ -119,14 +119,14 @@ func TestAtLeast(t *testing.T) {
 	for _, tc := range cases {
 		got, err := AtLeast(tc.v, tc.min)
 		if err != nil {
-			t.Fatalf("AtLeast(%q, %q) 失败: %v", tc.v, tc.min, err)
+			t.Fatalf("AtLeast(%q, %q) failed: %v", tc.v, tc.min, err)
 		}
 		if got != tc.want {
-			t.Errorf("AtLeast(%q, %q) = %v，期望 %v", tc.v, tc.min, got, tc.want)
+			t.Errorf("AtLeast(%q, %q) = %v, want %v", tc.v, tc.min, got, tc.want)
 		}
 	}
 	if _, err := AtLeast("0.6.1", "v0.6.0"); err == nil {
-		t.Error("最低支持版本写错时必须报错：把 v 前缀混进来会得到错误的放行结论")
+		t.Error("an invalid minimum supported version must be an error: letting a v prefix through would yield a wrong pass verdict")
 	}
 }
 
@@ -135,7 +135,7 @@ func TestString(t *testing.T) {
 	s := String()
 	for _, want := range []string{Version, Commit, Date} {
 		if !strings.Contains(s, want) {
-			t.Errorf("版本描述 %q 里应当出现 %q", s, want)
+			t.Errorf("version description %q should contain %q", s, want)
 		}
 	}
 }
@@ -144,10 +144,10 @@ func TestProtocol(t *testing.T) {
 	// 协议版本必须是 major.minor（不带 patch），且 major 与 proto 包名 nodeferry.v1 对应。
 	v := CurrentProtocol()
 	if v.Major != 1 {
-		t.Errorf("协议版本 major = %d，期望 1（proto 包是 nodeferry.v1；提升 major 意味着拒绝旧端连接，必须同步契约）", v.Major)
+		t.Errorf("protocol version major = %d, want 1 (the proto package is nodeferry.v1; raising major means rejecting old peers and the contract must be updated in sync)", v.Major)
 	}
 	if got := v.String(); got != Protocol {
-		t.Errorf("CurrentProtocol().String() = %q，期望与常量一致（%q）", got, Protocol)
+		t.Errorf("CurrentProtocol().String() = %q, want it to match the constant (%q)", got, Protocol)
 	}
 
 	cases := []struct {
@@ -168,15 +168,15 @@ func TestProtocol(t *testing.T) {
 			got, err := CompatibleWithCurrent(tc.peer)
 			if tc.bad {
 				if err == nil {
-					t.Fatalf("对端协议版本 %q 非法时应当报错，实际得到 %v", tc.peer, got)
+					t.Fatalf("an invalid peer protocol version %q should error, got %v", tc.peer, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("CompatibleWithCurrent(%q) 失败: %v", tc.peer, err)
+				t.Fatalf("CompatibleWithCurrent(%q) failed: %v", tc.peer, err)
 			}
 			if got != tc.want {
-				t.Errorf("CompatibleWithCurrent(%q) = %v，期望 %v", tc.peer, got, tc.want)
+				t.Errorf("CompatibleWithCurrent(%q) = %v, want %v", tc.peer, got, tc.want)
 			}
 		})
 	}

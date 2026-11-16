@@ -89,7 +89,7 @@ func (a *recordingAgent) RunAction(_ context.Context, req contract.Envelope) ([]
 	case contract.ActionReset:
 		return contract.EncodeResult(req.Action, contract.ResetResult{})
 	default:
-		return nil, errors.New("未知动作")
+		return nil, errors.New("unknown action")
 	}
 }
 
@@ -150,22 +150,22 @@ func (f *fixture) connectAgent(t *testing.T, ctx context.Context, h contract.Act
 	kp, certPEM := f.enrolled(t, ctx)
 	conn, err := f.dialWithCert(ctx, certPEM, kp)
 	if err != nil {
-		t.Fatalf("拨号失败: %v", err)
+		t.Fatalf("dial failed: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	client := wire.NewNodeAgentClient(conn)
 	if _, err := client.Hello(ctx, helloRequest()); err != nil {
-		t.Fatalf("Hello 失败: %v", err)
+		t.Fatalf("Hello failed: %v", err)
 	}
 	stream, err := client.ActionChannel(ctx)
 	if err != nil {
-		t.Fatalf("开动作流失败: %v", err)
+		t.Fatalf("open action stream failed: %v", err)
 	}
 	go func() { _ = contract.ServeActionChannel(ctx, stream, h) }()
 	waitFor(t, func() bool {
 		v, ok := f.srv.NodeView(testMachineID)
 		return ok && v.HasChannel
-	}, "等待动作流建立")
+	}, "waiting for action stream")
 	return client
 }
 
@@ -176,15 +176,15 @@ func (f *fixture) submitAndWait(t *testing.T, ctx context.Context, req *wire.Sub
 	req.ProtocolVersion = version.CurrentProtocol().String()
 	resp, err := f.srv.Submit(ctx, req)
 	if err != nil {
-		t.Fatalf("Submit 失败: %v", err)
+		t.Fatalf("Submit failed: %v", err)
 	}
 	if resp.GetAccepted() == 0 {
-		t.Fatalf("批次未被受理: %+v", resp.GetSkipped())
+		t.Fatalf("batch not accepted: %+v", resp.GetSkipped())
 	}
 	waitFor(t, func() bool {
 		b, ok := f.srv.batches.get(resp.GetBatchId())
 		return ok && !b.isRunning()
-	}, "批次应当跑完")
+	}, "batch should finish")
 	b, _ := f.srv.batches.get(resp.GetBatchId())
 	return b.snapshot()
 }
@@ -201,8 +201,8 @@ func TestVerifyFailureFailsTheBatch(t *testing.T) {
 
 	agent := newRecordingAgent()
 	agent.verify = contract.VerifyResult{Checks: []contract.CheckResult{
-		{Name: "ca-fingerprint", OK: true, Detail: "对得上"},
-		{Name: "kubelet-server", OK: false, Detail: "kubelet 连的不是期望的 API 入口"},
+		{Name: "ca-fingerprint", OK: true, Detail: "matches"},
+		{Name: "kubelet-server", OK: false, Detail: "kubelet is not connected to the expected API entry"},
 	}}
 	f.connectAgent(t, ctx, agent)
 	stubSourceCluster(f)
@@ -214,18 +214,18 @@ func TestVerifyFailureFailsTheBatch(t *testing.T) {
 		Actions: []wire.Action{wire.Action_FACTS, wire.Action_VERIFY},
 	})
 	if snap.GetState() != "failed" {
-		t.Fatalf("批次状态 = %q，期望 failed（一条 FAIL 的验收不能被报成成功：%+v）", snap.GetState(), snap)
+		t.Fatalf("batch state = %q, want failed (a FAIL check must not be reported as success: %+v)", snap.GetState(), snap)
 	}
 	node := snap.GetNodes()[0]
 	if node.GetState() != "failed" {
-		t.Fatalf("节点状态 = %q，期望 failed", node.GetState())
+		t.Fatalf("node state = %q, want failed", node.GetState())
 	}
 	reason := node.GetReason()
 	if !strings.Contains(reason, "kubelet-server") || !strings.Contains(reason, "acceptance did not pass") {
-		t.Fatalf("失败原因要点明是哪一条检查项没过，实际: %q", reason)
+		t.Fatalf("failure reason must name the check that failed, got: %q", reason)
 	}
 	if strings.Contains(reason, "ca-fingerprint") {
-		t.Fatalf("通过了的检查项不该进失败原因，实际: %q", reason)
+		t.Fatalf("passed checks must not appear in the failure reason, got: %q", reason)
 	}
 	// 动作进度里那一条 verify 也必须记成 failed（不是 succeeded）。
 	var sawVerifyFailed bool
@@ -235,7 +235,7 @@ func TestVerifyFailureFailsTheBatch(t *testing.T) {
 		}
 	}
 	if !sawVerifyFailed {
-		t.Fatalf("verify 的进度状态应当是 failed，实际: %+v", node.GetActions())
+		t.Fatalf("verify progress state should be failed, got: %+v", node.GetActions())
 	}
 }
 
@@ -262,10 +262,10 @@ func TestFullPipelineArgsReachTheAgent(t *testing.T) {
 		Actions: pipeline,
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("批次状态 = %q，期望 succeeded（%+v）", snap.GetState(), snap)
+		t.Fatalf("batch state = %q, want succeeded (%+v)", snap.GetState(), snap)
 	}
 	if len(snap.GetNodes()) != 1 || snap.GetNodes()[0].GetState() != "done" {
-		t.Fatalf("节点进度 = %+v", snap.GetNodes())
+		t.Fatalf("node progress = %+v", snap.GetNodes())
 	}
 
 	// 顺序必须是定的：窗口内只能向前。
@@ -275,11 +275,11 @@ func TestFullPipelineArgsReachTheAgent(t *testing.T) {
 	gotOrder := append([]contract.Action(nil), agent.order...)
 	agent.mu.Unlock()
 	if len(gotOrder) != len(wantOrder) {
-		t.Fatalf("动作序列 = %v，期望 %v", gotOrder, wantOrder)
+		t.Fatalf("action order = %v, want %v", gotOrder, wantOrder)
 	}
 	for i := range wantOrder {
 		if gotOrder[i] != wantOrder[i] {
-			t.Fatalf("第 %d 个动作 = %v，期望 %v（顺序是信息）", i, gotOrder[i], wantOrder[i])
+			t.Fatalf("action %d = %v, want %v (order is information)", i, gotOrder[i], wantOrder[i])
 		}
 	}
 
@@ -287,27 +287,27 @@ func TestFullPipelineArgsReachTheAgent(t *testing.T) {
 	// prep：运行时配置取不到集群文件，但**不该**因此失败——目标集群没有 certs.d 时
 	// 是 nil（"本批次不带运行时配置"），见 runtimeconfig.go 与 prep 的契约。
 	if args, ok := agent.got(contract.ActionPrep); !ok {
-		t.Fatal("prep 参数没到节点")
+		t.Fatal("prep args did not reach the node")
 	} else if _, ok := args.(contract.PrepArgs); !ok {
-		t.Fatalf("prep 参数类型 = %T，期望 contract.PrepArgs", args)
+		t.Fatalf("prep args type = %T, want contract.PrepArgs", args)
 	}
 	// cutover：目标集群引用 + 源集群 API 主机 + 一张完整的 JoinSpec。
 	cut, ok := agent.got(contract.ActionCutover)
 	if !ok {
-		t.Fatal("cutover 参数没到节点")
+		t.Fatal("cutover args did not reach the node")
 	}
 	cargs, ok := cut.(contract.CutoverArgs)
 	if !ok {
-		t.Fatalf("cutover 参数类型 = %T", cut)
+		t.Fatalf("cutover args type = %T", cut)
 	}
 	if cargs.To.Name != "cluster-b" || cargs.To.APIServer != "192.0.2.2" || len(cargs.To.ControlPlanes) != 1 {
 		t.Fatalf("To = %+v", cargs.To)
 	}
 	if cargs.OldCP != "192.0.2.1" {
-		t.Fatalf("OldCP = %q，期望源集群的 apiserver（门禁用它判「我现在连的是不是源集群」）", cargs.OldCP)
+		t.Fatalf("OldCP = %q, want the source cluster apiserver (the gate uses it to check 'am I connected to the source cluster')", cargs.OldCP)
 	}
 	if cargs.Join == nil {
-		t.Fatal("cutover 必须带 Join 凭据（窗口内唯一一次把凭据交给节点的方式）")
+		t.Fatal("cutover must carry Join credentials (the only time credentials are handed to the node inside the window)")
 	}
 	// URL 是 kubeadm 的端点形态（host:port）；带 scheme 会被 kubeadm 判非法。
 	if cargs.Join.URL != "192.0.2.2:6443" || cargs.Join.ServerOverride != "localhost:6443" {
@@ -318,44 +318,44 @@ func TestFullPipelineArgsReachTheAgent(t *testing.T) {
 	}
 	// token 必须是 kubeadm 的 <id>.<secret> 形态（两段都非空）。
 	if parts := strings.Split(cargs.Join.Token, "."); len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		t.Fatalf("token 形态不对: %q", cargs.Join.Token)
+		t.Fatalf("token format is wrong: %q", cargs.Join.Token)
 	}
 	// join：同批次有 cutover → **不带凭据**（节点本地 0600 的 join-spec.json 就是来源）。
 	jn, ok := agent.got(contract.ActionJoin)
 	if !ok {
-		t.Fatal("join 参数没到节点")
+		t.Fatal("join args did not reach the node")
 	}
 	jargs, _ := jn.(contract.JoinArgs)
 	if jargs.Spec.Token != "" || jargs.Spec.URL != "" {
-		t.Fatalf("join 不该重复下发凭据（少一次传输 = 少一次泄露机会）：%+v", jargs.Spec)
+		t.Fatalf("join must not re-send credentials (one fewer transfer = one fewer chance to leak): %+v", jargs.Spec)
 	}
 	// verify：只带期望值，且 API 入口必须是**节点本地**入口。
 	ver, ok := agent.got(contract.ActionVerify)
 	if !ok {
-		t.Fatal("verify 参数没到节点")
+		t.Fatal("verify args did not reach the node")
 	}
 	vargs, _ := ver.(contract.VerifyArgs)
 	if vargs.Expect.APIServer != nodeLocalAPIServer {
-		t.Fatalf("verify 期望的 API 入口 = %q，期望 %q（下发控制面 IP 会得到假失败）",
+		t.Fatalf("verify expected API entry = %q, want %q (sending a control-plane IP would produce a false failure)",
 			vargs.Expect.APIServer, nodeLocalAPIServer)
 	}
 	if vargs.Expect.CAFingerprint != testClusterBFingerprint {
-		t.Fatalf("verify 期望的 CA 指纹 = %q", vargs.Expect.CAFingerprint)
+		t.Fatalf("verify expected CA fingerprint = %q", vargs.Expect.CAFingerprint)
 	}
 	if vargs.PullImages {
-		t.Fatal("PullImages 默认必须是 false")
+		t.Fatal("PullImages must default to false")
 	}
 
 	// 整批只签一张 token，批次结束后删掉（窗口凭据的存活范围就是窗口）。
 	created, deleted := tw.tokens()
 	if len(created) != 1 {
-		t.Fatalf("整批应当只签一张 token，实际 %d 张：%v", len(created), created)
+		t.Fatalf("the whole batch should issue only one token, got %d: %v", len(created), created)
 	}
 	if len(deleted) != 1 {
-		t.Fatalf("批次结束必须删掉 token，实际删了 %d 张：%v", len(deleted), deleted)
+		t.Fatalf("batch end must delete the token, deleted %d: %v", len(deleted), deleted)
 	}
-	if !contains(created[0], "nodeferry 批次") {
-		t.Fatalf("token 描述要能认领是哪一批留下的: %q", created[0])
+	if !contains(created[0], "nodeferry batch") {
+		t.Fatalf("token description must identify which batch issued it: %q", created[0])
 	}
 }
 
@@ -376,16 +376,16 @@ func TestJoinWithoutCutoverCarriesCredentials(t *testing.T) {
 		Actions: []wire.Action{wire.Action_JOIN},
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("批次状态 = %q", snap.GetState())
+		t.Fatalf("batch state = %q", snap.GetState())
 	}
 	jn, _ := agent.got(contract.ActionJoin)
 	jargs, _ := jn.(contract.JoinArgs)
 	if jargs.Spec.Token == "" || jargs.Spec.CACertHash == "" || jargs.Spec.URL == "" {
-		t.Fatalf("单独下发 join 必须带完整凭据: %+v", jargs.Spec)
+		t.Fatalf("standalone join must carry full credentials: %+v", jargs.Spec)
 	}
 	created, deleted := tw.tokens()
 	if len(created) != 1 || len(deleted) != 1 {
-		t.Fatalf("单独 join 也要签一张并在批次结束删掉：created=%v deleted=%v", created, deleted)
+		t.Fatalf("standalone join must also issue one and delete it at batch end: created=%v deleted=%v", created, deleted)
 	}
 }
 
@@ -416,27 +416,27 @@ func TestJoinCarriesCredentialsWhenCutoverIsTrimmed(t *testing.T) {
 		Actions: []wire.Action{wire.Action_FACTS, wire.Action_CUTOVER, wire.Action_JOIN},
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("批次应当成功（cutover 被裁、join 自带凭据），实际 %q（%+v）", snap.GetState(), snap)
+		t.Fatalf("batch should succeed (cutover trimmed, join carries its own credentials), got %q (%+v)", snap.GetState(), snap)
 	}
 	if got := agent.callCount(contract.ActionCutover); got != 0 {
-		t.Fatalf("cutover 被裁掉了，不该被派发，实际派发 %d 次", got)
+		t.Fatalf("cutover was trimmed and must not be dispatched, dispatched %d times", got)
 	}
 	jn, ok := agent.got(contract.ActionJoin)
 	if !ok {
-		t.Fatal("join 参数没到节点")
+		t.Fatal("join args did not reach the node")
 	}
 	jargs, _ := jn.(contract.JoinArgs)
 	if jargs.Spec.Token == "" || jargs.Spec.URL == "" {
-		t.Fatalf("cutover 被裁掉时 hub 必须自己把凭据交给 join，实际 %+v", jargs.Spec)
+		t.Fatalf("when cutover is trimmed the hub must hand the credentials to join itself, got %+v", jargs.Spec)
 	}
 	if !strings.Contains(jargs.Spec.URL, ":") {
-		t.Fatalf("凭据里的 URL 要是 kubeadm 端点形态，实际 %q", jargs.Spec.URL)
+		t.Fatalf("the URL in the credentials must be a kubeadm endpoint, got %q", jargs.Spec.URL)
 	}
 	tw.mu.Lock()
 	created := len(tw.created)
 	tw.mu.Unlock()
 	if created == 0 {
-		t.Fatal("应当现场签发一张窗口凭据")
+		t.Fatal("should issue a window credential on the spot")
 	}
 }
 
@@ -448,7 +448,7 @@ func TestCutoverFailsWithoutTokenCapability(t *testing.T) {
 	f.connectAgent(t, ctx, agent)
 	// 目标集群的 kubeconfig 不可用（真实世界里最常见：忘了登记 / 登记的是别的机器）。
 	f.srv.tokenWriter = func(string) (clusterTokenWriter, error) {
-		return nil, errors.New("集群 cluster-b 的登记 kubeconfig 不在 /tmp/kubeconfig/cluster-b.conf")
+		return nil, errors.New("registered kubeconfig for cluster cluster-b is not at /tmp/kubeconfig/cluster-b.conf")
 	}
 	stubSourceCluster(f)
 	stubGatePasses(f)
@@ -459,15 +459,15 @@ func TestCutoverFailsWithoutTokenCapability(t *testing.T) {
 		Actions: []wire.Action{wire.Action_CUTOVER},
 	})
 	if snap.GetState() != "failed" {
-		t.Fatalf("拿不到窗口凭据时批次必须失败，实际 %q", snap.GetState())
+		t.Fatalf("batch must fail when the window credential cannot be obtained, got %q", snap.GetState())
 	}
 	// 关键：**没有派发**（不拿半份凭据去开窗口），失败原因说清是谁的问题。
 	if n := agent.callCount(contract.ActionCutover); n != 0 {
-		t.Fatalf("装配失败时不该派发 cutover，实际派发 %d 次", n)
+		t.Fatalf("cutover must not be dispatched when assembly fails, dispatched %d times", n)
 	}
 	reason := snap.GetNodes()[0].GetReason()
 	if !contains(reason, "kubeconfig") {
-		t.Fatalf("失败原因要指向缺失的凭据: %q", reason)
+		t.Fatalf("failure reason must point to the missing credential: %q", reason)
 	}
 }
 
@@ -492,28 +492,28 @@ func TestRunNodePipelineSkipsWhenBreakerTripped(t *testing.T) {
 	}
 	got := f.srv.runNodePipeline(ctx, b, b.spec.Nodes[0], []contract.Action{contract.ActionCutover})
 	if got != outcomeSkipped {
-		t.Fatalf("熔断打开时新机器应当是 skipped，实际 %v", got)
+		t.Fatalf("new machines should be skipped while the breaker is open, got %v", got)
 	}
 	snap := b.snapshot()
 	if snap.GetNodes()[0].GetState() != "skipped" {
-		t.Fatalf("节点状态 = %q，期望 skipped", snap.GetNodes()[0].GetState())
+		t.Fatalf("node state = %q, want skipped", snap.GetNodes()[0].GetState())
 	}
-	if !contains(snap.GetNodes()[0].GetReason(), "熔断已触发") {
-		t.Fatalf("原因要说明是熔断拦下的: %q", snap.GetNodes()[0].GetReason())
+	if !contains(snap.GetNodes()[0].GetReason(), "circuit breaker tripped") {
+		t.Fatalf("the reason must say the breaker blocked it: %q", snap.GetNodes()[0].GetReason())
 	}
 	// 决策拍采的 facts 是一条**真发生过的**动作（记在进度里是对的）；
 	// 被熔断拦下的 cutover 则不该有任何记录。
 	for _, a := range snap.GetNodes()[0].GetActions() {
 		if a.GetAction() == wire.Action_CUTOVER {
-			t.Fatal("被熔断拦下的 cutover 不该有动作记录（那个动作压根没被派发）")
+			t.Fatal("a cutover blocked by the breaker must have no action record (it was never dispatched)")
 		}
 	}
 	// 窗口许可必须还回去：跳过的机器若占着许可，后面的机器会被它锁死。
 	if len(b.window.slots) != 0 {
-		t.Fatalf("跳过时窗口许可必须归还，实际占着 %d 个", len(b.window.slots))
+		t.Fatalf("window slots must be returned when skipping, still holding %d", len(b.window.slots))
 	}
 	if n, _, _ := b.breaker.state(); n != breakerThreshold {
-		t.Fatalf("跳过不该改变熔断计数，实际 %d", n)
+		t.Fatalf("skipping must not change the breaker count, got %d", n)
 	}
 }
 
@@ -535,7 +535,7 @@ func stubGatePasses(f *fixture) {
 // stubRuntimeFetch 把"现取运行时配置"换成"控制面上没有 certs.d"这一种结果。
 func stubRuntimeFetch(f *fixture) {
 	f.srv.runtimeFetch = func(context.Context, string) (runtimeSnapshot, error) {
-		return runtimeSnapshot{Runtime: nil, Ignored: []string{"etc/containerd/certs.d（控制面上不存在）"}}, nil
+		return runtimeSnapshot{Runtime: nil, Ignored: []string{"etc/containerd/certs.d (absent on the control plane)"}}, nil
 	}
 }
 
@@ -560,22 +560,22 @@ func TestBatchBreakerSkipsInsteadOfFailing(t *testing.T) {
 		b.breaker.recordB("node-"+string(rune('a'+i)), false, f.now)
 	}
 	if ok, _ := b.breaker.allowWindow(); ok {
-		t.Fatal("连续 2 台失败后必须暂停放行")
+		t.Fatal("must pause admission after 2 consecutive failures")
 	}
-	f.srv.recordSyntheticSkip(b, batchNode{Entry: "node-c", MachineID: testMachineID}, "熔断已触发")
+	f.srv.recordSyntheticSkip(b, batchNode{Entry: "node-c", MachineID: testMachineID}, "circuit breaker tripped")
 	snap := b.snapshot()
 	for _, n := range snap.GetNodes() {
 		if n.GetNode() == "node-c" && n.GetState() != "skipped" {
-			t.Fatalf("被熔断拦下的机器状态应当是 skipped: %+v", n)
+			t.Fatalf("a machine blocked by the breaker should be skipped: %+v", n)
 		}
 	}
 	if n, _, _ := b.breaker.state(); n != breakerThreshold {
-		t.Fatalf("跳过不该改变熔断计数，实际 %d", n)
+		t.Fatalf("skipping must not change the breaker count, got %d", n)
 	}
 	// 跳过的机器**不产生动作记录**（那个动作压根没被派发）。
 	for _, n := range snap.GetNodes() {
 		if n.GetNode() == "node-c" && len(n.GetActions()) != 0 {
-			t.Fatalf("跳过不该造动作记录: %+v", n.GetActions())
+			t.Fatalf("skipping must not create action records: %+v", n.GetActions())
 		}
 	}
 }

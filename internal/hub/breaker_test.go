@@ -17,17 +17,17 @@ func TestBreakerOnlyCountsConsecutiveWindowFailures(t *testing.T) {
 	// 一台失败还不到阈值。
 	b.recordB("node-a", false, now)
 	if ok, _ := b.allowWindow(); !ok {
-		t.Fatal("只失败 1 台不该熔断（第一台可能只是它自己的问题）")
+		t.Fatal("one failed node must not trip the breaker (the first may just be its own problem)")
 	}
 	// 第二台失败 → 触顶。
 	b.recordB("node-b", false, now)
 	ok, reason := b.allowWindow()
 	if ok {
-		t.Fatal("连续 2 台失败必须暂停放行新的 B 段")
+		t.Fatal("two consecutive failures must pause admitting new phase-B nodes")
 	}
-	for _, want := range []string{"连续 2 台", "node-a", "正常收尾", "重新提交"} {
+	for _, want := range []string{"2 consecutive", "node-a", "finish normally", "resubmit"} {
 		if !strings.Contains(reason, want) {
-			t.Fatalf("熔断原因必须给出可照做的信息，缺少 %q: %q", want, reason)
+			t.Fatalf("the trip reason must give actionable information; missing %q: %q", want, reason)
 		}
 	}
 }
@@ -38,15 +38,15 @@ func TestBreakerSuccessResets(t *testing.T) {
 	b.recordB("node-a", false, now)
 	b.recordB("node-b", false, now)
 	if ok, _ := b.allowWindow(); ok {
-		t.Fatal("应当已熔断")
+		t.Fatal("should be tripped")
 	}
 	// 已在窗口内的节点后来成功了：说明前提恢复，继续暂停没有理由。
 	b.recordB("node-c", true, now)
 	if ok, _ := b.allowWindow(); !ok {
-		t.Fatal("B 段成功应当清零计数并恢复放行")
+		t.Fatal("a phase-B success should reset the count and resume admission")
 	}
 	if n, tripped, _ := b.state(); n != 0 || tripped {
-		t.Fatalf("状态未清零: consecutive=%d tripped=%v", n, tripped)
+		t.Fatalf("state not reset: consecutive=%d tripped=%v", n, tripped)
 	}
 }
 
@@ -56,11 +56,11 @@ func TestBreakerReadOnlyFailuresDoNotCount(t *testing.T) {
 	// 表达：没有 B 段结果时，熔断器永远是放行的。
 	for i := 0; i < 5; i++ {
 		if ok, reason := b.allowWindow(); !ok {
-			t.Fatalf("没有 B 段失败记录时不该熔断: %s", reason)
+			t.Fatalf("must not trip without phase-B failure records: %s", reason)
 		}
 	}
 	if n, _, _ := b.state(); n != 0 {
-		t.Fatalf("计数应当保持 0: %d", n)
+		t.Fatalf("count should stay at 0: %d", n)
 	}
 }
 
@@ -72,20 +72,20 @@ func TestBreakerTripTimeRecordedOnce(t *testing.T) {
 	b.recordB("node-b", false, first)
 	_, _, by := b.state()
 	if by != "node-a" {
-		t.Fatalf("触发者应当是失败序列的起点，得到 %q", by)
+		t.Fatalf("the trigger should be the start of the failure sequence, got %q", by)
 	}
 	// 继续失败不该改写"什么时候、从谁开始"——那一对信息是事后定责的锚点。
 	b.recordB("node-d", false, later)
 	if _, _, by := b.state(); by != "node-a" {
-		t.Fatalf("触发者被后续失败改写了: %q", by)
+		t.Fatalf("trigger was overwritten by later failures: %q", by)
 	}
 }
 
 func TestDashIfEmptyShowsMissingEntry(t *testing.T) {
 	if got := dashIfEmpty(""); got == "" {
-		t.Fatal("空条目必须显形，否则报告里会出现一段空白让人以为漏了数据")
+		t.Fatal("an empty entry must be made visible, otherwise the report shows a blank that looks like missing data")
 	}
 	if got := dashIfEmpty("node-a"); got != "node-a" {
-		t.Fatalf("非空条目原样返回: %q", got)
+		t.Fatalf("non-empty entries must be returned unchanged: %q", got)
 	}
 }

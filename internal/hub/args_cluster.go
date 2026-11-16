@@ -26,15 +26,15 @@ import (
 func (s *Server) clusterOf(name string, role string) (registry.Cluster, error) {
 	c, err := s.reg.Get(name)
 	if err != nil {
-		return registry.Cluster{}, fmt.Errorf("批次里的%s集群 %q 不在注册表里：%w；"+
-			"先 `nodeferry config init <kubeconfig>` 把它登记进来（hub 只认注册表里的集群名）", role, name, err)
+		return registry.Cluster{}, fmt.Errorf("the %s cluster %q in the batch is not in the registry: %w; "+
+			"first register it with `nodeferry config init <kubeconfig>` (the hub only recognizes cluster names in the registry)", role, name, err)
 	}
 	return c, nil
 }
 
 // cutoverArgs 是 `cutover` 的参数：目标集群引用 + 源集群 API 主机 + 窗口凭据。
 func (s *Server) cutoverArgs(ctx context.Context, b *batch) (contract.CutoverArgs, error) {
-	to, err := s.clusterOf(b.spec.ToCluster, "目标")
+	to, err := s.clusterOf(b.spec.ToCluster, "target")
 	if err != nil {
 		return contract.CutoverArgs{}, err
 	}
@@ -45,7 +45,7 @@ func (s *Server) cutoverArgs(ctx context.Context, b *batch) (contract.CutoverArg
 
 	cli, err := s.tokenWriter(to.Name)
 	if err != nil {
-		return contract.CutoverArgs{}, fmt.Errorf("装配 cutover 参数失败：%w", err)
+		return contract.CutoverArgs{}, fmt.Errorf("failed to assemble cutover arguments: %w", err)
 	}
 	cred, err := s.issueWindowCred(ctx, b, to, cli)
 	if err != nil {
@@ -87,13 +87,13 @@ func (s *Server) joinArgs(ctx context.Context, b *batch, d *decision) (contract.
 			}
 		}
 	}
-	to, err := s.clusterOf(b.spec.ToCluster, "目标")
+	to, err := s.clusterOf(b.spec.ToCluster, "target")
 	if err != nil {
 		return contract.JoinArgs{}, err
 	}
 	cli, err := s.tokenWriter(to.Name)
 	if err != nil {
-		return contract.JoinArgs{}, fmt.Errorf("装配 join 参数失败：%w", err)
+		return contract.JoinArgs{}, fmt.Errorf("failed to assemble join arguments: %w", err)
 	}
 	cred, err := s.issueWindowCred(ctx, b, to, cli)
 	if err != nil {
@@ -106,7 +106,7 @@ func (s *Server) joinArgs(ctx context.Context, b *batch, d *decision) (contract.
 
 // verifyArgs 是 `verify` 的参数：只带期望值。
 func (s *Server) verifyArgs(b *batch) (contract.VerifyArgs, error) {
-	to, err := s.clusterOf(b.spec.ToCluster, "目标")
+	to, err := s.clusterOf(b.spec.ToCluster, "target")
 	if err != nil {
 		return contract.VerifyArgs{}, err
 	}

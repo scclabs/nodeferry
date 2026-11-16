@@ -346,7 +346,7 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 	for _, entry := range entries {
 		key := strings.TrimSpace(entry)
 		if seen[key] {
-			continue // 重复已由 resolveEntries 判为整批拒绝
+			continue // duplicate already rejected as a whole batch by resolveEntries
 		}
 		seen[key] = true
 
@@ -458,7 +458,7 @@ func (s *Server) inferFromCluster(ctx context.Context, entries []string) (string
 	for _, entry := range entries {
 		key := strings.TrimSpace(entry)
 		if seen[key] {
-			continue // 重复已由 resolveEntries 判为整批拒绝
+			continue // duplicate already rejected as a whole batch by resolveEntries
 		}
 		seen[key] = true
 
@@ -633,7 +633,7 @@ func (s *Server) lookupEntry(ctx context.Context, key string, srcCli nodeReader)
 		return "", NodeView{}, false
 	}
 	node, err := srcCli.Node(ctx, key)
-	if err != nil || node == nil { // (nil, nil) = 源集群里没有这个节点名
+	if err != nil || node == nil { // (nil, nil) = no node with this name in the source cluster
 		return "", NodeView{}, false
 	}
 	for _, ip := range nodeInternalIPs(node) {

@@ -27,24 +27,24 @@ func TestCodesAreFrozen(t *testing.T) {
 	}
 	for name, w := range want {
 		if got[name] != w {
-			t.Errorf("%s = %d，契约冻结为 %d（改数值等于毁约）", name, got[name], w)
+			t.Errorf("%s = %d, contract freezes it at %d (changing the number breaks the contract)", name, got[name], w)
 		}
 	}
 
 	// 0-5 必须连续且都有说明：新增码时最容易忘的就是漏写 Text。
 	for code := OK; code <= NodeUnreachable; code++ {
 		if !Known(code) {
-			t.Errorf("退出码 %d 没有被契约定义（Text 返回空）", code)
+			t.Errorf("exit code %d is not defined by the contract (Text returns empty)", code)
 		}
 		if Text(code) == "" {
-			t.Errorf("退出码 %d 缺一句说明", code)
+			t.Errorf("exit code %d is missing a description", code)
 		}
 	}
 
 	// 未定义的码必须老实说"不认识"，而不是编一句说明。
 	for _, code := range []int{-1, 6, 42} {
 		if Known(code) {
-			t.Errorf("退出码 %d 未被契约定义，Known 不该返回 true（说明：%q）", code, Text(code))
+			t.Errorf("exit code %d is not defined by the contract, Known must not return true (description: %q)", code, Text(code))
 		}
 	}
 }
@@ -52,7 +52,7 @@ func TestCodesAreFrozen(t *testing.T) {
 func TestNotRunIsNotFailure(t *testing.T) {
 	// 这条是契约里最要紧的区分：跳过与失败必须给出不同的码。
 	if NotRun == Failure {
-		t.Fatal("「未执行」与「真实失败」必须是两个码：否则告警侧分不出'没跑'与'跑坏了'")
+		t.Fatal("'not run' and 'real failure' must be two distinct codes, otherwise alerting cannot tell 'did not run' from 'ran and broke'")
 	}
 	if !strings.Contains(Text(NotRun), "not run") {
 		t.Errorf("exit code 3 description should say \"not run\", got %q", Text(NotRun))
@@ -65,43 +65,43 @@ func TestNotRunIsNotFailure(t *testing.T) {
 func TestWrapAndOf(t *testing.T) {
 	base := errors.New("hub.sock: connect: connection refused")
 
-	t.Run("带原因", func(t *testing.T) {
+	t.Run("with cause", func(t *testing.T) {
 		err := Wrap(HubUnreachable, base)
 		if code, ok := Of(err); !ok || code != HubUnreachable {
-			t.Errorf("Of = (%d, %v)，期望 (%d, true)", code, ok, HubUnreachable)
+			t.Errorf("Of = (%d, %v), want (%d, true)", code, ok, HubUnreachable)
 		}
 		if !errors.Is(err, base) {
-			t.Error("包裹后必须仍能用 errors.Is 找到原错误：日志与判断都要靠它")
+			t.Error("after wrapping, errors.Is must still find the original error: logs and checks depend on it")
 		}
 		if !strings.Contains(err.Error(), "connection refused") {
-			t.Errorf("错误文本应当保留原始原因，实际 %q", err.Error())
+			t.Errorf("error text should keep the original cause, got %q", err.Error())
 		}
 	})
 
-	t.Run("只有码", func(t *testing.T) {
+	t.Run("code only", func(t *testing.T) {
 		err := Wrap(NotRun, nil)
 		if code, ok := Of(err); !ok || code != NotRun {
-			t.Errorf("Of = (%d, %v)，期望 (%d, true)", code, ok, NotRun)
+			t.Errorf("Of = (%d, %v), want (%d, true)", code, ok, NotRun)
 		}
 		if err.Error() == "" {
-			t.Error("没有原始错误时也必须有可读文本（说明来自契约表）")
+			t.Error("even without an original error there must be readable text (the description comes from the contract table)")
 		}
 	})
 
-	t.Run("多层包裹取最内层", func(t *testing.T) {
-		err := fmt.Errorf("批次提交失败: %w", Wrap(HubUnreachable, base))
+	t.Run("multiple wraps return the innermost", func(t *testing.T) {
+		err := fmt.Errorf("batch submit failed: %w", Wrap(HubUnreachable, base))
 		if code, ok := Of(err); !ok || code != HubUnreachable {
-			t.Errorf("Of = (%d, %v)，期望 (%d, true)", code, ok, HubUnreachable)
+			t.Errorf("Of = (%d, %v), want (%d, true)", code, ok, HubUnreachable)
 		}
 	})
 
-	t.Run("没分类的错误默认是失败", func(t *testing.T) {
-		code, ok := Of(errors.New("随便一个错误"))
+	t.Run("unclassified errors default to failure", func(t *testing.T) {
+		code, ok := Of(errors.New("some error"))
 		if ok {
-			t.Error("没打过码的错误不该报告'有码'")
+			t.Error("an error without a code must not report 'has code'")
 		}
 		if code != Failure {
-			t.Errorf("默认码 = %d，期望 Failure(%d)：分类不出来时绝不能当成成功", code, Failure)
+			t.Errorf("default code = %d, want Failure(%d): an unclassified error must never be treated as success", code, Failure)
 		}
 	})
 }
@@ -110,7 +110,7 @@ func TestWrapRejectsUnknownCode(t *testing.T) {
 	// 退出码是契约，"随手写个 9"必须在开发阶段就炸出来，而不是让线上多出一个没人认识的码。
 	defer func() {
 		if recover() == nil {
-			t.Error("用未定义的退出码 Wrap 时应当 panic")
+			t.Error("Wrap with an undefined exit code should panic")
 		}
 	}()
 	_ = Wrap(9, errors.New("x"))

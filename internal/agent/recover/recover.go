@@ -70,7 +70,7 @@ type Report struct {
 // Run 执行一次带外收尾。
 func Run(ctx context.Context, opts Options) (Report, error) {
 	if strings.TrimSpace(opts.StateDir) == "" {
-		return Report{}, fmt.Errorf("带外收尾需要知道本地进度账在哪（StateDir 为空）")
+		return Report{}, fmt.Errorf("out-of-band wrap-up needs to know where the local progress ledger is (StateDir is empty)")
 	}
 	now := opts.Now
 	if now == nil {
@@ -105,7 +105,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 			continue
 		}
 		rep.NeedsHub = append(rep.NeedsHub, fmt.Sprintf(
-			"%s（动作 %s，状态 %s）：改方向或清身份需要 hub 给出的目标与来源信息，带外通道拿不到",
+			"%s (action %s, state %s): changing direction or clearing identity needs the target and source info from the hub, which the out-of-band channel cannot obtain",
 			st.ActionID, st.Action, st.State))
 	}
 
@@ -116,17 +116,17 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	}
 	if !hasSpec {
 		rep.Noop = true
-		rep.NoopReason = "节点本地没有窗口内的 join 凭据（说明它没收到过 cutover 下发的凭据），没有可收尾的东西"
+		rep.NoopReason = "the node has no in-window join credential locally (it never received the credential issued by cutover), so there is nothing to wrap up"
 		if len(rep.NeedsHub) > 0 {
-			rep.NoopReason += "；进度账里还有未完成的动作，但它们需要 hub 才能定方向"
+			rep.NoopReason += "; the progress ledger still has unfinished actions, but they need the hub to decide their direction"
 		}
 		return rep, nil
 	}
 
 	joinID := localJoinActionID(opts, pending)
 	rep.Plan = append(rep.Plan,
-		fmt.Sprintf("把窗口内的入网做完（凭据来自节点本地 %s，目标 %s）", actions.JoinSpecFile, spec.URL),
-		fmt.Sprintf("结果写回本地进度账（actionId=%s）", joinID),
+		fmt.Sprintf("finish the in-window join (credential from node-local %s, target %s)", actions.JoinSpecFile, spec.URL),
+		fmt.Sprintf("write the result back to the local progress ledger (actionId=%s)", joinID),
 	)
 	if opts.DryRun {
 		return rep, nil
@@ -136,7 +136,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	payload, encErr := contract.EncodeResult(contract.ActionJoin, res)
 	if encErr != nil {
 		// 结果编码不了是编程错误（契约里 join 的结果类型已冻结），但不能因此把失败吞掉。
-		return rep, fmt.Errorf("编码 join 结果失败: %w", encErr)
+		return rep, fmt.Errorf("encode join result failed: %w", encErr)
 	}
 
 	st := contract.ActionState{ActionID: joinID, Action: contract.ActionJoin, UpdatedAtUnix: int(now())}
@@ -146,7 +146,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		rep.Steps = append(rep.Steps, Step{Action: contract.ActionJoin, ActionID: joinID, OK: false, Detail: err.Error()})
 		// 先落盘、后回执（契约 §3.3）：失败也要记，否则下次带外进来会以为这台机器没动过。
 		if recErr := journal.Record(ctx, st); recErr != nil {
-			return rep, fmt.Errorf("join 失败（%w），且失败记录写入进度账也失败: %v", err, recErr)
+			return rep, fmt.Errorf("join failed (%w), and writing the failure record to the progress ledger also failed: %v", err, recErr)
 		}
 		return rep, err
 	}
@@ -155,10 +155,10 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	st.Result = payload
 	rep.Steps = append(rep.Steps, Step{
 		Action: contract.ActionJoin, ActionID: joinID, OK: true,
-		Detail: fmt.Sprintf("kubelet.conf 生成=%v，节点注册（本地判据）=%v", res.KubeletConfGenerated, res.NodeRegistered),
+		Detail: fmt.Sprintf("kubelet.conf generated=%v, node registered (local check)=%v", res.KubeletConfGenerated, res.NodeRegistered),
 	})
 	if err := journal.Record(ctx, st); err != nil {
-		return rep, fmt.Errorf("join 已成功，但结果写入进度账失败（下次带外进来会重复 join，动作本身幂等）: %w", err)
+		return rep, fmt.Errorf("join succeeded, but writing the result to the progress ledger failed (the next out-of-band run will re-join; the action itself is idempotent): %w", err)
 	}
 	return rep, nil
 }

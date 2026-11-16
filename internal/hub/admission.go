@@ -111,16 +111,16 @@ func (s *Server) admit(ctx context.Context, fullMethod string) error {
 	if fullMethod == enrollFullMethod {
 		if verified {
 			return status.Error(codes.FailedPrecondition,
-				"这条连接已经带着一张受信的客户端证书：Enroll 只在**还没有身份**时用（契约 §2.2 第 2 条）。"+
-					"若证书快到期或需要换密钥，走 Renew；若本机证书还在却想重新入网，先删掉本地 pki 下的证书与私钥再启动")
+				"this connection already carries a trusted client certificate: Enroll is only for agents with **no identity yet** (contract §2.2, item 2)."+
+					"to renew a near-expiry certificate or rotate the key, use Renew; to re-enroll while the local certificate still exists, first delete the certificate and key under the local pki directory, then restart")
 		}
 		return nil
 	}
 
 	if !verified {
 		return status.Errorf(codes.Unauthenticated,
-			"%s：这条连接没有可校验的客户端身份（没有证书，或证书不由本 hub 的 CA 签发）。"+
-				"未入网的 agent 只能调 Enroll；已入网的 agent 请检查 agent.yaml 里的 pki.cert/pki.key 与 trustAnchor.caCert 是否成对且未过期",
+			"%s: this connection has no verifiable client identity (no certificate, or the certificate was not issued by this hub's CA)."+
+				"an agent that is not enrolled may only call Enroll; for an enrolled agent, check that pki.cert/pki.key and trustAnchor.caCert in agent.yaml are a matching pair and not expired",
 			fullMethod)
 	}
 
@@ -129,13 +129,13 @@ func (s *Server) admit(ctx context.Context, fullMethod string) error {
 		// 证书链合法但 SAN 里没有我们的身份 URI：它可能是"同一个 CA 签的别的东西"，
 		// 也可能是一张手工签错的证书。两种情况都不该进任何动作。
 		return status.Errorf(codes.PermissionDenied,
-			"%s：对端证书里没有 nodeferry 的身份（SAN 里缺少 URI:nodeferry://node/<machine-id>）：%v", fullMethod, err)
+			"%s: the peer certificate has no nodeferry identity (SAN is missing URI:nodeferry://node/<machine-id>): %v", fullMethod, err)
 	}
 	node, ok := s.cfg.Identity.CanAccept(machineID)
 	if !ok {
 		return status.Errorf(codes.PermissionDenied,
-			"%s：machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）。"+
-				"名单在 nodeferry.yaml 里：先登记这台机器，或在拒绝名单里核对是否是退役节点", fullMethod, machineID)
+			"%s: machine-id %s was not admitted (not in the identity.enrolled list, or blocked by identity.revoked)."+
+				"the lists live in nodeferry.yaml: register this machine first, or check the revoked list to see whether it is a retired node", fullMethod, machineID)
 	}
 	s.log.Debug("admission passed", "method", fullMethod, "machineId", machineID, "name", node.Name)
 	return nil

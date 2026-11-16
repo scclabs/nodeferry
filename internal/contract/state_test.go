@@ -17,19 +17,19 @@ func TestParseState(t *testing.T) {
 	for _, st := range []State{StatePending, StateRunning, StateSucceeded, StateFailed, StateUnknown} {
 		got, err := ParseState(string(st))
 		if err != nil {
-			t.Fatalf("状态 %q 应当被接受: %v", st, err)
+			t.Fatalf("state %q should be accepted: %v", st, err)
 		}
 		if got != st {
-			t.Errorf("解析 %q 得到 %q", st, got)
+			t.Errorf("parsing %q gave %q", st, got)
 		}
 		if !st.Valid() {
-			t.Errorf("状态 %q 应当是合法的", st)
+			t.Errorf("state %q should be valid", st)
 		}
 	}
 
 	for _, bad := range []string{"", "done", "PENDING", "ok"} {
 		if _, err := ParseState(bad); err == nil {
-			t.Errorf("状态 %q 不合法，应当被拒绝而不是猜成 pending", bad)
+			t.Errorf("state %q is invalid, should be rejected rather than guessed as pending", bad)
 		}
 	}
 }
@@ -45,7 +45,7 @@ func TestStateTerminal(t *testing.T) {
 	}
 	for st, want := range terminal {
 		if got := st.Terminal(); got != want {
-			t.Errorf("状态 %q 的 Terminal() 是 %v，期望 %v", st, got, want)
+			t.Errorf("state %q: Terminal() is %v, want %v", st, got, want)
 		}
 	}
 }
@@ -55,57 +55,57 @@ func TestActionStateRoundTrip(t *testing.T) {
 
 	want := []ActionState{
 		NewActionState("batch-1/exec-01/facts", ActionFacts, now).Running(now).Succeeded([]byte{1, 2, 3}, now),
-		NewActionState("batch-1/exec-01/prep", ActionPrep, now).Failed("containerd 起不来", now),
-		NewActionState("batch-1/exec-01/cutover", ActionCutover, now).Unknown("下发之后断连，结果未知", now),
+		NewActionState("batch-1/exec-01/prep", ActionPrep, now).Failed("containerd failed to start", now),
+		NewActionState("batch-1/exec-01/cutover", ActionCutover, now).Unknown("disconnected after dispatch, result unknown", now),
 	}
 
 	ws, err := EncodeStates(want)
 	if err != nil {
-		t.Fatalf("进度上线失败: %v", err)
+		t.Fatalf("progress upload failed: %v", err)
 	}
 	got, err := DecodeStates(ws)
 	if err != nil {
-		t.Fatalf("进度下线失败: %v", err)
+		t.Fatalf("progress download failed: %v", err)
 	}
-	assertSame(t, "进度往返", want, got)
+	assertSame(t, "progress round trip", want, got)
 }
 
 func TestActionStateFailureIsNotAResult(t *testing.T) {
 	now := time.Unix(1715000000, 0)
-	failed := NewActionState("batch-1/exec-01/prep", ActionPrep, now).Failed("containerd 起不来", now)
+	failed := NewActionState("batch-1/exec-01/prep", ActionPrep, now).Failed("containerd failed to start", now)
 
-	if got := failed.FailureReason(); got != "containerd 起不来" {
-		t.Errorf("失败原因应当原样读回，实际 %q", got)
+	if got := failed.FailureReason(); got != "containerd failed to start" {
+		t.Errorf("failure reason should read back unchanged, got %q", got)
 	}
 	if got := failed.ResultPayload(); got != nil {
-		t.Errorf("失败时不该有结果 payload，实际 %v——把失败原因当结果去反序列化只会得到一条莫名其妙的解码错误", got)
+		t.Errorf("no result payload should exist on failure, got %v — deserializing the failure reason as a result would only yield a confusing decoding error", got)
 	}
 
 	succeeded := NewActionState("batch-1/exec-01/prep", ActionPrep, now).Succeeded([]byte("payload"), now)
 	if got := succeeded.FailureReason(); got != "" {
-		t.Errorf("成功时不该有失败原因，实际 %q", got)
+		t.Errorf("no failure reason should exist on success, got %q", got)
 	}
 	if got := string(succeeded.ResultPayload()); got != "payload" {
-		t.Errorf("成功时的结果应当是 payload，实际 %q", got)
+		t.Errorf("the result on success should be the payload, got %q", got)
 	}
 }
 
 func TestDecodeStatesRejectsGarbage(t *testing.T) {
 	cases := map[string][]*wire.ActionState{
-		"状态字不认识": {{ActionId: "batch-1/exec-01/prep", Action: wire.Action_PREP, State: "done"}},
-		"动作不认识":  {{ActionId: "batch-1/exec-01/prep", Action: wire.Action_UNSPECIFIED, State: "pending"}},
-		"整条为空":   {nil},
+		"unknown state string": {{ActionId: "batch-1/exec-01/prep", Action: wire.Action_PREP, State: "done"}},
+		"unknown action":       {{ActionId: "batch-1/exec-01/prep", Action: wire.Action_UNSPECIFIED, State: "pending"}},
+		"entire entry empty":   {nil},
 	}
 	for name, ws := range cases {
 		t.Run(name, func(t *testing.T) {
 			if _, err := DecodeStates(ws); err == nil {
-				t.Fatal("不合法的进度应当整体拒绝，而不是跳过它继续")
+				t.Fatal("invalid progress should be rejected as a whole, not skipped and continued")
 			}
 		})
 	}
 
 	if _, err := DecodeStates(nil); err != nil {
-		t.Errorf("没有进度不是错误: %v", err)
+		t.Errorf("no progress is not an error: %v", err)
 	}
 }
 
@@ -114,9 +114,9 @@ func TestEncodeStatesReportsWhichRecordFailed(t *testing.T) {
 	bad := []ActionState{{ActionID: "batch-1/exec-01/", Action: Action("nonsense"), State: StatePending}}
 	_, err := EncodeStates(bad)
 	if err == nil {
-		t.Fatal("动作不合法时应当报错")
+		t.Fatal("should error when the action is invalid")
 	}
 	if !strings.Contains(err.Error(), "batch-1/exec-01/") {
-		t.Errorf("错误信息里应当带上坏掉的那一条，便于定位：%v", err)
+		t.Errorf("the error should include the broken entry to aid diagnosis: %v", err)
 	}
 }

@@ -48,7 +48,7 @@ func resetDirtyTree(t *testing.T) (n *verifyCallNode, deps Deps) {
 	}
 	// 明文 join 凭据（cutover 在窗口里写下的那一份）。
 	if err := writeJoinSpec(deps, specFixture()); err != nil {
-		t.Fatalf("造 join 凭据失败: %v", err)
+		t.Fatalf("create join credential failed: %v", err)
 	}
 	return n, deps
 }
@@ -107,7 +107,7 @@ func TestResetAllTargetsRemovesIdentityAndKeepsPreservedFiles(t *testing.T) {
 
 	res, err := Reset(context.Background(), deps, contract.ResetArgs{})
 	if err != nil {
-		t.Fatalf("reset 不该失败: %v", err)
+		t.Fatalf("reset should not fail: %v", err)
 	}
 	resetAssertStrings(t, "Removed", res.Removed, resetFullRunRemoved())
 	resetAssertStrings(t, "Remaining", res.Remaining, nil)
@@ -116,29 +116,29 @@ func TestResetAllTargetsRemovesIdentityAndKeepsPreservedFiles(t *testing.T) {
 	env := n.node()
 	for _, path := range resetFullRunRemoved() {
 		if env.FileExists(path) || env.DirExists(path) {
-			t.Fatalf("Removed 里报告已删除，但 %s 还在", path)
+			t.Fatalf("Removed reports the path deleted, but %s still exists", path)
 		}
 	}
 	// 保留清单逐字节未变。
 	for path, want := range resetTestKeptFiles {
 		got, ok := env.ReadFile(path)
 		if !ok {
-			t.Fatalf("保留清单里的 %s 被删了", path)
+			t.Fatalf("%s on the keep list was deleted", path)
 		}
 		if string(got) != want {
-			t.Fatalf("保留清单里的 %s 内容变了:\n got=%q\nwant=%q", path, got, want)
+			t.Fatalf("content of %s on the keep list changed:\n got=%q\nwant=%q", path, got, want)
 		}
 	}
 	// ToolsDir 本身（工作目录）必须还在。
 	if !env.DirExists(resetTestToolsDir) {
-		t.Fatalf("reset 不该删掉工作目录 %s", resetTestToolsDir)
+		t.Fatalf("reset must not delete the work directory %s", resetTestToolsDir)
 	}
 	// kubeadm 存在 → 必须真的跑了 kubeadm reset；kubelet 必须先停。
 	if calls := n.callsContaining("kubeadm reset -f"); len(calls) != 1 {
-		t.Fatalf("kubeadm 在 PATH 时必须跑一次 kubeadm reset，实际: %v", calls)
+		t.Fatalf("with kubeadm in PATH, kubeadm reset must run once, got: %v", calls)
 	}
 	if calls := n.callsContaining("systemctl stop kubelet"); len(calls) == 0 {
-		t.Fatalf("kubelet 在跑时必须先停它，实际命令表: %v", n.calls)
+		t.Fatalf("kubelet is running and must be stopped first, command table: %v", n.calls)
 	}
 }
 
@@ -148,13 +148,13 @@ func TestResetUnknownTargetIsRejected(t *testing.T) {
 
 	_, err := Reset(context.Background(), deps, contract.ResetArgs{Targets: []string{"no-such-target"}})
 	if err == nil {
-		t.Fatal("未知目标名必须报错")
+		t.Fatal("unknown target name must error")
 	}
 	if !strings.Contains(err.Error(), "no-such-target") {
-		t.Fatalf("错误要点名写错的目标，实际: %v", err)
+		t.Fatalf("error must name the wrong target, got: %v", err)
 	}
 	if !strings.Contains(err.Error(), resetTargetKubeletIdentity) {
-		t.Fatalf("错误要列出可用目标名，实际: %v", err)
+		t.Fatalf("error must list the valid target names, got: %v", err)
 	}
 }
 
@@ -164,7 +164,7 @@ func TestResetOnlyRequestedTargets(t *testing.T) {
 
 	res, err := Reset(context.Background(), deps, contract.ResetArgs{Targets: []string{resetTargetCNI}})
 	if err != nil {
-		t.Fatalf("只清 cni 不该失败: %v", err)
+		t.Fatalf("cleaning only cni should not fail: %v", err)
 	}
 	resetAssertStrings(t, "Removed", res.Removed, []string{
 		filepath.Join(resetCNIConfDir, "10-cilium.conf"),
@@ -175,12 +175,12 @@ func TestResetOnlyRequestedTargets(t *testing.T) {
 	env := n.node()
 	for _, path := range []string{resetKubeletConfPath, resetTestJoinSpecPath, resetCACertPath} {
 		if !env.FileExists(path) {
-			t.Fatalf("只选了 cni，%s 不该被删", path)
+			t.Fatalf("only cni was selected; %s must not be deleted", path)
 		}
 	}
 	// 没选 kubelet-identity / var-lib-kubelet 就不该停 kubelet（少动一样是一样）。
 	if calls := n.callsContaining("systemctl stop"); len(calls) != 0 {
-		t.Fatalf("只清 cni 时不该停 kubelet，实际: %v", calls)
+		t.Fatalf("cleaning only cni must not stop kubelet, got: %v", calls)
 	}
 }
 
@@ -191,16 +191,16 @@ func TestResetIsIdempotentAcrossTwoRuns(t *testing.T) {
 
 	first, err := Reset(context.Background(), deps, contract.ResetArgs{})
 	if err != nil {
-		t.Fatalf("第一次 reset 失败: %v", err)
+		t.Fatalf("first reset failed: %v", err)
 	}
 	second, err := Reset(context.Background(), deps, contract.ResetArgs{})
 	if err != nil {
-		t.Fatalf("第二次 reset 不该失败（已是干净的则直接返回）: %v", err)
+		t.Fatalf("second reset should not fail (if already clean, return directly): %v", err)
 	}
 	if len(second.Removed) != 0 {
-		t.Fatalf("第二次不该再删任何东西，实际: %v", second.Removed)
+		t.Fatalf("second reset must not delete anything, got: %v", second.Removed)
 	}
-	resetAssertStrings(t, "Remaining（第二次）", second.Remaining, first.Remaining)
+	resetAssertStrings(t, "Remaining (second run)", second.Remaining, first.Remaining)
 }
 
 // TestResetWithoutKubeadmReportsResidueInRemaining 钉住"kubeadm 缺失必须可见"。
@@ -216,32 +216,32 @@ func TestResetWithoutKubeadmReportsResidueInRemaining(t *testing.T) {
 
 	first, err := Reset(context.Background(), deps, contract.ResetArgs{})
 	if err != nil {
-		t.Fatalf("缺 kubeadm 不该让 reset 失败: %v", err)
+		t.Fatalf("missing kubeadm should not make reset fail: %v", err)
 	}
 	if calls := n.callsContaining("kubeadm"); len(calls) != 0 {
-		t.Fatalf("没有 kubeadm 时不该调用它，实际: %v", calls)
+		t.Fatalf("kubeadm must not be called when it is absent, got: %v", calls)
 	}
 	resetAssertStrings(t, "Remaining", first.Remaining,
 		[]string{filepath.Join(resetVarLibKubelet, "plugins_registry")})
 	if !resetContains(first.Removed, resetKubeletConfPath) {
-		t.Fatalf("没有 kubeadm 时身份文件仍必须删掉，实际 Removed: %v", first.Removed)
+		t.Fatalf("identity files must still be deleted without kubeadm, Removed: %v", first.Removed)
 	}
 	if !resetContains(first.Removed, resetTestJoinSpecPath) {
-		t.Fatalf("join 凭据必须删掉，实际 Removed: %v", first.Removed)
+		t.Fatalf("join credential must be deleted, Removed: %v", first.Removed)
 	}
 	if resetContains(first.Removed, filepath.Join(resetVarLibKubelet, "plugins_registry")) {
-		t.Fatalf("plugins_registry 是 kubeadm 的领地，不该由 reset 手工删: %v", first.Removed)
+		t.Fatalf("plugins_registry belongs to kubeadm and must not be deleted manually by reset: %v", first.Removed)
 	}
 
 	// 重试一次：Removed 为空，Remaining 一致（这就是"可比"的含义）。
 	second, err := Reset(context.Background(), deps, contract.ResetArgs{})
 	if err != nil {
-		t.Fatalf("第二次 reset 失败: %v", err)
+		t.Fatalf("second reset failed: %v", err)
 	}
 	if len(second.Removed) != 0 {
-		t.Fatalf("第二次不该再删任何东西，实际: %v", second.Removed)
+		t.Fatalf("second reset must not delete anything, got: %v", second.Removed)
 	}
-	resetAssertStrings(t, "Remaining（第二次）", second.Remaining, first.Remaining)
+	resetAssertStrings(t, "Remaining (second run)", second.Remaining, first.Remaining)
 }
 
 // TestResetKubeadmFailureStopsWithState 钉住"不要吞错误"：
@@ -254,19 +254,19 @@ func TestResetKubeadmFailureStopsWithState(t *testing.T) {
 
 	res, err := Reset(context.Background(), deps, contract.ResetArgs{})
 	if err == nil {
-		t.Fatal("kubeadm reset 失败必须报错，不能吞掉")
+		t.Fatal("kubeadm reset failure must be reported, not swallowed")
 	}
 	for _, want := range []string{"kubeadm reset", "kubelet stopped", "identity files not yet deleted", resetTestJoinSpecPath} {
 		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("错误信息里缺少 %q（要能看出停在哪一步、节点什么状态、已删了什么）:\n%v", want, err)
+			t.Fatalf("error message is missing %q (it must show which step it stopped at, the node state, and what was already deleted):\n%v", want, err)
 		}
 	}
 	if len(res.Removed) != 0 || len(res.Remaining) != 0 {
-		t.Fatalf("失败时不该带结论（契约：Error 非空则不带结果）: %+v", res)
+		t.Fatalf("a failure must not carry a conclusion (contract: non-empty Error means no result): %+v", res)
 	}
 	// 停在 kubeadm 那一步 → 身份文件还没删。
 	if !n.node().FileExists(resetKubeletConfPath) {
-		t.Fatal("失败发生在删身份文件之前，kubelet.conf 不该已经被删")
+		t.Fatal("the failure happened before identity files were deleted; kubelet.conf must not already be removed")
 	}
 }
 
@@ -283,26 +283,26 @@ func TestResetRefusesToDeletePreservedPaths(t *testing.T) {
 	}{
 		{"kubelet.env", resetKubeletEnvPath, "keep list"},
 		{"kubelet-config.yaml", resetKubeletConfigPath, "keep list"},
-		{"manifests 里的清单", filepath.Join(resetManifestsDir, "nginx-proxy.yml"), "keep list"},
+		{"manifest in manifests", filepath.Join(resetManifestsDir, "nginx-proxy.yml"), "keep list"},
 		{"nginx.conf", resetNginxConfPath, "keep list"},
-		{"containerd 配置", resetContainerdConfPath, "keep list"},
-		{"不在允许前缀内", "/etc/passwd", "reset may clean"},
-		{"相对路径", "join-spec.json", "absolute paths"},
+		{"containerd config", resetContainerdConfPath, "keep list"},
+		{"outside allowed prefixes", "/etc/passwd", "reset may clean"},
+		{"relative path", "join-spec.json", "absolute paths"},
 	}
 	for _, tc := range cases {
 		err := resetCheckRemovable(deps, tc.path)
 		if err == nil {
-			t.Fatalf("%s：%s 必须被拒绝", tc.name, tc.path)
+			t.Fatalf("%s: %s must be rejected", tc.name, tc.path)
 		}
 		if !strings.Contains(err.Error(), tc.contains) {
-			t.Fatalf("%s：错误信息要说明原因（含 %q），实际: %v", tc.name, tc.contains, err)
+			t.Fatalf("%s: error must state the reason (containing %q), got: %v", tc.name, tc.contains, err)
 		}
 	}
 	if err := resetCheckRemovable(deps, filepath.Join(resetPKIDir, "kubelet-client-current.pem")); err != nil {
-		t.Fatalf("身份文件应当允许删: %v", err)
+		t.Fatalf("identity files should be allowed to be deleted: %v", err)
 	}
 	if err := resetCheckRemovable(deps, resetTestJoinSpecPath); err != nil {
-		t.Fatalf("ToolsDir 下的 join 凭据应当允许删: %v", err)
+		t.Fatalf("join credential under ToolsDir should be allowed to be deleted: %v", err)
 	}
 }
 
@@ -317,33 +317,33 @@ func TestResetRestoresManifestsAfterKubeadm(t *testing.T) {
 
 	snapshot := resetSnapshotManifests(deps)
 	if len(snapshot) != 2 {
-		t.Fatalf("快照应包含 nginx-proxy.yml 与 kube-apiserver.yaml 两个非 .conf 清单，实际: %+v", snapshot)
+		t.Fatalf("snapshot should contain the two non-.conf manifests nginx-proxy.yml and kube-apiserver.yaml, got: %+v", snapshot)
 	}
 	for _, f := range snapshot {
 		if strings.HasSuffix(f.path, ".conf") {
-			t.Fatalf(".conf 不在保留清单里，不该进快照: %+v", f)
+			t.Fatalf(".conf is not on the keep list and must not be in the snapshot: %+v", f)
 		}
 	}
 
 	// 模拟 kubeadm reset 删掉清单。
 	if err := os.Remove(deps.Node.Path(kept)); err != nil {
-		t.Fatalf("模拟删除清单失败: %v", err)
+		t.Fatalf("simulated manifest deletion failed: %v", err)
 	}
 	restored, err := resetRestoreManifests(deps, snapshot)
 	if err != nil {
-		t.Fatalf("还原清单失败: %v", err)
+		t.Fatalf("restoring manifest failed: %v", err)
 	}
 	resetAssertStrings(t, "restored", restored, []string{kept})
 	data, ok := n.node().ReadFile(kept)
 	if !ok || string(data) != "kind: Pod\n" {
-		t.Fatalf("还原后的内容不对: ok=%v data=%q", ok, data)
+		t.Fatalf("content after restore is wrong: ok=%v data=%q", ok, data)
 	}
 	st, err := os.Stat(deps.Node.Path(kept))
 	if err != nil {
-		t.Fatalf("还原后的文件应存在: %v", err)
+		t.Fatalf("restored file should exist: %v", err)
 	}
 	if perm := st.Mode().Perm(); perm != 0o644 {
-		t.Fatalf("还原要按原权限位写回（造现场是 0644），实际 %o", perm)
+		t.Fatalf("restore must write back the original permission bits (fixture is 0644), got %o", perm)
 	}
 }
 
@@ -354,16 +354,16 @@ func TestResetKubeConfSkipsDirectoriesAndReportsThem(t *testing.T) {
 	n, deps := resetDirtyTree(t)
 	dirNamedConf := filepath.Join(resetEtcKubernetes, "weird.conf")
 	if err := os.MkdirAll(deps.Node.Path(dirNamedConf), 0o755); err != nil {
-		t.Fatalf("造目录失败: %v", err)
+		t.Fatalf("create directory failed: %v", err)
 	}
 	deps.Node = n.node()
 
 	res, err := Reset(context.Background(), deps, contract.ResetArgs{Targets: []string{resetTargetKubeConf}})
 	if err != nil {
-		t.Fatalf("reset 失败: %v", err)
+		t.Fatalf("reset failed: %v", err)
 	}
 	if !resetContains(res.Removed, filepath.Join(resetEtcKubernetes, "admin.conf")) {
-		t.Fatalf("admin.conf 应当被删，实际: %v", res.Removed)
+		t.Fatalf("admin.conf should be deleted, got: %v", res.Removed)
 	}
 	resetAssertStrings(t, "Remaining", res.Remaining, []string{dirNamedConf})
 }
@@ -372,7 +372,7 @@ func TestResetKubeConfSkipsDirectoriesAndReportsThem(t *testing.T) {
 func resetAssertStrings(t *testing.T, label string, got, want []string) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("%s 不对:\n got=%#v\nwant=%#v", label, got, want)
+		t.Fatalf("%s wrong:\n got=%#v\nwant=%#v", label, got, want)
 	}
 }
 

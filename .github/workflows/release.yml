@@ -20,49 +20,49 @@ permissions:
 
 jobs:
   release:
-    name: 校验 → 构建 linux/amd64 → 发布
+    name: Verify → build linux/amd64 → publish
     runs-on: ubuntu-latest
     steps:
-      - name: 检出
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: 安装 Go（版本以 go.mod 为准）
+      - name: Install Go (version from go.mod)
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           check-latest: false
           cache: true
 
-      - name: 校验依赖未被篡改
+      - name: Verify dependencies are unmodified
         run: go mod verify
 
-      - name: 校验标签与仓库里的版本号一致
+      - name: Verify tag matches the version in the repo
         run: |
           tag="${GITHUB_REF_NAME}"
           ver="$(cat VERSION)"
           # 1) 标签必须是 vX.Y.Z：版本号规范固定 x.y.z，不接受 v1.2 这类简写。
           if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "标签 $tag 不是 vX.Y.Z 形式：拒绝发布" >&2
+            echo "tag $tag is not in vX.Y.Z form: refusing to publish" >&2
             exit 1
           fi
           # 2) 标签必须等于仓库里的 VERSION，否则发布的二进制自报版本号与标签对不上
           #    ——那正是这套版本规则要防的事。
           if [ "$tag" != "v$ver" ]; then
-            echo "标签 $tag 与 VERSION($ver) 不一致：拒绝发布" >&2
-            echo "请先按发版流程把 VERSION 与 CHANGELOG 对齐，标签取 v\$(cat VERSION)" >&2
+            echo "tag $tag does not match VERSION($ver): refusing to publish" >&2
+            echo "first align VERSION and CHANGELOG following the release process; the tag is v\$(cat VERSION)" >&2
             exit 1
           fi
-          echo "标签与版本号一致：$tag"
+          echo "tag matches the version: $tag"
 
       # make ci 里含 docs-check：README 页头的静态徽章（版本号 / Go 版本 / 许可证）必须与
       # VERSION、go.mod、LICENSE 一致——漏跑 `make badges` 会在这里被拦下，发布不会带着旧版本号出去。
-      - name: 质量门禁（被打标签的提交也必须过）
+      - name: Quality gate (the tagged commit must pass too)
         run: make ci
 
-      - name: 构建 linux/amd64
+      - name: Build linux/amd64
         run: make build-linux-amd64
 
-      - name: 校验产物的自报版本号
+      - name: Verify the artifact's self-reported version
         run: |
           # runner 本身是 linux/amd64，产物是 CGO_ENABLED=0 的静态二进制，可以直接跑起来问它。
           ./bin/nodeferry-linux-amd64 version
@@ -71,16 +71,16 @@ jobs:
           got="$(./bin/nodeferry-linux-amd64 version | awk 'NR==1 {print $2}')"
           want="${GITHUB_REF_NAME#v}"
           if [ "$got" != "$want" ]; then
-            echo "产物自报版本号 $got 与标签 $GITHUB_REF_NAME 不一致：拒绝发布" >&2
+            echo "artifact self-reported version $got does not match tag $GITHUB_REF_NAME: refusing to publish" >&2
             exit 1
           fi
 
-      - name: 生成校验和
+      - name: Generate checksums
         run: |
           (cd bin && sha256sum nodeferry-linux-amd64 > ../nodeferry-linux-amd64.sha256)
           cat nodeferry-linux-amd64.sha256
 
-      - name: 从 CHANGELOG 取本次发布说明
+      - name: Extract release notes from CHANGELOG
         run: |
           ver="$(cat VERSION)"
           awk -v want="## [$ver]" '
@@ -89,12 +89,12 @@ jobs:
             inside              { print }
           ' CHANGELOG.md > release-notes.md
           if [ ! -s release-notes.md ]; then
-            echo "CHANGELOG 里没有 [$ver] 段的发布说明：拒绝发布" >&2
+            echo "CHANGELOG has no release notes section for [$ver]: refusing to publish" >&2
             exit 1
           fi
           cat release-notes.md
 
-      - name: 创建 Release 并上传产物
+      - name: Create Release and upload artifacts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -103,23 +103,23 @@ jobs:
             echo
             echo "---"
             echo
-            echo "**产物**：\`nodeferry-linux-amd64\` —— linux/amd64，CGO_ENABLED=0 静态链接，"
-            echo "构建自标签 \`${GITHUB_REF_NAME}\` 指向的提交（二进制自报版本号已校验与标签一致）。"
+            echo "**Artifact**: \`nodeferry-linux-amd64\` — linux/amd64, statically linked with CGO_ENABLED=0,"
+            echo "built from the commit tagged \`${GITHUB_REF_NAME}\` (the binary's self-reported version was verified to match the tag)."
             echo
             echo '```'
             cat nodeferry-linux-amd64.sha256
             echo '```'
             echo
-            echo "校验：\`sha256sum -c nodeferry-linux-amd64.sha256\`"
+            echo "Verify: \`sha256sum -c nodeferry-linux-amd64.sha256\`"
             echo
-            echo "**用法**：GitHub 的资产不带权限位，下载后先给可执行位再自检："
+            echo "**Usage**: GitHub release assets carry no permission bits; after downloading, add the executable bit and then self-check:"
             echo
             echo '```'
             echo "chmod +x nodeferry-linux-amd64"
             echo "./nodeferry-linux-amd64 version"
             echo '```'
             echo
-            echo "部署到执行机见 \`docs/runbook.md\` §0.1（\`sh install.sh install\` 装到 \`/root/.nodeferry/bin/nodeferry\`，该目录不在 PATH 上，调用写绝对路径）。"
+            echo "For deploying to an execution host, see \`docs/runbook.md\` §0.1 (\`sh install.sh install\` installs to \`/root/.nodeferry/bin/nodeferry\`; that directory is not on PATH, so call it by absolute path)."
           } > release-body.md
           # --verify-tag：标签在远端不存在就中止（不会顺手用默认分支造一个新标签）。
           # 同一标签重复发布时 gh 会报错退出，保持"一个标签一个 Release"。

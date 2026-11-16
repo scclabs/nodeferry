@@ -25,15 +25,15 @@ import (
 func (s *Server) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.HelloResponse, error) {
 	certID, ok := peerMachineID(ctx)
 	if !ok {
-		return nil, status.Error(codes.Unauthenticated, "Hello 必须走 mTLS：这条连接没有可校验的客户端身份")
+		return nil, status.Error(codes.Unauthenticated, "Hello must use mTLS: this connection has no verifiable client identity")
 	}
 	reqID, err := identity.CanonicalMachineID(req.GetMachineId())
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "Hello 里的 machine-id 非法: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "machine-id in Hello is invalid: %v", err)
 	}
 	if reqID != certID {
 		return nil, status.Errorf(codes.PermissionDenied,
-			"Hello 声称的 machine-id %s 与证书里的 %s 不一致：身份以证书为准，谎报直接拒绝", reqID, certID)
+			"machine-id %s claimed in Hello does not match %s in the certificate: identity comes from the certificate, false claims are rejected", reqID, certID)
 	}
 
 	resp := s.negotiate(req)
@@ -75,7 +75,7 @@ func identityOf(in *wire.NodeIdentity) nodefacts.Identity {
 // identityLogText 把摘要压成一行日志（排障时要能一眼看出"它自报的是谁"）。
 func identityLogText(in *wire.NodeIdentity) string {
 	if in == nil {
-		return "没上报"
+		return "not reported"
 	}
 	return fmt.Sprintf("ca=%s kubeletConf=%t clientCert=%t upstreams=%s joinSpec=%t",
 		shortFingerprint(in.GetCaFingerprint()), in.GetKubeletConf(), in.GetClientCertCn() != "",
@@ -113,7 +113,7 @@ func (s *Server) negotiate(req *wire.HelloRequest) *wire.HelloResponse {
 		// 拒绝连接并说明原因，比"用一段猜出来的最低版本"放行安全。
 		return &wire.HelloResponse{
 			HubBinaryVersion: version.Version,
-			Reason:           "hub 自己的最低 agent 版本配置不可用：" + err.Error(),
+			Reason:           "hub's own minimum agent version config is unavailable: " + err.Error(),
 		}
 	}
 	hubProto := version.CurrentProtocol()
@@ -126,23 +126,23 @@ func (s *Server) negotiate(req *wire.HelloRequest) *wire.HelloResponse {
 
 	peerProto := version.ProtocolVersion{Major: int(req.GetProtocolMajor()), Minor: int(req.GetProtocolMinor())}
 	if !peerProto.Compatible(hubProto) {
-		resp.Reason = "协议 major 不一致（agent=" + peerProto.String() + "，hub=" + hubProto.String() +
-			"）：major 变了意味着信封语义变了，双方都不该猜着往下走"
+		resp.Reason = "protocol major mismatch (agent=" + peerProto.String() + ", hub=" + hubProto.String() +
+			"): a change in major means the envelope semantics changed; neither side should guess its way forward"
 		return resp
 	}
 	agentVersion := req.GetBinaryVersion()
 	cmp, err := version.Compare(agentVersion, minVersion)
 	if err != nil {
-		resp.Reason = "agent 版本号无法解析（" + agentVersion + "）：" + err.Error()
+		resp.Reason = "cannot parse agent version (" + agentVersion + "): " + err.Error()
 		return resp
 	}
 	if cmp < 0 {
-		resp.Reason = "agent 版本 " + agentVersion + " 低于 hub 的最低支持版本 " + minVersion
+		resp.Reason = "agent version " + agentVersion + " is below the hub's minimum supported version " + minVersion
 		return resp
 	}
 	if cmp, err := version.Compare(agentVersion, version.Version); err == nil && cmp > 0 {
-		resp.Reason = "agent 版本 " + agentVersion + " 高于 hub 版本 " + version.Version +
-			"：新 agent 可能带 hub 不认识的语义，先升 hub 再升 agent"
+		resp.Reason = "agent version " + agentVersion + " is above hub version " + version.Version +
+			": a newer agent may carry semantics the hub does not understand; upgrade the hub before the agent"
 		return resp
 	}
 	resp.Accepted = true
@@ -156,7 +156,7 @@ func (s *Server) negotiate(req *wire.HelloRequest) *wire.HelloResponse {
 func (s *Server) Heartbeat(ctx context.Context, req *wire.HeartbeatRequest) (*wire.HeartbeatResponse, error) {
 	certID, ok := peerMachineID(ctx)
 	if !ok {
-		return nil, status.Error(codes.Unauthenticated, "Heartbeat 必须走 mTLS")
+		return nil, status.Error(codes.Unauthenticated, "Heartbeat must use mTLS")
 	}
 	// 请求体里的 machine-id 与证书不一致时按证书处理并留痕：心跳只回答"谁还活着"，
 	// 为它拒整条连接反而会掩盖真正的入网/权限问题。
@@ -181,15 +181,15 @@ func (s *Server) Heartbeat(ctx context.Context, req *wire.HeartbeatRequest) (*wi
 func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) (*wire.ReportStateResponse, error) {
 	certID, ok := peerMachineID(ctx)
 	if !ok {
-		return nil, status.Error(codes.Unauthenticated, "ReportState 必须走 mTLS")
+		return nil, status.Error(codes.Unauthenticated, "ReportState must use mTLS")
 	}
 	states, err := contract.DecodeStates(req.GetStates())
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "上报的本地进度里有非法取值: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "reported local progress has an invalid value: %v", err)
 	}
 	if !s.sessions.setReported(certID, states) {
 		return nil, status.Errorf(codes.FailedPrecondition,
-			"这台 agent（machine-id %s）还没在 hub 的在线视图里：先调 Hello 再报进度（hub 重启后视图是空的）", certID)
+			"this agent (machine-id %s) is not in the hub's online view yet: call Hello before reporting progress (the view is empty after a hub restart)", certID)
 	}
 	// 对账：把补报当成"这台机器自己动没动手"的权威，覆盖 hub 记的 unknown
 	//（断连时唯一能拿到的真相，见 reconcile.go）。
@@ -218,21 +218,21 @@ func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) 
 func (s *Server) ReportIdentity(ctx context.Context, req *wire.IdentityReport) (*wire.IdentityReportResponse, error) {
 	certID, ok := peerMachineID(ctx)
 	if !ok {
-		return nil, status.Error(codes.Unauthenticated, "ReportIdentity 必须走 mTLS：这条连接没有可校验的客户端身份")
+		return nil, status.Error(codes.Unauthenticated, "ReportIdentity must use mTLS: this connection has no verifiable client identity")
 	}
 	// 与 Hello 同一条纪律：身份以证书为准，请求体里的 machine-id 只做一致性核对。
 	if reqID, err := identity.CanonicalMachineID(req.GetMachineId()); err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "ReportIdentity 里的 machine-id 非法: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "machine-id in ReportIdentity is invalid: %v", err)
 	} else if reqID != certID {
 		return nil, status.Errorf(codes.PermissionDenied,
-			"ReportIdentity 声称的 machine-id %s 与证书里的 %s 不一致：身份以证书为准，谎报直接拒绝", reqID, certID)
+			"machine-id %s claimed by ReportIdentity does not match %s in the certificate: identity comes from the certificate, false claims are rejected", reqID, certID)
 	}
 	id := identityOf(req.GetIdentity())
 	if !id.HasCollectedAt() {
 		// 没带采集时刻不是"这台没有身份"，而是"这次声明没有内容"：把它当成没有身份，
 		// 会把一台正常机器在视图里抹成未接入——那是另一类谎言。
 		return nil, status.Error(codes.InvalidArgument,
-			"ReportIdentity 没带身份摘要的采集时刻（collected_at_unix = 0）：这次声明没有内容，不按「没有身份」处理")
+			"ReportIdentity digest has no collection timestamp (collected_at_unix = 0): this claim has no content and is not treated as 'no identity'")
 	}
 	accepted := s.sessions.updateIdentity(certID, id)
 	// 被拒（送上来的比手里的旧）也要留痕：它说明上报方手里那份已经过期。
@@ -253,13 +253,13 @@ func (s *Server) ActionChannel(stream wire.NodeAgent_ActionChannelServer) error 
 	ctx := stream.Context()
 	machineID, ok := peerMachineID(ctx)
 	if !ok {
-		return status.Error(codes.Unauthenticated, "ActionChannel 必须走 mTLS")
+		return status.Error(codes.Unauthenticated, "ActionChannel must use mTLS")
 	}
 	// batchID 先留空：agent 常驻，而批次是**事后**才有的（见 contract.GRPCChannel.SetBatchID）。
 	ch := contract.NewGRPCChannel(stream, "")
 	if !s.sessions.attachChannel(machineID, ch) {
 		return status.Errorf(codes.AlreadyExists,
-			"machine-id %s 已经有一条动作流：一条连接只允许一条（两个读者会让回执归属变成运气）", machineID)
+			"machine-id %s already has an action stream: only one per connection (two readers would make receipt ownership a matter of luck)", machineID)
 	}
 	defer s.sessions.detachChannel(machineID, ch)
 

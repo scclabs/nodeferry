@@ -31,17 +31,17 @@ func TestIsUsageErr(t *testing.T) {
 	}
 	for _, msg := range usage {
 		if !isUsageErr(errors.New(msg)) {
-			t.Errorf("%q 应当被判定为用法错误", msg)
+			t.Errorf("%q should be classified as a usage error", msg)
 		}
 	}
 	business := []string{
-		"预检未通过（未做任何改动）",
-		"必须指定 --node <ip|name>",
-		"无法列取 cluster-b 的节点",
+		"preflight failed (no changes made)",
+		"--node <ip|name> is required",
+		"cannot list nodes of cluster-b",
 	}
 	for _, msg := range business {
 		if isUsageErr(errors.New(msg)) {
-			t.Errorf("%q 不应被判定为用法错误", msg)
+			t.Errorf("%q must not be classified as a usage error", msg)
 		}
 	}
 }
@@ -64,26 +64,26 @@ func TestEmitReportStdoutSuppressesHumanOutput(t *testing.T) {
 
 	var raw map[string]any
 	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
-		t.Fatalf("stdout 应当是合法 JSON: %v\n%s", err, out.String())
+		t.Fatalf("stdout should be valid JSON: %v\n%s", err, out.String())
 	}
 	if raw["schema"] != ReportSchema {
-		t.Errorf("schema = %v，期望 %v", raw["schema"], ReportSchema)
+		t.Errorf("schema = %v, want %v", raw["schema"], ReportSchema)
 	}
 	if raw["kind"] != ReportKindStatus {
-		t.Errorf("kind = %v，期望 %v", raw["kind"], ReportKindStatus)
+		t.Errorf("kind = %v, want %v", raw["kind"], ReportKindStatus)
 	}
 	if errOut.Len() != 0 {
-		t.Errorf("写 stdout 不该往 stderr 写东西: %q", errOut.String())
+		t.Errorf("writing to stdout must not write to stderr: %q", errOut.String())
 	}
 	if !quietForReport(reportStdout) {
-		t.Error("--report - 必须抑制人读输出")
+		t.Error("--report - must suppress human-readable output")
 	}
 	// 报告占了 stdout 时，人读输出改走 stderr，而不是干脆沉默。
 	if got := app.humanOut(reportStdout); got != app.ErrOut {
-		t.Error("--report - 时人读输出必须改走 stderr（进度不能消失）")
+		t.Error("with --report -, human-readable output must go to stderr (progress must not disappear)")
 	}
 	if got := app.humanOut("/tmp/r.json"); got != app.Out {
-		t.Error("写文件时人读输出仍在 stdout")
+		t.Error("when writing to a file, human-readable output stays on stdout")
 	}
 }
 
@@ -95,16 +95,16 @@ func TestEmitReportToFile(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "nested", "report.json")
 	rep := newMoveReport("9.9.9", &wire.BatchStatus{BatchId: "b-1", State: "failed",
-		Nodes: []*wire.NodeProgress{{Node: "a", State: "skipped", Reason: "熔断"}}},
-		[]*wire.NodeSkip{{Node: "b", Reason: "冷却：源集群里该 Node 还太新"}})
+		Nodes: []*wire.NodeProgress{{Node: "a", State: "skipped", Reason: "circuit breaker"}}},
+		[]*wire.NodeSkip{{Node: "b", Reason: "cooldown: this Node in the source cluster is still too new"}})
 	app.emitReport(path, rep)
 
 	if errOut.Len() != 0 {
-		t.Fatalf("写报告不该报错: %q", errOut.String())
+		t.Fatalf("writing the report must not fail: %q", errOut.String())
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("报告文件应当存在: %v", err)
+		t.Fatalf("the report file should exist: %v", err)
 	}
 	var raw struct {
 		Kind    string `json:"kind"`
@@ -117,23 +117,23 @@ func TestEmitReportToFile(t *testing.T) {
 		} `json:"batches"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatalf("报告文件应当是合法 JSON: %v", err)
+		t.Fatalf("the report file should be valid JSON: %v", err)
 	}
 	if raw.Kind != ReportKindMove {
-		t.Errorf("kind = %v，期望 %v", raw.Kind, ReportKindMove)
+		t.Errorf("kind = %v, want %v", raw.Kind, ReportKindMove)
 	}
 	if len(raw.Batches) != 1 || raw.Batches[0].Accepted != 0 {
-		t.Errorf("被跳过的机器不该算进 accepted: %+v", raw.Batches)
+		t.Errorf("skipped machines must not count toward accepted: %+v", raw.Batches)
 	}
 	// 受理阶段被跳过的（冷却/熔断）在批次里没有记录，必须靠 skipped 才有留痕。
 	if len(raw.Batches) != 1 || len(raw.Batches[0].Skipped) != 1 || raw.Batches[0].Skipped[0].Node != "b" {
-		t.Errorf("受理阶段跳过的机器必须留在报告里: %+v", raw.Batches)
+		t.Errorf("machines skipped at acceptance must stay in the report: %+v", raw.Batches)
 	}
 	if out.Len() != 0 {
-		t.Errorf("写文件不该动 stdout: %q", out.String())
+		t.Errorf("writing a file must not touch stdout: %q", out.String())
 	}
 	if quietForReport(path) {
-		t.Error("写文件时不该抑制人读输出")
+		t.Error("writing a file must not suppress human-readable output")
 	}
 }
 
@@ -144,36 +144,36 @@ func TestEmitReportToFile(t *testing.T) {
 // 报告是给脚本与工单读的，"多印了两行"在这里是**不可读**，不是冗余。
 func TestReportKeepsSucceededActionsFreeAndTimestampsSane(t *testing.T) {
 	status := &wire.BatchStatus{BatchId: "b-1", State: "failed",
-		Nodes: []*wire.NodeProgress{{Node: "a", State: "failed", Reason: "join 失败",
+		Nodes: []*wire.NodeProgress{{Node: "a", State: "failed", Reason: "join failed",
 			Actions: []*wire.ActionState{
 				{Action: wire.Action_FACTS, State: "succeeded",
 					Result: []byte("\n\x0fcn-a1\x12\x0fcn-a1"), UpdatedAtUnix: 1763000000},
 				{Action: wire.Action_JOIN, State: "failed",
-					Result: []byte("kubeadm join 失败: exit status 1"), UpdatedAtUnix: 0},
+					Result: []byte("kubeadm join failed: exit status 1"), UpdatedAtUnix: 0},
 			}}}}
 	rep := newMoveReport("9.9.9", status, nil)
 	raw := rep.Batches[0].Nodes[0].Actions
 
 	if raw[0].Reason != "" {
-		t.Errorf("成功动作不该带 reason（那是结果载荷字节，不是给人看的），实际 %q", raw[0].Reason)
+		t.Errorf("a successful action must not carry a reason (that is result payload bytes, not for humans), got %q", raw[0].Reason)
 	}
 	if raw[0].UpdatedAt == "" {
-		t.Error("落盘过的动作必须带 updatedAt")
+		t.Error("an action that was persisted must carry updatedAt")
 	}
-	if raw[1].Reason != "kubeadm join 失败: exit status 1" {
-		t.Errorf("失败动作的 reason 必须是原因原文，实际 %q", raw[1].Reason)
+	if raw[1].Reason != "kubeadm join failed: exit status 1" {
+		t.Errorf("a failed action's reason must be the original cause text, got %q", raw[1].Reason)
 	}
 	if raw[1].UpdatedAt != "" {
 		// 契约：未落盘则省略。零值时间戳在报告里必须消失，不是印成 0001 年。
-		t.Errorf("没有落盘时间的动作不该印 updatedAt，实际 %q", raw[1].UpdatedAt)
+		t.Errorf("an action with no persist time must not print updatedAt, got %q", raw[1].UpdatedAt)
 	}
 	// 整个报告里不允许出现零值时间的痕迹（那条 LMT 偏移只在 0001 年出现）。
 	blob, err := json.Marshal(rep)
 	if err != nil {
-		t.Fatalf("序列化报告失败: %v", err)
+		t.Fatalf("serializing the report failed: %v", err)
 	}
 	if strings.Contains(string(blob), "0001-01-01") {
-		t.Errorf("报告里出现了零值时间戳: %s", blob)
+		t.Errorf("the report contains a zero timestamp: %s", blob)
 	}
 }
 
@@ -187,28 +187,28 @@ func TestEmitReportIsNoopWithoutSpecOrResult(t *testing.T) {
 	app.emitReport("", newReport(ReportKindStatus, "9.9.9", &wire.StatusResponse{}))
 	app.emitReport(filepath.Join(t.TempDir(), "r.json"), nil)
 	if out.Len() != 0 || errOut.Len() != 0 {
-		t.Fatalf("no-op 分支不该有输出: out=%q err=%q", out.String(), errOut.String())
+		t.Fatalf("the no-op branch must produce no output: out=%q err=%q", out.String(), errOut.String())
 	}
 }
 
 func TestIsSkipErr(t *testing.T) {
 	// 判据只有一条：错误必须被 skipf 包过（哨兵随旧执行链在 U5 删除——
 	// 批次锁已经归 hub，客户端不再有"抢锁失败"这条路径）。
-	if !isSkipErr(skipf(errors.New("整批被就绪核对拒绝"))) {
-		t.Error("skipf 包出来的错误必须算跳过")
+	if !isSkipErr(skipf(errors.New("whole batch rejected by readiness check"))) {
+		t.Error("an error wrapped by skipf must count as a skip")
 	}
-	if !isSkipErr(skipf(fmt.Errorf("裹着别的错误: %w", errors.New("x")))) {
-		t.Error("skipError 里裹着别的错误也必须算跳过")
+	if !isSkipErr(skipf(fmt.Errorf("wrapping another error: %w", errors.New("x")))) {
+		t.Error("a skipError wrapping another error must still count as a skip")
 	}
-	if isSkipErr(errors.New("连接超时")) {
-		t.Error("普通失败不能被当成跳过")
+	if isSkipErr(errors.New("connection timed out")) {
+		t.Error("an ordinary failure must not be treated as a skip")
 	}
-	if isSkipErr(usagef("缺 --to")) {
-		t.Error("用法错误不能被当成跳过")
+	if isSkipErr(usagef("missing --to")) {
+		t.Error("a usage error must not be treated as a skip")
 	}
 	// 反向：把普通错误包一层不改变判定（判定看的是 skipError 类型，不是错误文本）。
-	if isSkipErr(fmt.Errorf("包装: %w", skipf(errors.New("x")))) != true {
-		t.Error("包装过的 skipError 仍要算跳过（errors.As 会穿透）")
+	if isSkipErr(fmt.Errorf("wrapping: %w", skipf(errors.New("x")))) != true {
+		t.Error("a wrapped skipError must still count as a skip (errors.As unwraps it)")
 	}
 }
 
@@ -222,7 +222,7 @@ func findMoveCmd(t *testing.T, root *cobra.Command) *cobra.Command {
 			return c
 		}
 	}
-	t.Fatal("找不到 move 子命令")
+	t.Fatal("move subcommand not found")
 	return nil
 }
 
@@ -231,10 +231,10 @@ func TestArgValidators(t *testing.T) {
 	cmd := NewApp().NewRootCmd()
 	var ue *usageError
 	if err := noArgs(cmd, []string{"x"}); !errors.As(err, &ue) {
-		t.Errorf("noArgs 多余参数应返回 usageError，实际 %v", err)
+		t.Errorf("noArgs with extra arguments should return usageError, got %v", err)
 	}
 	if err := noArgs(cmd, nil); err != nil {
-		t.Errorf("noArgs 无参数不应报错，实际 %v", err)
+		t.Errorf("noArgs with no arguments should not fail, got %v", err)
 	}
 }
 
@@ -249,11 +249,11 @@ func TestMoveRequiresUsageErrors(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"漏写 --to", []string{"move", "--from", "cluster-a", "--node", "1.2.3.4"}},
-		{"没给机器", []string{"move", "--to", "cluster-b", "--from", "cluster-a"}},
-		{"--node 与 --nodes 同时给", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--nodes", "f.txt"}},
-		{"并发度为负", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--concurrency", "-1"}},
-		{"dispatch 漏写 --to", []string{"hub", "dispatch", "--node", "1.2.3.4", "--action", "facts", "--from", "cluster-a"}},
+		{"missing --to", []string{"move", "--from", "cluster-a", "--node", "1.2.3.4"}},
+		{"no machine given", []string{"move", "--to", "cluster-b", "--from", "cluster-a"}},
+		{"--node and --nodes both given", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--nodes", "f.txt"}},
+		{"negative concurrency", []string{"move", "--to", "cluster-b", "--from", "cluster-a", "--node", "1.2.3.4", "--concurrency", "-1"}},
+		{"dispatch missing --to", []string{"hub", "dispatch", "--node", "1.2.3.4", "--action", "facts", "--from", "cluster-a"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,11 +261,11 @@ func TestMoveRequiresUsageErrors(t *testing.T) {
 			root.SetArgs(tc.args)
 			err := root.Execute()
 			if err == nil {
-				t.Fatal("应当报错")
+				t.Fatal("should return an error")
 			}
 			var ue *usageError
 			if !errors.As(err, &ue) && !isUsageErr(err) {
-				t.Fatalf("应当是用法错误（退出码 2），实际 %v", err)
+				t.Fatalf("should be a usage error (exit code 2), got %v", err)
 			}
 		})
 	}
@@ -283,29 +283,29 @@ func TestMoveFromIsOptional(t *testing.T) {
 	root.SetArgs([]string{"move", "--to", "cluster-b", "--node", "1.2.3.4"})
 	err := root.Execute()
 	if err == nil {
-		t.Fatal("这份配置解析不了，应当在读配置时失败")
+		t.Fatal("this config cannot be parsed and should fail while reading the config")
 	}
 	if isUsageErr(err) {
-		t.Fatalf("--from 可省，不该是用法错误: %v", err)
+		t.Fatalf("--from is optional and must not be a usage error: %v", err)
 	}
 	// `hub dispatch` 同一条规则。
 	root = NewApp().NewRootCmd()
 	root.SetArgs([]string{"hub", "dispatch", "--node", "1.2.3.4", "--action", "facts", "--to", "cluster-b"})
 	if err := root.Execute(); isUsageErr(err) {
-		t.Fatalf("hub dispatch 的 --from 也可省，不该是用法错误: %v", err)
+		t.Fatalf("hub dispatch --from is also optional and must not be a usage error: %v", err)
 	}
 	// 而 --to 仍是必填：目标不是可推断的东西。
 	root = NewApp().NewRootCmd()
 	root.SetArgs([]string{"move", "--from", "cluster-a", "--node", "1.2.3.4"})
 	if err := root.Execute(); !isUsageErr(err) {
-		t.Fatalf("缺 --to 必须仍是用法错误，实际 %v", err)
+		t.Fatalf("missing --to must still be a usage error, got %v", err)
 	}
 }
 
 // TestExecuteUsageExitCode 端到端确认进程退出码（用法错误 2、成功 0）。
 func TestExecuteUsageExitCode(t *testing.T) {
 	if code := Execute(context.Background()); code != 0 {
-		t.Fatalf("无参数调用应当打印帮助并返回 0，实际 %d", code)
+		t.Fatalf("a call with no arguments should print help and return 0, got %d", code)
 	}
 }
 
@@ -338,7 +338,7 @@ func TestGlobalLogFlagsApplyEverywhere(t *testing.T) {
 				root := app.NewRootCmd()
 				root.SetArgs(append(append([]string(nil), args...), bad...))
 				if err := root.Execute(); !isUsageErr(err) {
-					t.Fatalf("%v 应当报用法错误（退出码 2），实际 %v", bad, err)
+					t.Fatalf("%v should report a usage error (exit code 2), got %v", bad, err)
 				}
 			}
 		})
@@ -350,7 +350,7 @@ func TestGlobalLogFlagsApplyEverywhere(t *testing.T) {
 		root := app.NewRootCmd()
 		root.SetArgs(args)
 		if err := root.Execute(); err != nil {
-			t.Fatalf("%v 应当成功，实际 %v", args, err)
+			t.Fatalf("%v should succeed, got %v", args, err)
 		}
 	}
 }
@@ -366,14 +366,14 @@ func TestVersionCmdDeclaresSupportedScope(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"version"})
 	if err := cmd.Execute(); err != nil {
-		t.Fatalf("version 命令失败: %v", err)
+		t.Fatalf("version command failed: %v", err)
 	}
 	got := out.String()
 	if !strings.Contains(got, gate.SupportedK8sRangeText()) {
-		t.Fatalf("版本声明里应含支持区间 %q，实际输出:\n%s", gate.SupportedK8sRangeText(), got)
+		t.Fatalf("version output should contain the supported range %q, got:\n%s", gate.SupportedK8sRangeText(), got)
 	}
 	if !strings.Contains(got, gate.SupportedFormText) {
-		t.Fatalf("版本声明里应含支持形态 %q，实际输出:\n%s", gate.SupportedFormText, got)
+		t.Fatalf("version output should contain the supported form %q, got:\n%s", gate.SupportedFormText, got)
 	}
 }
 
@@ -383,7 +383,7 @@ func TestJoinCommandIsGone(t *testing.T) {
 	root := NewApp().NewRootCmd()
 	for _, c := range root.Commands() {
 		if c.Name() == "join" {
-			t.Fatal("不应有 join 子命令：有源/无源由工具按节点身份判定，不由用户选命令")
+			t.Fatal("there must be no join subcommand: source/no-source is decided by the tool from node identity, not chosen by the user")
 		}
 	}
 }
@@ -394,13 +394,13 @@ func TestMoveHelpStatesTheSinglePath(t *testing.T) {
 	mv := findMoveCmd(t, NewApp().NewRootCmd())
 	for _, want := range []string{"submitted to the hub", "a single node is also a batch", "Default pipeline", "Exit codes", "--detach", "--report"} {
 		if !strings.Contains(mv.Long, want) {
-			t.Errorf("move --help 里应含 %q，实际:\n%s", want, mv.Long)
+			t.Errorf("move --help should contain %q, got:\n%s", want, mv.Long)
 		}
 	}
 	// 旧入口不再出现：预检与"看起来像第二次判定"的开关。
 	for _, gone := range []string{"--plan"} {
 		if f := mv.Flags().Lookup(strings.TrimPrefix(gone, "--")); f != nil {
-			t.Errorf("move 不该再有 %s（新形态是提交一个批次，预检用 status / hub dispatch --action facts）", gone)
+			t.Errorf("move must no longer have %s (the new form submits a batch; preflight uses status / hub dispatch --action facts)", gone)
 		}
 	}
 }
@@ -413,11 +413,11 @@ func TestNoSecondMechanism(t *testing.T) {
 	for _, c := range mv.Commands() {
 		switch c.Name() {
 		case "rollback":
-			t.Fatal("不应存在 rollback 子命令：撤销就是反向再 move 一次")
+			t.Fatal("there must be no rollback subcommand: undoing is just moving back again")
 		case "resume":
-			t.Fatal("不应存在 resume 子命令：幂等重跑就是续跑")
+			t.Fatal("there must be no resume subcommand: an idempotent rerun is the resume")
 		case "list":
-			t.Fatal("不应存在 list 子命令：工具不存状态")
+			t.Fatal("there must be no list subcommand: the tool keeps no state")
 		}
 	}
 	// 顶层只留这几件事：巡检（audit）、注册表浏览（registry）、SSH 信任管理（ssh）
@@ -425,18 +425,18 @@ func TestNoSecondMechanism(t *testing.T) {
 	for _, c := range root.Commands() {
 		switch c.Name() {
 		case "audit", "registry", "ssh", "join":
-			t.Fatalf("不应存在 %s 子命令：nodeferry 只做搬节点这一件事", c.Name())
+			t.Fatalf("there must be no %s subcommand: nodeferry only moves nodes", c.Name())
 		}
 	}
 	for _, flag := range []string{"job", "job-dir"} {
 		if mv.Flags().Lookup(flag) != nil || mv.PersistentFlags().Lookup(flag) != nil {
-			t.Fatalf("不应存在 --%s：工具不存状态，没有可指定的作业", flag)
+			t.Fatalf("there must be no --%s: the tool keeps no state, so there is no job to specify", flag)
 		}
 	}
 	// 本地不再有"绕过 hub 的开关"：批次锁、并发、冷却都在 hub 侧，move 只能收窄。
 	for _, gone := range []string{"lock", "plan", "force", "reset", "allow-skew", "allow-runtime-drift"} {
 		if mv.Flags().Lookup(gone) != nil {
-			t.Fatalf("move 不该再有 --%s：护栏在 hub 侧，一个客户端开关就能改变窗口宽度等于没有护栏", gone)
+			t.Fatalf("move must no longer have --%s: guardrails live on the hub side; a client switch that changes window width would mean no guardrails", gone)
 		}
 	}
 }
@@ -456,8 +456,8 @@ func TestNoFlagUsageIsHijackedByBackticks(t *testing.T) {
 	walk = func(c *cobra.Command, path string) {
 		c.Flags().VisitAll(func(f *pflag.Flag) {
 			if strings.ContainsRune(f.Usage, '`') {
-				t.Errorf("%s --%s 的帮助里出现了反引号：pflag 会把反引号里的内容当成占位符，"+
-					"渲染出来的类型位置会变成一句话。改成不带反引号的写法。用法原文: %q",
+				t.Errorf("%s --%s help contains a backtick: pflag treats the text inside backticks as a placeholder, "+
+					"so the rendered type slot becomes a sentence. Remove the backticks. Usage text: %q",
 					path, f.Name, f.Usage)
 			}
 		})

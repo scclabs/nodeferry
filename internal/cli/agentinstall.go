@@ -306,7 +306,7 @@ func newAgentInstallReport(res *lifecycle.InstallResult, err error, started time
 		// dry-run 的报告也是报告：它要说清"什么都没做"。
 		for i := range rep.Operations {
 			rep.Operations[i].Result = lifecycle.StepSkipped
-			rep.Operations[i].Reason = "dry-run：未执行"
+			rep.Operations[i].Reason = "dry-run: not executed"
 		}
 	}
 	return rep
@@ -338,7 +338,7 @@ func shortID(id string) string {
 		return id[:12] + "…"
 	}
 	if id == "" {
-		return "(未知)"
+		return "(unknown)"
 	}
 	return id
 }

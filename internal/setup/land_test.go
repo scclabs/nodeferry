@@ -25,10 +25,10 @@ func TestUpsertClusterReplacesByName(t *testing.T) {
 	UpsertCluster(&list, registry.Cluster{Name: "cluster-b"})
 	UpsertCluster(&list, registry.Cluster{Name: "cluster-a", CAFingerprint: strings.Repeat("b", 64)})
 	if len(list) != 2 {
-		t.Fatalf("同名集群应当被替换而不是追加，实际 %d 条: %+v", len(list), list)
+		t.Fatalf("a cluster with the same name should be replaced, not appended; got %d entries: %+v", len(list), list)
 	}
 	if list[0].CAFingerprint != strings.Repeat("b", 64) {
-		t.Errorf("同名集群应当被更新: %+v", list[0])
+		t.Errorf("a cluster with the same name should be updated: %+v", list[0])
 	}
 }
 
@@ -39,33 +39,33 @@ func TestCopyKubeconfigRefusesDifferentContent(t *testing.T) {
 	writeLandFile(t, src, "first")
 
 	if err := CopyKubeconfig(src, dst); err != nil {
-		t.Fatalf("首次复制应当成功: %v", err)
+		t.Fatalf("first copy should succeed: %v", err)
 	}
 	// 内容相同 = 已完成：重跑 init 不该被自己上次的产物拦住。
 	if err := CopyKubeconfig(src, dst); err != nil {
-		t.Fatalf("内容相同应当视为已完成: %v", err)
+		t.Fatalf("identical content should count as done: %v", err)
 	}
 	// 内容不同 = 可能是运维手工换过的凭据，不能覆盖。
 	writeLandFile(t, src, "second")
 	err := CopyKubeconfig(src, dst)
 	if err == nil {
-		t.Fatal("内容不同时应当拒绝覆盖")
+		t.Fatal("differing content should be refused rather than overwritten")
 	}
 	if got, _ := os.ReadFile(dst); string(got) != "first" {
-		t.Errorf("目标文件被改动了: %q", got)
+		t.Errorf("target file was modified: %q", got)
 	}
 	fi, err := os.Stat(dst)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("kubeconfig 含凭据，权限应当是 0600，实际 %o", fi.Mode().Perm())
+		t.Errorf("kubeconfig holds credentials, so its permissions should be 0600; got %o", fi.Mode().Perm())
 	}
 }
 
 func TestCopyKubeconfigNeedsSource(t *testing.T) {
 	err := CopyKubeconfig("", filepath.Join(t.TempDir(), "dst.conf"))
 	if err == nil {
-		t.Fatal("没有来源文件时必须报错，而不是写一个空凭据")
+		t.Fatal("must return an error when there is no source file, rather than writing an empty credential")
 	}
 }

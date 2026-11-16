@@ -9,12 +9,12 @@ import (
 // TestActionWhitelist 断言白名单就是契约里那六个：多一个少一个都要有人来解释。
 func TestActionWhitelist(t *testing.T) {
 	if len(AllActions) != 6 {
-		t.Fatalf("白名单应当是 6 个动作，现在是 %d 个：%v", len(AllActions), AllActions)
+		t.Fatalf("allowlist should have 6 actions, got %d: %v", len(AllActions), AllActions)
 	}
 	want := []Action{ActionFacts, ActionPrep, ActionCutover, ActionJoin, ActionVerify, ActionReset}
 	for i, a := range want {
 		if AllActions[i] != a {
-			t.Errorf("白名单第 %d 个是 %s，期望 %s（顺序即契约 §2 的顺序）", i+1, AllActions[i], a)
+			t.Errorf("allowlist entry %d is %s, want %s (order follows contract §2)", i+1, AllActions[i], a)
 		}
 	}
 }
@@ -25,16 +25,16 @@ func TestWireActionMappingIsComplete(t *testing.T) {
 	for _, a := range AllActions {
 		w, err := a.wireAction()
 		if err != nil {
-			t.Errorf("动作 %s 没有线格式映射: %v", a, err)
+			t.Errorf("action %s has no wire-format mapping: %v", a, err)
 			continue
 		}
 		back, err := actionFromWire(w)
 		if err != nil {
-			t.Errorf("动作 %s 的线格式 %s 映射不回来: %v", a, w, err)
+			t.Errorf("action %s: wire format %s does not map back: %v", a, w, err)
 			continue
 		}
 		if back != a {
-			t.Errorf("动作 %s 往返之后变成了 %s", a, back)
+			t.Errorf("action %s became %s after round trip", a, back)
 		}
 	}
 
@@ -45,19 +45,19 @@ func TestWireActionMappingIsComplete(t *testing.T) {
 			continue
 		}
 		if _, ok := wireActionNames[w]; !ok {
-			t.Errorf("线格式里的动作 %s 没有被映射（新增枚举值时必须同时改 wireActionNames）", name)
+			t.Errorf("wire action %s is not mapped (when adding an enum value, wireActionNames must be updated too)", name)
 		}
 	}
 	if got, want := len(wireActionNames), len(wire.Action_name)-1; got != want {
-		t.Errorf("映射表有 %d 项，线格式（去掉 UNSPECIFIED）有 %d 项", got, want)
+		t.Errorf("mapping table has %d entries, wire format (without UNSPECIFIED) has %d", got, want)
 	}
 
 	// 未白名单的动作一律拒绝，不猜。
 	if _, err := Action("hello").wireAction(); err == nil {
-		t.Error("hello 不是动作，应当拒绝")
+		t.Error("hello is not an action and should be rejected")
 	}
 	if _, err := actionFromWire(wire.Action_UNSPECIFIED); err == nil {
-		t.Error("UNSPECIFIED 应当被拒绝，不能猜成某个动作")
+		t.Error("UNSPECIFIED should be rejected, not guessed as some action")
 	}
 }
 
@@ -74,7 +74,7 @@ func TestDestructiveActions(t *testing.T) {
 	}
 	for a, w := range want {
 		if got := a.Destructive(); got != w {
-			t.Errorf("动作 %s 的 Destructive() 是 %v，期望 %v", a, got, w)
+			t.Errorf("action %s: Destructive() is %v, want %v", a, got, w)
 		}
 	}
 }
@@ -95,13 +95,13 @@ func TestIdentityChangingActions(t *testing.T) {
 	}
 	for a, w := range want {
 		if got := a.IdentityChanging(); got != w {
-			t.Errorf("动作 %s 的 IdentityChanging() 是 %v，期望 %v", a, got, w)
+			t.Errorf("action %s: IdentityChanging() is %v, want %v", a, got, w)
 		}
 	}
 	// 白名单里的每个动作都必须被这张表想清楚（漏一个 = 那条判据没人管）。
 	for _, a := range AllActions {
 		if _, ok := want[a]; !ok {
-			t.Errorf("动作 %s 没有出现在这张表里：新增动作时要显式回答「它改不改身份」", a)
+			t.Errorf("action %s is missing from this table: when adding an action, explicitly state whether it changes identity", a)
 		}
 	}
 }
@@ -111,17 +111,17 @@ func TestParseAction(t *testing.T) {
 	for _, a := range AllActions {
 		got, err := ParseAction(string(a))
 		if err != nil {
-			t.Errorf("解析 %q 失败: %v", a, err)
+			t.Errorf("parsing %q failed: %v", a, err)
 			continue
 		}
 		if got != a {
-			t.Errorf("解析 %q 得到 %q", a, got)
+			t.Errorf("parsing %q gave %q", a, got)
 		}
 	}
 	// hello / enroll / renew 是独立 RPC，不是动作；大小写与空白也不宽容。
 	for _, bad := range []string{"", "FACTS", "prep ", " hello", "hello", "enroll", "renew", "reset-all"} {
 		if _, err := ParseAction(bad); err == nil {
-			t.Errorf("%q 被接受了，应当拒绝", bad)
+			t.Errorf("%q was accepted, should be rejected", bad)
 		}
 	}
 }
@@ -130,14 +130,14 @@ func TestParseAction(t *testing.T) {
 func TestActionIDDerivation(t *testing.T) {
 	node := Node{Name: "gpu-a1", IP: "192.0.2.31", MachineID: "machine-1"}
 	if got, want := ActionID("batch-1", node, ActionPrep), "batch-1/machine-1/prep"; got != want {
-		t.Errorf("actionId 是 %q，期望 %q", got, want)
+		t.Errorf("actionId is %q, want %q", got, want)
 	}
 	// machine-id 缺失时退化到 IP，再退化到名字：至少唯一，不会所有节点共用一个键。
 	if got, want := ActionID("batch-1", Node{Name: "gpu-a1", IP: "192.0.2.31"}, ActionPrep), "batch-1/192.0.2.31/prep"; got != want {
-		t.Errorf("没有 machine-id 时 actionId 是 %q，期望 %q", got, want)
+		t.Errorf("without machine-id, actionId is %q, want %q", got, want)
 	}
 	if got, want := ActionID("batch-1", Node{Name: "gpu-a1"}, ActionJoin), "batch-1/gpu-a1/join"; got != want {
-		t.Errorf("只有名字时 actionId 是 %q，期望 %q", got, want)
+		t.Errorf("with only a name, actionId is %q, want %q", got, want)
 	}
 	// 三个维度任一不同，键就不同。
 	base := ActionID("batch-1", node, ActionPrep)
@@ -147,7 +147,7 @@ func TestActionIDDerivation(t *testing.T) {
 		ActionID("batch-1", node, ActionCutover),
 	} {
 		if other == base {
-			t.Errorf("不同的批次/节点/动作派生出同一个 actionId %q", other)
+			t.Errorf("different batch/node/action derived the same actionId %q", other)
 		}
 	}
 }
@@ -156,21 +156,21 @@ func TestActionIDDerivation(t *testing.T) {
 func TestValidateEnvelope(t *testing.T) {
 	ok := Envelope{ActionID: "batch-1/gpu-a1/prep", Action: ActionPrep, Payload: []byte{0x01}}
 	if err := ValidateEnvelope(&ok); err != nil {
-		t.Errorf("合法外壳被拒: %v", err)
+		t.Errorf("valid envelope was rejected: %v", err)
 	}
 	// proto3 里全默认值的 message 序列化出来就是 0 字节：载荷为空必须合法。
 	emptyPayload := Envelope{ActionID: "batch-1/gpu-a1/facts", Action: ActionFacts}
 	if err := ValidateEnvelope(&emptyPayload); err != nil {
-		t.Errorf("载荷为空被拒（FactsArgs{} 就是 0 字节）: %v", err)
+		t.Errorf("empty payload was rejected (FactsArgs{} is 0 bytes): %v", err)
 	}
 	for name, env := range map[string]*Envelope{
-		"空外壳":  nil,
-		"缺幂等键": {Action: ActionPrep, Payload: []byte{1}},
-		"非法动作": {ActionID: "x", Action: "hello", Payload: []byte{1}},
-		"空动作":  {ActionID: "x", Payload: []byte{1}},
+		"empty envelope":          nil,
+		"missing idempotency key": {Action: ActionPrep, Payload: []byte{1}},
+		"invalid action":          {ActionID: "x", Action: "hello", Payload: []byte{1}},
+		"empty action":            {ActionID: "x", Payload: []byte{1}},
 	} {
 		if err := ValidateEnvelope(env); err == nil {
-			t.Errorf("%s 应当被拒绝", name)
+			t.Errorf("%s should be rejected", name)
 		}
 	}
 }

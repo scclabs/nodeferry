@@ -132,7 +132,7 @@ func (s *Server) buildPrepArgs(ctx context.Context, b *batch) (contract.PrepArgs
 func (s *Server) fetchRuntimeConfig(ctx context.Context, clusterName string) (runtimeSnapshot, error) {
 	cu, err := s.reg.Get(clusterName)
 	if err != nil {
-		return runtimeSnapshot{}, fmt.Errorf("prep 要现取目标集群的运行时配置，但 %w", err)
+		return runtimeSnapshot{}, fmt.Errorf("prep needs the target cluster's runtime config fetched now, but %w", err)
 	}
 	cli, err := s.clusters.client(s.cfg, clusterName)
 	if err != nil {
@@ -140,11 +140,11 @@ func (s *Server) fetchRuntimeConfig(ctx context.Context, clusterName string) (ru
 	}
 	node, err := cli.NodeByIP(ctx, cu.APIServer)
 	if err != nil {
-		return runtimeSnapshot{}, fmt.Errorf("在目标集群 %s 里按控制面地址 %s 找节点失败: %w", clusterName, cu.APIServer, err)
+		return runtimeSnapshot{}, fmt.Errorf("failed to find the node by control-plane address %s in target cluster %s: %w", clusterName, cu.APIServer, err)
 	}
 	if node == nil {
-		return runtimeSnapshot{}, fmt.Errorf("目标集群 %s 里没有 InternalIP 为 %s 的节点（注册表里的 apiServer / controlPlanes 与集群现状对不上）："+
-			"先确认这台控制面还在集群里，再用 `nodeferry config init <kubeconfig>` 重新登记", clusterName, cu.APIServer)
+		return runtimeSnapshot{}, fmt.Errorf("target cluster %s has no node with InternalIP %s (apiServer / controlPlanes in the registry do not match the cluster's current state): "+
+			"first confirm this control-plane node is still in the cluster, then re-register it with `nodeferry config init <kubeconfig>`", clusterName, cu.APIServer)
 	}
 
 	res, err := cli.ReadHostArchive(ctx, cluster.ReadHostPathsRequest{
@@ -157,12 +157,12 @@ func (s *Server) fetchRuntimeConfig(ctx context.Context, clusterName string) (ru
 		s.log.Warn("failed to delete read-only pod after fetching runtime config", "cluster", clusterName, "node", node.Name, "err", res.Cleanup)
 	}
 	if err != nil {
-		return runtimeSnapshot{}, fmt.Errorf("从目标集群 %s 的控制面 %s（%s）现取运行时配置失败: %w", clusterName, node.Name, cu.APIServer, err)
+		return runtimeSnapshot{}, fmt.Errorf("failed to fetch runtime config now from control-plane %s (%s) of target cluster %s: %w", clusterName, node.Name, cu.APIServer, err)
 	}
 
 	files, err := cluster.ParseHostTar(res.Tar)
 	if err != nil {
-		return runtimeSnapshot{}, fmt.Errorf("目标集群 %s 的控制面 %s 上取回的归档无法解析（%w）；容器的诊断：%s",
+		return runtimeSnapshot{}, fmt.Errorf("the archive retrieved from control-plane %s of target cluster %s cannot be parsed (%w); container diagnostics: %s",
 			clusterName, node.Name, err, clipNote(res.Note))
 	}
 	loc := runtimeLocation{cluster: clusterName, node: node.Name, apiServer: cu.APIServer}
@@ -192,7 +192,7 @@ type runtimeLocation struct {
 }
 
 func (l runtimeLocation) String() string {
-	return fmt.Sprintf("目标集群 %s 的控制面 %s（%s）", l.cluster, l.node, l.apiServer)
+	return fmt.Sprintf("control-plane %s (%s) of target cluster %s", l.cluster, l.node, l.apiServer)
 }
 
 // runtimeSnapshotFrom 把控制面上取回的文件映射成 prep 的下发体（纯函数：判据全在这里，
@@ -213,7 +213,7 @@ func runtimeSnapshotFrom(files map[string][]byte, loc runtimeLocation, res clust
 	for name, content := range files {
 		rel, ok := strings.CutPrefix(name, runtimeCertsDPath+"/")
 		if !ok {
-			continue // 只关心 certs.d 之下的东西（config.toml 另算）
+			continue // only care about things under certs.d (config.toml is handled separately)
 		}
 		prefix, ok := strings.CutSuffix(rel, "/"+runtimeCertsDHostsTOML)
 		if !ok {
@@ -223,8 +223,8 @@ func runtimeSnapshotFrom(files map[string][]byte, loc runtimeLocation, res clust
 			continue
 		}
 		if err := checkCertsDPrefix(prefix); err != nil {
-			return runtimeSnapshot{}, fmt.Errorf("%s 上的 %s 不能下发给 agent（%w）：agent 会用同一个前缀拼节点内路径，"+
-				"放过去等于让它报一句「非法的 certs.d 前缀」并整份拒绝", loc, name, err)
+			return runtimeSnapshot{}, fmt.Errorf("%s on %s cannot be dispatched to the agent (%w): the agent builds in-node paths from the same prefix, "+
+				"passing it through would only make the agent reject the whole thing with \"invalid certs.d prefix\"", loc, name, err)
 		}
 		certs[prefix] = content
 	}
@@ -246,8 +246,8 @@ func runtimeSnapshotFrom(files map[string][]byte, loc runtimeLocation, res clust
 		// 只有 certs.d、没有 config.toml：**不能**下发半份。agent 侧对空 config.toml 是硬拒绝
 		// （空配置会让 containerd 起不来），把半份发下去等于让每台机器都在 prep 上失败，
 		// 而且失败原因看起来像"节点的问题"。这里直接说清是目标集群这边缺东西。
-		return runtimeSnapshot{}, fmt.Errorf("%s 上只有 %s（%d 个前缀），没有 %s：prep 要把目标集群的 containerd 配置整份下发，缺了它 agent 会拒绝空配置；"+
-			"先确认这台控制面的容器运行时是不是 containerd、配置文件是不是在别的路径（%s）",
+		return runtimeSnapshot{}, fmt.Errorf("%s only has %s (%d prefixes), no %s: prep must dispatch the target cluster's containerd config as a whole; without it the agent rejects the empty config; "+
+			"first confirm whether this control plane's container runtime is containerd and whether the config file is at another path (%s)",
 			loc, runtimeCertsDPath, len(certs), runtimeConfigTomlPath, whyAbsent(res, runtimeConfigTomlPath))
 	default:
 		// 两者都没有 = "目标集群本来就没什么可取的"：这台控制面不是 containerd 装的（或运行时配置
@@ -264,7 +264,7 @@ func runtimeSnapshotFrom(files map[string][]byte, loc runtimeLocation, res clust
 func checkCertsDPrefix(prefix string) error {
 	clean := path.Clean(prefix)
 	if clean != prefix || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
-		return fmt.Errorf("非法的 certs.d 前缀 %q", prefix)
+		return fmt.Errorf("invalid certs.d prefix %q", prefix)
 	}
 	return nil
 }
@@ -277,17 +277,17 @@ func checkCertsDPrefix(prefix string) error {
 func whyAbsent(res cluster.HostArchive, hostRelPath string) string {
 	for _, p := range res.Missing {
 		if p == hostRelPath {
-			return "宿主机上不存在这个路径"
+			return "this path does not exist on the host"
 		}
 	}
-	return "宿主机上有这个路径，但 tar 没能把它打进归档（多半是读权限）"
+	return "this path exists on the host, but tar could not add it to the archive (most likely a read permission issue)"
 }
 
 // clipNote 截断容器的诊断文本，避免把一片噪声刷进错误信息。
 func clipNote(note string) string {
 	note = strings.TrimSpace(note)
 	if note == "" {
-		return "（容器没有报任何错）"
+		return "(the container reported no errors)"
 	}
 	if len(note) > clipNoteBytes {
 		// 按字节截断会把一个 UTF-8 字符劈成两半：错误信息里冒出 U+FFFD 会让人以为文件名坏了。

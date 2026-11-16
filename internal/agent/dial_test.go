@@ -57,15 +57,15 @@ func newDialTestHub(t *testing.T, ca *identity.CA, requireClientCerts bool) *dia
 	t.Helper()
 	serverCertPEM, serverKeyPEM, err := ca.IssueServer([]string{"127.0.0.1"}, testLeafYear)
 	if err != nil {
-		t.Fatalf("签发测试服务端证书失败: %v", err)
+		t.Fatalf("issue test server certificate: %v", err)
 	}
 	serverCert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
 	if err != nil {
-		t.Fatalf("装载测试服务端证书失败: %v", err)
+		t.Fatalf("load test server certificate: %v", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(ca.CertPEM) {
-		t.Fatal("测试 CA 证书无法进证书池")
+		t.Fatal("test CA certificate cannot be added to the cert pool")
 	}
 	tlsCfg := &tls.Config{
 		Certificates: []tls.Certificate{serverCert},
@@ -82,7 +82,7 @@ func newDialTestHub(t *testing.T, ca *identity.CA, requireClientCerts bool) *dia
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("监听回环地址失败: %v", err)
+		t.Fatalf("listen on loopback address: %v", err)
 	}
 	h := &dialTestHub{ca: ca, lis: lis, seenPeers: make(chan dialPeer, 8), requireC: requireClientCerts}
 	h.srv = grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)))
@@ -116,15 +116,15 @@ func TestDialRequiresTrustAnchor(t *testing.T) {
 
 	// 入口一：路径上没有东西。
 	if _, err := readTrustAnchor(missing); err == nil {
-		t.Fatal("信任锚文件不存在时必须报错")
-	} else if !strings.Contains(err.Error(), "读信任锚证书") {
-		t.Fatalf("错误里应当说明读不到信任锚：%v", err)
+		t.Fatal("a missing trust anchor file must be an error")
+	} else if !strings.Contains(err.Error(), "failed to read trust anchor certificate") {
+		t.Fatalf("error should say the trust anchor could not be read: %v", err)
 	}
 	// 入口二：文件在，但内容是空白。
 	if _, err := readTrustAnchor(empty); err == nil {
-		t.Fatal("信任锚文件是空的时候必须报错")
-	} else if !strings.Contains(err.Error(), "空文件") {
-		t.Fatalf("错误里应当说明文件是空的：%v", err)
+		t.Fatal("an empty trust anchor file must be an error")
+	} else if !strings.Contains(err.Error(), "is an empty file") {
+		t.Fatalf("error should say the file is empty: %v", err)
 	}
 
 	// 入口三：调用方直接把空内容交进来（配置里写了 caCert 但值忘了填）。
@@ -135,10 +135,10 @@ func TestDialRequiresTrustAnchor(t *testing.T) {
 		Timeout:   200 * time.Millisecond,
 	})
 	if err == nil {
-		t.Fatal("空信任锚必须拒绝拨号")
+		t.Fatal("an empty trust anchor must refuse the dial")
 	}
-	if !strings.Contains(err.Error(), "没有信任锚") {
-		t.Fatalf("错误里应当说明没有信任锚：%v", err)
+	if !strings.Contains(err.Error(), "no trust anchor") {
+		t.Fatalf("error should say there is no trust anchor: %v", err)
 	}
 
 	// 入口四：内容看着像 PEM，但不是证书（把私钥当 CA 投放是常见的手误）。
@@ -149,10 +149,10 @@ func TestDialRequiresTrustAnchor(t *testing.T) {
 		Timeout:   200 * time.Millisecond,
 	})
 	if err == nil {
-		t.Fatal("信任锚不是证书时必须拒绝拨号")
+		t.Fatal("a trust anchor that is not a certificate must refuse the dial")
 	}
-	if !strings.Contains(err.Error(), "不是可用的 PEM 证书") {
-		t.Fatalf("错误里应当说明这不是可用的 CA 证书：%v", err)
+	if !strings.Contains(err.Error(), "not a usable PEM certificate") {
+		t.Fatalf("error should say this is not a usable CA certificate: %v", err)
 	}
 }
 
@@ -178,7 +178,7 @@ func TestDialRejectsForeignTrustAnchor(t *testing.T) {
 		Timeout:   500 * time.Millisecond,
 	})
 	if err == nil {
-		t.Fatal("信任锚不是 hub 的签发者时必须连不上，实际连上了")
+		t.Fatal("a trust anchor that did not issue the hub must fail to connect, but it connected")
 	}
 	// 真 hub 的 CA 必须能连上：否则上面那条断言可能只是因为"这条用例里什么都没连上"。
 	pipe, err := Dial(context.Background(), dialConfig{
@@ -188,7 +188,7 @@ func TestDialRejectsForeignTrustAnchor(t *testing.T) {
 		Timeout:   3 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("用正确的信任锚应当连得上: %v", err)
+		t.Fatalf("connecting with the correct trust anchor should succeed: %v", err)
 	}
 	_ = pipe.Close()
 }
@@ -221,9 +221,9 @@ func TestDialPinsTrustAnchorFingerprint(t *testing.T) {
 		Fingerprint: wrongFP,
 		Timeout:     500 * time.Millisecond,
 	}); err == nil {
-		t.Fatal("指纹与信任锚不符时必须拒绝连接")
-	} else if !strings.Contains(err.Error(), "信任锚证书的指纹") {
-		t.Fatalf("错误里应当说明是信任锚指纹不符：%v", err)
+		t.Fatal("a fingerprint that does not match the trust anchor must refuse the connection")
+	} else if !strings.Contains(err.Error(), "trust anchor certificate fingerprint") {
+		t.Fatalf("error should say the trust anchor fingerprint does not match: %v", err)
 	}
 
 	for _, fp := range []string{rightFP, strings.ToUpper(rightFP)} {
@@ -235,7 +235,7 @@ func TestDialPinsTrustAnchorFingerprint(t *testing.T) {
 			Timeout:     3 * time.Second,
 		})
 		if err != nil {
-			t.Fatalf("指纹 %s 与信任锚一致，应当连得上: %v", fp, err)
+			t.Fatalf("fingerprint %s matches the trust anchor and should connect: %v", fp, err)
 		}
 		_ = pipe.Close()
 	}
@@ -262,23 +262,23 @@ func TestDialUnenrolledSendsNoClientCertificate(t *testing.T) {
 		Timeout:   3 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("入网首跳应当能连上 hub（不带客户端证书）: %v", err)
+		t.Fatalf("the first enrollment hop should connect to the hub (without a client certificate): %v", err)
 	}
 	defer pipe.Close()
 
 	if _, err := pipe.Hello(context.Background(), helloRequest(testMachine, nil)); err != nil {
-		t.Fatalf("入网首跳上的 Hello 应当到达应用层: %v", err)
+		t.Fatalf("Hello on the first enrollment hop should reach the application layer: %v", err)
 	}
 	select {
 	case peer := <-hub.seenPeers:
 		if peer.certs != 0 {
-			t.Fatalf("入网首跳不该出示任何客户端证书，实际出示了 %d 张", peer.certs)
+			t.Fatalf("the first enrollment hop must not present any client certificate, but presented %d", peer.certs)
 		}
 		if peer.verifiedID != "" {
-			t.Fatalf("入网首跳不该有「经校验的身份」，实际 %q", peer.verifiedID)
+			t.Fatalf("the first enrollment hop must not have a verified identity, got %q", peer.verifiedID)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("5s 内没有收到 Hello")
+		t.Fatal("no Hello received within 5s")
 	}
 }
 
@@ -296,7 +296,7 @@ func TestDialEnrolledModeUsesIssuedCert(t *testing.T) {
 	certPath := filepath.Join(dir, "agent.crt")
 	keyPath := filepath.Join(dir, "agent.key")
 	if err := identity.SaveCertKey(certPath, keyPath, certPEM, keyPEM); err != nil {
-		t.Fatalf("落测试客户端证书失败: %v", err)
+		t.Fatalf("write test client certificate: %v", err)
 	}
 
 	pipe, err := Dial(context.Background(), dialConfig{
@@ -308,24 +308,24 @@ func TestDialEnrolledModeUsesIssuedCert(t *testing.T) {
 		Timeout:    3 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("已入网模式应当能通过服务端链校验: %v", err)
+		t.Fatalf("enrolled mode should pass server chain verification: %v", err)
 	}
 	defer pipe.Close()
 
 	if _, err := pipe.Hello(context.Background(), helloRequest(testMachine, nil)); err != nil {
-		t.Fatalf("Hello 应当成功: %v", err)
+		t.Fatalf("Hello should succeed: %v", err)
 	}
 	select {
 	case peer := <-hub.seenPeers:
 		if peer.certs != 1 {
-			t.Fatalf("已入网模式应当出示 1 张客户端证书，实际 %d 张", peer.certs)
+			t.Fatalf("enrolled mode should present 1 client certificate, got %d", peer.certs)
 		}
 		// 服务端用 RequireAndVerifyClientCert，链必须验过：这就是"会话真的跑在 mTLS 上"。
 		if peer.verifiedID != testMachine {
-			t.Fatalf("hub 侧应当验到身份 %s，实际 %q", testMachine, peer.verifiedID)
+			t.Fatalf("hub side should verify identity %s, got %q", testMachine, peer.verifiedID)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("5s 内没有收到 Hello")
+		t.Fatal("no Hello received within 5s")
 	}
 }
 
@@ -348,10 +348,10 @@ func TestDialRejectsHalfClientIdentity(t *testing.T) {
 		Timeout:    300 * time.Millisecond,
 	})
 	if err == nil {
-		t.Fatal("只给了证书没给私钥时必须报错")
+		t.Fatal("providing a certificate without a private key must be an error")
 	}
-	if !strings.Contains(err.Error(), "必须同时提供") {
-		t.Fatalf("错误里应当说明证书与私钥必须成对：%v", err)
+	if !strings.Contains(err.Error(), "must be provided together") {
+		t.Fatalf("error should say certificate and private key must be provided together: %v", err)
 	}
 }
 
@@ -394,13 +394,13 @@ func TestDialReportsUnimplementedOverRealConnection(t *testing.T) {
 		Timeout:   3 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("应当能连上: %v", err)
+		t.Fatalf("should be able to connect: %v", err)
 	}
 	defer pipe.Close()
 
 	_, err = pipe.Hello(context.Background(), helloRequest(testMachine, nil))
 	if status.Code(err) != codes.Unimplemented {
-		t.Fatalf("对面没有实现 Hello 时应当回 Unimplemented，实际 %v", err)
+		t.Fatalf("when the peer does not implement Hello it should return Unimplemented, got %v", err)
 	}
 }
 
@@ -409,7 +409,7 @@ func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("读 %s 失败: %v", path, err)
+		t.Fatalf("read %s: %v", path, err)
 	}
 	return data
 }

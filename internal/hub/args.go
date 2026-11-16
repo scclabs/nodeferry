@@ -94,13 +94,13 @@ func joinTokenHashFromFingerprint(fingerprint string) (string, error) {
 	fp := strings.ToLower(strings.TrimSpace(fingerprint))
 	fp = strings.TrimPrefix(fp, "sha256:")
 	if fp == "" {
-		return "", fmt.Errorf("目标集群没有 CA 指纹：注册表里的 caFingerprint 为空，" +
-			"算不出 join 要用的 CA 证书 hash")
+		return "", fmt.Errorf("the target cluster has no CA fingerprint: caFingerprint in the registry is empty, " +
+			"cannot compute the CA certificate hash that join needs")
 	}
 	raw, err := hex.DecodeString(fp)
 	if err != nil || len(raw) != 32 {
-		return "", fmt.Errorf("目标集群的 CA 指纹 %q 不是 64 位小写 hex：注册表里的 caFingerprint "+
-			"应当是 sha256 的十六进制（重新 `nodeferry config init <kubeconfig>` 可以刷新它）", fingerprint)
+		return "", fmt.Errorf("the target cluster's CA fingerprint %q is not 64 lowercase hex characters: caFingerprint in the registry "+
+			"should be the hex sha256 (re-run `nodeferry config init <kubeconfig>` to refresh it)", fingerprint)
 	}
 	return "sha256:" + fp, nil
 }
@@ -125,16 +125,16 @@ func joinSpecFor(to registry.Cluster, tok cluster.BootstrapToken, caPEM []byte) 
 	if len(caPEM) > 0 {
 		pemFP, err := cluster.FingerprintFromCertPEM(caPEM)
 		if err != nil {
-			return contract.JoinSpec{}, fmt.Errorf("目标集群 %s 登记凭据里的 CA 读不出来: %w", to.Name, err)
+			return contract.JoinSpec{}, fmt.Errorf("cannot read the CA in the registered credentials of target cluster %s: %w", to.Name, err)
 		}
 		if want := nodefacts.NormalizeFingerprint(to.CAFingerprint); want != "" && pemFP != want {
-			return contract.JoinSpec{}, fmt.Errorf("目标集群 %s 的登记凭据 CA 指纹 %s 与注册表 %s 不一致："+
-				"拒绝下放一份来源不明的 CA（先修注册表或重新 `nodeferry config init`）", to.Name, pemFP, want)
+			return contract.JoinSpec{}, fmt.Errorf("the CA fingerprint %[2]s in the registered credentials of target cluster %[1]s does not match the registry %[3]s: "+
+				"refusing to hand out a CA of unknown origin (fix the registry or re-run `nodeferry config init` first)", to.Name, pemFP, want)
 		}
 	}
 	token := tok.Token()
 	if strings.TrimSpace(tok.ID) == "" || strings.TrimSpace(tok.Secret) == "" {
-		return contract.JoinSpec{}, fmt.Errorf("引导 token 是空的：签发失败或调用方传了零值（拒绝下发半份凭据）")
+		return contract.JoinSpec{}, fmt.Errorf("bootstrap token is empty: issuance failed or the caller passed a zero value (refusing to hand out partial credentials)")
 	}
 	return contract.JoinSpec{
 		URL:            joinURLFor(to.APIServer),

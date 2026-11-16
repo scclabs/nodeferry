@@ -34,27 +34,27 @@ TMPF=""
 
 usage() {
 	cat <<EOF
-$PROG — nodeferry 安装脚本（三个动作，无其他选项）
+$PROG — nodeferry install script (three actions, no other options)
 
-用法: sh $PROG <install|update|uninstall>
+usage: sh $PROG <install|update|uninstall>
 
-  install     安装。目标已存在时不会覆盖，而是提示改用 update。
-  update      更新。目标不存在时提示改用 install；替换前把旧二进制备份成 nodeferry.bak。
-  uninstall   卸载二进制与备份；本来没装也返回 0。
+  install     Install. If the target already exists it is not overwritten; use update instead.
+  update      Update. If the target does not exist, use install instead; the old binary is backed up as nodeferry.bak before replacement.
+  uninstall   Remove the binary and backup; exits 0 even if nothing was installed.
 
-目标路径: $BIN
-           项目约定所有相关内容都在 /root/.nodeferry/ 下；这个位置**不在 PATH 上**，
-           调用走绝对路径。只是临时验证想换目录，用 NODEFERRY_BIN_DIR=/tmp/nf/bin。
-安装产物: 取脚本所在目录里的 nodeferry-linux-amd64，或 nodeferry；同名 .sha256 存在即校验。
+target path: $BIN
+           By project convention everything lives under /root/.nodeferry/; this location is **not on PATH**,
+           so call it by absolute path. For a temporary test in another directory, use NODEFERRY_BIN_DIR=/tmp/nf/bin.
+artifact: uses nodeferry-linux-amd64 or nodeferry from the script's directory; a same-named .sha256 is verified if present.
 
-退出码: 0 成功 ｜ 1 校验或安装失败 ｜ 2 用法错误、权限不足或状态不匹配
+exit codes: 0 success | 1 verification or install failure | 2 usage error, insufficient permission, or state mismatch
 EOF
 }
 
 note() { printf '%s: %s\n' "$PROG" "$1"; }
-warn() { printf '%s: 警告: %s\n' "$PROG" "$1" >&2; }
-fail() { printf '%s: 错误: %s\n' "$PROG" "$1" >&2; exit 1; }
-baduse() { printf '%s: 错误: %s\n' "$PROG" "$1" >&2; exit 2; }
+warn() { printf '%s: warning: %s\n' "$PROG" "$1" >&2; }
+fail() { printf '%s: error: %s\n' "$PROG" "$1" >&2; exit 1; }
+baduse() { printf '%s: error: %s\n' "$PROG" "$1" >&2; exit 2; }
 
 cleanup() { [ -n "$TMPF" ] && rm -f "$TMPF"; return 0; }
 trap cleanup EXIT INT TERM
@@ -107,66 +107,66 @@ verify_src() {
 	src=$1
 	if [ -f "$src.sha256" ]; then
 		want=$(awk '{print $1; exit}' "$src.sha256")
-		got=$(sha_of "$src") || fail "本机没有 sha256sum/shasum，无法校验；请先自行核对产物"
+		got=$(sha_of "$src") || fail "no sha256sum/shasum on this machine, cannot verify; check the artifact yourself first"
 		if [ "$want" != "$got" ]; then
-			fail "sha256 不匹配，拒绝安装
-  期望 $want
-  实际 $got
-  文件 $src"
+			fail "sha256 mismatch, refusing to install
+  expected $want
+  actual   $got
+  file     $src"
 		fi
-		note "sha256 校验通过：$got"
+		note "sha256 verified: $got"
 	else
-		warn "没有 $src.sha256，跳过校验（请自行确认产物来源可信）"
+		warn "no $src.sha256, skipping verification (make sure the artifact source is trusted)"
 	fi
 }
 
 # 检查目标目录可写（非 root 且不可写就直接说清楚，不静默提权）
 check_writable() {
 	if [ ! -d "$BIN_DIR" ]; then
-		mkdir -p "$BIN_DIR" 2>/dev/null || baduse "目录不存在且创建失败: $BIN_DIR（用 root 运行，或用 NODEFERRY_BIN_DIR 指定可写目录）"
+		mkdir -p "$BIN_DIR" 2>/dev/null || baduse "directory does not exist and could not be created: $BIN_DIR (run as root, or set NODEFERRY_BIN_DIR to a writable directory)"
 	fi
-	[ -w "$BIN_DIR" ] || baduse "没有写权限: $BIN_DIR（用 root 运行，或设 NODEFERRY_BIN_DIR 指向可写目录）"
+	[ -w "$BIN_DIR" ] || baduse "no write permission: $BIN_DIR (run as root, or set NODEFERRY_BIN_DIR to a writable directory)"
 }
 
 # 原子落盘：同目录写临时文件 → 装好权限 → rename 覆盖，PATH 上不会出现半个文件
 put_binary() {
 	src=$1
-	TMPF=$(mktemp "$BIN_DIR/.nodeferry.XXXXXX") || fail "无法在 $BIN_DIR 创建临时文件"
-	cat "$src" >"$TMPF" || fail "写入临时文件失败: $TMPF"
-	chmod 0755 "$TMPF" || fail "chmod 失败: $TMPF"
+	TMPF=$(mktemp "$BIN_DIR/.nodeferry.XXXXXX") || fail "cannot create a temporary file in $BIN_DIR"
+	cat "$src" >"$TMPF" || fail "failed to write temporary file: $TMPF"
+	chmod 0755 "$TMPF" || fail "chmod failed: $TMPF"
 
 	# 平台判据就是"能不能跑起来"：架构不符的二进制在这里直接失败，不留残余
 	newver=$(version_of "$TMPF") || true
 	if [ -z "${newver:-}" ]; then
-		fail "产物无法在本机执行或自报版本号（架构不符？）: $src"
+		fail "artifact cannot run on this machine or report its version (architecture mismatch?): $src"
 	fi
 
 	if [ -f "$BIN" ]; then
-		cp -p "$BIN" "$BAK" || fail "备份旧二进制失败: $BAK"
-		oldver=$(version_of "$BAK") || oldver="未知"
-		mv -f "$TMPF" "$BIN" || fail "替换失败: $BIN"
+		cp -p "$BIN" "$BAK" || fail "failed to back up the old binary: $BAK"
+		oldver=$(version_of "$BAK") || oldver="unknown"
+		mv -f "$TMPF" "$BIN" || fail "replace failed: $BIN"
 		TMPF=""
-		note "已更新：$oldver → $newver（旧版备份 $BAK）"
+		note "updated: $oldver → $newver (old version backed up to $BAK)"
 	else
-		mv -f "$TMPF" "$BIN" || fail "安装失败: $BIN"
+		mv -f "$TMPF" "$BIN" || fail "install failed: $BIN"
 		TMPF=""
-		note "已安装：$newver → $BIN"
+		note "installed: $newver → $BIN"
 	fi
 
 	# 收尾自检：直接跑刚落地的那一个文件
-	got=$(version_of "$BIN") || fail "装好了但无法执行: $BIN"
-	note "自检通过：$BIN version → $got"
+	got=$(version_of "$BIN") || fail "installed but cannot execute: $BIN"
+	note "self-check passed: $BIN version → $got"
 }
 
 # ── 三个动作 ────────────────────────────────────────────────────────────
 
 do_install() {
 	if [ -f "$BIN" ]; then
-		cur=$(version_of "$BIN") || cur="未知"
-		baduse "已安装（版本 $cur）：$BIN
-  要替换请用 update；要先卸掉请用 uninstall"
+		cur=$(version_of "$BIN") || cur="unknown"
+		baduse "already installed (version $cur): $BIN
+  to replace it use update; to remove it first use uninstall"
 	fi
-	src=$(find_src) || baduse "找不到产物：把 nodeferry-linux-amd64（或 nodeferry）放到 $SRC_DIR 下再执行"
+	src=$(find_src) || baduse "artifact not found: put nodeferry-linux-amd64 (or nodeferry) under $SRC_DIR and run again"
 	check_writable
 	verify_src "$src"
 	put_binary "$src"
@@ -174,10 +174,10 @@ do_install() {
 
 do_update() {
 	if [ ! -f "$BIN" ]; then
-		baduse "未安装：$BIN
-  先安装请用 install"
+		baduse "not installed: $BIN
+  to install first, use install"
 	fi
-	src=$(find_src) || baduse "找不到产物：把新版本的 nodeferry-linux-amd64（或 nodeferry）放到 $SRC_DIR 下再执行"
+	src=$(find_src) || baduse "artifact not found: put the new nodeferry-linux-amd64 (or nodeferry) under $SRC_DIR and run again"
 	check_writable
 	verify_src "$src"
 	put_binary "$src"
@@ -186,17 +186,17 @@ do_update() {
 do_uninstall() {
 	found=0
 	if [ -f "$BIN" ]; then
-		cur=$(version_of "$BIN") || cur="未知"
-		rm -f "$BIN" || fail "删除失败: $BIN"
-		note "已卸载：$BIN（版本 $cur）"
+		cur=$(version_of "$BIN") || cur="unknown"
+		rm -f "$BIN" || fail "remove failed: $BIN"
+		note "uninstalled: $BIN (version $cur)"
 		found=1
 	fi
 	if [ -f "$BAK" ]; then
-		rm -f "$BAK" || fail "删除失败: $BAK"
-		note "已删除备份：$BAK"
+		rm -f "$BAK" || fail "remove failed: $BAK"
+		note "removed backup: $BAK"
 		found=1
 	fi
-	[ "$found" = 1 ] || note "未安装（$BIN 不存在），无需卸载"
+	[ "$found" = 1 ] || note "not installed ($BIN does not exist), nothing to uninstall"
 }
 
 # ── 入口 ────────────────────────────────────────────────────────────────
@@ -206,6 +206,6 @@ case "${1:-}" in
 	update)    do_update ;;
 	uninstall) do_uninstall ;;
 	-h|--help|help) usage ;;
-	"")        usage >&2; baduse "缺少动作：需要 install、update 或 uninstall" ;;
-	*)         usage >&2; baduse "未知动作: $1（只有 install、update、uninstall）" ;;
+	"")        usage >&2; baduse "missing action: need install, update or uninstall" ;;
+	*)         usage >&2; baduse "unknown action: $1 (only install, update, uninstall are accepted)" ;;
 esac

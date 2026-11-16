@@ -94,11 +94,11 @@ func (t Token) Equal(other Token) bool {
 // 入网请求。把 hub CA 的 PEM 随 token 一起投放，agent 就能在第一次连接时就把
 // 对端钉死在这张 CA 上（契约 §2.2：禁止跳过信任锚校验）。
 type TokenFile struct {
-	Hub           string `yaml:"hub"` // hub 的 host:port
+	Hub           string `yaml:"hub"` // hub host:port
 	Token         string `yaml:"token"`
-	CACertPEM     string `yaml:"caCert"`        // 信任锚：hub CA 证书（PEM）
-	CAFingerprint string `yaml:"caFingerprint"` // 可选冗余：给了就必须与 caCert 算出来的一致
-	MachineID     string `yaml:"machineId"`     // 可选：预登记值，agent 自检时用来给出可照抄的提示
+	CACertPEM     string `yaml:"caCert"`        // trust anchor: hub CA certificate (PEM)
+	CAFingerprint string `yaml:"caFingerprint"` // optional redundancy: if set, must match the fingerprint computed from caCert
+	MachineID     string `yaml:"machineId"`     // optional: pre-registered value; agent self-check uses it to print a copyable hint
 }
 
 // ParseTokenFile 严格解析 token 文件：未知键必须报错（yaml.v3 的 KnownFields(true)）。
@@ -221,7 +221,7 @@ func (tf TokenFile) Save(path string) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("write token file to %s failed: %w", path, err)
 	}
-	tmpName = "" // 已 rename，别在 defer 里删掉刚写好的文件
+	tmpName = "" // already renamed; don't delete the freshly written file in defer
 	return nil
 }
 

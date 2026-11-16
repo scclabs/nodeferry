@@ -16,24 +16,24 @@ import (
 func TestReasonTextMovableYesIsJustCanMove(t *testing.T) {
 	n := clusterMembershipOf("cn01", "m1", "maas")
 	n.Movable = hub.MovableYes
-	n.MovableReason = "maas 的完整成员；冷却通过"
+	n.MovableReason = "full member of maas; cooldown passed"
 	if got := nodeRowOf(n).Reason; got != "movable" {
-		t.Fatalf("说明 = %q，期望 movable", got)
+		t.Fatalf("reason = %q, want movable", got)
 	}
 }
 
 func TestReasonTextCoolingShowsRemaining(t *testing.T) {
 	n := clusterMembershipOf("cn01", "m1", "maas")
 	n.Movable = hub.MovableNo
-	n.MovableReason = "cn01 在源集群的 Node 年龄 1m < 冷却期 2h0m0s"
+	n.MovableReason = "cn01 Node age in source cluster 1m < cooldown 2h0m0s"
 	secs := int64(12*60 + 30) // 12m30s → 向上取整为 13m
 	n.CooldownRemainingSeconds = &secs
 	row := nodeRowOf(n)
 	if want := "cooling down, 13m left (--force-cooling lets it through)"; row.Reason != want {
-		t.Fatalf("说明 = %q，期望 %q", row.Reason, want)
+		t.Fatalf("reason = %q, want %q", row.Reason, want)
 	}
 	if row.Cooldown != "13m" {
-		t.Errorf("Cooldown = %q，期望 13m", row.Cooldown)
+		t.Errorf("Cooldown = %q, want 13m", row.Cooldown)
 	}
 }
 
@@ -42,10 +42,10 @@ func TestReasonTextOldHubFallsBackToHubText(t *testing.T) {
 	// 绝不能因为"没有这个字段"就显示成"可搬"或"冷却已过"。
 	n := clusterMembershipOf("cn01", "m1", "maas")
 	n.Movable = hub.MovableNo
-	n.MovableReason = "cn01 在源集群的 Node 年龄 1m < 冷却期 2h0m0s：刚搬来的节点不马上再搬走"
+	n.MovableReason = "cn01 Node age in source cluster 1m < cooldown 2h0m0s: a freshly moved node is not moved again immediately"
 	n.CooldownRemainingSeconds = nil
 	if got := nodeRowOf(n).Reason; got != n.MovableReason {
-		t.Fatalf("旧 hub 应回退原文，实际 %q", got)
+		t.Fatalf("old hub should fall back to the original text, got %q", got)
 	}
 }
 
@@ -53,11 +53,11 @@ func TestReasonTextZeroRemainingIsNotCoolingDone(t *testing.T) {
 	// 冷却已过 hub 不会填字段；即便被错误地填成 0，CLI 也不能显示成"还剩 0m"。
 	n := clusterMembershipOf("cn01", "m1", "maas")
 	n.Movable = hub.MovableNo
-	n.MovableReason = "原因"
+	n.MovableReason = "reason"
 	zero := int64(0)
 	n.CooldownRemainingSeconds = &zero
-	if got := nodeRowOf(n).Reason; strings.Contains(got, "还剩 0m") {
-		t.Fatalf("0 秒不能显示成 还剩 0m，实际 %q", got)
+	if got := nodeRowOf(n).Reason; strings.Contains(got, "0m left") {
+		t.Fatalf("0 seconds must not display as '0m left', got %q", got)
 	}
 }
 
@@ -76,7 +76,7 @@ func TestCooldownLeftTextRoundsUpAndNeverZero(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := cooldownLeftText(tc.secs); got != tc.want {
-			t.Errorf("cooldownLeftText(%d) = %q，期望 %q", tc.secs, got, tc.want)
+			t.Errorf("cooldownLeftText(%d) = %q, want %q", tc.secs, got, tc.want)
 		}
 	}
 }
@@ -87,10 +87,10 @@ func TestStatusShowsZeroRegisteredClusters(t *testing.T) {
 	app.printNodes([]*wire.NodeStatus{clusterMembershipOf("cn01", "m1", "maas")}, []string{"maas", "mlops"}, true)
 	got := out.String()
 	if !strings.Contains(got, "nodes mlops 0") {
-		t.Fatalf("没有节点的已登记集群必须显示 0 台：\n%s", got)
+		t.Fatalf("a registered cluster with no nodes must show 0 machines:\n%s", got)
 	}
 	if !strings.Contains(got, "nodes maas 1, all online") {
-		t.Fatalf("maas 摘要不对：\n%s", got)
+		t.Fatalf("maas summary is wrong:\n%s", got)
 	}
 }
 
@@ -103,10 +103,10 @@ func TestStatusListsOnlyOfflineNodeNames(t *testing.T) {
 	app.printNodes([]*wire.NodeStatus{on, off}, []string{"maas"}, true)
 	got := out.String()
 	if !strings.Contains(got, "nodes maas 2, 1 online, 1 offline: cn02 (never heartbeat)") {
-		t.Fatalf("离线摘要不对：\n%s", got)
+		t.Fatalf("offline summary is wrong:\n%s", got)
 	}
 	if strings.Contains(got, "cn01") {
-		t.Errorf("在线节点不应被逐台列出：\n%s", got)
+		t.Errorf("online nodes should not be listed one by one:\n%s", got)
 	}
 }
 
@@ -115,6 +115,6 @@ func TestStatusSaysSoWhenRegistryUnreadable(t *testing.T) {
 	app, out, _ := moveApp()
 	app.printNodes([]*wire.NodeStatus{clusterMembershipOf("cn01", "m1", "maas")}, nil, false)
 	if !strings.Contains(out.String(), "cluster registry unreadable") {
-		t.Fatalf("注册表读不到时必须说明：\n%s", out.String())
+		t.Fatalf("must explain when the registry cannot be read:\n%s", out.String())
 	}
 }

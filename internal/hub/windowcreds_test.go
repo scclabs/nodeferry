@@ -35,7 +35,7 @@ func TestBatchCredsIssuesOnce(t *testing.T) {
 			defer wg.Done()
 			got, err := c.getOrIssue(issue, nil)
 			if err != nil {
-				t.Errorf("签发失败: %v", err)
+				t.Errorf("issuance failed: %v", err)
 				return
 			}
 			results[i] = got
@@ -46,14 +46,14 @@ func TestBatchCredsIssuesOnce(t *testing.T) {
 	// 并发下可能有多签（缓存会丢弃多余的），但**落定的那张必须唯一**。
 	for _, c := range results {
 		if c.TokenID != results[0].TokenID || c.Spec.Token != results[0].Spec.Token {
-			t.Fatalf("同一批次拿到了不同的凭据：%+v vs %+v", c, results[0])
+			t.Fatalf("same batch got different credentials: %+v vs %+v", c, results[0])
 		}
 	}
 	if _, ok := c.release(); !ok {
-		t.Fatal("release 应当取到该批次的凭据")
+		t.Fatal("release should return the batch's credentials")
 	}
 	if _, ok := c.release(); ok {
-		t.Fatal("release 必须取走记录，第二次不该再取到")
+		t.Fatal("release must take the record; a second call must not return it")
 	}
 }
 
@@ -66,13 +66,13 @@ func TestBatchCredsDiscardsLoserToken(t *testing.T) {
 		return issuedCred{Cluster: "cluster-b", TokenID: "loser", Spec: contract.JoinSpec{Token: "loser"}}, nil
 	}, func(ic issuedCred) { discarded = append(discarded, ic) })
 	if err != nil {
-		t.Fatalf("不该失败: %v", err)
+		t.Fatalf("should not fail: %v", err)
 	}
 	if got.TokenID != "winner" {
-		t.Fatalf("应当沿用先到的那张，得到 %q", got.TokenID)
+		t.Fatalf("should keep the first-arrived one, got %q", got.TokenID)
 	}
 	if len(discarded) != 1 || discarded[0].TokenID != "loser" {
-		t.Fatalf("多签的那张必须被丢弃（交给调用方删除），得到 %+v", discarded)
+		t.Fatalf("the extra issued credential must be discarded (handed to the caller to delete), got %+v", discarded)
 	}
 }
 
@@ -81,16 +81,16 @@ func TestBatchCredsDoesNotCacheFailure(t *testing.T) {
 	fail := true
 	issue := func() (issuedCred, error) {
 		if fail {
-			return issuedCred{}, errors.New("集群 API 抖了一下")
+			return issuedCred{}, errors.New("cluster API hiccuped")
 		}
 		return issuedCred{TokenID: "tok-2", Spec: contract.JoinSpec{Token: "ok"}}, nil
 	}
 	if _, err := c.getOrIssue(issue, nil); err == nil {
-		t.Fatal("第一次应当失败")
+		t.Fatal("first call should fail")
 	}
 	fail = false
 	if _, err := c.getOrIssue(issue, nil); err != nil {
-		t.Fatalf("失败不该被缓存：第二次应当能重试成功，得到 %v", err)
+		t.Fatalf("failures must not be cached: the second call should retry and succeed, got %v", err)
 	}
 }
 
@@ -100,11 +100,11 @@ func TestJoinSpecSummaryHidesToken(t *testing.T) {
 		CACertHash: "sha256:ff", ServerOverride: "localhost:6443",
 	})
 	if strings.Contains(summary, "abc123") || strings.Contains(summary, "0123456789abcdef") {
-		t.Fatalf("摘要泄露了 token: %q", summary)
+		t.Fatalf("summary leaked the token: %q", summary)
 	}
-	for _, want := range []string{"https://10.0.0.11:6443", "sha256:ff", "localhost:6443", "已隐去"} {
+	for _, want := range []string{"https://10.0.0.11:6443", "sha256:ff", "localhost:6443", "redacted"} {
 		if !strings.Contains(summary, want) {
-			t.Fatalf("摘要缺少 %q: %q", want, summary)
+			t.Fatalf("summary is missing %q: %q", want, summary)
 		}
 	}
 }

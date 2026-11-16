@@ -88,8 +88,8 @@ func (s *Server) pruneTargetNodeBeforeJoin(ctx context.Context, b *batch, d *dec
 			if nodeReady(obj) {
 				// 这条 Ready 的对象一定会挡住 kubeadm（`already exists`）。与其放它进去撞一次，
 				// 不如在这里停下并说清：节点本地凭据还在，修好之后重跑这条命令就能接着走。
-				return fmt.Errorf("目标集群 %s 里这台机器自己的旧登记 %s 删不掉（machineID %s，且它仍是 Ready）："+
-					"kubeadm 会以 `a Node with name … already exists` 拒绝这次 join，先处理掉这条对象再重跑: %w",
+				return fmt.Errorf("this machine's own old registration %s in target cluster %s cannot be deleted (machineID %s, and it is still Ready): "+
+					"kubeadm will reject this join with `a Node with name … already exists`; remove that object first and re-run: %w",
 					b.spec.ToCluster, name, objID, err)
 			}
 			s.log.Warn("stale registration of this machine in target cluster not deleted (not Ready, will not block kubeadm)",
@@ -101,9 +101,9 @@ func (s *Server) pruneTargetNodeBeforeJoin(ctx context.Context, b *batch, d *dec
 		return nil
 	case nodeReady(obj):
 		// 别人的、还活着的同名对象：这是真正的名字撞车，只能人来决定（改名或换机器）。
-		return fmt.Errorf("目标集群 %s 里已有**在运行**的同名 Node %s（它的 machineID=%s，本机=%s）："+
-			"两台机器不能共用一个节点名，join 会以 `a Node with name … already exists` 失败。"+
-			"请人工决定改名或换机器（本工具不删一台活机器的登记）",
+		return fmt.Errorf("target cluster %s already has a **running** Node named %s (its machineID=%s, this machine=%s): "+
+			"two machines cannot share a node name; join will fail with `a Node with name … already exists`. "+
+			"decide manually whether to rename or switch machines (this tool does not delete the registration of a live machine)",
 			b.spec.ToCluster, name, pruneOrUnknown(objID), pruneOrUnknown(own))
 	default:
 		// 别人的、已经不在跑的：kubeadm 不拦它（它只拦 Ready），别人的登记也轮不到我们删。
@@ -231,7 +231,7 @@ func (s *Server) pruneSourceExtras(ctx context.Context, b *batch, n batchNode, n
 func nodeCSRForName(csr certv1.CertificateSigningRequest, name string) bool {
 	want := "system:node:" + name
 	if csr.Spec.Username == want {
-		return true // 有的签发路径直接把身份写在 username 上
+		return true // some issuance paths write the identity directly into username
 	}
 	req, err := parseCertRequest(csr.Spec.Request)
 	if err != nil {
@@ -243,7 +243,7 @@ func nodeCSRForName(csr certv1.CertificateSigningRequest, name string) bool {
 // parseCertRequest 解一份证书请求，PEM 与 DER 都收（真机上两种都出现过）。
 func parseCertRequest(raw []byte) (*x509.CertificateRequest, error) {
 	if len(raw) == 0 {
-		return nil, errors.New("空的证书请求")
+		return nil, errors.New("empty certificate request")
 	}
 	if block, _ := pem.Decode(raw); block != nil {
 		return x509.ParseCertificateRequest(block.Bytes)
@@ -292,7 +292,7 @@ func nodeReady(n *corev1.Node) bool {
 
 func pruneOrUnknown(s string) string {
 	if s == "" {
-		return "(未知)"
+		return "(unknown)"
 	}
 	return s
 }

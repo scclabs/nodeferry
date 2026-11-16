@@ -106,10 +106,10 @@ func buildClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("集群 %q 的登记 kubeconfig 不在 %s：先在执行机上跑 `nodeferry config init <kubeconfig>` "+
-				"把它登记进来（hub 读集群只走登记凭据，不 SSH 到控制面）", name, path)
+			return nil, fmt.Errorf("the registered kubeconfig for cluster %q is not at %s: first run `nodeferry config init <kubeconfig>` on the executor "+
+				"to register it (the hub reads clusters only through registered credentials and does not SSH to the control plane)", name, path)
 		}
-		return nil, fmt.Errorf("读集群 %q 的登记 kubeconfig %s 失败: %w", name, path, err)
+		return nil, fmt.Errorf("failed to read the registered kubeconfig %s for cluster %q: %w", name, path, err)
 	}
 	cli, err := cluster.New(cluster.Options{
 		Name:       name,
@@ -124,7 +124,7 @@ func buildClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
 		Burst: cfg.Limits.APIBurst,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("构造集群 %q 的客户端失败: %w", name, err)
+		return nil, fmt.Errorf("failed to build the client for cluster %q: %w", name, err)
 	}
 	return cli, nil
 }

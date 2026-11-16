@@ -98,7 +98,7 @@ func (a Agent) Validate() error {
 	var errs []error
 	errs = append(errs, a.Log.Validate())
 	if err := validateHostPort("hub", a.Hub); err != nil {
-		errs = append(errs, fmt.Errorf("%w（hub 地址来自 agent.yaml，或首次入网前由 tokenFile 提供）", err))
+		errs = append(errs, fmt.Errorf("%w (the hub address comes from agent.yaml, or from tokenFile before first enrollment)", err))
 	}
 	for _, p := range []struct{ field, path string }{
 		{"trustAnchor.caCert", a.TrustAnchor.CACert},
@@ -115,11 +115,11 @@ func (a Agent) Validate() error {
 	// 指纹是可选项，但填了就必须是合法形态：它是"防止读到错的 CA 文件"的冗余锚，
 	// 形态不对时必须在启动时失败，而不是等到 TLS 握手才报一句看不太懂的错。
 	if fp := strings.TrimSpace(a.TrustAnchor.Fingerprint); fp != "" && !isLowerHex64(fp) {
-		errs = append(errs, fmt.Errorf("trustAnchor.fingerprint %q 不是 64 位小写十六进制（CA 公钥 SPKI DER 的 sha256，见契约 §5）", a.TrustAnchor.Fingerprint))
+		errs = append(errs, fmt.Errorf("trustAnchor.fingerprint %q is not 64 lowercase hex characters (sha256 of the CA public key SPKI DER, see contract §5)", a.TrustAnchor.Fingerprint))
 	}
 	hb := a.Heartbeat.Std()
 	if hb < MinHeartbeat || hb > MaxHeartbeat {
-		errs = append(errs, fmt.Errorf("heartbeat = %s 越界（%s-%s）：心跳 × 3 就是「节点死了多久才被发现」",
+		errs = append(errs, fmt.Errorf("heartbeat = %s out of range (%s-%s): heartbeat × 3 is how long a dead node takes to be detected",
 			a.Heartbeat, MinHeartbeat, MaxHeartbeat))
 	}
 	return errors.Join(errs...)

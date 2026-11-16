@@ -309,7 +309,7 @@ func joinShortHash(hash string) string {
 // 判据读不到（目录不存在等）→ 什么都不做并返回空：判据读不出来时不动手，与别处口径一致。
 func joinEnsureKubeletCACert(d Deps, spec contract.JoinSpec) (string, error) {
 	if strings.TrimSpace(spec.CACertPEM) == "" {
-		return "", nil // 旧 hub 不带这份材料：不动手（正常布局也不需要）
+		return "", nil // old hub does not send this material: do nothing (a normal layout does not need it either)
 	}
 	// 落盘的字节与 hub 下发的一致（只补一个缺失的行尾）：写下去的应当是**同一份**证书，
 	// 不是"我们重新排版过的一份"。
@@ -318,16 +318,16 @@ func joinEnsureKubeletCACert(d Deps, spec contract.JoinSpec) (string, error) {
 		pem += "\n"
 	}
 	if _, ok := d.Node.ReadFile(joinCACertPath); ok {
-		return "", nil // 已经在位：不覆盖现场那一份
+		return "", nil // already in place: do not overwrite the one on the node
 	}
 	// EvalSymlinks 读不出来给空串（与采集那套同源）：空 = 那个目录不在，判据读不到就不动手。
 	pkiReal := d.Node.EvalSymlinks(joinPKIDir)
 	certReal := d.Node.EvalSymlinks(joinCACertDir)
 	if certReal == "" {
-		return "", nil // 判断不了 kubelet 读哪个目录，不猜
+		return "", nil // cannot tell which directory kubelet reads; do not guess
 	}
 	if pkiReal == certReal {
-		return "", nil // 软链布局：kubeadm 会写进 kubelet 读的那个文件
+		return "", nil // symlink layout: kubeadm writes into the file kubelet reads
 	}
 	// 落盘之前先自己核对一遍：这份 CA 必须与本次 join 要用的 CA 指纹一致。不一致说明 hub
 	// 下发了一份自相矛盾的凭据——写下去等于让节点信任一个说不清的 CA，宁可不写、报出来。
@@ -677,7 +677,7 @@ func joinHealthzOK(ctx context.Context) bool {
 	client := &http.Client{
 		Timeout: joinHTTPTimeout,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // 见上：这里只判可达性
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // see above: this only checks reachability
 		},
 	}
 	resp, err := client.Do(req)

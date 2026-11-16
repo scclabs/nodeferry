@@ -152,8 +152,8 @@ func sampleResult(a Action) any {
 		return JoinResult{KubeletConfGenerated: true, NodeRegistered: true}
 	case ActionVerify:
 		return VerifyResult{Checks: []CheckResult{
-			{Name: "ca-fingerprint", OK: true, Detail: "节点 CA = 目标 CA"},
-			{Name: "proxy-upstream", OK: false, Detail: "上游仍含 192.0.2.11"},
+			{Name: "ca-fingerprint", OK: true, Detail: "node CA = target CA"},
+			{Name: "proxy-upstream", OK: false, Detail: "upstream still contains 192.0.2.11"},
 		}}
 	case ActionReset:
 		return ResetResult{Removed: []string{"cluster-a"}, Remaining: []string{"cluster-b"}}

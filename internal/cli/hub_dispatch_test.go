@@ -15,15 +15,15 @@ func TestSplitListToleratesRealWorldInput(t *testing.T) {
 	got := splitList(" 10.0.0.1，10.0.0.2 ,, node-a ,")
 	want := []string{"10.0.0.1", "10.0.0.2", "node-a"}
 	if len(got) != len(want) {
-		t.Fatalf("splitList = %v，期望 %v", got, want)
+		t.Fatalf("splitList = %v, want %v", got, want)
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Fatalf("splitList[%d] = %q，期望 %q", i, got[i], want[i])
+			t.Fatalf("splitList[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
 	if len(splitList("")) != 0 {
-		t.Fatalf("空串应当解析成空列表: %v", splitList(""))
+		t.Fatalf("an empty string should parse to an empty list: %v", splitList(""))
 	}
 }
 
@@ -31,37 +31,37 @@ func TestDispatchActions(t *testing.T) {
 	// 1) 单动作。
 	got, err := dispatchActions("join", "")
 	if err != nil || len(got) != 1 || got[0] != contract.ActionJoin {
-		t.Fatalf("单动作解析错: %v %v", got, err)
+		t.Fatalf("single action parse error: %v %v", got, err)
 	}
 	// 2) 序列，顺序必须原样保留（动作是有序的：窗口内只能向前）。
 	got, err = dispatchActions("", "prep, cutover ,join,verify")
 	if err != nil {
-		t.Fatalf("序列解析失败: %v", err)
+		t.Fatalf("sequence parse failed: %v", err)
 	}
 	want := []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin, contract.ActionVerify}
 	if len(got) != len(want) {
-		t.Fatalf("序列 = %v", got)
+		t.Fatalf("sequence = %v", got)
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Fatalf("序列第 %d 个 = %v，期望 %v（顺序是信息）", i, got[i], want[i])
+			t.Fatalf("sequence item %d = %v, want %v (order is information)", i, got[i], want[i])
 		}
 	}
 	// 3) 两个都不给 = 默认流水线（空列表交给 hub 展开）。
 	if got, err = dispatchActions("", ""); err != nil || got != nil {
-		t.Fatalf("默认应当是空列表（hub 展开成 prep/cutover/join/verify）: %v %v", got, err)
+		t.Fatalf("default should be an empty list (the hub expands to prep/cutover/join/verify): %v %v", got, err)
 	}
 	// 4) 同时给两个 → 用法错误（码 2）。
 	if _, err = dispatchActions("facts", "facts,verify"); err == nil {
-		t.Fatal("--action 与 --actions 同时给应当报用法错误")
+		t.Fatal("--action and --actions together should be a usage error")
 	}
 	// 5) 未知动作 → 用法错误。
 	if _, err = dispatchActions("fly", ""); err == nil {
-		t.Fatal("未知动作应当报用法错误")
+		t.Fatal("an unknown action should be a usage error")
 	}
 	// 6) 只给了逗号 → 用法错误（而不是"跑个空批次"）。
 	if _, err = dispatchActions("", " , "); err == nil {
-		t.Fatal("空序列应当报用法错误")
+		t.Fatal("an empty sequence should be a usage error")
 	}
 }
 

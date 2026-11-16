@@ -27,7 +27,7 @@ func testRegistry(t *testing.T) *registry.Registry {
 	t.Helper()
 	reg, err := registry.New([]registry.Cluster{sampleClusterA, sampleClusterB})
 	if err != nil {
-		t.Fatalf("构造注册表失败: %v", err)
+		t.Fatalf("failed to construct registry: %v", err)
 	}
 	return reg
 }
@@ -48,7 +48,7 @@ func TestLocate(t *testing.T) {
 		wantAction Action
 	}{
 		{
-			name: "已是目标集群的完整成员",
+			name: "already a full member of the target cluster",
 			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "active",
 				ClientCertCN: "system:node:exec-01", ProxyUpstreams: to.ControlPlanes},
 			wantPath:   PathVerifyOnly,
@@ -58,7 +58,7 @@ func TestLocate(t *testing.T) {
 			// 真机 2026-11-14：kubeadm 起 kubelet 失败时只留下 kubelet.conf、没有客户端证书，
 			// kubelet 一直重启（KubeletState 不是 active）。这种节点**不是**完整成员：
 			// 判成完整就只剩只读验收，而验收只会失败，节点停在半途没人能修。
-			name: "半途身份：kubelet.conf 在、客户端证书不在、kubelet 没起来",
+			name: "half-done identity: kubelet.conf present, client cert absent, kubelet not running",
 			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "activating",
 				ProxyUpstreams: to.ControlPlanes},
 			wantPath:   PathNoSource,
@@ -67,14 +67,14 @@ func TestLocate(t *testing.T) {
 		{
 			// 出口：kubelet 在跑说明它已经加载成功了一份客户端身份（证书文件读不到而已）。
 			// 判据读不到不该升级成"给一台健康机器开窗口"——cutover 是破坏性的。
-			name: "证书文件读不到但 kubelet 在跑：仍按完整成员处理",
+			name: "cert file unreadable but kubelet running: still treated as a full member",
 			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "active",
 				ProxyUpstreams: to.ControlPlanes},
 			wantPath:   PathVerifyOnly,
 			wantAction: ActionVerify,
 		},
 		{
-			name:       "已是目标成员、但代理还指着别处：仍算完整成员，交给 verify 抓",
+			name:       "already a target member, but proxy still points elsewhere: still a full member, left for verify to catch",
 			facts:      nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true, KubeletState: "active", ProxyUpstreams: sampleClusterA.ControlPlanes},
 			wantPath:   PathVerifyOnly,
 			wantAction: ActionVerify,
@@ -82,14 +82,14 @@ func TestLocate(t *testing.T) {
 		{
 			// 窗口凭据还在本地 = 上一次 join 没走到收尾。这时必须保留 join：
 			// 它是唯一会删掉那份明文凭据的动作（真机 2026-11-14 的缺陷）。
-			name: "已是完整成员、但本地还留着窗口凭据：保留 join 收尾",
+			name: "already a full member, but window credentials remain locally: keep join to finish",
 			facts: nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: true,
 				KubeletState: "active", ProxyUpstreams: to.ControlPlanes, JoinSpecPresent: true},
 			wantPath:   PathVerifyOnly,
 			wantAction: ActionJoin,
 		},
 		{
-			name:       "干净节点：没有身份、没有代理",
+			name:       "clean node: no identity, no proxy",
 			facts:      nodefacts.Facts{Hostname: "gpu-b1", KubeletState: "inactive"},
 			wantPath:   PathNoSource,
 			wantAction: ActionCutover,
@@ -97,68 +97,68 @@ func TestLocate(t *testing.T) {
 		{
 			// 代理指向目标 ≠ 窗口还能接着走：窗口凭据是 cutover 写下去的，
 			// 它不在（reset 之后就是这样）就必须重开窗口，否则 join 无从下手。
-			name:       "干净节点、代理已指目标、但本地没有窗口凭据：必须重开窗口",
+			name:       "clean node, proxy points to target, but no local window credentials: must reopen the window",
 			facts:      nodefacts.Facts{KubeletState: "inactive", ProxyUpstreams: to.ControlPlanes},
 			wantPath:   PathNoSource,
 			wantAction: ActionCutover,
 		},
 		{
-			name: "干净节点、代理已指目标、窗口凭据在本地：上次中断在窗口内，继续 join",
+			name: "clean node, proxy points to target, window credentials local: last run was interrupted within the window, continue join",
 			facts: nodefacts.Facts{KubeletState: "inactive", ProxyUpstreams: to.ControlPlanes,
 				JoinSpecPresent: true},
 			wantPath:   PathNoSource,
 			wantAction: ActionJoin,
 		},
 		{
-			name:       "只有目标 CA、没有 kubelet.conf（join 半途）、代理未改指",
+			name:       "only target CA, no kubelet.conf (join half-done), proxy not yet repointed",
 			facts:      nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: false, ProxyUpstreams: sampleClusterA.ControlPlanes},
 			wantPath:   PathNoSource,
 			wantAction: ActionCutover,
 		},
 		{
-			name:       "只有目标 CA、代理已指目标：向前做完 join",
+			name:       "only target CA, proxy points to target: finish join forward",
 			facts:      nodefacts.Facts{CAFingerprint: to.CAFingerprint, KubeletConf: false, ProxyUpstreams: to.ControlPlanes},
 			wantPath:   PathNoSource,
 			wantAction: ActionJoin,
 		},
 		{
-			name:       "源集群的活成员：要开窗口",
+			name:       "live member of the source cluster: open a window",
 			facts:      nodefacts.Facts{CAFingerprint: sampleClusterA.CAFingerprint, KubeletConf: true, KubeletState: "active", ProxyUpstreams: sampleClusterA.ControlPlanes},
 			wantPath:   PathSource,
 			wantAction: ActionCutover,
 		},
 		{
-			name:       "源集群半摘除（kubelet 已停、身份已移走）：从现状继续",
+			name:       "source cluster half-removed (kubelet stopped, identity moved away): continue from current state",
 			facts:      nodefacts.Facts{CAFingerprint: sampleClusterA.CAFingerprint, KubeletConf: false, KubeletState: "inactive"},
 			wantPath:   PathSource,
 			wantAction: ActionCutover,
 		},
 		{
-			name:       "陌生 CA + 完整身份：位置不明，不能自动判定",
+			name:       "unfamiliar CA + full identity: location unknown, cannot decide automatically",
 			facts:      nodefacts.Facts{CAFingerprint: unknownCA, KubeletConf: true, KubeletState: "active"},
 			wantPath:   PathAmbiguous,
 			wantAction: "",
 		},
 		{
-			name:       "陌生 CA + 只有残留、代理未改指：清理后重做",
+			name:       "unfamiliar CA + leftovers only, proxy not repointed: clean up and redo",
 			facts:      nodefacts.Facts{CAFingerprint: unknownCA, KubeletConf: false},
 			wantPath:   PathNoSource,
 			wantAction: ActionCutover,
 		},
 		{
-			name:       "陌生 CA + 只有残留、代理已指目标：继续 join",
+			name:       "unfamiliar CA + leftovers only, proxy points to target: continue join",
 			facts:      nodefacts.Facts{CAFingerprint: unknownCA, KubeletConf: false, ProxyUpstreams: to.ControlPlanes},
 			wantPath:   PathNoSource,
 			wantAction: ActionJoin,
 		},
 		{
-			name:       "代理只覆盖部分目标控制面：不算已指目标",
+			name:       "proxy covers only part of the target control plane: does not count as pointing to target",
 			facts:      nodefacts.Facts{ProxyUpstreams: []string{to.ControlPlanes[0]}},
 			wantPath:   PathNoSource,
 			wantAction: ActionCutover,
 		},
 		{
-			name:       "代理同时指着目标与旧集群：不算已指目标",
+			name:       "proxy points to both target and old cluster: does not count as pointing to target",
 			facts:      nodefacts.Facts{ProxyUpstreams: []string{sampleClusterA.ControlPlanes[0], to.ControlPlanes[0], to.ControlPlanes[1]}},
 			wantPath:   PathNoSource,
 			wantAction: ActionCutover,
@@ -169,17 +169,17 @@ func TestLocate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Locate(tc.facts, reg, to)
 			if got.Path != tc.wantPath {
-				t.Errorf("路径是 %q，期望 %q（原因：%s）", got.Path, tc.wantPath, got.Reason)
+				t.Errorf("path is %q, want %q (reason: %s)", got.Path, tc.wantPath, got.Reason)
 			}
 			if got.NextAction != tc.wantAction {
-				t.Errorf("下一步是 %q，期望 %q（原因：%s）", got.NextAction, tc.wantAction, got.Reason)
+				t.Errorf("next action is %q, want %q (reason: %s)", got.NextAction, tc.wantAction, got.Reason)
 			}
 			if got.Reason == "" {
-				t.Error("结论必须带一句能照抄进日志/报告的原因")
+				t.Error("the conclusion must include a reason that can be copied into logs/reports")
 			}
 			// 纯函数：同样输入必须同样输出（不读时钟、不读环境、不留状态）。
 			if again := Locate(tc.facts, reg, to); again != got {
-				t.Errorf("两次调用结论不同：%+v vs %+v", got, again)
+				t.Errorf("two calls gave different conclusions: %+v vs %+v", got, again)
 			}
 		})
 	}
@@ -191,6 +191,6 @@ func TestLocateRequiresUnambiguousOwnership(t *testing.T) {
 	dup := sampleClusterA
 	dup.Name = "cluster-c"
 	if _, err := registry.New([]registry.Cluster{sampleClusterA, dup}); err == nil {
-		t.Fatal("两套集群共用 CA 指纹应当被拒绝：否则'这台节点属于谁'无法判定")
+		t.Fatal("two clusters sharing a CA fingerprint should be rejected: otherwise 'which cluster this node belongs to' cannot be determined")
 	}
 }

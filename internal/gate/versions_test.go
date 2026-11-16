@@ -34,14 +34,14 @@ func TestParseVersion(t *testing.T) {
 	for _, tc := range cases {
 		got, ok := parseVersion(tc.in)
 		if ok != tc.ok || got.Major != tc.maj || got.Minor != tc.min || got.Patch != tc.patch {
-			t.Errorf("parseVersion(%q) = (%+v,%v)，期望 (%d,%d,%d,%v)", tc.in, got, ok, tc.maj, tc.min, tc.patch, tc.ok)
+			t.Errorf("parseVersion(%q) = (%+v,%v), want (%d,%d,%d,%v)", tc.in, got, ok, tc.maj, tc.min, tc.patch, tc.ok)
 		}
 	}
 }
 
 func TestSupportedRangeText(t *testing.T) {
 	if got := supportedRangeText(); got != "1.34–1.36" {
-		t.Fatalf("支持区间文案 = %q", got)
+		t.Fatalf("supported range text = %q", got)
 	}
 }
 
@@ -52,10 +52,10 @@ func TestCheckVersionsBlocksOutOfRange(t *testing.T) {
 		contain string
 		wantSub string
 	}{
-		{"kubelet 不在支持区间", "v1.33.9", "2.1.4", "not within the supported k8s range"},
-		{"读不到 kubelet 版本", "", "2.1.4", "cannot read node kubelet version"},
-		{"kubelet 版本读得懂但不合法", "v1", "2.1.4", "cannot read node kubelet version"},
-		{"containerd 低于 2.0.0", "v1.36.4", "1.7.24", "is below 2.0.0"},
+		{"kubelet outside supported range", "v1.33.9", "2.1.4", "not within the supported k8s range"},
+		{"cannot read kubelet version", "", "2.1.4", "cannot read node kubelet version"},
+		{"kubelet version parseable but invalid", "v1", "2.1.4", "cannot read node kubelet version"},
+		{"containerd below 2.0.0", "v1.36.4", "1.7.24", "is below 2.0.0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -77,10 +77,10 @@ func TestCheckVersionsMissingContainerdIsOnlyANote(t *testing.T) {
 	f.ContainerdVersion = ""
 	problems, notes, _ := runGates(f, "192.0.2.21")
 	if len(problems) != 0 {
-		t.Fatalf("containerd 版本读不到不该阻断，实际: %#v", problems)
+		t.Fatalf("unreadable containerd version must not block, got: %#v", problems)
 	}
 	if !containsSub(notes, "containerd") {
-		t.Fatalf("应当提示没核对 containerd 基线，实际: %#v", notes)
+		t.Fatalf("should notice that the containerd baseline was not verified, got: %#v", notes)
 	}
 }
 
@@ -94,7 +94,7 @@ func TestCheckVersionsMissingContainerdIsOnlyANote(t *testing.T) {
 func TestSupportedRangeMatchesDoc(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "compatibility.md"))
 	if err != nil {
-		t.Fatalf("读不到 docs/compatibility.md: %v", err)
+		t.Fatalf("cannot read docs/compatibility.md: %v", err)
 	}
 	reMinor := regexp.MustCompile(`1\.(\d+)`)
 	// 只看"支持矩阵"这一节：文档后面还有 GPU Operator 的兼容表，行格式不同。
@@ -114,7 +114,7 @@ func TestSupportedRangeMatchesDoc(t *testing.T) {
 		}
 		cells := strings.Split(line, "|")
 		if len(cells) < 8 {
-			t.Fatalf("支持矩阵行格式不合预期: %s", line)
+			t.Fatalf("support matrix row format unexpected: %s", line)
 		}
 		k8sCell := cells[2]
 		statusCell := cells[7]
@@ -122,7 +122,7 @@ func TestSupportedRangeMatchesDoc(t *testing.T) {
 		for _, m := range reMinor.FindAllStringSubmatch(k8sCell, -1) {
 			n, err := strconv.Atoi(m[1])
 			if err != nil {
-				t.Fatalf("解析文档里的 minor 失败: %v", err)
+				t.Fatalf("failed to parse minor in doc: %v", err)
 			}
 			if isReject {
 				rejected[n] = true
@@ -132,20 +132,20 @@ func TestSupportedRangeMatchesDoc(t *testing.T) {
 		}
 	}
 	if len(accepted) == 0 {
-		t.Fatal("docs/compatibility.md 的支持矩阵里找不到任何被接受的 k8s minor")
+		t.Fatal("no accepted k8s minor found in the support matrix of docs/compatibility.md")
 	}
 	for _, m := range supportedK8sMinors {
 		if !accepted[m] {
-			t.Errorf("代码接受 1.%d，但文档没有对应的支持行", m)
+			t.Errorf("code accepts 1.%d, but the doc has no matching support row", m)
 		}
 		if rejected[m] {
-			t.Errorf("代码接受 1.%d，但文档把它列为拒绝", m)
+			t.Errorf("code accepts 1.%d, but the doc lists it as rejected", m)
 		}
 	}
 	// 区间的两端之外必须被文档拒绝；代码一旦放宽区间，这里就会失败。
 	for _, m := range []int{supportedK8sMinors[0] - 1, supportedK8sMinors[len(supportedK8sMinors)-1] + 1} {
 		if !rejected[m] {
-			t.Errorf("文档应把 1.%d 列为拒绝（代码当前区间 %s）", m, supportedRangeText())
+			t.Errorf("doc should list 1.%d as rejected (current code range %s)", m, supportedRangeText())
 		}
 	}
 }

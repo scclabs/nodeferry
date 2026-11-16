@@ -27,24 +27,24 @@ func TestDropForDecisionTrimsActions(t *testing.T) {
 		wantDrop []contract.Action
 	}{
 		{
-			name:     "已是目标集群成员：窗口动作与 prep 全部裁掉",
-			loc:      contract.LocateResult{Path: contract.PathVerifyOnly, NextAction: contract.ActionVerify, Reason: "已是成员"},
+			name:     "already a target cluster member: trim all window actions and prep",
+			loc:      contract.LocateResult{Path: contract.PathVerifyOnly, NextAction: contract.ActionVerify, Reason: "already a member"},
 			wantDrop: []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin},
 		},
 		{
 			// 完整成员 + 本地还留着窗口凭据：join 必须保住（它负责删凭据），cutover/prep 照裁。
-			name:     "完整成员但凭据未清：保住 join 收尾",
-			loc:      contract.LocateResult{Path: contract.PathVerifyOnly, NextAction: contract.ActionJoin, Reason: "凭据还在"},
+			name:     "full member but credentials not cleared: keep join to finish",
+			loc:      contract.LocateResult{Path: contract.PathVerifyOnly, NextAction: contract.ActionJoin, Reason: "credentials still present"},
 			wantDrop: []contract.Action{contract.ActionPrep, contract.ActionCutover},
 		},
 		{
-			name:     "中断在窗口内：只裁掉 cutover（向前走完 join）",
-			loc:      contract.LocateResult{Path: contract.PathNoSource, NextAction: contract.ActionJoin, Reason: "代理已改指"},
+			name:     "interrupted inside the window: trim only cutover (move forward to finish join)",
+			loc:      contract.LocateResult{Path: contract.PathNoSource, NextAction: contract.ActionJoin, Reason: "proxy already repointed"},
 			wantDrop: []contract.Action{contract.ActionCutover},
 		},
 		{
-			name:     "有源集群：什么都不裁",
-			loc:      contract.LocateResult{Path: contract.PathSource, NextAction: contract.ActionCutover, Reason: "属于源集群"},
+			name:     "has a source cluster: trim nothing",
+			loc:      contract.LocateResult{Path: contract.PathSource, NextAction: contract.ActionCutover, Reason: "belongs to the source cluster"},
 			wantDrop: nil,
 		},
 	}
@@ -60,7 +60,7 @@ func TestDropForDecisionTrimsActions(t *testing.T) {
 					}
 				}
 				if got != want {
-					t.Fatalf("动作 %s 是否被裁 = %v，期望 %v（%v）", a, got, want, drop)
+					t.Fatalf("action %s trimmed = %v, expected %v (%v)", a, got, want, drop)
 				}
 			}
 		})
@@ -71,13 +71,13 @@ func TestDropForDecisionOnlyTouchesPresentActions(t *testing.T) {
 	// 动作序列里没有的动作不该出现在裁剪表里：裁剪表是"这批不派发什么"，
 	// 凭空多一条会让审计日志里的人以为"hub 考虑过这个动作"。
 	drop := dropForDecision(
-		contract.LocateResult{Path: contract.PathVerifyOnly, NextAction: contract.ActionVerify, Reason: "已是成员"},
+		contract.LocateResult{Path: contract.PathVerifyOnly, NextAction: contract.ActionVerify, Reason: "already a member"},
 		[]contract.Action{contract.ActionCutover, contract.ActionVerify})
 	if len(drop) != 1 {
-		t.Fatalf("裁剪表 = %v，期望只有 cutover", drop)
+		t.Fatalf("trim table = %v, expected only cutover", drop)
 	}
 	if _, ok := drop[contract.ActionJoin]; ok {
-		t.Fatal("序列里没有 join，不该出现 join")
+		t.Fatal("no join in the sequence; join must not appear")
 	}
 }
 
@@ -99,19 +99,19 @@ func TestLocateAmbiguousIsSkippedNotGuessed(t *testing.T) {
 		Actions: []wire.Action{wire.Action_PREP, wire.Action_CUTOVER, wire.Action_JOIN},
 	})
 	if snap.GetState() != "skipped" {
-		t.Fatalf("全部节点被跳过时批次状态应当是 skipped，实际 %q（%+v）", snap.GetState(), snap.GetNodes())
+		t.Fatalf("batch state should be skipped when all nodes are skipped, got %q (%+v)", snap.GetState(), snap.GetNodes())
 	}
 	n := snap.GetNodes()[0]
 	if n.GetState() != "skipped" {
-		t.Fatalf("节点状态 = %q，期望 skipped", n.GetState())
+		t.Fatalf("node state = %q, expected skipped", n.GetState())
 	}
 	if !contains(n.GetReason(), "not in the registry") {
-		t.Fatalf("跳过原因要能自解释: %q", n.GetReason())
+		t.Fatalf("the skip reason must be self-explanatory: %q", n.GetReason())
 	}
 	// 关键：**一个写入类动作都不许派发**（判不了就不许动手）。
 	for _, a := range []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin} {
 		if got := agent.callCount(a); got != 0 {
-			t.Fatalf("%s 被派发了 %d 次：判不了的时候不许动手", a, got)
+			t.Fatalf("%s was dispatched %d times: do not act when the outcome cannot be determined", a, got)
 		}
 	}
 }
@@ -124,7 +124,7 @@ func TestGateProblemsStopBeforeAnyWindow(t *testing.T) {
 	f.connectAgent(t, ctx, agent)
 	// 门禁给出两条问题：这台机器的形态不合格，必须失败并说清问题，且不许开窗口。
 	f.srv.gateFails = func(nodefacts.Facts, string) []string {
-		return []string{"节点上 containerd 不是 active", "缺少 /etc/cni/net.d"}
+		return []string{"containerd on the node is not active", "missing /etc/cni/net.d"}
 	}
 	stubSourceCluster(f)
 
@@ -134,14 +134,14 @@ func TestGateProblemsStopBeforeAnyWindow(t *testing.T) {
 		Actions: []wire.Action{wire.Action_CUTOVER, wire.Action_JOIN},
 	})
 	if snap.GetState() != "failed" {
-		t.Fatalf("门禁不合格时批次必须失败，实际 %q", snap.GetState())
+		t.Fatalf("batch must fail when the gate is not satisfied, got %q", snap.GetState())
 	}
 	n := snap.GetNodes()[0]
-	if !contains(n.GetReason(), "containerd 不是 active") || !contains(n.GetReason(), "/etc/cni/net.d") {
-		t.Fatalf("失败原因必须列出全部问题: %q", n.GetReason())
+	if !contains(n.GetReason(), "containerd on the node is not active") || !contains(n.GetReason(), "/etc/cni/net.d") {
+		t.Fatalf("the failure reason must list every problem: %q", n.GetReason())
 	}
 	if got := agent.callCount(contract.ActionCutover); got != 0 {
-		t.Fatalf("门禁不合格时不许派发 cutover，实际 %d 次", got)
+		t.Fatalf("do not dispatch cutover when the gate is not satisfied, got %d times", got)
 	}
 }
 
@@ -162,16 +162,16 @@ func TestVerifyOnlyBatchRunsNoWindowAction(t *testing.T) {
 		Actions: []wire.Action{wire.Action_PREP, wire.Action_CUTOVER, wire.Action_JOIN, wire.Action_VERIFY},
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("只该验收的机器应当走完 verify 并成功，实际 %q（%+v）", snap.GetState(), snap.GetNodes())
+		t.Fatalf("a verify-only machine should finish verify and succeed, got %q (%+v)", snap.GetState(), snap.GetNodes())
 	}
 	// 裁掉的动作一次都不该被派发，verify 必须跑。
 	for _, a := range []contract.Action{contract.ActionPrep, contract.ActionCutover, contract.ActionJoin} {
 		if got := agent.callCount(a); got != 0 {
-			t.Fatalf("%s 被派发了 %d 次：已是目标集群成员的机器不该再被拆一遍", a, got)
+			t.Fatalf("%s was dispatched %d times: a machine that is already a target cluster member must not be split again", a, got)
 		}
 	}
 	if got := agent.callCount(contract.ActionVerify); got != 1 {
-		t.Fatalf("verify 应当跑 1 次，实际 %d 次", got)
+		t.Fatalf("verify should run once, got %d times", got)
 	}
 }
 
@@ -182,7 +182,7 @@ func TestReadOnlyBatchSkipsTheDecisionPass(t *testing.T) {
 	agent := newRecordingAgent()
 	f.connectAgent(t, ctx, agent)
 	// 门禁**故意**判不合格：只读批次不做决策拍，因此这道门禁根本不该被问到。
-	f.srv.gateFails = func(nodefacts.Facts, string) []string { return []string{"不该被问到"} }
+	f.srv.gateFails = func(nodefacts.Facts, string) []string { return []string{"should not be asked"} }
 
 	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
 		FromCluster: "cluster-a", ToCluster: "cluster-b",
@@ -190,10 +190,10 @@ func TestReadOnlyBatchSkipsTheDecisionPass(t *testing.T) {
 		Actions: []wire.Action{wire.Action_FACTS},
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("只读批次应当成功，实际 %q", snap.GetState())
+		t.Fatalf("read-only batch should succeed, got %q", snap.GetState())
 	}
 	if got := agent.callCount(contract.ActionFacts); got != 1 {
-		t.Fatalf("facts 应当只跑 1 次（决策拍不参与只读批次），实际 %d 次", got)
+		t.Fatalf("facts should run only once (the decision phase does not take part in read-only batches), got %d times", got)
 	}
 }
 
@@ -215,7 +215,7 @@ func TestDecisionDoesNotDoubleCountFacts(t *testing.T) {
 		Actions: []wire.Action{wire.Action_FACTS, wire.Action_PREP, wire.Action_CUTOVER, wire.Action_JOIN},
 	})
 	if snap.GetState() != "succeeded" {
-		t.Fatalf("批次应当成功，实际 %q（%+v）", snap.GetState(), snap.GetNodes())
+		t.Fatalf("batch should succeed, got %q (%+v)", snap.GetState(), snap.GetNodes())
 	}
 	var factsEntries int
 	for _, a := range snap.GetNodes()[0].GetActions() {
@@ -224,11 +224,11 @@ func TestDecisionDoesNotDoubleCountFacts(t *testing.T) {
 		}
 	}
 	if factsEntries != 1 {
-		t.Fatalf("facts 在进度里出现了 %d 条，期望 1 条", factsEntries)
+		t.Fatalf("facts appeared %d times in progress, expected 1", factsEntries)
 	}
 	// 节点侧也只该被派发一次 facts（同一个 actionId）。
 	if got := agent.callCount(contract.ActionFacts); got != 1 {
-		t.Fatalf("facts 派发 %d 次，期望 1 次", got)
+		t.Fatalf("facts dispatched %d times, expected 1", got)
 	}
 }
 
@@ -250,19 +250,19 @@ func TestUnregisteredTargetClusterIsRejectedAtSubmit(t *testing.T) {
 		ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
 	})
 	if err != nil {
-		t.Fatalf("Submit 不该以 RPC 错误失败: %v", err)
+		t.Fatalf("Submit must not fail with an RPC error: %v", err)
 	}
 	if resp.GetAccepted() != 0 || resp.GetBatchId() != "" {
-		t.Fatalf("目标集群不在注册表里时应当整批拒绝: %+v", resp)
+		t.Fatalf("the whole batch should be rejected when the target cluster is not in the registry: %+v", resp)
 	}
 	if !contains(resp.GetSkipped()[0].GetReason(), "unknown cluster") {
-		t.Fatalf("拒绝原因要指向注册表: %q", resp.GetSkipped()[0].GetReason())
+		t.Fatalf("the rejection reason must point to the registry: %q", resp.GetSkipped()[0].GetReason())
 	}
 	if len(f.srv.batches.list()) != 0 {
-		t.Fatal("整批拒绝不该产生批次")
+		t.Fatal("a whole-batch rejection must not create a batch")
 	}
 	if got := agent.callCount(contract.ActionFacts); got != 0 {
-		t.Fatalf("整批拒绝时不该派发任何动作，实际 facts %d 次", got)
+		t.Fatalf("a whole-batch rejection must not dispatch any action, facts dispatched %d times", got)
 	}
 }
 

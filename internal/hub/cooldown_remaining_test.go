@@ -23,21 +23,21 @@ func TestCooldownRemainingBoundaries(t *testing.T) {
 		age  time.Duration
 		want *int64 // nil = 不该有字段
 	}{
-		{"刚搬来 1 分钟：还剩 119 分钟", time.Minute, ptr(int64(119 * 60))},
-		{"还差 0.4 秒：向上取整为 1 秒（不能显示成 0）", cooldown - 400*time.Millisecond, ptr(1)},
-		{"正好 2h：冷却已过（age >= cooldown），不是 0", cooldown, nil},
-		{"超过 2h：已过，不是负数也不是 0", cooldown + time.Minute, nil},
+		{"just moved 1 minute ago: 119 minutes left", time.Minute, ptr(int64(119 * 60))},
+		{"0.4 seconds left: rounded up to 1 second (must not display as 0)", cooldown - 400*time.Millisecond, ptr(1)},
+		{"exactly 2h: cooldown has passed (age >= cooldown), not 0", cooldown, nil},
+		{"over 2h: already passed, neither negative nor 0", cooldown + time.Minute, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := cooldownRemainingOf(node(tc.age), cooldown, now)
 			switch {
 			case tc.want == nil && got != nil:
-				t.Fatalf("期望 nil（冷却已过），实际 %d", *got)
+				t.Fatalf("expected nil (cooldown passed), got %d", *got)
 			case tc.want != nil && got == nil:
-				t.Fatalf("期望 %d，实际 nil", *tc.want)
+				t.Fatalf("expected %d, got nil", *tc.want)
 			case tc.want != nil && *got != *tc.want:
-				t.Fatalf("剩余秒数 = %d，期望 %d", *got, *tc.want)
+				t.Fatalf("remaining seconds = %d, expected %d", *got, *tc.want)
 			}
 		})
 	}
@@ -46,10 +46,10 @@ func TestCooldownRemainingBoundaries(t *testing.T) {
 func TestCooldownRemainingNilWithoutNodeOrCooldown(t *testing.T) {
 	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
 	if got := cooldownRemainingOf(nil, 2*time.Hour, now); got != nil {
-		t.Errorf("没有 Node 对象时应为 nil，实际 %d", *got)
+		t.Errorf("should be nil when there is no Node object, got %d", *got)
 	}
 	if got := cooldownRemainingOf(nodeAt("cn01", "192.0.2.1", now, time.Minute), 0, now); got != nil {
-		t.Errorf("冷却为 0（不设冷却）时应为 nil，实际 %d", *got)
+		t.Errorf("should be nil when cooldown is 0 (no cooldown), got %d", *got)
 	}
 }
 
@@ -64,13 +64,13 @@ func TestMovableAndRemainingAgreeOnCooldown(t *testing.T) {
 	}
 	n, movable, reason := f.movable(t, true)
 	if movable != MovableNo || !strings.Contains(reason, "cooldown") {
-		t.Fatalf("冷却中应为 no 且原因点明冷却：movable=%q reason=%q", movable, reason)
+		t.Fatalf("during cooldown movable should be no and the reason should name the cooldown: movable=%q reason=%q", movable, reason)
 	}
 	if n.CooldownRemainingSeconds == nil {
-		t.Fatalf("冷却中必须带剩余秒数（movable=no）")
+		t.Fatalf("during cooldown the remaining seconds must be included (movable=no)")
 	}
 	if got := n.GetCooldownRemainingSeconds(); got <= 0 || got > int64((2*time.Hour)/time.Second) {
-		t.Errorf("剩余秒数 = %d，应落在 (0, 2h]", got)
+		t.Errorf("remaining seconds = %d, should fall in (0, 2h]", got)
 	}
 }
 
@@ -85,10 +85,10 @@ func TestNoRemainingFieldWhenMovableYes(t *testing.T) {
 	}
 	n, movable, _ := f.movable(t, true)
 	if movable != MovableYes {
-		t.Fatalf("冷却已过应为 yes，实际 %q", movable)
+		t.Fatalf("after cooldown movable should be yes, got %q", movable)
 	}
 	if n.CooldownRemainingSeconds != nil {
-		t.Fatalf("movable=yes 时不得带剩余秒数（否则 CLI 会显示矛盾的状态），实际 %d", n.GetCooldownRemainingSeconds())
+		t.Fatalf("movable=yes must not carry remaining seconds (or the CLI would show a contradictory state), got %d", n.GetCooldownRemainingSeconds())
 	}
 }
 
@@ -97,7 +97,7 @@ func TestNoRemainingFieldWithoutMovableJudgement(t *testing.T) {
 	f.onlineWithIdentity(t, nil)
 	n, _, _ := f.movable(t, false)
 	if n.CooldownRemainingSeconds != nil {
-		t.Fatalf("没有要求判可迁移（with_movable=false）时不应有剩余秒数")
+		t.Fatalf("when movability was not requested (with_movable=false) there must be no remaining seconds")
 	}
 }
 

@@ -26,17 +26,17 @@ func TestCanonicalMachineID(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{"小写 32 位原样通过", "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef", false},
-		{"大写转小写", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcdef", false},
-		{"UUID 形态去掉连字符", "01234567-89AB-CDEF-0123-456789ABCDEF", "0123456789abcdef0123456789abcdef", false},
-		{"去掉末尾换行（/etc/machine-id 的真实长相）", "0123456789abcdef0123456789abcdef\n", "0123456789abcdef0123456789abcdef", false},
-		{"去掉首尾与中间空白", " 01234567 89ab\tcdef 0123456789abcdef \n", "0123456789abcdef0123456789abcdef", false},
-		{"空串报错", "", "", true},
-		{"全空白报错", " \n\t ", "", true},
-		{"31 位报错（复制被截断）", "0123456789abcdef0123456789abcde", "", true},
-		{"33 位报错（多带了一个字符）", "0123456789abcdef0123456789abcdef0", "", true},
-		{"非十六进制字符报错", "0123456789abcdef0123456789abcdeg", "", true},
-		{"hostname 形状报错（读错了文件）", "gpu-b2", "", true},
+		{"32 lowercase chars pass unchanged", "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef", false},
+		{"uppercase to lowercase", "0123456789ABCDEF0123456789ABCDEF", "0123456789abcdef0123456789abcdef", false},
+		{"UUID form with hyphens removed", "01234567-89AB-CDEF-0123-456789ABCDEF", "0123456789abcdef0123456789abcdef", false},
+		{"trailing newline stripped (real /etc/machine-id form)", "0123456789abcdef0123456789abcdef\n", "0123456789abcdef0123456789abcdef", false},
+		{"leading, trailing and inner whitespace stripped", " 01234567 89ab\tcdef 0123456789abcdef \n", "0123456789abcdef0123456789abcdef", false},
+		{"empty string: error", "", "", true},
+		{"all-whitespace: error", " \n\t ", "", true},
+		{"31 chars rejected (truncated copy)", "0123456789abcdef0123456789abcde", "", true},
+		{"33 chars rejected (one extra char)", "0123456789abcdef0123456789abcdef0", "", true},
+		{"non-hex char: error", "0123456789abcdef0123456789abcdeg", "", true},
+		{"hostname-shaped value rejected (wrong file read)", "gpu-b2", "", true},
 	}
 
 	for _, tc := range cases {
@@ -44,15 +44,15 @@ func TestCanonicalMachineID(t *testing.T) {
 			got, err := CanonicalMachineID(tc.in)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatalf("CanonicalMachineID(%q) 应当报错，却返回 %q", tc.in, got)
+					t.Fatalf("CanonicalMachineID(%q) should fail, but returned %q", tc.in, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("CanonicalMachineID(%q) 应当通过，却报错: %v", tc.in, err)
+				t.Fatalf("CanonicalMachineID(%q) should pass, but failed: %v", tc.in, err)
 			}
 			if got != tc.want {
-				t.Fatalf("CanonicalMachineID(%q) = %q，期望 %q", tc.in, got, tc.want)
+				t.Fatalf("CanonicalMachineID(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}
@@ -65,14 +65,14 @@ func TestCanonicalMachineID(t *testing.T) {
 func TestCanonicalMachineIDIsIdempotent(t *testing.T) {
 	once, err := CanonicalMachineID("01234567-89AB-CDEF-0123-456789ABCDEF")
 	if err != nil {
-		t.Fatalf("首次规范化失败: %v", err)
+		t.Fatalf("first normalization failed: %v", err)
 	}
 	twice, err := CanonicalMachineID(once)
 	if err != nil {
-		t.Fatalf("二次规范化失败: %v", err)
+		t.Fatalf("second normalization failed: %v", err)
 	}
 	if once != twice {
-		t.Fatalf("规范化不是幂等的：第一次 %q，第二次 %q", once, twice)
+		t.Fatalf("normalization is not idempotent: first %q, second %q", once, twice)
 	}
 }
 
@@ -80,10 +80,10 @@ func TestCanonicalMachineIDIsIdempotent(t *testing.T) {
 func TestDefaultPaths(t *testing.T) {
 	p := DefaultPaths()
 	if p.MachineIDFile != "/etc/machine-id" {
-		t.Errorf("MachineIDFile = %q，期望 /etc/machine-id", p.MachineIDFile)
+		t.Errorf("MachineIDFile = %q, want /etc/machine-id", p.MachineIDFile)
 	}
 	if p.ProductUUIDFile != "/sys/class/dmi/id/product_uuid" {
-		t.Errorf("ProductUUIDFile = %q，期望 /sys/class/dmi/id/product_uuid", p.ProductUUIDFile)
+		t.Errorf("ProductUUIDFile = %q, want /sys/class/dmi/id/product_uuid", p.ProductUUIDFile)
 	}
 }
 
@@ -92,7 +92,7 @@ func TestDefaultPaths(t *testing.T) {
 // 为什么不碰真机的 /etc/machine-id：那会把测试结果绑在跑测试的这台机器上
 // （CI 容器里它常常是空的），而且"回退"这一半根本触发不到。
 func TestReadMachineID(t *testing.T) {
-	t.Run("machine-id 与 product_uuid 都在时优先 machine-id", func(t *testing.T) {
+	t.Run("machine-id preferred when both machine-id and product_uuid exist", func(t *testing.T) {
 		dir := t.TempDir()
 		midPath := filepath.Join(dir, "machine-id")
 		uuidPath := filepath.Join(dir, "product_uuid")
@@ -101,44 +101,44 @@ func TestReadMachineID(t *testing.T) {
 
 		got, err := Paths{MachineIDFile: midPath, ProductUUIDFile: uuidPath}.ReadMachineID()
 		if err != nil {
-			t.Fatalf("两个来源都可用时不应报错: %v", err)
+			t.Fatalf("no error when both sources are available: %v", err)
 		}
 		if got != testMachineID {
-			t.Fatalf("应取 machine-id 的规范化值 %q，实际 %q", testMachineID, got)
+			t.Fatalf("should take the normalized machine-id %q, got %q", testMachineID, got)
 		}
 	})
 
-	t.Run("machine-id 缺失时回退 product_uuid", func(t *testing.T) {
+	t.Run("fall back to product_uuid when machine-id is missing", func(t *testing.T) {
 		dir := t.TempDir()
 		uuidPath := filepath.Join(dir, "product_uuid")
 		writeTestFile(t, uuidPath, testMachineID2)
 
-		got, err := Paths{MachineIDFile: filepath.Join(dir, "不存在"), ProductUUIDFile: uuidPath}.ReadMachineID()
+		got, err := Paths{MachineIDFile: filepath.Join(dir, "missing"), ProductUUIDFile: uuidPath}.ReadMachineID()
 		if err != nil {
-			t.Fatalf("machine-id 缺失时应回退而不是报错: %v", err)
+			t.Fatalf("missing machine-id should fall back, not error: %v", err)
 		}
 		if got != testMachineID2 {
-			t.Fatalf("应回退到 product_uuid 的值 %q，实际 %q", testMachineID2, got)
+			t.Fatalf("should fall back to the product_uuid value %q, got %q", testMachineID2, got)
 		}
 	})
 
-	t.Run("machine-id 内容非法时回退 product_uuid", func(t *testing.T) {
+	t.Run("fall back to product_uuid when machine-id content is invalid", func(t *testing.T) {
 		dir := t.TempDir()
 		midPath := filepath.Join(dir, "machine-id")
 		uuidPath := filepath.Join(dir, "product_uuid")
-		writeTestFile(t, midPath, "gpu-b2\n") // 容器里常见：machine-id 被写成主机名
+		writeTestFile(t, midPath, "gpu-b2\n") // common in containers: machine-id written as the hostname
 		writeTestFile(t, uuidPath, "FEDCBA98-7654-3210-FEDC-BA9876543210\n")
 
 		got, err := Paths{MachineIDFile: midPath, ProductUUIDFile: uuidPath}.ReadMachineID()
 		if err != nil {
-			t.Fatalf("machine-id 非法时应回退而不是报错: %v", err)
+			t.Fatalf("invalid machine-id should fall back, not error: %v", err)
 		}
 		if got != testMachineID2 {
-			t.Fatalf("应回退到规范化后的 product_uuid %q，实际 %q", testMachineID2, got)
+			t.Fatalf("should fall back to the normalized product_uuid %q, got %q", testMachineID2, got)
 		}
 	})
 
-	t.Run("machine-id 是空文件时回退", func(t *testing.T) {
+	t.Run("fall back when machine-id is an empty file", func(t *testing.T) {
 		dir := t.TempDir()
 		midPath := filepath.Join(dir, "machine-id")
 		uuidPath := filepath.Join(dir, "product_uuid")
@@ -147,45 +147,45 @@ func TestReadMachineID(t *testing.T) {
 
 		got, err := Paths{MachineIDFile: midPath, ProductUUIDFile: uuidPath}.ReadMachineID()
 		if err != nil {
-			t.Fatalf("空 machine-id 时应回退: %v", err)
+			t.Fatalf("empty machine-id should fall back: %v", err)
 		}
 		if got != testMachineID {
-			t.Fatalf("应回退到 product_uuid %q，实际 %q", testMachineID, got)
+			t.Fatalf("should fall back to product_uuid %q, got %q", testMachineID, got)
 		}
 	})
 
-	t.Run("未配置的路径被跳过而不是当默认路径读", func(t *testing.T) {
+	t.Run("unset paths are skipped instead of read as defaults", func(t *testing.T) {
 		dir := t.TempDir()
 		uuidPath := filepath.Join(dir, "product_uuid")
 		writeTestFile(t, uuidPath, testMachineID2)
 
 		got, err := Paths{MachineIDFile: "", ProductUUIDFile: uuidPath}.ReadMachineID()
 		if err != nil {
-			t.Fatalf("MachineIDFile 未配置时应跳过并读 product_uuid: %v", err)
+			t.Fatalf("when MachineIDFile is unset, should skip and read product_uuid: %v", err)
 		}
 		if got != testMachineID2 {
-			t.Fatalf("应读到 %q，实际 %q", testMachineID2, got)
+			t.Fatalf("should read %q, got %q", testMachineID2, got)
 		}
 	})
 
-	t.Run("两个来源都拿不到时报错且指出两个路径", func(t *testing.T) {
+	t.Run("error when both sources are unavailable, naming both paths", func(t *testing.T) {
 		dir := t.TempDir()
 		midPath := filepath.Join(dir, "machine-id")
 		uuidPath := filepath.Join(dir, "product_uuid")
 
 		_, err := Paths{MachineIDFile: midPath, ProductUUIDFile: uuidPath}.ReadMachineID()
 		if err == nil {
-			t.Fatal("两个来源都缺失时必须报错（契约：绝不生成随机值）")
+			t.Fatal("both sources missing must error (contract: never generate a random value)")
 		}
 		msg := err.Error()
 		for _, want := range []string{midPath, uuidPath, "refuse to start"} {
 			if !strings.Contains(msg, want) {
-				t.Errorf("错误信息里应包含 %q，便于照着排查；实际: %s", want, msg)
+				t.Errorf("error should contain %q for troubleshooting; got: %s", want, msg)
 			}
 		}
 	})
 
-	t.Run("两个来源都非法时报错", func(t *testing.T) {
+	t.Run("both sources invalid: error", func(t *testing.T) {
 		dir := t.TempDir()
 		midPath := filepath.Join(dir, "machine-id")
 		uuidPath := filepath.Join(dir, "product_uuid")
@@ -193,13 +193,13 @@ func TestReadMachineID(t *testing.T) {
 		writeTestFile(t, uuidPath, "also-not-a-uuid")
 
 		if _, err := (Paths{MachineIDFile: midPath, ProductUUIDFile: uuidPath}).ReadMachineID(); err == nil {
-			t.Fatal("两个来源都非法时必须报错")
+			t.Fatal("both sources invalid must error")
 		}
 	})
 
-	t.Run("两个路径都未配置时报错", func(t *testing.T) {
+	t.Run("error when both paths are unset", func(t *testing.T) {
 		if _, err := (Paths{}).ReadMachineID(); err == nil {
-			t.Fatal("Paths 全空时必须报错（不能悄悄去读真机的 /etc/machine-id）")
+			t.Fatal("all Paths empty must error (must not silently read the real /etc/machine-id)")
 		}
 	})
 }
@@ -208,6 +208,6 @@ func TestReadMachineID(t *testing.T) {
 func writeTestFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatalf("造测试文件 %s 失败: %v", path, err)
+		t.Fatalf("creating test file %s failed: %v", path, err)
 	}
 }

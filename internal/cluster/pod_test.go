@@ -61,7 +61,7 @@ func (s *stubAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// /api/v1/namespaces/<ns>/pods[/<name>[/log]]
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) < 5 || parts[0] != "api" || parts[1] != "v1" || parts[2] != "namespaces" || parts[4] != "pods" {
-		http.Error(w, "意外的路径 "+r.URL.Path, http.StatusNotFound)
+		http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
 		return
 	}
 	s.mu.Lock()
@@ -72,11 +72,11 @@ func (s *stubAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && len(parts) == 5:
 		var pod corev1.Pod
 		if err := json.NewDecoder(r.Body).Decode(&pod); err != nil {
-			http.Error(w, "请求体不是 Pod: "+err.Error(), http.StatusBadRequest)
+			http.Error(w, "request body is not a Pod: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 		if s.createCode != 0 {
-			http.Error(w, "创建 Pod 被拒绝", s.createCode)
+			http.Error(w, "create Pod rejected", s.createCode)
 			return
 		}
 		pod.Namespace = ns
@@ -92,7 +92,7 @@ func (s *stubAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodGet && len(parts) == 7 && parts[6] == "log":
 		if s.logCode != 0 {
-			http.Error(w, "读日志被拒绝", s.logCode)
+			http.Error(w, "reading logs rejected", s.logCode)
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain")
@@ -100,7 +100,7 @@ func (s *stubAPIServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(s.logBody)
 
 	default:
-		http.Error(w, "意外的请求 "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		http.Error(w, "unexpected request "+r.Method+" "+r.URL.Path, http.StatusNotFound)
 	}
 }
 
@@ -132,7 +132,7 @@ func newHTTPClusterClient(t *testing.T, stub *stubAPIServer) *Client {
 		Burst:   100,
 	})
 	if err != nil {
-		t.Fatalf("构造 typed client 失败: %v", err)
+		t.Fatalf("failed to build typed client: %v", err)
 	}
 	return &Client{name: "cluster-b", typed: typed}
 }
@@ -159,16 +159,16 @@ func testTar(t *testing.T, entries ...testTarEntry) []byte {
 			hdr.Typeflag = tar.TypeReg
 		}
 		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatalf("写 tar 头 %s 失败: %v", e.name, err)
+			t.Fatalf("failed to write tar header %s: %v", e.name, err)
 		}
 		if !e.dir {
 			if _, err := tw.Write([]byte(e.content)); err != nil {
-				t.Fatalf("写 tar 内容 %s 失败: %v", e.name, err)
+				t.Fatalf("failed to write tar content %s: %v", e.name, err)
 			}
 		}
 	}
 	if err := tw.Close(); err != nil {
-		t.Fatalf("收尾 tar 失败: %v", err)
+		t.Fatalf("failed to finish tar: %v", err)
 	}
 	return buf.Bytes()
 }
@@ -204,55 +204,55 @@ func TestParseHostTar(t *testing.T) {
 	)
 	files, err := ParseHostTar(archive)
 	if err != nil {
-		t.Fatalf("解析正常的归档不该报错: %v", err)
+		t.Fatalf("parsing a valid archive should not error: %v", err)
 	}
 	if len(files) != 3 {
-		t.Fatalf("只该收下 3 个普通文件（目录项没有内容），实际 %d 个: %v", len(files), keysOf(files))
+		t.Fatalf("should keep only 3 regular files (directory entries have no content), got %d: %v", len(files), keysOf(files))
 	}
 	if got := string(files["etc/containerd/config.toml"]); got != "version = 3\n" {
-		t.Fatalf("config.toml 内容不对: %q", got)
+		t.Fatalf("config.toml content is wrong: %q", got)
 	}
 	if _, ok := files["etc/containerd/certs.d"]; ok {
-		t.Fatal("目录项不该出现在结果里（它是 tar 的中间层，不是宿主机上的文件内容）")
+		t.Fatal("directory entries must not appear in the result (they are a tar intermediate layer, not host file content)")
 	}
 	if got := string(files["etc/containerd/certs.d/docker.io/hosts.toml"]); !strings.Contains(got, "mirror") {
-		t.Fatalf("hosts.toml 内容不对: %q", got)
+		t.Fatalf("hosts.toml content is wrong: %q", got)
 	}
 
-	t.Run("空归档", func(t *testing.T) {
+	t.Run("empty archive", func(t *testing.T) {
 		// tar 的"什么都没有"就是两块 0 字节；这是合法的归档，代表"请求的路径一个都不存在"。
 		files, err := ParseHostTar(make([]byte, 1024))
 		if err != nil {
-			t.Fatalf("空归档是合法输入: %v", err)
+			t.Fatalf("an empty archive is valid input: %v", err)
 		}
 		if len(files) != 0 {
-			t.Fatalf("空归档不该解出条目: %v", keysOf(files))
+			t.Fatalf("an empty archive should yield no entries: %v", keysOf(files))
 		}
 	})
 
-	t.Run("垃圾数据", func(t *testing.T) {
-		if _, err := ParseHostTar([]byte("这不是 tar")); err == nil {
-			t.Fatal("非 tar 数据必须报错，不能当成空归档")
+	t.Run("garbage data", func(t *testing.T) {
+		if _, err := ParseHostTar([]byte("this is not tar")); err == nil {
+			t.Fatal("non-tar data must be an error, not treated as an empty archive")
 		}
 	})
 
-	t.Run("被截断的归档", func(t *testing.T) {
+	t.Run("truncated archive", func(t *testing.T) {
 		// 只钉"切断在条目中间"：tar 格式里没有长度字段，若刚好切在 512 字节块的边界上，
 		// 读起来与"正常结束"无法区分（这是格式本身的性质，不是本实现的宽容）。
 		// 跨进程的完整性由日志里的结束标记保证（见 parseReadPodLog）。
 		if _, err := ParseHostTar(archive[:512]); err == nil {
-			t.Fatal("切断在条目中间的归档必须报错：静默返回半份内容比报错危险得多")
+			t.Fatal("an archive cut mid-entry must be an error: silently returning partial content is far more dangerous than failing")
 		}
 	})
 
-	t.Run("前导斜杠与 ./ 归一", func(t *testing.T) {
+	t.Run("leading slash and ./ normalized", func(t *testing.T) {
 		archive := testTar(t, testTarEntry{name: "./etc/containerd/config.toml", content: "x"})
 		files, err := ParseHostTar(archive)
 		if err != nil {
-			t.Fatalf("解析失败: %v", err)
+			t.Fatalf("parse failed: %v", err)
 		}
 		if _, ok := files["etc/containerd/config.toml"]; !ok {
-			t.Fatalf("`./etc/...` 应归一成 `etc/...`，实际 %v", keysOf(files))
+			t.Fatalf("`./etc/...` should normalize to `etc/...`, got %v", keysOf(files))
 		}
 	})
 }
@@ -269,57 +269,57 @@ func keysOf(m map[string][]byte) []string {
 func TestParseReadPodLog(t *testing.T) {
 	archive := testTar(t, testTarEntry{name: "etc/containerd/config.toml", content: "version = 3\n"})
 
-	t.Run("正常载荷", func(t *testing.T) {
+	t.Run("normal payload", func(t *testing.T) {
 		logs := testReadPodLogText(t, archive,
 			"exists etc/containerd/config.toml\nmissing etc/containerd/certs.d\n",
 			"tar: etc/containerd/certs.d: No such file or directory\n")
 		got, err := parseReadPodLog(logs)
 		if err != nil {
-			t.Fatalf("正常载荷不该报错: %v", err)
+			t.Fatalf("a normal payload should not error: %v", err)
 		}
 		if !bytes.Equal(got.Tar, archive) {
-			t.Fatalf("取回的归档字节不一致：拿到 %d 字节，期望 %d 字节", len(got.Tar), len(archive))
+			t.Fatalf("retrieved archive bytes differ: got %d bytes, want %d bytes", len(got.Tar), len(archive))
 		}
 		if len(got.Missing) != 1 || got.Missing[0] != "etc/containerd/certs.d" {
-			t.Fatalf("missing 行没解析出来: %v", got.Missing)
+			t.Fatalf("missing line was not parsed: %v", got.Missing)
 		}
 		if !strings.Contains(got.Note, "tar-rc=0") || !strings.Contains(got.Note, "No such file") {
-			t.Fatalf("Note 应包含两侧的诊断，实际 %q", got.Note)
+			t.Fatalf("Note should contain diagnostics from both sides, got %q", got.Note)
 		}
 	})
 
-	t.Run("空归档", func(t *testing.T) {
+	t.Run("empty archive", func(t *testing.T) {
 		logs := testReadPodLogText(t, nil, "missing etc/containerd/config.toml\nmissing etc/containerd/certs.d\n", "")
 		got, err := parseReadPodLog(logs)
 		if err != nil {
-			t.Fatalf("空载荷是合法输入（两个路径都不存在）: %v", err)
+			t.Fatalf("an empty payload is valid input (both paths absent): %v", err)
 		}
 		if len(got.Tar) != 0 {
-			t.Fatalf("空载荷应解出 0 字节: %d", len(got.Tar))
+			t.Fatalf("an empty payload should decode to 0 bytes: %d", len(got.Tar))
 		}
 		if len(got.Missing) != 2 {
-			t.Fatalf("两行 missing 都该收下: %v", got.Missing)
+			t.Fatalf("both missing lines should be kept: %v", got.Missing)
 		}
 	})
 
-	t.Run("没有起始标记", func(t *testing.T) {
+	t.Run("no begin marker", func(t *testing.T) {
 		if _, err := parseReadPodLog([]byte("fake logs")); err == nil ||
 			!strings.Contains(err.Error(), "begin marker") {
-			t.Fatalf("没有起始标记必须报错并说清原因，实际: %v", err)
+			t.Fatalf("a missing begin marker must be an error with a clear reason, got: %v", err)
 		}
 	})
 
-	t.Run("没有结束标记", func(t *testing.T) {
+	t.Run("no end marker", func(t *testing.T) {
 		logs := []byte(readPodMarkerBegin + "\nZm9v\n")
 		if _, err := parseReadPodLog(logs); err == nil || !strings.Contains(err.Error(), "end marker") {
-			t.Fatalf("载荷写到一半被杀必须报错，实际: %v", err)
+			t.Fatalf("a payload killed mid-write must be an error, got: %v", err)
 		}
 	})
 
-	t.Run("载荷不是合法 base64", func(t *testing.T) {
-		logs := []byte(readPodMarkerBegin + "\n!!!不是 base64!!!\n" + readPodMarkerEnd + "\n")
+	t.Run("payload is not valid base64", func(t *testing.T) {
+		logs := []byte(readPodMarkerBegin + "\n!!!not base64!!!\n" + readPodMarkerEnd + "\n")
 		if _, err := parseReadPodLog(logs); err == nil || !strings.Contains(err.Error(), "base64") {
-			t.Fatalf("非法载荷必须报错，实际: %v", err)
+			t.Fatalf("an invalid payload must be an error, got: %v", err)
 		}
 	})
 }
@@ -330,25 +330,25 @@ func TestReadPodObjectPinsControlPlane(t *testing.T) {
 	pod := readPodObject("nodeferry-read-abcde", req)
 
 	if pod.Namespace != readPodNamespace {
-		t.Fatalf("命名空间 = %q，期望 %q", pod.Namespace, readPodNamespace)
+		t.Fatalf("namespace = %q, want %q", pod.Namespace, readPodNamespace)
 	}
 	if pod.Spec.NodeName != "cp-1" {
-		t.Fatalf("必须钉住节点（要读的是这台控制面的文件），实际 %q", pod.Spec.NodeName)
+		t.Fatalf("must pin the node (the files to read belong to this control plane), got %q", pod.Spec.NodeName)
 	}
 	if pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
-		t.Fatalf("RestartPolicy 必须是 Never（读一次就结束），实际 %q", pod.Spec.RestartPolicy)
+		t.Fatalf("RestartPolicy must be Never (read once, then finish), got %q", pod.Spec.RestartPolicy)
 	}
 	if pod.Spec.HostNetwork {
-		t.Fatal("HostNetwork 必须是 false：要读的是文件系统，不需要借用节点网络")
+		t.Fatal("HostNetwork must be false: it reads the filesystem and does not need the node network")
 	}
 	if pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
-		t.Fatal("不能挂 SA token：这个 Pod 不访问 API，没有理由带着集群凭据")
+		t.Fatal("must not mount an SA token: this Pod does not access the API and has no reason to carry cluster credentials")
 	}
 	if pod.Spec.ActiveDeadlineSeconds == nil || *pod.Spec.ActiveDeadlineSeconds <= 0 {
-		t.Fatal("必须有 ActiveDeadlineSeconds：hub 半路死了也不能在控制面上留一个永不结束的 Pod")
+		t.Fatal("must set ActiveDeadlineSeconds: even if the hub dies midway, it must not leave a Pod that never ends on the control plane")
 	}
 	if pod.Spec.TerminationGracePeriodSeconds == nil || *pod.Spec.TerminationGracePeriodSeconds != 0 {
-		t.Fatal("优雅期必须是 0：这个容器没有任何需要收尾的副作用")
+		t.Fatal("the grace period must be 0: this container has no side effects needing cleanup")
 	}
 
 	var hostVolume *corev1.Volume
@@ -358,21 +358,21 @@ func TestReadPodObjectPinsControlPlane(t *testing.T) {
 		}
 	}
 	if hostVolume == nil || hostVolume.HostPath == nil {
-		t.Fatal("缺少宿主机根的 hostPath 卷")
+		t.Fatal("missing hostPath volume for the host root")
 	}
 	if hostVolume.HostPath.Path != "/" {
-		t.Fatalf("hostPath 必须是 /（契约 §2.2），实际 %q", hostVolume.HostPath.Path)
+		t.Fatalf("hostPath must be / (contract §2.2), got %q", hostVolume.HostPath.Path)
 	}
 
 	if len(pod.Spec.Containers) != 1 {
-		t.Fatalf("只该有一个容器（读日志时按名字取），实际 %d 个", len(pod.Spec.Containers))
+		t.Fatalf("should have exactly one container (looked up by name when reading logs), got %d", len(pod.Spec.Containers))
 	}
 	c := pod.Spec.Containers[0]
 	if c.Name != readPodContainer {
-		t.Fatalf("容器名 = %q，期望 %q", c.Name, readPodContainer)
+		t.Fatalf("container name = %q, want %q", c.Name, readPodContainer)
 	}
 	if c.Image != readPodImage || c.ImagePullPolicy != corev1.PullIfNotPresent {
-		t.Fatalf("镜像形态不对：%q / %q（契约要求用节点已有的 busybox）", c.Image, c.ImagePullPolicy)
+		t.Fatalf("wrong image shape: %q / %q (the contract requires the busybox already on the node)", c.Image, c.ImagePullPolicy)
 	}
 	var hostMount *corev1.VolumeMount
 	for i := range c.VolumeMounts {
@@ -381,19 +381,19 @@ func TestReadPodObjectPinsControlPlane(t *testing.T) {
 		}
 	}
 	if hostMount == nil || !hostMount.ReadOnly {
-		t.Fatal("宿主机根必须是**只读**挂载：这个 Pod 的存在意义就是看一眼")
+		t.Fatal("the host root must be a **read-only** mount: this Pod exists only to look")
 	}
 	if hostMount.MountPath != readPodHostMount {
-		t.Fatalf("挂载点 = %q，期望 %q", hostMount.MountPath, readPodHostMount)
+		t.Fatalf("mount point = %q, want %q", hostMount.MountPath, readPodHostMount)
 	}
 	if len(c.Command) != 4 || c.Command[0] != "sh" || c.Command[1] != "-c" || c.Command[3] != "nodeferry-read" {
-		t.Fatalf("命令形状不对（必须用位置参数传路径，脚本里不做字符串拼接）: %v", c.Command)
+		t.Fatalf("wrong command shape (paths must be passed as positional arguments, no string concatenation in the script): %v", c.Command)
 	}
 	if strings.Join(c.Args, ",") != strings.Join(req.Paths, ",") {
-		t.Fatalf("路径必须原样按位置参数传进容器：%v", c.Args)
+		t.Fatalf("paths must be passed to the container unchanged as positional arguments: %v", c.Args)
 	}
 	if c.SecurityContext == nil || c.SecurityContext.ReadOnlyRootFilesystem == nil || !*c.SecurityContext.ReadOnlyRootFilesystem {
-		t.Fatal("容器根文件系统应当只读（可写的中转目录另有 emptyDir）")
+		t.Fatal("the container root filesystem should be read-only (the writable staging dir is a separate emptyDir)")
 	}
 
 	// 容忍控制面污点：NoSchedule 本身拦不住直接绑定的 Pod，但 NoExecute 与将来改成走调度器时用得着。
@@ -409,7 +409,7 @@ func TestReadPodObjectPinsControlPlane(t *testing.T) {
 	}
 	for key, ok := range wantTolerations {
 		if !ok {
-			t.Fatalf("缺少对 %s:NoSchedule 的容忍", key)
+			t.Fatalf("missing toleration for %s:NoSchedule", key)
 		}
 	}
 }
@@ -418,7 +418,7 @@ func TestReadPodObjectPinsControlPlane(t *testing.T) {
 func TestReadHostPathsRequestValidate(t *testing.T) {
 	ok := ReadHostPathsRequest{Node: "cp-1", Paths: []string{"etc/containerd/config.toml", "etc/containerd/certs.d"}}
 	if err := ok.validate(); err != nil {
-		t.Fatalf("正常请求不该被拒: %v", err)
+		t.Fatalf("a normal request should not be rejected: %v", err)
 	}
 	bad := []ReadHostPathsRequest{
 		{Paths: []string{"etc/a"}},
@@ -432,7 +432,7 @@ func TestReadHostPathsRequestValidate(t *testing.T) {
 	}
 	for _, req := range bad {
 		if err := req.validate(); err == nil {
-			t.Fatalf("非法请求必须被拒: %+v", req)
+			t.Fatalf("an invalid request must be rejected: %+v", req)
 		}
 	}
 }
@@ -457,29 +457,29 @@ func TestReadHostArchiveHappyPath(t *testing.T) {
 		Paths: []string{"etc/containerd/config.toml", "etc/containerd/certs.d"},
 	})
 	if err != nil {
-		t.Fatalf("主路径不该报错: %v", err)
+		t.Fatalf("the main path should not error: %v", err)
 	}
 	if !bytes.Equal(got.Tar, archive) {
-		t.Fatalf("归档字节不一致：%d 字节 vs %d 字节", len(got.Tar), len(archive))
+		t.Fatalf("archive bytes differ: %d bytes vs %d bytes", len(got.Tar), len(archive))
 	}
 	if len(got.Missing) != 1 || got.Missing[0] != "etc/containerd/certs.d" {
-		t.Fatalf("missing 事实应一并带回来: %v", got.Missing)
+		t.Fatalf("missing facts should be returned too: %v", got.Missing)
 	}
 
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
 	if len(stub.created) != 1 {
-		t.Fatalf("只该建一个 Pod，实际 %d 个", len(stub.created))
+		t.Fatalf("should create exactly one Pod, got %d", len(stub.created))
 	}
 	created := stub.created[0]
 	if created.Spec.NodeName != "cp-1" {
-		t.Fatalf("Pod 必须钉在控制面 cp-1 上，实际 %q", created.Spec.NodeName)
+		t.Fatalf("Pod must be pinned to control plane cp-1, got %q", created.Spec.NodeName)
 	}
 	if got := strings.Join(created.Spec.Containers[0].Args, ","); got != "etc/containerd/config.toml,etc/containerd/certs.d" {
-		t.Fatalf("容器收到的路径不对: %q", got)
+		t.Fatalf("container received the wrong path: %q", got)
 	}
 	if len(stub.deleted) != 1 || stub.deleted[0] != created.Name {
-		t.Fatalf("成功路径也必须删 Pod：已删除 %v，建的 Pod 是 %q", stub.deleted, created.Name)
+		t.Fatalf("the success path must also delete the Pod: deleted %v, created Pod is %q", stub.deleted, created.Name)
 	}
 }
 
@@ -494,18 +494,18 @@ func TestReadHostArchiveWaitTimeoutDeletesPod(t *testing.T) {
 		Timeout: 20 * time.Millisecond,
 	})
 	if err == nil {
-		t.Fatal("Pod 一直不到终态时必须报错")
+		t.Fatal("a Pod that never reaches a terminal state must be an error")
 	}
 	if !strings.Contains(err.Error(), "did not reach a terminal state") || !strings.Contains(err.Error(), "cp-1") {
-		t.Fatalf("错误必须说清是哪台控制面、卡在哪一步，实际: %v", err)
+		t.Fatalf("the error must say which control plane and which step is stuck, got: %v", err)
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
 	if len(stub.created) != 1 {
-		t.Fatalf("应当建过 Pod，实际 %d 个", len(stub.created))
+		t.Fatalf("should have created a Pod, got %d", len(stub.created))
 	}
 	if len(stub.deleted) != 1 || stub.deleted[0] != stub.created[0].Name {
-		t.Fatalf("失败路径也必须尝试删除 Pod（留下的 Pod 会让后来的人以为有人在跑任务），已删除 %v", stub.deleted)
+		t.Fatalf("the failure path must also try to delete the Pod (a leftover Pod makes others think a job is running), deleted %v", stub.deleted)
 	}
 }
 
@@ -519,12 +519,12 @@ func TestReadHostArchiveBrokenPayloadDeletesPod(t *testing.T) {
 		Paths: []string{"etc/containerd/config.toml"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "begin marker") {
-		t.Fatalf("日志里没有载荷时必须报错并说清是载荷没打出来，实际: %v", err)
+		t.Fatalf("with no payload in the logs, an error must say the payload was not printed, got: %v", err)
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
 	if len(stub.deleted) != 1 {
-		t.Fatalf("载荷坏掉时同样必须尝试删除 Pod，已删除 %v", stub.deleted)
+		t.Fatalf("a corrupt payload must also try to delete the Pod, deleted %v", stub.deleted)
 	}
 }
 
@@ -538,12 +538,12 @@ func TestReadHostArchiveLogFailureDeletesPod(t *testing.T) {
 		Paths: []string{"etc/containerd/config.toml"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "read logs of read Pod") {
-		t.Fatalf("读日志失败必须报错，实际: %v", err)
+		t.Fatalf("a failed log read must be an error, got: %v", err)
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
 	if len(stub.deleted) != 1 {
-		t.Fatalf("读日志失败时同样必须尝试删除 Pod，已删除 %v", stub.deleted)
+		t.Fatalf("a failed log read must also try to delete the Pod, deleted %v", stub.deleted)
 	}
 }
 
@@ -557,11 +557,11 @@ func TestReadHostArchiveCreateFailureSkipsDelete(t *testing.T) {
 		Paths: []string{"etc/containerd/config.toml"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "create the read Pod") || !strings.Contains(err.Error(), "cp-1") {
-		t.Fatalf("创建失败必须报错并说清是哪个控制面，实际: %v", err)
+		t.Fatalf("a failed create must be an error that names the control plane, got: %v", err)
 	}
 	stub.mu.Lock()
 	defer stub.mu.Unlock()
 	if len(stub.deleted) != 0 {
-		t.Fatalf("创建都没成功，不该有删除动作: %v", stub.deleted)
+		t.Fatalf("creation never succeeded, so there should be no delete action: %v", stub.deleted)
 	}
 }

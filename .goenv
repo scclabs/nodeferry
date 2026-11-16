@@ -20,11 +20,11 @@ if [ -n "${GOROOT:-}" ]; then
 	_goenv_req=$(awk '$1 == "go" { print $2; exit }' go.mod 2>/dev/null)
 	_goenv_tv=$(awk 'NR == 1 { sub(/^go/, ""); print }' "$GOROOT/VERSION" 2>/dev/null)
 	if [ -n "$_goenv_req" ] && [ -n "$_goenv_tv" ] && [ "$_goenv_tv" != "$_goenv_req" ]; then
-		printf '.goenv: GOROOT=%s 是 go%s，go.mod 要求 go%s —— 已 unset GOROOT，改用匹配的工具链\n' \
+		printf '.goenv: GOROOT=%s is go%s, but go.mod requires go%s -- unset GOROOT, using a matching toolchain\n' \
 			"$GOROOT" "$_goenv_tv" "$_goenv_req" >&2
 		unset GOROOT
 	else
-		printf '.goenv: 保留已导出的 GOROOT=%s\n' "$GOROOT" >&2
+		printf '.goenv: keeping exported GOROOT=%s\n' "$GOROOT" >&2
 	fi
 	unset _goenv_req _goenv_tv
 fi

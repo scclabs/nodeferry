@@ -28,11 +28,11 @@ func TestSSHArgvCarriesFixedOptionsAndSeparator(t *testing.T) {
 		"nodeferry agent install --local",
 	} {
 		if !strings.Contains(got, want) {
-			t.Errorf("argv 里缺 %q：%s", want, got)
+			t.Errorf("argv missing %q：%s", want, got)
 		}
 	}
 	if argv[0] != "ssh" {
-		t.Errorf("默认应当调系统 ssh，得到 %q", argv[0])
+		t.Errorf("should call the system ssh by default, got %q", argv[0])
 	}
 }
 
@@ -41,7 +41,7 @@ func TestSSHArgvAppliesOptionalFlags(t *testing.T) {
 	got := strings.Join(argv, " ")
 	for _, want := range []string{"-p 2222", "-i /root/.ssh/id_ed25519", "-l ops", "ConnectTimeout=3"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("argv 里缺 %q：%s", want, got)
+			t.Errorf("argv missing %q：%s", want, got)
 		}
 	}
 }
@@ -51,11 +51,11 @@ func TestSCPArgvUsesCapitalPortAndTarget(t *testing.T) {
 	argv := SCPArgv("/tmp/nodeferry", "root@h:/tmp/nodeferry-install", SSHOptions{Port: 2222, Key: "/k"})
 	got := strings.Join(argv, " ")
 	if strings.Contains(got, "-p 2222") {
-		t.Fatalf("scp 的端口必须是大写 -P：%s", got)
+		t.Fatalf("scp port must be uppercase -P：%s", got)
 	}
 	for _, want := range []string{"-P 2222", "-i /k", "-- /tmp/nodeferry", "root@h:/tmp/nodeferry-install"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("argv 里缺 %q：%s", want, got)
+			t.Errorf("argv missing %q：%s", want, got)
 		}
 	}
 }
@@ -66,16 +66,16 @@ func TestSSHOptionsValidateRejectsDangerousInput(t *testing.T) {
 		opts SSHOptions
 		host string
 	}{
-		{"以 - 开头的主机名", SSHOptions{}, "-oProxyCommand=curl evil"},
-		{"含空格的主机名", SSHOptions{}, "cn 1"},
-		{"空主机名", SSHOptions{}, "  "},
-		{"以 - 开头的用户", SSHOptions{User: "-oProxyCommand=x"}, "cn1"},
-		{"用户里的 @", SSHOptions{User: "a@b"}, "cn1"},
-		{"端口越界", SSHOptions{Port: 70000}, "cn1"},
+		{"hostname starting with -", SSHOptions{}, "-oProxyCommand=curl evil"},
+		{"hostname with spaces", SSHOptions{}, "cn 1"},
+		{"empty hostname", SSHOptions{}, "  "},
+		{"user starting with -", SSHOptions{User: "-oProxyCommand=x"}, "cn1"},
+		{"@ in user", SSHOptions{User: "a@b"}, "cn1"},
+		{"port out of range", SSHOptions{Port: 70000}, "cn1"},
 	}
 	for _, c := range cases {
 		if err := c.opts.Validate(c.host); err == nil {
-			t.Errorf("%s：应当被拒绝，但通过了", c.name)
+			t.Errorf("%s：should be refused but passed", c.name)
 		}
 	}
 }
@@ -84,7 +84,7 @@ func TestSSHOptionsValidateRejectsDangerousInput(t *testing.T) {
 func exitCodeOf(t *testing.T, err error) (int, bool) {
 	t.Helper()
 	if err == nil {
-		t.Fatal("期望有错误，得到 nil")
+		t.Fatal("expected an error, got nil")
 	}
 	return exitcode.Of(err)
 }
@@ -118,21 +118,21 @@ func TestSSHSessionRunClassifiesUnreachableAsFive(t *testing.T) {
 	_, err := sess.Run(context.Background(), []string{"true"})
 	code, ok := exitCodeOf(t, err)
 	if !ok || code != exitcode.NodeUnreachable {
-		t.Fatalf("连不上必须是退出码 %d（未包装时用 1）：得到 code=%d ok=%v err=%v", exitcode.NodeUnreachable, code, ok, err)
+		t.Fatalf("unreachable must be exit code %d (1 when unwrapped): got code=%d ok=%v err=%v", exitcode.NodeUnreachable, code, ok, err)
 	}
 	if !strings.Contains(err.Error(), "was not touched") {
-		t.Errorf("错误文本要说清“这台机器没有被碰过”（决定要不要去现场）：%v", err)
+		t.Errorf("error must say 'this machine was never touched' (decides whether to go on site)：%v", err)
 	}
 }
 
 func TestSSHSessionRunKeepsRemoteFailureAsOne(t *testing.T) {
-	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{Binary: fakeSSH(t, 1, "echo 'nodeferry: 单元装不上' >&2")}}
+	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{Binary: fakeSSH(t, 1, "echo 'nodeferry: unit failed to install' >&2")}}
 	_, err := sess.Run(context.Background(), []string{"true"})
 	if code, ok := exitCodeOf(t, err); ok {
-		t.Fatalf("节点上执行失败**不该**被标成某个专用退出码（它是普通失败=1）：code=%d err=%v", code, err)
+		t.Fatalf("a failure on the node **should not** be marked with a dedicated exit code (it is a plain failure=1)：code=%d err=%v", code, err)
 	}
-	if !strings.Contains(err.Error(), "单元装不上") {
-		t.Errorf("远端输出必须带在错误里（节点上没有别人会去看的终端）：%v", err)
+	if !strings.Contains(err.Error(), "unit failed to install") {
+		t.Errorf("remote output must be included in the error (nobody else on the node will look at the terminal)：%v", err)
 	}
 }
 
@@ -144,21 +144,21 @@ func TestSSHSessionPushClassifiesUnreachableAsFive(t *testing.T) {
 	err := sess.Push(context.Background(), "/etc/hosts", "/tmp/x")
 	code, ok := exitCodeOf(t, err)
 	if !ok || code != exitcode.NodeUnreachable {
-		t.Fatalf("scp 连不上也要退 %d：code=%d ok=%v err=%v", exitcode.NodeUnreachable, code, ok, err)
+		t.Fatalf("scp unreachable must also exit %d：code=%d ok=%v err=%v", exitcode.NodeUnreachable, code, ok, err)
 	}
 }
 
 func TestSSHSessionRejectsEmptyRemoteArgv(t *testing.T) {
 	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{Binary: fakeSSH(t, 0, "true")}}
 	if _, err := sess.Run(context.Background(), nil); err == nil {
-		t.Fatal("空 argv 应当被拒绝：远端命令只由白名单拼成，空命令没有意义")
+		t.Fatal("empty argv should be refused: remote commands are only assembled from the allowlist, an empty command is meaningless")
 	}
 }
 
 // 真 SSH 不可用（没装 ssh）时不该被误判成"节点连不上"：那是本机环境问题。
 func TestIsUnreachableOnlyMatchesSshConvention(t *testing.T) {
 	if isUnreachable(errors.New("exec: \"ssh\": executable file not found in $PATH")) {
-		t.Fatal("找不到 ssh 可执行文件不是“连不上节点”")
+		t.Fatal("a missing ssh executable is not 'node unreachable'")
 	}
 }
 
@@ -167,17 +167,17 @@ func TestIsUnreachableOnlyMatchesSshConvention(t *testing.T) {
 // 报出来的却是"节点上的二进制版本不一致"——离真相很远。
 func TestSSHSessionRunKeepsStdoutAndStderrApart(t *testing.T) {
 	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{
-		Binary: fakeSSH(t, 0, "echo machineId=abc; echo 'installed=true'; echo '  [skip] 安装二进制：dry-run' >&2"),
+		Binary: fakeSSH(t, 0, "echo machineId=abc; echo 'installed=true'; echo '  [skip] install binary: dry-run' >&2"),
 	}}
 	out, err := sess.Run(context.Background(), []string{"true"})
 	if err != nil {
-		t.Fatalf("Run 不该失败: %v", err)
+		t.Fatalf("Run should not fail: %v", err)
 	}
 	if strings.Contains(out, "skip") {
-		t.Fatalf("返回值只能是 stdout：人读文本（stderr）混进来了：%q", out)
+		t.Fatalf("the return value must be stdout only: human-readable text (stderr) leaked in：%q", out)
 	}
 	if out != "machineId=abc\ninstalled=true" {
-		t.Fatalf("stdout 要原样返回（解析器按行读 kv）：%q", out)
+		t.Fatalf("stdout must be returned as-is (the parser reads kv by line)：%q", out)
 	}
 }
 
@@ -185,29 +185,29 @@ func TestSSHSessionRunKeepsStdoutAndStderrApart(t *testing.T) {
 // 远端失败时，操作者能拿到的全部信息就是这个返回值。
 func TestSSHSessionRunFailureKeepsBothStreams(t *testing.T) {
 	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{
-		Binary: fakeSSH(t, 1, "echo 'machineId=abc'; echo '装不上：目录权限不对' >&2"),
+		Binary: fakeSSH(t, 1, "echo 'machineId=abc'; echo 'failed to install: directory permissions wrong' >&2"),
 	}}
 	_, err := sess.Run(context.Background(), []string{"true"})
 	if err == nil {
-		t.Fatal("非零退出必须报错")
+		t.Fatal("non-zero exit must error")
 	}
-	for _, want := range []string{"machineId=abc", "装不上：目录权限不对"} {
+	for _, want := range []string{"machineId=abc", "failed to install: directory permissions wrong"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("错误里缺 %q：%v", want, err)
+			t.Errorf("error missing %q：%v", want, err)
 		}
 	}
 }
 
 func TestExecOutSplitSeparatesStreams(t *testing.T) {
 	out, errOut, err := execOutSplit(context.Background(),
-		[]string{"sh", "-c", "echo k=v; echo 人读的一行 >&2"}, nil)
+		[]string{"sh", "-c", "echo k=v; echo a human-readable line >&2"}, nil)
 	if err != nil {
-		t.Fatalf("执行失败: %v", err)
+		t.Fatalf("execution failed: %v", err)
 	}
 	if out != "k=v" {
-		t.Errorf("stdout 应当只有数据：%q", out)
+		t.Errorf("stdout should only have data：%q", out)
 	}
-	if errOut != "人读的一行" {
-		t.Errorf("stderr 应当单独拿到：%q", errOut)
+	if errOut != "a human-readable line" {
+		t.Errorf("stderr should be obtained separately：%q", errOut)
 	}
 }

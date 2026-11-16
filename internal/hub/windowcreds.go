@@ -91,7 +91,7 @@ func (c *batchCreds) release() (issuedCred, bool) {
 // 能一眼看出"这条残留是哪一批留下的"。**这里不能打印 token 本身。**
 func (s *Server) issueJoinCred(ctx context.Context, batchID string, to registry.Cluster, cli clusterTokenWriter) (issuedCred, error) {
 	tok, err := cli.CreateBootstrapToken(ctx, joinTokenTTL,
-		fmt.Sprintf("nodeferry 批次 %s：向集群 %s 加入节点（用完即删）", batchID, to.Name))
+		fmt.Sprintf("nodeferry batch %s: joining node to cluster %s (deleted after use)", batchID, to.Name))
 	if err != nil {
 		return issuedCred{}, err
 	}
@@ -136,10 +136,10 @@ func (s *Server) releaseJoinCred(ctx context.Context, c issuedCred) {
 func joinSpecSummary(spec contract.JoinSpec) string {
 	// CA PEM 只报"带没带、多大"：它是公开材料，但把一整份 PEM 塞进每一条 cutover 日志没有意义
 	//（排障要问的是"这份自愈材料有没有下发"，不是它的内容）。
-	ca := "无"
+	ca := "none"
 	if n := len(spec.CACertPEM); n > 0 {
-		ca = fmt.Sprintf("%d 字节", n)
+		ca = fmt.Sprintf("%d bytes", n)
 	}
-	return fmt.Sprintf("url=%s caCertHash=%s serverOverride=%s caCertPem=%s token=<已隐去>",
+	return fmt.Sprintf("url=%s caCertHash=%s serverOverride=%s caCertPem=%s token=<redacted>",
 		spec.URL, spec.CACertHash, spec.ServerOverride, ca)
 }

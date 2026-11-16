@@ -59,17 +59,17 @@ func serviceLogsLocal(ctx context.Context, run Runner, unit string, lines int, l
 	if logFile != "" {
 		out, err := run.Run(ctx, systemd.TailFile(logFile, lines))
 		if err == nil && strings.TrimSpace(out) != "" {
-			return fmt.Sprintf("# 来源：%s（最近 %d 行）\n%s", logFile, lines, strings.TrimSpace(out)), nil
+			return fmt.Sprintf("# source: %s (last %d lines)\n%s", logFile, lines, strings.TrimSpace(out)), nil
 		}
 	}
 	out, err := run.Run(ctx, systemd.Journal(unit, lines))
 	if err != nil {
-		return out, fmt.Errorf("取 %s 的日志失败（日志文件与 journalctl 都读不到）: %w", unit, err)
+		return out, fmt.Errorf("failed to get logs for %s (neither the log file nor journalctl is readable): %w", unit, err)
 	}
 	if strings.TrimSpace(out) == "" {
-		return "（既没有运行日志文件，journal 里也没有这个单元的输出）", nil
+		return "(no run log file, and journal has no output for this unit)", nil
 	}
-	return fmt.Sprintf("# 来源：journal（%s，最近 %d 行；运行日志文件尚不存在）\n%s", unit, lines, strings.TrimSpace(out)), nil
+	return fmt.Sprintf("# source: journal (%s, last %d lines; run log file does not exist yet)\n%s", unit, lines, strings.TrimSpace(out)), nil
 }
 
 // AgentServiceLocal 在**本机**执行服务动作，返回要给人看的输出。
@@ -90,7 +90,7 @@ func AgentServiceLocal(ctx context.Context, opts ServiceOptions) (string, error)
 	case ServiceLogs:
 		return serviceLogsLocal(ctx, run, unit, opts.Lines, opts.LogFile)
 	default:
-		return "", fmt.Errorf("不认识的服务动作 %q（只认 %s / %s / %s）", opts.Action, ServiceStatus, ServiceRestart, ServiceLogs)
+		return "", fmt.Errorf("unknown service action %q (only %s / %s / %s are accepted)", opts.Action, ServiceStatus, ServiceRestart, ServiceLogs)
 	}
 }
 
@@ -104,11 +104,11 @@ func serviceStatusLocal(ctx context.Context, run Runner, unit string) (string, e
 	if err != nil {
 		switch exitCode(err) {
 		case 4:
-			return "", fmt.Errorf("这台机器上没有 %s：它还没装（执行机上跑 `agent install --node <地址>`）", unit)
+			return "", fmt.Errorf("%s is not on this machine: it is not installed (run `agent install --node <address>` on the exec host)", unit)
 		case 3:
 			// inactive：把输出原样带出去，并在头上写清"没在跑"。
 		default:
-			return out, fmt.Errorf("查 %s 的状态失败: %w", unit, err)
+			return out, fmt.Errorf("failed to get status of %s: %w", unit, err)
 		}
 	}
 	active := "inactive"
@@ -119,7 +119,7 @@ func serviceStatusLocal(ctx context.Context, run Runner, unit string) (string, e
 	if isEnabled(ctx, run, unit) {
 		enabled = "enabled"
 	}
-	head := fmt.Sprintf("单元 %s：%s / %s", unit, active, enabled)
+	head := fmt.Sprintf("unit %s: %s / %s", unit, active, enabled)
 	if body := strings.TrimSpace(out); body != "" {
 		return head + "\n" + body, nil
 	}
@@ -134,16 +134,16 @@ func serviceRestartLocal(ctx context.Context, run Runner, unit string, wait time
 	out, err := run.Run(ctx, systemd.Restart(unit))
 	if err != nil {
 		if exitCode(err) == 4 {
-			return "", fmt.Errorf("这台机器上没有 %s：它还没装（执行机上跑 `agent install --node <地址>`）", unit)
+			return "", fmt.Errorf("%s is not on this machine: it is not installed (run `agent install --node <address>` on the exec host)", unit)
 		}
-		return out, fmt.Errorf("重启 %s 失败: %w", unit, err)
+		return out, fmt.Errorf("failed to restart %s: %w", unit, err)
 	}
 	if waitActive(ctx, run, unit, wait) {
-		return fmt.Sprintf("已重启 %s：现在 active", unit), nil
+		return fmt.Sprintf("restarted %s: now active", unit), nil
 	}
 	// 起来没成功：把 journalctl 的尾巴带上，否则操作者还得再跑一条命令才能看到原因。
 	tail, _ := run.Run(ctx, systemd.Journal(unit, 20))
-	msg := fmt.Sprintf("重启 %s 后它没有变成 active：它起来了但没活下来（配置或 socket 有问题），最近日志见下", unit)
+	msg := fmt.Sprintf("after restarting %s it did not become active: it started but did not stay up (config or socket problem); recent logs below", unit)
 	if strings.TrimSpace(tail) != "" {
 		return fmt.Sprintf("%s：\n%s", msg, strings.TrimSpace(tail)), errors.New(msg)
 	}
@@ -248,12 +248,12 @@ type ServiceRunOptions struct {
 // AgentService 逐台在**节点本机**执行服务动作，并把输出带回来。
 func AgentService(ctx context.Context, opts ServiceRunOptions) (*ServiceResult, error) {
 	if len(opts.Targets) == 0 {
-		return nil, errors.New("service 需要至少一个 --node 或 --in <集群>（都不给就是本机 hub）")
+		return nil, errors.New("service needs at least one --node or --in <cluster> (with neither, it is the local hub)")
 	}
 	switch opts.Action {
 	case ServiceStatus, ServiceRestart, ServiceLogs:
 	default:
-		return nil, fmt.Errorf("不认识的服务动作 %q（只认 %s / %s / %s）", opts.Action, ServiceStatus, ServiceRestart, ServiceLogs)
+		return nil, fmt.Errorf("unknown service action %q (only %s / %s / %s are accepted)", opts.Action, ServiceStatus, ServiceRestart, ServiceLogs)
 	}
 	sshOpts := opts.SSH
 	for _, t := range opts.Targets {
@@ -273,7 +273,7 @@ func AgentService(ctx context.Context, opts ServiceRunOptions) (*ServiceResult, 
 	if opts.Action == ServiceLogs && opts.Lines > 0 {
 		remote = append(remote, "--lines", fmt.Sprint(opts.Lines))
 	}
-	res := &ServiceResult{Target: hostnameOr("(未知主机)"), Action: opts.Action}
+	res := &ServiceResult{Target: hostnameOr("(unknown host)"), Action: opts.Action}
 	for _, t := range opts.Targets {
 		host := strings.TrimSpace(t)
 		n := ServiceNodeResult{Host: host, Started: time.Now()}

@@ -177,7 +177,7 @@ func TestServiceLogsPrefersRunLogFile(t *testing.T) {
 	if !strings.Contains(out, "hub line B") || strings.Contains(out, "systemd noise") {
 		t.Errorf("应读运行日志文件而不是 journal：%s", out)
 	}
-	if !strings.Contains(out, "来源：/root/.nodeferry/logs/hub-2026-11-20.log") {
+	if !strings.Contains(out, "# source: /root/.nodeferry/logs/hub-2026-11-20.log") {
 		t.Errorf("要标明来源：%s", out)
 	}
 	if !run.has("tail", "-n", "20", "/root/.nodeferry/logs/hub-2026-11-20.log") {
@@ -197,7 +197,7 @@ func TestServiceLogsFallsBackToJournalWhenFileMissing(t *testing.T) {
 	if !strings.Contains(out, "bad config") {
 		t.Errorf("回退时要带上 journal 原文：%s", out)
 	}
-	if !strings.Contains(out, "运行日志文件尚不存在") {
+	if !strings.Contains(out, "run log file does not exist yet") {
 		t.Errorf("回退要说明来源：%s", out)
 	}
 }

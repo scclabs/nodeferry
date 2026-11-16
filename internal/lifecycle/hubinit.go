@@ -115,7 +115,7 @@ func (r *HubResult) Changed() bool {
 // 半途失败最需要知道的就是"已经改了什么"。
 func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	if len(opts.Kubeconfigs) == 0 {
-		return nil, errors.New("hub init 需要至少一份 kubeconfig（--kubeconfig）")
+		return nil, errors.New("hub init needs at least one kubeconfig (--kubeconfig)")
 	}
 	run := opts.Runner
 	if run == nil {
@@ -129,20 +129,20 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	if self == "" {
 		exe, err := os.Executable()
 		if err != nil {
-			return nil, fmt.Errorf("取当前二进制路径失败（hub init 要把它装到项目根下）: %w", err)
+			return nil, fmt.Errorf("failed to get the current binary path (hub init installs it under the project root): %w", err)
 		}
 		self = exe
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return nil, fmt.Errorf("取 HOME 失败: %w", err)
+		return nil, fmt.Errorf("failed to get HOME: %w", err)
 	}
 	root, err := rolecfg.Dir()
 	if err != nil {
 		return nil, err
 	}
 	res := &HubResult{
-		Host:       hostnameOr("(未知主机)"),
+		Host:       hostnameOr("(unknown host)"),
 		BinaryPath: filepath.Join(root, "bin", systemd.BinaryName),
 		UnitPath:   filepath.Join(unitDir, systemd.HubUnit),
 		DryRun:     opts.DryRun,
@@ -168,15 +168,15 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 		return res, err
 	}
 	res.Listen = listen
-	res.step(StepDone, "推导 listen.address", "%s（= 本机到集群 apiserver 的路由源地址）", listen)
+	res.step(StepDone, "derive listen.address", "%s (= this machine's route source address to the cluster apiserver)", listen)
 
 	// 这台机器有没有 systemd：只影响"装完能不能 start"，不影响装。
 	systemdUp, systemdWhy := systemdAvailable(ctx, run)
 
 	if opts.DryRun {
-		res.step(StepSkipped, "落盘配置与证书", "dry-run：只推导并打印计划，未写任何文件")
-		res.step(StepSkipped, "安装二进制与单元", "dry-run")
-		res.step(StepSkipped, "启动 hub", "dry-run")
+		res.step(StepSkipped, "write config and certificates", "dry-run: only derive and print the plan, no files written")
+		res.step(StepSkipped, "install binary and unit", "dry-run")
+		res.step(StepSkipped, "start hub", "dry-run")
 		return res, nil
 	}
 
@@ -185,7 +185,7 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	if err := ensureLayout(root); err != nil {
 		return res, err
 	}
-	res.step(StepDone, "准备目录", "%s（bin 0755，其余 0700）", root)
+	res.step(StepDone, "prepare directories", "%s (bin 0755, others 0700)", root)
 
 	// ④ 集群登记（复用 config init 的实现）。
 	hubPath, kcDir, err := setup.LandArtifacts(resolved, opts.Log)
@@ -193,7 +193,7 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 		return res, err
 	}
 	res.ConfigPath, res.KubeconfigDir = hubPath, kcDir
-	res.step(StepDone, "登记集群", "%d 套（%s）→ %s", len(resolved), strings.Join(res.Clusters, "、"), kcDir)
+	res.step(StepDone, "register clusters", "%d cluster(s) (%s) → %s", len(resolved), strings.Join(res.Clusters, ", "), kcDir)
 
 	// ⑤ 把推导出的 listen.address 写进配置（内容一致就不动文件）。
 	cfg, cfgChanged, err := ensureListenAddress(listen)
@@ -207,9 +207,9 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	}
 	res.ConfigChanged = cfgChanged
 	if cfgChanged {
-		res.step(StepDone, "写入 listen.address", "%s → %s", listen, hubPath)
+		res.step(StepDone, "write listen.address", "%s → %s", listen, hubPath)
 	} else {
-		res.step(StepSkipped, "写入 listen.address", "已是最新（%s）", listen)
+		res.step(StepSkipped, "write listen.address", "already latest (%s)", listen)
 	}
 
 	// ⑥ CA 与服务端证书四件套（复用 ca init 的实现；重跑绝不重建 CA）。
@@ -219,9 +219,9 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	}
 	res.CAFingerprint, res.CAReused = fingerprint, reused
 	if reused {
-		res.step(StepSkipped, "确认 CA 与服务端证书", "沿用既有四件套（指纹 %s）", shortFP(fingerprint))
+		res.step(StepSkipped, "confirm CA and server certificates", "reuse existing set of four (fingerprint %s)", shortFP(fingerprint))
 	} else {
-		res.step(StepDone, "生成 CA 与服务端证书", "SAN 含 %s；指纹 %s", listen, shortFP(fingerprint))
+		res.step(StepDone, "generate CA and server certificates", "SAN includes %s; fingerprint %s", listen, shortFP(fingerprint))
 	}
 
 	// ⑦ 装二进制：内容一致就不换 inode（运行中的进程还开着旧的）。
@@ -231,9 +231,9 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	}
 	res.BinaryChanged = binChanged
 	if binChanged {
-		res.step(StepDone, "安装二进制", "%s（旧版备份为 %s%s）", res.BinaryPath, res.BinaryPath, payload.BackupSuffix)
+		res.step(StepDone, "install binary", "%s (previous version backed up as %s%s)", res.BinaryPath, res.BinaryPath, payload.BackupSuffix)
 	} else {
-		res.step(StepSkipped, "安装二进制", "已是最新（内容一致）：%s", res.BinaryPath)
+		res.step(StepSkipped, "install binary", "already latest (content identical): %s", res.BinaryPath)
 	}
 
 	// ⑧ 单元文件：内容一致就不重写（写一次 daemon-reload 是白折腾）。
@@ -242,14 +242,14 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	case err == nil:
 		res.UnitChanged = unitChanged
 		if unitChanged {
-			res.step(StepDone, "安装 systemd 单元", "%s", res.UnitPath)
+			res.step(StepDone, "install systemd unit", "%s", res.UnitPath)
 		} else {
-			res.step(StepSkipped, "安装 systemd 单元", "已是最新（内容一致）：%s", res.UnitPath)
+			res.step(StepSkipped, "install systemd unit", "already latest (content identical): %s", res.UnitPath)
 		}
 	case errors.Is(err, fs.ErrPermission) && !systemdUp:
 		// 开发机（非 systemd 主机、且不是 root）：单元装不上也不该让这条命令失败——
 		// 真正的前提（配置、证书、二进制）都已经就位，单元在目标主机上再装即可。
-		res.step(StepSkipped, "安装 systemd 单元", "%v；%s", err, systemdWhy)
+		res.step(StepSkipped, "install systemd unit", "%v; %s", err, systemdWhy)
 	default:
 		return res, err
 	}
@@ -259,7 +259,7 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	ready := hubReady()
 	service, serviceReason, err := activate(ctx, run, systemd.HubUnit, "hub", ready, res.Changed(), systemdUp, systemdWhy, notReadyReason())
 	res.Service, res.ServiceReason = service, serviceReason
-	res.step(serviceStepState(service), "启动 hub", "%s", serviceReason)
+	res.step(serviceStepState(service), "start hub", "%s", serviceReason)
 	if err != nil {
 		return res, err
 	}
@@ -267,15 +267,15 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	// ⑩ 自检：配置必须能被**运行期同一套校验**读出来，提交面必须真的能连上。
 	// 这两条正是 hub serve 启动时会做的事，因此"init 成功"与"hub 能跑"不是两件事。
 	if _, err := rolecfg.LoadHub(rolecfg.Options{}); err != nil {
-		return res, fmt.Errorf("自检失败：生成的配置过不了运行期校验: %w", err)
+		return res, fmt.Errorf("self-check failed: generated config fails runtime validation: %w", err)
 	}
-	res.step(StepDone, "自检配置", "rolecfg 校验通过")
+	res.step(StepDone, "self-check config", "rolecfg validation passed")
 	if service == ServiceActive && res.Socket != "" {
 		if err := probeSocket(ctx, res.Socket); err != nil {
 			return res, exitcode.Wrap(exitcode.HubUnreachable, err)
 		}
 		res.SocketProbed = true
-		res.step(StepDone, "自检提交面", "连得上 %s", res.Socket)
+		res.step(StepDone, "self-check submit surface", "reachable: %s", res.Socket)
 	}
 	return res, nil
 }
@@ -298,10 +298,10 @@ func ensureLayout(root string) error {
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d.path, d.mode); err != nil {
-			return fmt.Errorf("创建目录 %s: %w", d.path, err)
+			return fmt.Errorf("create directory %s: %w", d.path, err)
 		}
 		if err := os.Chmod(d.path, d.mode); err != nil {
-			return fmt.Errorf("设置目录权限 %s → %o: %w", d.path, d.mode, err)
+			return fmt.Errorf("set directory mode %s → %o: %w", d.path, d.mode, err)
 		}
 	}
 	return nil
@@ -345,7 +345,7 @@ func ensureCA(cfg rolecfg.Hub, listen string) (fingerprint string, reused bool, 
 	switch {
 	case errors.Is(err, identity.ErrCAExists):
 		if err := identity.VerifyHubCA(files); err != nil {
-			return "", false, fmt.Errorf("既有证书四件套不可用: %w", err)
+			return "", false, fmt.Errorf("existing certificate set unusable: %w", err)
 		}
 		caFP, err := identity.CAFingerprintFile(files.CACert)
 		if err != nil {
@@ -395,19 +395,19 @@ func installUnitText(path, text string) (bool, error) {
 	if old, err := os.ReadFile(path); err == nil && string(old) == text {
 		return false, nil
 	} else if err != nil && !os.IsNotExist(err) {
-		return false, fmt.Errorf("读现有单元 %s: %w", path, err)
+		return false, fmt.Errorf("read existing unit %s: %w", path, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return false, fmt.Errorf("创建单元目录 %s: %w", filepath.Dir(path), err)
+		return false, fmt.Errorf("create unit directory %s: %w", filepath.Dir(path), err)
 	}
 	tmp := path + ".tmp"
 	// 0644：单元里没有秘密，但只该由 root 改。
 	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
-		return false, fmt.Errorf("写 %s: %w（写 systemd 单元目录需要 root）", tmp, err)
+		return false, fmt.Errorf("write %s: %w (writing the systemd unit directory needs root)", tmp, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return false, fmt.Errorf("安装单元 %s: %w", path, err)
+		return false, fmt.Errorf("install unit %s: %w", path, err)
 	}
 	return true, nil
 }
@@ -415,7 +415,7 @@ func installUnitText(path, text string) (bool, error) {
 // systemdAvailable 判这台机器能不能用 systemd。
 func systemdAvailable(ctx context.Context, run Runner) (bool, string) {
 	if _, err := run.Run(ctx, []string{"systemctl", "--version"}); err != nil {
-		return false, "这台机器没有可用的 systemctl（不是 systemd 主机）：单元已就位，但本次不启停服务"
+		return false, "no usable systemctl on this machine (not a systemd host): unit is in place, but services are not started or stopped this time"
 	}
 	return true, ""
 }
@@ -440,10 +440,10 @@ func activate(ctx context.Context, run Runner, unit, label string, ready, change
 		return ServiceSkipped, "", err
 	}
 	if !ready {
-		return ServiceEnabledOnly, "已 enable 但未 start：单元就绪条件还没满足（" + notReady + "）", nil
+		return ServiceEnabledOnly, "enabled but not started: unit readiness conditions not yet met (" + notReady + ")", nil
 	}
 	if !changed && isActive(ctx, run, unit) {
-		return ServiceActive, "已经在跑，本轮无改动故未重启", nil
+		return ServiceActive, "already running, no changes this round so not restarted", nil
 	}
 	if _, err := run.Run(ctx, systemd.Restart(unit)); err != nil {
 		return ServiceSkipped, "", err
@@ -452,13 +452,13 @@ func activate(ctx context.Context, run Runner, unit, label string, ready, change
 	for {
 		if isActive(ctx, run, unit) {
 			if changed {
-				return ServiceActive, "已重启并处于 active", nil
+				return ServiceActive, "restarted and active", nil
 			}
-			return ServiceActive, "已启动并处于 active", nil
+			return ServiceActive, "started and active", nil
 		}
 		if time.Now().After(deadline) {
-			return ServiceSkipped, "", fmt.Errorf("%s 没起来：systemctl is-active %s 在 %s 内始终不是 active。"+
-				"看 `systemctl status %s` 与 `journalctl -u %s -n 50`（多半是配置文件或证书的问题）",
+			return ServiceSkipped, "", fmt.Errorf("%s did not come up: systemctl is-active %s was never active within %s."+
+				"check `systemctl status %s` and `journalctl -u %s -n 50` (usually a config file or certificate problem)",
 				label, unit, servicePollTimeout, unit, unit)
 		}
 		select {
@@ -478,9 +478,9 @@ func isActive(ctx context.Context, run Runner, unit string) bool {
 // notReadyReason 复述就绪条件，让人知道该补什么。
 func notReadyReason() string {
 	if _, err := rolecfg.LoadHub(rolecfg.Options{}); err != nil {
-		return fmt.Sprintf("配置过不了校验：%v", err)
+		return fmt.Sprintf("config fails validation: %v", err)
 	}
-	return "缺 pki/ca.crt 或 pki/hub.crt"
+	return "missing pki/ca.crt or pki/hub.crt"
 }
 
 // probeSocket 确认 hub 真的在监听提交面。
@@ -499,7 +499,7 @@ func probeSocket(ctx context.Context, sock string) error {
 		}
 		last = err
 		if time.Now().After(deadline) {
-			return fmt.Errorf("hub 进程在跑，但提交面 %s 连不上（%v）：再看一眼 `systemctl status %s` 与 `journalctl -u %s -n 50`",
+			return fmt.Errorf("hub process is running but submit surface %s is unreachable (%v): check `systemctl status %s` and `journalctl -u %s -n 50`",
 				sock, last, systemd.HubUnit, systemd.HubUnit)
 		}
 		select {

@@ -94,22 +94,22 @@ func (o SSHOptions) Validate(host string) error {
 	h := strings.TrimSpace(host)
 	switch {
 	case h == "":
-		return errors.New("节点地址是空的：--node 要写节点的主机名或 IP（可以写 ~/.ssh/config 里的别名）")
+		return errors.New("node address is empty: --node must be the node hostname or IP (an alias from ~/.ssh/config is also fine)")
 	case strings.HasPrefix(h, "-"):
-		return fmt.Errorf("节点地址 %q 以 - 开头：它会被 ssh 当成选项，拒绝执行", host)
+		return fmt.Errorf("node address %q starts with -: ssh would treat it as an option; refusing to run", host)
 	case strings.ContainsAny(h, " \t\r\n"):
-		return fmt.Errorf("节点地址 %q 含空白字符：ssh 的主机名参数不允许", host)
+		return fmt.Errorf("node address %q contains whitespace: not allowed as an ssh hostname argument", host)
 	}
 	if u := strings.TrimSpace(o.User); u != "" {
 		switch {
 		case strings.HasPrefix(u, "-"):
-			return fmt.Errorf("SSH 用户 %q 以 - 开头：拒绝执行", o.User)
+			return fmt.Errorf("SSH user %q starts with -: refusing to run", o.User)
 		case strings.ContainsAny(u, " \t\r\n@:"):
-			return fmt.Errorf("SSH 用户 %q 含空白或 @ / : ：ssh 的用户名参数不允许", o.User)
+			return fmt.Errorf("SSH user %q contains whitespace or @ / : : not allowed as an ssh username argument", o.User)
 		}
 	}
 	if o.Port < 0 || o.Port > 65535 {
-		return fmt.Errorf("SSH 端口 %d 不在 1–65535 之间", o.Port)
+		return fmt.Errorf("SSH port %d is not in 1–65535", o.Port)
 	}
 	return nil
 }
@@ -211,7 +211,7 @@ func (s *SSHSession) run(ctx context.Context, argv []string, stdin []byte) (stri
 		return "", err
 	}
 	if len(argv) == 0 {
-		return "", errors.New("远端命令是空的：argv 至少要有一个元素")
+		return "", errors.New("remote command is empty: argv needs at least one element")
 	}
 	// 只把 stdout 当作这条命令的返回值：节点本机的数据（kv / JSON）都在 stdout，
 	// 人读文本在 stderr（见 execOutSplit 的说明）。两条流合并会让所有解析器读到人话。
@@ -222,7 +222,7 @@ func (s *SSHSession) run(ctx context.Context, argv []string, stdin []byte) (stri
 	full := commandError(SSHArgv(s.Host, s.SSHOptions, argv...), joinOut(stdout, stderr), err)
 	if isUnreachable(err) {
 		return stdout, exitcode.Wrap(exitcode.NodeUnreachable, fmt.Errorf(
-			"连不上节点 %s（SSH 连接或认证失败）：这台机器没有被碰过，修好网络、key 或 known_hosts 后重跑即可。原始错误: %w",
+			"cannot reach node %s (SSH connection or authentication failed): this machine was not touched; fix the network, key or known_hosts, then rerun. original error: %w",
 			s.Host, err))
 	}
 	return stdout, full
@@ -242,7 +242,7 @@ func (s *SSHSession) Push(ctx context.Context, local, remote string) error {
 	if err != nil {
 		if isUnreachable(err) {
 			return exitcode.Wrap(exitcode.NodeUnreachable, fmt.Errorf(
-				"连不上节点 %s（SSH 连接或认证失败）：这台机器没有被碰过，重跑即可。原始错误: %w", s.Host, err))
+				"cannot reach node %s (SSH connection or authentication failed): this machine was not touched; rerun. original error: %w", s.Host, err))
 		}
 		return commandError(argv, joinOut(stdout, stderr), err)
 	}

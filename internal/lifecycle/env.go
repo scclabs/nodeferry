@@ -62,7 +62,7 @@ func (LocalRunner) Run(ctx context.Context, argv []string) (string, error) {
 // 错误分支仍然要把两路输出都带上：远端失败时操作者能拿到的全部信息就是这个返回值。
 func execOutSplit(ctx context.Context, argv []string, stdin []byte) (stdout, stderr string, err error) {
 	if len(argv) == 0 {
-		return "", "", errors.New("空命令：argv 至少要有一个元素")
+		return "", "", errors.New("empty command: argv needs at least one element")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var outBuf, errBuf bytes.Buffer
@@ -82,7 +82,7 @@ func execOutSplit(ctx context.Context, argv []string, stdin []byte) (stdout, std
 // 如果把错误包装到看不出退出码，这个区分就只能靠解析错误文本——那是错的。
 func execOut(ctx context.Context, argv []string, stdin []byte) (string, error) {
 	if len(argv) == 0 {
-		return "", errors.New("空命令：argv 至少要有一个元素")
+		return "", errors.New("empty command: argv needs at least one element")
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	var buf bytes.Buffer
@@ -102,7 +102,7 @@ func execOut(ctx context.Context, argv []string, stdin []byte) (string, error) {
 func commandError(argv []string, out string, err error) error {
 	line := strings.Join(argv, " ")
 	if out != "" {
-		return fmt.Errorf("执行 %s 失败: %w\n%s", line, err, out)
+		return fmt.Errorf("failed to run %s: %w\n%s", line, err, out)
 	}
-	return fmt.Errorf("执行 %s 失败: %w", line, err)
+	return fmt.Errorf("failed to run %s: %w", line, err)
 }

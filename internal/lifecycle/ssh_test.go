@@ -120,7 +120,7 @@ func TestSSHSessionRunClassifiesUnreachableAsFive(t *testing.T) {
 	if !ok || code != exitcode.NodeUnreachable {
 		t.Fatalf("连不上必须是退出码 %d（未包装时用 1）：得到 code=%d ok=%v err=%v", exitcode.NodeUnreachable, code, ok, err)
 	}
-	if !strings.Contains(err.Error(), "没有被碰过") {
+	if !strings.Contains(err.Error(), "was not touched") {
 		t.Errorf("错误文本要说清“这台机器没有被碰过”（决定要不要去现场）：%v", err)
 	}
 }

@@ -371,7 +371,7 @@ func TestHubInitRerunIsIdempotent(t *testing.T) {
 	if res.Service != ServiceActive {
 		t.Errorf("重跑时服务应当仍是 active，实际 %q（%s）", res.Service, res.ServiceReason)
 	}
-	if !strings.Contains(res.ServiceReason, "未重启") {
+	if !strings.Contains(res.ServiceReason, "not restarted") {
 		t.Errorf("重跑且无改动时不该重启服务，实际说明：%q", res.ServiceReason)
 	}
 	if fx.runner.has("systemctl", "restart") {

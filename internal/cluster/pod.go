@@ -137,14 +137,14 @@ func (r ReadHostPathsRequest) timeout() time.Duration {
 // "读到了容器自己的 /etc"变成一份看起来正常的配置。
 func (r ReadHostPathsRequest) validate() error {
 	if strings.TrimSpace(r.Node) == "" {
-		return errors.New("现取宿主机文件必须指定节点（spec.nodeName）：控制面带 NoSchedule 污点，交给调度器挑会落到 worker 上，而这里要读的是控制面的文件")
+		return errors.New("a host-file read must specify the node (spec.nodeName): the control plane carries a NoSchedule taint, and letting the scheduler pick would land the Pod on a worker, but this reads files on the control plane")
 	}
 	if len(r.Paths) == 0 {
-		return errors.New("现取宿主机文件必须给出至少一个路径")
+		return errors.New("a host-file read must give at least one path")
 	}
 	for _, p := range r.Paths {
 		if !validHostRelPath(p) {
-			return fmt.Errorf("非法的宿主机路径 %q：必须是相对根目录的路径（拒绝空串、绝对路径、以 - 开头与含 .. 的写法）", p)
+			return fmt.Errorf("invalid host path %q: must be a path relative to the root (rejects empty string, absolute paths, leading -, and any form containing ..)", p)
 		}
 	}
 	return nil
@@ -190,7 +190,7 @@ func (c *Client) ReadHostArchive(ctx context.Context, req ReadHostPathsRequest) 
 
 	if err := c.createReadPod(ctx, ns, readPodObject(name, req)); err != nil {
 		// 创建都没成功就没有 Pod 要删（删不存在的 Pod 也问不出任何信息），所以这里直接返回。
-		return HostArchive{}, fmt.Errorf("在控制面 %s 上创建现取 Pod（%s/%s）失败: %w", req.Node, ns, name, err)
+		return HostArchive{}, fmt.Errorf("create the read Pod (%s/%s) on control plane %s failed: %w", ns, name, req.Node, err)
 	}
 	// 删除尽力而为：失败只记进 Cleanup，绝不改变本次取值的成败（配置已经拿到了）。
 	defer func() {
@@ -199,22 +199,22 @@ func (c *Client) ReadHostArchive(ctx context.Context, req ReadHostPathsRequest) 
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), readPodCleanupTimeout)
 		defer cancel()
 		if derr := c.deleteReadPod(cleanupCtx, ns, name); derr != nil {
-			out.Cleanup = fmt.Errorf("删除现取 Pod %s/%s 失败（它可能还留在目标集群，需手工 `kubectl delete pod -n %s %s`）: %w",
+			out.Cleanup = fmt.Errorf("delete read Pod %s/%s failed (it may still be on the target cluster; delete it by hand with `kubectl delete pod -n %s %s`): %w",
 				ns, name, ns, name, derr)
 		}
 	}()
 
 	pod, err := c.waitReadPodTerminal(ctx, ns, name, req.timeout())
 	if err != nil {
-		return out, fmt.Errorf("控制面 %s: %w", req.Node, err)
+		return out, fmt.Errorf("control plane %s: %w", req.Node, err)
 	}
 	logs, err := c.readPodLogs(ctx, ns, name)
 	if err != nil {
-		return out, fmt.Errorf("读现取 Pod（%s/%s，控制面 %s）的日志失败: %w", ns, name, req.Node, err)
+		return out, fmt.Errorf("read logs of read Pod (%s/%s, control plane %s) failed: %w", ns, name, req.Node, err)
 	}
 	parsed, err := parseReadPodLog(logs)
 	if err != nil {
-		return out, fmt.Errorf("现取 Pod（%s/%s，控制面 %s）%w（Pod 已到终态：%s；日志开头：%q）",
+		return out, fmt.Errorf("read Pod (%s/%s, control plane %s) %w (Pod reached a terminal state: %s; log start: %q)",
 			ns, name, req.Node, err, podTermination(pod), clipForError(string(logs)))
 	}
 	out.Tar = parsed.Tar
@@ -328,19 +328,19 @@ func (c *Client) waitReadPodTerminal(ctx context.Context, ns, name string, timeo
 	for {
 		pod, err := c.typed.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			return nil, fmt.Errorf("查询现取 Pod %s/%s 的状态失败: %w", ns, name, err)
+			return nil, fmt.Errorf("query status of read Pod %s/%s failed: %w", ns, name, err)
 		}
 		switch pod.Status.Phase {
 		case corev1.PodSucceeded, corev1.PodFailed:
 			return pod, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("现取 Pod %s/%s 在 %s 内没有跑到终态（当前阶段 %s%s）：这台控制面可能拉不到镜像 %s，或节点上的 kubelet 不健康；先在该节点上确认镜像与 kubelet",
+			return nil, fmt.Errorf("read Pod %s/%s did not reach a terminal state within %s (current phase %s%s): this control plane may be unable to pull image %s, or the kubelet on the node is unhealthy; first confirm the image and kubelet on that node",
 				ns, name, timeout, pod.Status.Phase, podWaitDetail(pod), req0Image(pod))
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("等待现取 Pod %s/%s 时被取消: %w", ns, name, ctx.Err())
+			return nil, fmt.Errorf("waiting for read Pod %s/%s was cancelled: %w", ns, name, ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -360,7 +360,7 @@ func (c *Client) readPodLogs(ctx context.Context, ns, name string) ([]byte, erro
 	defer func() { _ = stream.Close() }()
 	data, err := io.ReadAll(stream)
 	if err != nil {
-		return nil, fmt.Errorf("读日志流: %w", err)
+		return nil, fmt.Errorf("read log stream: %w", err)
 	}
 	return data, nil
 }
@@ -382,13 +382,13 @@ func parseReadPodLog(logs []byte) (readPodLog, error) {
 	text := string(logs)
 	begin := strings.Index(text, readPodMarkerBegin)
 	if begin < 0 {
-		return readPodLog{}, fmt.Errorf("日志里没有载荷起始标记 %s：容器多半没跑到打包那一步（镜像里没有 sh/tar/base64，或 Pod 被提前杀掉）", readPodMarkerBegin)
+		return readPodLog{}, fmt.Errorf("no payload begin marker %s in the log: the container most likely did not reach the packing step (the image lacks sh/tar/base64, or the Pod was killed early)", readPodMarkerBegin)
 	}
 	head := text[:begin]
 	rest := text[begin+len(readPodMarkerBegin):]
 	end := strings.Index(rest, readPodMarkerEnd)
 	if end < 0 {
-		return readPodLog{}, fmt.Errorf("日志里没有载荷结束标记 %s：容器在写载荷的途中被杀了（归档不完整，不能当结果用）", readPodMarkerEnd)
+		return readPodLog{}, fmt.Errorf("no payload end marker %s in the log: the container was killed while writing the payload (the archive is incomplete and must not be used as a result)", readPodMarkerEnd)
 	}
 	payload := rest[:end]
 	tail := rest[end+len(readPodMarkerEnd):]
@@ -396,7 +396,7 @@ func parseReadPodLog(logs []byte) (readPodLog, error) {
 	// 去掉换行（busybox base64 默认每 76 字符折行）：折行是传输层的选择，与数据无关。
 	raw, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(payload), ""))
 	if err != nil {
-		return readPodLog{}, fmt.Errorf("日志里的载荷不是合法的 base64（%w）：日志被截断或混进了别的输出", err)
+		return readPodLog{}, fmt.Errorf("payload in the log is not valid base64 (%w): the log was truncated or other output got mixed in", err)
 	}
 	return readPodLog{
 		Tar:     raw,
@@ -433,7 +433,7 @@ func ParseHostTar(data []byte) (map[string][]byte, error) {
 			return files, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("tar 归档无法解析（取回 %d 字节，可能被截断）: %w", len(data), err)
+			return nil, fmt.Errorf("tar archive cannot be parsed (%d bytes retrieved, possibly truncated): %w", len(data), err)
 		}
 		name := normalizeTarName(hdr.Name)
 		if name == "" {
@@ -446,7 +446,7 @@ func ParseHostTar(data []byte) (map[string][]byte, error) {
 		}
 		content, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, fmt.Errorf("读 tar 条目 %s 失败: %w", name, err)
+			return nil, fmt.Errorf("read tar entry %s failed: %w", name, err)
 		}
 		files[name] = content
 	}
@@ -476,13 +476,13 @@ func podWaitDetail(pod *corev1.Pod) string {
 	for _, cs := range pod.Status.ContainerStatuses {
 		switch {
 		case cs.State.Waiting != nil:
-			note := fmt.Sprintf("容器 %s 在等：%s", cs.Name, cs.State.Waiting.Reason)
+			note := fmt.Sprintf("container %s is waiting: %s", cs.Name, cs.State.Waiting.Reason)
 			if cs.State.Waiting.Message != "" {
 				note += "（" + clipForError(cs.State.Waiting.Message) + "）"
 			}
 			notes = append(notes, note)
 		case cs.State.Terminated != nil:
-			notes = append(notes, fmt.Sprintf("容器 %s 已退出：code=%d reason=%s",
+			notes = append(notes, fmt.Sprintf("container %s has exited: code=%d reason=%s",
 				cs.Name, cs.State.Terminated.ExitCode, cs.State.Terminated.Reason))
 		}
 	}
@@ -495,7 +495,7 @@ func podWaitDetail(pod *corev1.Pod) string {
 // req0Image 取 Pod 里容器的镜像名（错误信息里要能看出"在哪一步、用的是什么"）。
 func req0Image(pod *corev1.Pod) string {
 	if len(pod.Spec.Containers) == 0 {
-		return "<无容器>"
+		return "<no containers>"
 	}
 	return pod.Spec.Containers[0].Image
 }

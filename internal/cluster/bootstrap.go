@@ -82,8 +82,8 @@ func (c *Client) CreateBootstrapToken(ctx context.Context, ttl time.Duration, de
 		StringData: data,
 	}
 	if _, err := c.typed.CoreV1().Secrets(metav1.NamespaceSystem).Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-		return BootstrapToken{}, fmt.Errorf("在目标集群签发引导 token 失败（写 kube-system/%s）：%w；"+
-			"先确认执行机上的 kubeconfig 有 kube-system 里创建 Secret 的权限", bootstrapTokenSecretName(id), err)
+		return BootstrapToken{}, fmt.Errorf("issue bootstrap token on the target cluster failed (writing kube-system/%s): %w; "+
+			"first confirm the kubeconfig on the executing machine can create Secrets in kube-system", bootstrapTokenSecretName(id), err)
 	}
 	return BootstrapToken{ID: id, Secret: secret, ExpiresAt: expires}, nil
 }
@@ -97,7 +97,7 @@ func (c *Client) DeleteBootstrapToken(ctx context.Context, id string) error {
 	}
 	err := c.typed.CoreV1().Secrets(metav1.NamespaceSystem).Delete(ctx, bootstrapTokenSecretName(id), metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("删除引导 token %s 失败: %w", bootstrapTokenSecretName(id), err)
+		return fmt.Errorf("delete bootstrap token %s failed: %w", bootstrapTokenSecretName(id), err)
 	}
 	return nil
 }
@@ -109,7 +109,7 @@ func (c *Client) DeleteBootstrapToken(ctx context.Context, id string) error {
 func randomTokenString(n int) (string, error) {
 	buf := make([]byte, n)
 	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("生成引导 token 失败（取随机数）: %w", err)
+		return "", fmt.Errorf("generate bootstrap token failed (reading random bytes): %w", err)
 	}
 	out := make([]byte, n)
 	for i, b := range buf {

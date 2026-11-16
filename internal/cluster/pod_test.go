@@ -304,14 +304,14 @@ func TestParseReadPodLog(t *testing.T) {
 
 	t.Run("没有起始标记", func(t *testing.T) {
 		if _, err := parseReadPodLog([]byte("fake logs")); err == nil ||
-			!strings.Contains(err.Error(), "起始标记") {
+			!strings.Contains(err.Error(), "begin marker") {
 			t.Fatalf("没有起始标记必须报错并说清原因，实际: %v", err)
 		}
 	})
 
 	t.Run("没有结束标记", func(t *testing.T) {
 		logs := []byte(readPodMarkerBegin + "\nZm9v\n")
-		if _, err := parseReadPodLog(logs); err == nil || !strings.Contains(err.Error(), "结束标记") {
+		if _, err := parseReadPodLog(logs); err == nil || !strings.Contains(err.Error(), "end marker") {
 			t.Fatalf("载荷写到一半被杀必须报错，实际: %v", err)
 		}
 	})
@@ -496,7 +496,7 @@ func TestReadHostArchiveWaitTimeoutDeletesPod(t *testing.T) {
 	if err == nil {
 		t.Fatal("Pod 一直不到终态时必须报错")
 	}
-	if !strings.Contains(err.Error(), "没有跑到终态") || !strings.Contains(err.Error(), "cp-1") {
+	if !strings.Contains(err.Error(), "did not reach a terminal state") || !strings.Contains(err.Error(), "cp-1") {
 		t.Fatalf("错误必须说清是哪台控制面、卡在哪一步，实际: %v", err)
 	}
 	stub.mu.Lock()
@@ -518,7 +518,7 @@ func TestReadHostArchiveBrokenPayloadDeletesPod(t *testing.T) {
 		Node:  "cp-1",
 		Paths: []string{"etc/containerd/config.toml"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "起始标记") {
+	if err == nil || !strings.Contains(err.Error(), "begin marker") {
 		t.Fatalf("日志里没有载荷时必须报错并说清是载荷没打出来，实际: %v", err)
 	}
 	stub.mu.Lock()
@@ -537,7 +537,7 @@ func TestReadHostArchiveLogFailureDeletesPod(t *testing.T) {
 		Node:  "cp-1",
 		Paths: []string{"etc/containerd/config.toml"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "日志") {
+	if err == nil || !strings.Contains(err.Error(), "read logs of read Pod") {
 		t.Fatalf("读日志失败必须报错，实际: %v", err)
 	}
 	stub.mu.Lock()
@@ -556,7 +556,7 @@ func TestReadHostArchiveCreateFailureSkipsDelete(t *testing.T) {
 		Node:  "cp-1",
 		Paths: []string{"etc/containerd/config.toml"},
 	})
-	if err == nil || !strings.Contains(err.Error(), "创建现取 Pod") || !strings.Contains(err.Error(), "cp-1") {
+	if err == nil || !strings.Contains(err.Error(), "create the read Pod") || !strings.Contains(err.Error(), "cp-1") {
 		t.Fatalf("创建失败必须报错并说清是哪个控制面，实际: %v", err)
 	}
 	stub.mu.Lock()

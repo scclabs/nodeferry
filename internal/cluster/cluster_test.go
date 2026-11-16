@@ -52,7 +52,7 @@ func TestPoolContainsRequiresMaskSize(t *testing.T) {
 
 func TestPoolContainsCrossClusterResidue(t *testing.T) {
 	err := PoolContains("10.244.0.0/13", 24, "10.255.5.0/24")
-	if err == nil || !strings.Contains(err.Error(), "不在集群池") {
+	if err == nil || !strings.Contains(err.Error(), "is not inside cluster pool") {
 		t.Fatalf("跨池残留必须被拒绝，实际: %v", err)
 	}
 }

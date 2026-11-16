@@ -87,7 +87,7 @@ const (
 // New 从 kubeconfig 构造客户端。
 func New(opts Options) (*Client, error) {
 	if len(opts.Kubeconfig) == 0 {
-		return nil, errors.New("cluster: kubeconfig 为空")
+		return nil, errors.New("cluster: kubeconfig is empty")
 	}
 	rc, err := restConfig(opts)
 	if err != nil {
@@ -107,11 +107,11 @@ func New(opts Options) (*Client, error) {
 	}
 	typed, err := kubernetes.NewForConfig(rc)
 	if err != nil {
-		return nil, fmt.Errorf("构造 typed client: %w", err)
+		return nil, fmt.Errorf("build typed client: %w", err)
 	}
 	dyn, err := dynamic.NewForConfig(rc)
 	if err != nil {
-		return nil, fmt.Errorf("构造 dynamic client: %w", err)
+		return nil, fmt.Errorf("build dynamic client: %w", err)
 	}
 	return &Client{
 		name:          opts.Name,
@@ -128,13 +128,13 @@ func restConfig(opts Options) (*rest.Config, error) {
 	if strings.TrimSpace(opts.Context) == "" {
 		rc, err := clientcmd.RESTConfigFromKubeConfig(opts.Kubeconfig)
 		if err != nil {
-			return nil, fmt.Errorf("解析 kubeconfig: %w", err)
+			return nil, fmt.Errorf("parse kubeconfig: %w", err)
 		}
 		return rc, nil
 	}
 	raw, err := clientcmd.Load(opts.Kubeconfig)
 	if err != nil {
-		return nil, fmt.Errorf("解析 kubeconfig: %w", err)
+		return nil, fmt.Errorf("parse kubeconfig: %w", err)
 	}
 	selected := opts.Context
 	if _, ok := raw.Contexts[selected]; !ok {
@@ -157,16 +157,16 @@ func restConfig(opts Options) (*rest.Config, error) {
 		// 那需要人来指定，而不是让程序替他从 current-context 里猜（那正是 Options.Context
 		// 想避免的：动作打到哪个集群不能由源文件决定）。
 		if len(raw.Contexts) != 1 {
-			return nil, fmt.Errorf("kubeconfig 里没有 context %q（它得与注册表里的集群名一致），文件里有 %s："+
-				"把这个集群的 context 改名为 %q（`kubectl config rename-context <原名> %s`），"+
-				"或者让这份 kubeconfig 只留一个 context",
+			return nil, fmt.Errorf("kubeconfig has no context %q (it must match the cluster name in the registry); the file has %s: "+
+				"rename this cluster's context to %q (`kubectl config rename-context <old-name> %s`), "+
+				"or leave only one context in this kubeconfig",
 				opts.Context, strings.Join(names, " / "), opts.Context, opts.Context)
 		}
 		selected = names[0]
 	}
 	rc, err := clientcmd.NewNonInteractiveClientConfig(*raw, selected, &clientcmd.ConfigOverrides{}, nil).ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("按 context %q 造客户端配置: %w", selected, err)
+		return nil, fmt.Errorf("build client config for context %q: %w", selected, err)
 	}
 	return rc, nil
 }
@@ -205,7 +205,7 @@ func (c *Client) CAFingerprint() string { return c.caFingerprint }
 func (c *Client) ReadyZ(ctx context.Context) (string, error) {
 	body, err := c.typed.Discovery().RESTClient().Get().AbsPath("/readyz").DoRaw(ctx)
 	if err != nil {
-		return "", fmt.Errorf("readyz 请求失败: %w", err)
+		return "", fmt.Errorf("readyz request failed: %w", err)
 	}
 	return string(body), nil
 }
@@ -216,7 +216,7 @@ func (c *Client) ReadyZ(ctx context.Context) (string, error) {
 func (c *Client) ServerVersion() (string, error) {
 	info, err := c.typed.Discovery().ServerVersion()
 	if err != nil {
-		return "", fmt.Errorf("读取 apiserver 版本失败: %w", err)
+		return "", fmt.Errorf("read apiserver version failed: %w", err)
 	}
 	return info.GitVersion, nil
 }
@@ -233,7 +233,7 @@ func (c *Client) ServerVersion() (string, error) {
 func (c *Client) GPUProviderDaemonSets(ctx context.Context) ([]string, error) {
 	list, err := c.typed.AppsV1().DaemonSets("").List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("列出集群的 DaemonSet 失败: %w", err)
+		return nil, fmt.Errorf("list cluster DaemonSets failed: %w", err)
 	}
 	return gpuProviderDSNames(list.Items), nil
 }
@@ -297,7 +297,7 @@ func nameMatchesGPU(name string) bool {
 func (c *Client) Nodes(ctx context.Context) ([]corev1.Node, error) {
 	list, err := c.typed.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("列取节点: %w", err)
+		return nil, fmt.Errorf("list nodes: %w", err)
 	}
 	return list.Items, nil
 }
@@ -309,7 +309,7 @@ func (c *Client) Node(ctx context.Context, name string) (*corev1.Node, error) {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("读取节点 %s: %w", name, err)
+		return nil, fmt.Errorf("read node %s: %w", name, err)
 	}
 	return n, nil
 }
@@ -334,7 +334,7 @@ func (c *Client) NodeByIP(ctx context.Context, ip string) (*corev1.Node, error) 
 func (c *Client) DeleteNode(ctx context.Context, name string) error {
 	err := c.typed.CoreV1().Nodes().Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("删除节点 %s: %w", name, err)
+		return fmt.Errorf("delete node %s: %w", name, err)
 	}
 	return nil
 }
@@ -343,7 +343,7 @@ func (c *Client) DeleteNode(ctx context.Context, name string) error {
 func (c *Client) DeleteSecret(ctx context.Context, namespace, name string) error {
 	err := c.typed.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("删除 Secret %s/%s: %w", namespace, name, err)
+		return fmt.Errorf("delete Secret %s/%s: %w", namespace, name, err)
 	}
 	return nil
 }
@@ -362,7 +362,7 @@ func (c *Client) CiliumNode(ctx context.Context, name string) (CiliumNodeInfo, e
 		if apierrors.IsNotFound(err) {
 			return CiliumNodeInfo{}, nil
 		}
-		return CiliumNodeInfo{}, fmt.Errorf("读取 CiliumNode %s: %w", name, err)
+		return CiliumNodeInfo{}, fmt.Errorf("read CiliumNode %s: %w", name, err)
 	}
 	cidrs, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "ipam", "podCIDRs")
 	return CiliumNodeInfo{
@@ -376,7 +376,7 @@ func (c *Client) CiliumNode(ctx context.Context, name string) (CiliumNodeInfo, e
 func (c *Client) DeleteCiliumNode(ctx context.Context, name string) error {
 	err := c.dynamic.Resource(ciliumNodeGVR).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("删除 CiliumNode %s: %w", name, err)
+		return fmt.Errorf("delete CiliumNode %s: %w", name, err)
 	}
 	return nil
 }
@@ -385,7 +385,7 @@ func (c *Client) DeleteCiliumNode(ctx context.Context, name string) error {
 func (c *Client) PodsOnNode(ctx context.Context, nodeName string) ([]corev1.Pod, error) {
 	list, err := c.typed.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: "spec.nodeName=" + nodeName})
 	if err != nil {
-		return nil, fmt.Errorf("列取节点 %s 上的 Pod: %w", nodeName, err)
+		return nil, fmt.Errorf("list Pods on node %s: %w", nodeName, err)
 	}
 	return list.Items, nil
 }
@@ -394,7 +394,7 @@ func (c *Client) PodsOnNode(ctx context.Context, nodeName string) ([]corev1.Pod,
 func (c *Client) CSRs(ctx context.Context) ([]certv1.CertificateSigningRequest, error) {
 	list, err := c.typed.CertificatesV1().CertificateSigningRequests().List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("列取 CSR: %w", err)
+		return nil, fmt.Errorf("list CSRs: %w", err)
 	}
 	return list.Items, nil
 }
@@ -403,7 +403,7 @@ func (c *Client) CSRs(ctx context.Context) ([]certv1.CertificateSigningRequest, 
 func (c *Client) DeleteCSR(ctx context.Context, name string) error {
 	err := c.typed.CertificatesV1().CertificateSigningRequests().Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("删除 CSR %s: %w", name, err)
+		return fmt.Errorf("delete CSR %s: %w", name, err)
 	}
 	return nil
 }
@@ -421,7 +421,7 @@ type CiliumPool struct {
 func (c *Client) CiliumPool(ctx context.Context) (CiliumPool, error) {
 	cm, err := c.typed.CoreV1().ConfigMaps("kube-system").Get(ctx, "cilium-config", metav1.GetOptions{})
 	if err != nil {
-		return CiliumPool{}, fmt.Errorf("读取 kube-system/cilium-config: %w", err)
+		return CiliumPool{}, fmt.Errorf("read kube-system/cilium-config: %w", err)
 	}
 	pool := CiliumPool{
 		IPAM: cm.Data["ipam"],
@@ -432,12 +432,12 @@ func (c *Client) CiliumPool(ctx context.Context) (CiliumPool, error) {
 	raw := strings.TrimSpace(cm.Data["cluster-pool-ipv4-mask-size"])
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
-		return CiliumPool{}, fmt.Errorf("集群 %s 的 cilium-config 缺少合法的 cluster-pool-ipv4-mask-size（当前 %q）：无法核对节点地址块掩码",
+		return CiliumPool{}, fmt.Errorf("cilium-config of cluster %s lacks a valid cluster-pool-ipv4-mask-size (currently %q): cannot verify the node address block mask",
 			c.Name(), raw)
 	}
 	pool.MaskSize = n
 	if pool.CIDR == "" {
-		return CiliumPool{}, fmt.Errorf("集群 %s 未配置 cluster-pool-ipv4-cidr（ipam=%s）", c.Name(), pool.IPAM)
+		return CiliumPool{}, fmt.Errorf("cluster %s has no cluster-pool-ipv4-cidr configured (ipam=%s)", c.Name(), pool.IPAM)
 	}
 	return pool, nil
 }
@@ -447,24 +447,24 @@ func (c *Client) CiliumPool(ctx context.Context) (CiliumPool, error) {
 func PoolContains(pool string, maskSize int, nodeCIDR string) error {
 	p, err := netip.ParsePrefix(strings.TrimSpace(pool))
 	if err != nil {
-		return fmt.Errorf("非法池网段 %q: %w", pool, err)
+		return fmt.Errorf("invalid pool CIDR %q: %w", pool, err)
 	}
 	n, err := netip.ParsePrefix(strings.TrimSpace(nodeCIDR))
 	if err != nil {
-		return fmt.Errorf("非法节点网段 %q: %w", nodeCIDR, err)
+		return fmt.Errorf("invalid node CIDR %q: %w", nodeCIDR, err)
 	}
 	// 掩码取不到时不得静默跳过：这条比较是"地址块是否正确"判据的一半。
 	if maskSize <= 0 {
-		return fmt.Errorf("集群 IPAM 掩码 %d 非法（必须 > 0）：取不到值时不得跳过掩码核对", maskSize)
+		return fmt.Errorf("cluster IPAM mask %d is invalid (must be > 0): the mask check must not be skipped when the value is unavailable", maskSize)
 	}
 	if n.Bits() != maskSize {
-		return fmt.Errorf("节点网段 %s 掩码 %d ≠ 集群 IPAM 掩码 %d", nodeCIDR, n.Bits(), maskSize)
+		return fmt.Errorf("node CIDR %s mask %d ≠ cluster IPAM mask %d", nodeCIDR, n.Bits(), maskSize)
 	}
 	if n.Bits() < p.Bits() {
-		return fmt.Errorf("节点网段 %s 比池 %s 还大", nodeCIDR, pool)
+		return fmt.Errorf("node CIDR %s is larger than pool %s", nodeCIDR, pool)
 	}
 	if !p.Contains(n.Masked().Addr()) {
-		return fmt.Errorf("节点网段 %s 不在集群池 %s 内", nodeCIDR, pool)
+		return fmt.Errorf("node CIDR %s is not inside cluster pool %s", nodeCIDR, pool)
 	}
 	return nil
 }
@@ -490,11 +490,11 @@ func (c *Client) CACertPEM() []byte { return c.restConfig.CAData }
 func FingerprintFromRESTConfig(rc *rest.Config) (string, error) {
 	if len(rc.CAData) == 0 {
 		if rc.CAFile == "" {
-			return "", errors.New("kubeconfig 未提供 CA（certificate-authority-data/file）")
+			return "", errors.New("kubeconfig provides no CA (certificate-authority-data/file)")
 		}
 		data, err := os.ReadFile(rc.CAFile)
 		if err != nil {
-			return "", fmt.Errorf("读取 CA 文件 %s: %w", rc.CAFile, err)
+			return "", fmt.Errorf("read CA file %s: %w", rc.CAFile, err)
 		}
 		rc.CAData = data
 	}
@@ -506,15 +506,15 @@ func FingerprintFromRESTConfig(rc *rest.Config) (string, error) {
 func FingerprintFromCertPEM(certPEM []byte) (string, error) {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
-		return "", errors.New("不是合法的 PEM 证书")
+		return "", errors.New("not a valid PEM certificate")
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return "", fmt.Errorf("解析证书: %w", err)
+		return "", fmt.Errorf("parse certificate: %w", err)
 	}
 	der, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
 	if err != nil {
-		return "", fmt.Errorf("序列化公钥: %w", err)
+		return "", fmt.Errorf("serialize public key: %w", err)
 	}
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:]), nil

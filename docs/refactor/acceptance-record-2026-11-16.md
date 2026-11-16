@@ -56,6 +56,13 @@
 
 冷却读的是**源集群里那条登记的创建时间**：反方向演练刚把机器搬回去时，那条旧登记的创建时间是老的（产品没删它，见 F-1），于是"冷却"这条判据在本轮**不存在**。壳按 `nodes --why` 里有没有"冷却期"决定验不验，没有就如实记"没得验"（冷却判据由 P6 用刚搬进新集群的机器验，本轮 P6 退 3 通过）。
 
+### 6. F-4 产品缺口（**未实现**）：断连对账不会补删源集群的孤儿登记
+
+- **现象**：hub 重启两次、agent 补报之后，源集群 `mlops` 里仍留着 `cn-192-168-3-50/52/54` 三条 `NotReady` 孤儿（那几台早已搬回 `maas`）。
+- **判据**：契约写的是"hub 崩在窗口内时，agent 照常走完 `cutover`，hub 重连后按 agent 上报的进度**补删**"（[动作契约](contract-actions.md) §2.3、[身份契约](contract-identity-protocol.md) §184）。代码里 `pruneSourceNodeAfterCutover` 只有**一个**调用点——常驻批次流水线里 `cutover` 成功之后（`internal/hub/run.go:234`）；断连对账 `internal/hub/reconcile.go` 只对账批次进度，没有删集群侧记录的路径，而 `internal/hub/session.go:36` 自己写着"按它对账（**补删孤儿记录等**）属于**切片2**"。
+- **处置**：本轮如实记（`p7/disconnect-reconcile` 标未判定，并按证据写明"不达成"）；产品侧要么补这条路径，要么把两处契约改成"人工清 + `nodeferry nodes --why` 判'已死且确属本机'"。
+- **复验产物**：`kubectl --kubeconfig ~/.kube/mlops.yaml get no`（3 条 `NotReady` 孤儿）；代码引用 `internal/hub/run.go:234`、`internal/hub/session.go:36`。
+
 ## 现场条件（不进 `--nodes` 的那台）
 
 `cn-192-168-3-51` 在验收途中被**外部**重置：kubelet 于 18:01:34 UTC 被停、`/etc/kubernetes/ssl/` 被清空、CA 文件没了（指纹算出 `e3b0c442…` = 空输入），集群里那条 Node 变成 `Ready=Unknown`。hub 的行为是对的——它把这台记成**未接入**（归属读不出来）。验收壳因此加了 `p3/attribution-readable`（kubelet 的 CA 指纹必须等于它所在集群登记的那一枚）并把"全在线"判据从"在线台数 ≥ 目标台数"改成"**目标机器一台不缺**"，这台机器本轮不进 `--nodes`。

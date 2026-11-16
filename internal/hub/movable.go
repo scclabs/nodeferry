@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
@@ -32,10 +34,12 @@ const (
 	MovableUnknown = "unknown"
 )
 
-// movableOf 判一台机器现在能不能被搬动，返回三态值 + 最短原因。
+// movableOf 判一台机器现在能不能被搬动，返回三态值 + 最短原因 +（冷却拦下时）冷却剩余秒数。
+//
+// 剩余秒数只在冷却这一支产生，且与 movable 来自同一次源集群 Node 读取；其余情形一律 nil。
 //
 // m 是已经算好的归属结论（调用方已经算过一次，不要再算一遍：两次算就会有两个答案）。
-func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membership) (string, string) {
+func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membership) (string, string, *int64) {
 	// 一、身份：只有"某套已登记集群的完整成员"才谈得上被搬。
 	// 半途的（incomplete）、窗口内的（migrating）、认不出的（unconfirmed）都不该被搬：
 	// 前者要补完 join，后两者要人工确认——把它们混进"可迁移清单"正是最贵的误导。
@@ -45,17 +49,17 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 		// 必须说清缺什么、下一步做什么——否则升级完 hub 的运维只会看到一排"否"而不知道该去升 agent。
 		if m.State == contract.MembershipUnknown {
 			// 原因以"归属未知"开头：展示层在"可迁移"一列旁边**原样照抄**这句话，状态词不能省。
-			return MovableNo, "归属未知：" + m.Reason + "；先升级这台节点的 agent"
+			return MovableNo, "归属未知：" + m.Reason + "；先升级这台节点的 agent", nil
 		}
-		return MovableNo, fmt.Sprintf("归属不是完整成员（%s）：%s", membershipWord(m), m.Reason)
+		return MovableNo, fmt.Sprintf("归属不是完整成员（%s）：%s", membershipWord(m), m.Reason), nil
 	}
 	// 二、环境：名单 / 在线 / 有动作流——与受理共用同一个判定函数。
 	if reason := s.blockerReason(v); reason != "" {
-		return MovableNo, reason
+		return MovableNo, reason, nil
 	}
 	// 三、批次占用：正在跑的批次里已经有它，就不能再提交（批次锁是全局的，这里给出更具体的原因）。
 	if s.batchOccupancy()[v.MachineID] {
-		return MovableNo, "这台在本轮批次里（批次锁期间不能重复提交）"
+		return MovableNo, "这台在本轮批次里（批次锁期间不能重复提交）", nil
 	}
 	// 四、冷却：判据读的是**它当前所属集群**里 Node 对象的年龄——"刚搬来的节点不马上再搬走"。
 	srcCli, srcErr := s.sourceClient(m.Cluster)
@@ -82,18 +86,18 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 		return MovableUnknown, fmt.Sprintf("归属存疑（%s 里没有这台机器的 Node 登记）：hub 手里的身份摘要采集于 %s；"+
 			"这份快照很可能已经过期——刚搬完、agent 还没重新声明。先核实它现在属于哪套集群"+
 			"（`nodeferry nodes %s --why`）；节点会把最新身份带回来，不必手工改表",
-			m.Cluster, identityAgeText(v, s.now()), entry)
+			m.Cluster, identityAgeText(v, s.now()), entry), nil
 	}
 	skip, note := s.checkCoolingNode(entry, v, srcNode, srcNodeErr, false)
 	if note != "" {
 		// 今天到不了这里：唯一会产生 note 的情形（源集群里没有登记）已经在上面拦下。留着它是因为
 		// note 的语义属于 checkCoolingNode；将来它再添一种"判据不适用"时，这里宁可说"未知"，
 		// 也不再回到"能搬"——资产视图说错"能搬"的代价不对称。
-		return MovableUnknown, fmt.Sprintf("%s 的完整成员；但%s", m.Cluster, note)
+		return MovableUnknown, fmt.Sprintf("%s 的完整成员；但%s", m.Cluster, note), nil
 	}
 	if skip == nil {
 		return MovableYes, fmt.Sprintf("%s 的完整成员；冷却通过（源集群 Node 年龄 ≥ %s）",
-			m.Cluster, roundDuration(s.cfg.Limits.Cooldown.Std()))
+			m.Cluster, roundDuration(s.cfg.Limits.Cooldown.Std())), nil
 	}
 	// 区分"冷却没过"与"判据读不到"：前者是明确的 no，后者只能是 unknown。
 	//
@@ -101,9 +105,25 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 	// （srcNodeErr：API 连不上，或读的过程中出过错）。两者都不能当通过——`nodes` 对外的承诺是
 	// "冷却读不到时可迁移未知"，那就得对每一种读不到都成立，而不是只在拿不到凭据时成立。
 	if srcErr != nil || srcCli == nil || srcNodeErr != nil {
-		return MovableUnknown, fmt.Sprintf("冷却判据读不到（需要 %s 的集群 API）：%s", m.Cluster, skip.GetReason())
+		return MovableUnknown, fmt.Sprintf("冷却判据读不到（需要 %s 的集群 API）：%s", m.Cluster, skip.GetReason()), nil
 	}
-	return MovableNo, skip.GetReason()
+	return MovableNo, skip.GetReason(), cooldownRemainingOf(srcNode, s.cfg.Limits.Cooldown.Std(), s.now())
+}
+
+// cooldownRemainingOf 算"还要多少秒才过冷却期"（向上取整到秒）。
+//
+// 只读 checkCoolingNode 用的那同一个 Node 对象、同一个时刻（s.now()），因此它与 movable 的结论
+// 永远一致，不另读一次集群。冷却已过 / 读不到 Node / 冷却不适用 → nil（不是 0：0 会被读成"已过"）。
+func cooldownRemainingOf(node *corev1.Node, cooldown time.Duration, now time.Time) *int64 {
+	if node == nil || cooldown <= 0 {
+		return nil
+	}
+	left := cooldown - now.Sub(node.CreationTimestamp.Time)
+	if left <= 0 {
+		return nil
+	}
+	secs := int64((left + time.Second - 1) / time.Second) // 向上取整
+	return &secs
 }
 
 // movableCoolingTimeout 是单台冷却判据的时间上界。

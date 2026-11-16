@@ -36,10 +36,10 @@ func (a *App) newStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "查看 hub 在线视图与批次进度",
-		Long: `查看 hub 的在线视图（连接与心跳 + 每台现在属于哪套集群）与批次运行态。
+		Long: `查看 hub 的在线视图（每个集群的节点摘要，离线的才列名字）与批次运行态。
 
 “在线”不等于“健康”：心跳只证明通道活着；归属来自节点自报的身份摘要（连接时上报一次，身份被动作改写后会重新声明），
-是一份快照，因此表里连着“归属采集”时刻一起显示。要可迁移清单（含逐台理由）用 nodeferry nodes：本命令不逐台判，免得某套集群的 API 半死不活时把这张表也拖住。
+归属是一份快照：默认不展示采集时刻（归属可以合法地陈旧很久），需要核对时用 nodeferry nodes --why。要逐台清单与可迁移判定用 nodeferry nodes：本命令不逐台判，免得某套集群的 API 半死不活时把这张表也拖住。
 批次运行态不落盘：hub 重启后视图靠 agent 重连恢复，批次要重新提交。
 
 退出码：0 正常；1 执行机配置不可用；2 用法错；4 连不上 hub（本命令不提交批次，不会退 3）`,
@@ -83,30 +83,81 @@ func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 		return nil
 	}
 	fmt.Fprintf(a.Out, "hub 提交面可达：%s（hub %s%s）\n", sock, resp.GetHubVersion(), hubUptimeText(resp))
-	a.printNodes(resp.GetNodes())
+	names, known := clusterNames()
+	a.printNodes(resp.GetNodes(), names, known)
 	a.printBatches(resp.GetBatches())
 	return nil
 }
 
-// printNodes 打印在线视图。
+// printNodes 打印在线视图：每个已登记集群一行摘要（0 台也保留），没有归属的合成一行"其它"。
 //
-// 列的取值与 `nodes` **同源**（nodeRows）：同一台机器在两个命令里必须逐字相同，
-// 否则运维看到不一致的第一反应是"数据坏了"，接着就不信这张表了。这里只选更少的列，
-// 细节（machine-id、地址、版本、依据）在 `nodeferry nodes --why`。
-func (a *App) printNodes(nodes []*wire.NodeStatus) {
+// 设计取舍（与 nodeferry nodes 分工）：这里只列**离线**的节点名——全部在线时不逐台列；
+// 逐台清单与可迁移判定在 `nodeferry nodes`。计数与 nodes 同源（nodeRows 的 ClusterKey），
+// 因此两个命令的数字不会打架。
+//
+// clusters 是本机注册表里的集群名；known = false 表示注册表读不出来，此时无法补出 0 台的集群，
+// 必须明说，而不是静默漏掉它。
+func (a *App) printNodes(nodes []*wire.NodeStatus, clusters []string, known bool) {
 	rows := nodeRows(nodes)
 	fmt.Fprintln(a.Out)
-	if len(rows) == 0 {
+	if len(rows) == 0 && !known {
 		fmt.Fprintln(a.Out, "节点：（还没有任何 agent 连上来）")
 		return
 	}
-	fmt.Fprintln(a.Out, nodeSummary(rows, false, "节点"))
-	fmt.Fprintln(a.Out, "（在线 = 心跳新鲜，不代表节点健康；归属与候选清单见 `nodeferry nodes`）")
-	table := make([][]string, 0, len(rows))
-	for _, r := range rows {
-		table = append(table, []string{r.Name, r.Cluster, r.IdentityAt, r.Online, r.Heartbeat})
+	byMachine := make(map[string]*wire.NodeStatus, len(nodes))
+	for _, n := range nodes {
+		byMachine[n.GetMachineId()] = n
 	}
-	writeTable(a.Out, []string{"名字", "集群", "归属采集", "在线", "最后心跳"}, table)
+	registered := make(map[string]bool, len(clusters))
+	for _, c := range clusters {
+		registered[c] = true
+	}
+	grouped := make(map[string][]nodeRow)
+	var rest []nodeRow
+	for _, r := range rows {
+		if r.ClusterKey != "" && registered[r.ClusterKey] {
+			grouped[r.ClusterKey] = append(grouped[r.ClusterKey], r)
+		} else {
+			rest = append(rest, r)
+		}
+	}
+	if known {
+		for _, c := range clusters {
+			fmt.Fprintln(a.Out, clusterLine(c, grouped[c], byMachine))
+		}
+	}
+	if len(rest) > 0 {
+		fmt.Fprintln(a.Out, nodeSummary(rest, false, "其它"))
+	}
+	if !known {
+		fmt.Fprintln(a.Out, "（集群注册表读不到，未列出 0 台的集群）")
+	}
+}
+
+// clusterLine 渲染一个集群的摘要行。全部在线时只写一句；有离线时列出离线节点名与离线多久。
+func clusterLine(name string, rows []nodeRow, byMachine map[string]*wire.NodeStatus) string {
+	if len(rows) == 0 {
+		return fmt.Sprintf("节点 %s 0 台", name)
+	}
+	var offline []string
+	for _, r := range rows {
+		if n := byMachine[r.MachineID]; n != nil && !n.GetOnline() {
+			offline = append(offline, r.Name+"（"+lastSeenText(n)+"）")
+		}
+	}
+	if len(offline) == 0 {
+		return fmt.Sprintf("节点 %s %d 台，全部在线", name, len(rows))
+	}
+	return fmt.Sprintf("节点 %s %d 台，%d 在线，%d 离线：%s",
+		name, len(rows), len(rows)-len(offline), len(offline), strings.Join(offline, "、"))
+}
+
+// lastSeenText 说清"上次心跳是多久以前"；从没心跳过就直说，不写成"心跳 — 前"。
+func lastSeenText(n *wire.NodeStatus) string {
+	if n.GetLastHeartbeatUnix() == 0 {
+		return "从未心跳"
+	}
+	return "心跳 " + shortDuration(time.Since(time.Unix(n.GetLastHeartbeatUnix(), 0))) + " 前"
 }
 
 // hubUptimeText 说清 hub 跑了多久（空 = 老 hub 没这一项）。

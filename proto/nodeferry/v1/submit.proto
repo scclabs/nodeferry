@@ -151,6 +151,10 @@ message NodeStatus {
   string movable = 15;
   // movable = no/unknown 时的最短原因（照抄进运维的话就行）。
   string movable_reason = 16;
+  // 冷却剩余秒数（向上取整）。只在 with_movable = true 且原因是冷却时填；
+  // optional 用来区分"没有这个字段（旧 hub）"与"值为 0"——0 绝不能被读成"冷却已过"。
+  // 与 movable 的冷却判据走同一次源集群 Node 读取。见 contract-submit.md §4.1。
+  optional int64 cooldown_remaining_seconds = 17;
 }
 
 message BatchStatus {

@@ -478,8 +478,12 @@ type NodeStatus struct {
 	Movable string `protobuf:"bytes,15,opt,name=movable,proto3" json:"movable,omitempty"`
 	// movable = no/unknown 时的最短原因（照抄进运维的话就行）。
 	MovableReason string `protobuf:"bytes,16,opt,name=movable_reason,json=movableReason,proto3" json:"movable_reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// 冷却剩余秒数（向上取整）。只在 with_movable = true 且原因是冷却时填；
+	// optional 用来区分"没有这个字段（旧 hub）"与"值为 0"——0 绝不能被读成"冷却已过"。
+	// 与 movable 的冷却判据走同一次源集群 Node 读取。见 contract-submit.md §4.1。
+	CooldownRemainingSeconds *int64 `protobuf:"varint,17,opt,name=cooldown_remaining_seconds,json=cooldownRemainingSeconds,proto3,oneof" json:"cooldown_remaining_seconds,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *NodeStatus) Reset() {
@@ -622,6 +626,13 @@ func (x *NodeStatus) GetMovableReason() string {
 		return x.MovableReason
 	}
 	return ""
+}
+
+func (x *NodeStatus) GetCooldownRemainingSeconds() int64 {
+	if x != nil && x.CooldownRemainingSeconds != nil {
+		return *x.CooldownRemainingSeconds
+	}
+	return 0
 }
 
 type BatchStatus struct {
@@ -911,7 +922,7 @@ const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"hubVersion\x12.\n" +
 	"\x05nodes\x18\x02 \x03(\v2\x18.nodeferry.v1.NodeStatusR\x05nodes\x123\n" +
 	"\abatches\x18\x03 \x03(\v2\x19.nodeferry.v1.BatchStatusR\abatches\x12(\n" +
-	"\x10hub_started_unix\x18\x04 \x01(\x03R\x0ehubStartedUnix\"\xa8\x04\n" +
+	"\x10hub_started_unix\x18\x04 \x01(\x03R\x0ehubStartedUnix\"\x8a\x05\n" +
 	"\n" +
 	"NodeStatus\x12\x1d\n" +
 	"\n" +
@@ -934,7 +945,9 @@ const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"\vhas_channel\x18\x0e \x01(\bR\n" +
 	"hasChannel\x12\x18\n" +
 	"\amovable\x18\x0f \x01(\tR\amovable\x12%\n" +
-	"\x0emovable_reason\x18\x10 \x01(\tR\rmovableReason\"\xd5\x01\n" +
+	"\x0emovable_reason\x18\x10 \x01(\tR\rmovableReason\x12A\n" +
+	"\x1acooldown_remaining_seconds\x18\x11 \x01(\x03H\x00R\x18cooldownRemainingSeconds\x88\x01\x01B\x1d\n" +
+	"\x1b_cooldown_remaining_seconds\"\xd5\x01\n" +
 	"\vBatchStatus\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12!\n" +
 	"\ffrom_cluster\x18\x02 \x01(\tR\vfromCluster\x12\x1d\n" +
@@ -1016,6 +1029,7 @@ func file_nodeferry_v1_submit_proto_init() {
 	}
 	file_nodeferry_v1_agent_proto_init()
 	file_nodeferry_v1_common_proto_init()
+	file_nodeferry_v1_submit_proto_msgTypes[5].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

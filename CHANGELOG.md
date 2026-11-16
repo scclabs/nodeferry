@@ -20,6 +20,18 @@
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-11-16
+
+### Changed
+
+- **`nodeferry nodes` / `status` 的默认表格去掉"归属采集"列**：归属是快照，可以合法地陈旧很久，按时间阈值提示只会制造噪声。采集时刻改在 `nodes <名字> --why`（"摘要采集于"）与 `--report` 里给出；默认视图只在归属本身不可信时给原因（未知 / 身份不齐 / 搬家中 / 归属存疑）。
+- **`nodeferry nodes` 的说明列**：可搬时只写"可搬"；冷却中写"冷却中，还剩 12m（--force-cooling 可放行）"，不再是整句判据原文。
+- **`nodeferry status` 改为每个已登记集群一行摘要**（0 台也保留，集群名来自本机注册表）；全部在线时不逐台列出，只列离线节点的名字与离线多久。逐台清单用 `nodeferry nodes`。
+
+### Added
+
+- 协议 `NodeStatus.cooldown_remaining_seconds`（`optional int64`，字段号 17）：冷却中的剩余秒数（向上取整），由 hub 在与 `movable` 同一次源集群 `Node` 读取中算出。`optional` 用来区分"旧 hub 不提供"与"0"——0 绝不能被读成"冷却已过"；冷却已过时不填该字段。旧 CLI 忽略它，新 CLI 连旧 hub 时回退到原文。
+
 ## [0.7.7] - 2026-11-16
 
 ### Added

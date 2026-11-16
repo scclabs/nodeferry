@@ -94,16 +94,19 @@ func TestStatusAndNodesAgreeOnTheSameNode(t *testing.T) {
 	entry.MovableReason = "maas 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
 
 	app, out, _ := moveApp()
-	app.printNodes([]*wire.NodeStatus{entry})
+	app.printNodes([]*wire.NodeStatus{entry}, []string{"maas"}, true)
 	statusOut := out.String()
 
 	out.Reset()
 	app.printNodeRows(nodeRows([]*wire.NodeStatus{entry}), nodeRows([]*wire.NodeStatus{entry}), true, true)
 	nodesOut := out.String()
 
-	// status 的列更少，但"集群"这一列必须与 nodes 逐字相同。
-	if !strings.Contains(statusOut, "maas") {
-		t.Fatalf("status 的输出里应当有归属集群：\n%s", statusOut)
+	// status 只给集群摘要（不逐台列），但它的计数必须与 nodes 的归属同源。
+	if !strings.Contains(statusOut, "节点 maas 1 台，全部在线") {
+		t.Fatalf("status 应当给出集群摘要：\n%s", statusOut)
+	}
+	if !strings.Contains(nodesOut, "maas") {
+		t.Fatalf("nodes 的输出里应当有归属集群：\n%s", nodesOut)
 	}
 	if !strings.Contains(nodesOut, "maas") {
 		t.Fatalf("nodes 的输出里应当有归属集群：\n%s", nodesOut)
@@ -307,18 +310,15 @@ func TestNearMissPoolOnlyWhenMovableAndEmpty(t *testing.T) {
 	}
 }
 
-func TestDefaultTablesShowWhenMembershipWasCollected(t *testing.T) {
-	// 归属是一份**快照**：默认视图必须连着"它是什么时候采的"一起显示。
-	//
-	// 真机 2026-11-15：机器刚被搬走，而这张表还说它在旧集群、且"可迁移=是"。根因是快照过期，
-	// 但当时表上连一句提示都没有——所以"每次采集的时刻"必须出现在人默认会看的那张表里，
-	// 而不是只藏在 --why 的展开项里。
+func TestDefaultTablesHideSnapshotTime(t *testing.T) {
+	// 归属是快照，但默认表**不展示采集时刻**（设计取舍，见 contract-identity-protocol §3.2）：
+	// 归属可以合法地陈旧很久，时间阈值只会制造噪声。采集时刻只在 --why 与 --report 里给出。
 	entry := clusterMembershipOf("cn01", "m1", "maas") // IdentityAtUnix = 1700000000
 	entry.Movable = hub.MovableYes
 	entry.MovableReason = "maas 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
 
 	app, out, _ := moveApp()
-	app.printNodes([]*wire.NodeStatus{entry})
+	app.printNodes([]*wire.NodeStatus{entry}, []string{"maas"}, true)
 	statusOut := out.String()
 
 	out.Reset()
@@ -327,12 +327,19 @@ func TestDefaultTablesShowWhenMembershipWasCollected(t *testing.T) {
 
 	want := time.Unix(1700000000, 0).Local().Format("15:04:05")
 	for name, got := range map[string]string{"status": statusOut, "nodes": nodesOut} {
-		if !strings.Contains(got, "归属采集") {
-			t.Errorf("%s 的默认表格里应当有「归属采集」这一列：\n%s", name, got)
+		if strings.Contains(got, "归属采集") {
+			t.Errorf("%s 的默认表格不应再有「归属采集」列：\n%s", name, got)
 		}
-		if !strings.Contains(got, want) {
-			t.Errorf("%s 的表格里应当显示采集时刻 %s：\n%s", name, want, got)
+		if strings.Contains(got, want) {
+			t.Errorf("%s 的默认表格不应展示采集时刻 %s：\n%s", name, want, got)
 		}
+	}
+
+	// --why 仍然必须给出采集时刻（需要核对时才看）。
+	out.Reset()
+	app.printNodeRows(nodeRows([]*wire.NodeStatus{entry}), nodeRows([]*wire.NodeStatus{entry}), true, true)
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("--why 应当给出采集时刻 %s：\n%s", want, out.String())
 	}
 
 	// 没上报过身份摘要（老 agent、或本次连接还没上报）：这一格是 —，不是"1970 年采的"。

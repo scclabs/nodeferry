@@ -43,7 +43,10 @@ type nodeRow struct {
 	Movable string
 	// Reason 是可迁移与否的一行短原因（Movable 为 是 时是"为什么能"）。
 	Reason string
-	Online string
+	// Cooldown 是说明列里的冷却文字（"冷却中，还剩 12m"）；不在冷却时为空。
+	// 它与 Movable 同源（hub 同一次 Node 读取），这里只渲染，不另算。
+	Cooldown string
+	Online   string
 	// Heartbeat 是"15:04:05（12s 前）"；从没心跳过为 —。
 	Heartbeat string
 	// IdentityAt 是"这份归属是什么时候采集的"：15:04:05（12s 前）；没上报过为 —。
@@ -94,7 +97,41 @@ func nodeRowOf(n *wire.NodeStatus) nodeRow {
 		AgentVer:   dashIfEmpty(n.GetAgentVersion()),
 	}
 	row.Why = whyLines(n, m)
+	row.Reason, row.Cooldown = reasonText(n, row.Movable)
 	return row
+}
+
+// reasonText 渲染"说明"列：可搬 / 冷却中还剩 Xm / 其余保持 hub 给的原因。
+//
+// 只做两件事，不做任何判断：
+//   - movable = 是 → "可搬"（不写"冷却已过"之类的长句，多出来的字只增加阅读负担）；
+//   - movable = 否 且 hub 给了剩余秒数 → 冷却中。hub 不给（nil）= 不在冷却，或旧 hub 不提供该字段：
+//     此时只回退到 hub 的原文，绝不把"没有这个字段"读成"冷却已过"。
+//
+// 第二个返回值是冷却那一段文字（只给 nodeRow.Cooldown，给 --why 之类的地方用），非冷却时为空。
+func reasonText(n *wire.NodeStatus, movable string) (string, string) {
+	if movable == "是" {
+		return "可搬", ""
+	}
+	if n.CooldownRemainingSeconds != nil {
+		c := cooldownLeftText(n.GetCooldownRemainingSeconds())
+		return "冷却中，还剩 " + c + "（--force-cooling 可放行）", c
+	}
+	return n.GetMovableReason(), ""
+}
+
+// cooldownLeftText 把剩余秒数渲染成"12m / 1h05m"。
+//
+// 向上取整到分钟，且至少 1m：hub 给的是正数（> 0 才会填），若渲染成 0m 就与"冷却中"自相矛盾。
+func cooldownLeftText(secs int64) string {
+	mins := (secs + 59) / 60
+	if mins < 1 {
+		mins = 1
+	}
+	if mins < 60 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	return fmt.Sprintf("%dh%02dm", mins/60, mins%60)
 }
 
 // clusterText 把归属渲染成**一个词**。
@@ -577,13 +614,13 @@ func (a *App) printNodeRows(rows, all []nodeRow, movable, why bool) {
 		fmt.Fprintln(a.Out, "（没有符合条件的节点）")
 		return
 	}
-	header := []string{"名字", "集群", "归属采集", "可迁移", "说明"}
+	header := []string{"名字", "集群", "可迁移", "说明"}
 	if !movable {
-		header = []string{"名字", "集群", "归属采集", "说明"}
+		header = []string{"名字", "集群", "说明"}
 	}
 	table := make([][]string, 0, len(rows))
 	for _, r := range rows {
-		cells := []string{r.Name, r.Cluster, r.IdentityAt}
+		cells := []string{r.Name, r.Cluster}
 		if movable {
 			cells = append(cells, r.Movable)
 		}

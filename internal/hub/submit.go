@@ -785,7 +785,7 @@ func (s *Server) nodeStatusOf(ctx context.Context, v NodeView, withMovable bool)
 		out.IdentityAtUnix = v.Identity.CollectedAt.Unix()
 	}
 	if withMovable {
-		out.Movable, out.MovableReason = s.movableOf(ctx, v, m)
+		out.Movable, out.MovableReason, out.CooldownRemainingSeconds = s.movableOf(ctx, v, m)
 	}
 	if ws, err := contract.EncodeStates(v.States); err == nil {
 		out.Actions = ws

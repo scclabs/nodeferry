@@ -122,7 +122,7 @@ func TestNodesColumnsAndSummary(t *testing.T) {
 	if !strings.Contains(out, "全体 5 台（maas 2 / mlops 2 / 未接入 1）") {
 		t.Errorf("筛选时要给出全体分布:\n%s", out)
 	}
-	for _, want := range []string{"名字", "集群", "可迁移", "说明", "cn02", "mlops 的完整成员"} {
+	for _, want := range []string{"名字", "集群", "可迁移", "说明", "cn02", "可搬"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("输出里应当有 %q:\n%s", want, out)
 		}

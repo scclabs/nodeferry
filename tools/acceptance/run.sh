@@ -1426,7 +1426,7 @@ phase_p9_identity() {
 
 	# 5) 升级本身不改写归属、时刻不倒流。
 	run_any p9 nodes-identity-column run_nf nodes
-	manual_step p9 upgrade-keeps-identity "人工核对：agent upgrade 前后 归属采集 列不倒流（升级本身不改身份）"
+	manual_step p9 upgrade-keeps-identity "人工核对：agent upgrade 前后 nodes --why 的\"摘要采集于\" 不倒流（升级本身不改身份；默认表不展示采集时刻）"
 }
 
 # ---------------------------------------------------------------------------

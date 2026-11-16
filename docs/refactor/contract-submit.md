@@ -154,8 +154,8 @@
 | 部分 | 内容 | 事实来源 |
 |---|---|---|
 | `nodes` | `machine-id`、预登记名单里的名字、对端地址、agent 版本、是否在线、最后心跳时间 | hub 内存里的在线视图（[身份与协议契约](contract-identity-protocol.md) §3.2，连续 3 次未收到即判离线） |
-| `nodes`（归属） | `cluster` / `membership` / `migrating_from` / `migrating_to` / `points_to` / `has_channel` / `identity_at_unix` | agent 在 `Hello` 里自报的身份摘要 + 执行机注册表（[身份与协议契约](contract-identity-protocol.md) §3.2）；它是**快照**，所以必须带上采集时刻 |
-| `nodes`（可迁移） | `movable`（`yes` / `no` / `unknown`）与 `movable_reason` | 只在 `with_movable = true` 时填（§4.1） |
+| `nodes`（归属） | `cluster` / `membership` / `migrating_from` / `migrating_to` / `points_to` / `has_channel` / `identity_at_unix` | agent 在 `Hello` 里自报的身份摘要 + 执行机注册表（[身份与协议契约](contract-identity-protocol.md) §3.2）；它是**快照**：`identity_at_unix` 必须可取，但默认表不展示（见 §3.2 的取舍：只在 `--why` 与 `--report` 里给出） |
+| `nodes`（可迁移） | `movable`（`yes` / `no` / `unknown`）、`movable_reason`、`cooldown_remaining_seconds` | 只在 `with_movable = true` 时填（§4.1） |
 | `hub_started_unix` | hub 进程的启动时刻 | 进程自己记的；「批次为什么没了」的直接答案（批次运行态不落盘） |
 | `batches` | 批次状态与每台的节点进度、动作状态 | hub 内存里的批次运行态（**不落盘**：节点是唯一事实源，计划 §6） |
 
@@ -177,6 +177,12 @@
 
 - **判据必须与受理共用同一份实现**：在线 / 动作流 / 名单由同一个判定函数给出，冷却由同一个 `checkCooling` 给出。各写一份，就会出现"清单说能搬、提交却被拒"——而运维会照清单去动机器。
 - **判据读不到时不能当通过**（与 §3.2 受理判据同源）：`unknown` 在展示层必须与 `yes` 区分开。
+
+**`cooldown_remaining_seconds`**（`optional int64`，字段号 17）：只在 `with_movable = true` 且节点**正处于冷却**（`movable = no`，原因是冷却）时由 hub 填入"还要多少秒才过冷却期"，向上取整到秒。约定：
+
+- **`optional` 是为了区分"没有这个字段"与"值为 0"**：旧 hub 不提供它时字段为空，CLI 只回退到 `movable_reason` 的原文；**0 绝不能被读成"冷却已过"**。冷却已过的节点不填这个字段（而不是填 0）。
+- **只在 hub 算**：与 `movable` 的冷却判据走**同一次**源集群 `Node` 读取（`checkCoolingNode`），不另读一次，因此它与 `movable` 同一时刻、同一个结论。CLI 只渲染，不做任何算术判断。
+- **自洽**：`movable = yes` 时一定不填；填了就一定 `movable = no`。
 - **默认关是为了 `status` 快**：判可迁移要逐台读归属集群的 API；某套集群半死不活时，那张表会卡到超时——而 `status` 恰恰用在"在故障现场看一眼现状"的时候。谁要清单，谁显式打开。
 
 ## 5. `Watch`：进度流

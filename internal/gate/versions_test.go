@@ -52,10 +52,10 @@ func TestCheckVersionsBlocksOutOfRange(t *testing.T) {
 		contain string
 		wantSub string
 	}{
-		{"kubelet 不在支持区间", "v1.33.9", "2.1.4", "不在支持的 k8s 区间"},
-		{"读不到 kubelet 版本", "", "2.1.4", "读不到节点 kubelet 版本"},
-		{"kubelet 版本读得懂但不合法", "v1", "2.1.4", "读不到节点 kubelet 版本"},
-		{"containerd 低于 2.0.0", "v1.36.4", "1.7.24", "低于 2.0.0"},
+		{"kubelet 不在支持区间", "v1.33.9", "2.1.4", "not within the supported k8s range"},
+		{"读不到 kubelet 版本", "", "2.1.4", "cannot read node kubelet version"},
+		{"kubelet 版本读得懂但不合法", "v1", "2.1.4", "cannot read node kubelet version"},
+		{"containerd 低于 2.0.0", "v1.36.4", "1.7.24", "is below 2.0.0"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,7 +64,7 @@ func TestCheckVersionsBlocksOutOfRange(t *testing.T) {
 			f.ContainerdVersion = tc.contain
 			problems, _, _ := runGates(f, "192.0.2.21")
 			if !containsSub(problems, tc.wantSub) {
-				t.Fatalf("阻断信息应包含 %q，实际: %#v", tc.wantSub, problems)
+				t.Fatalf("blocking message should contain %q, got: %#v", tc.wantSub, problems)
 			}
 		})
 	}

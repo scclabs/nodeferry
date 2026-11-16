@@ -81,57 +81,57 @@ func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) 
 	// —— A 主机与内核 ——
 	a := &gate{fail: fail}
 	if env.CgroupVersion != "cgroup2fs" {
-		a.failf("节点 cgroup 不是 v2（读到 %q）：kubelet 配了 failCgroupV1，join 后起不来", dashIfEmpty(env.CgroupVersion))
+		a.failf("node cgroup is not v2 (read %q): kubelet is configured with failCgroupV1, so it will not start after join", dashIfEmpty(env.CgroupVersion))
 	}
 	if maj, min, parsed := parseMajorMinor(env.KernelRelease); !parsed {
-		a.failf("读不到内核版本（%q）：无法确认 nftables 模式所需的 >= %d.%d", env.KernelRelease, minKernelMajor, minKernelMinor)
+		a.failf("cannot read kernel version (%q): cannot confirm >= %d.%d required by nftables mode", env.KernelRelease, minKernelMajor, minKernelMinor)
 	} else if maj < minKernelMajor || (maj == minKernelMajor && min < minKernelMinor) {
-		a.failf("内核 %s 低于 %d.%d：kube-proxy 的 nftables 模式不可用", env.KernelRelease, minKernelMajor, minKernelMinor)
+		a.failf("kernel %s is below %d.%d: kube-proxy nftables mode is not available", env.KernelRelease, minKernelMajor, minKernelMinor)
 	}
 	// 版本类判据（节点 kubelet 的支持区间、containerd 基线）与内核同属"前提"，放在这一节：
 	// 它们的输入全在节点本地，不需要目标集群，因此**决策拍之前**就能判死。
 	notes = append(notes, a.checkVersions(f)...)
 	switch {
 	case env.SwapOn < 0:
-		a.failf("读不到 swap 状态（节点上没有 swapon）：无法确认 swap 已关闭")
+		a.failf("cannot read swap state (swapon is not on the node): cannot confirm swap is off")
 	case env.SwapOn > 0:
-		a.failf("节点仍开着 %d 个 swap 设备：kubelet 在 failSwapOn 下会拒绝启动", env.SwapOn)
+		a.failf("node still has %d swap device(s): kubelet will refuse to start under failSwapOn", env.SwapOn)
 	}
 	if !env.NftOK {
-		a.failf("节点上没有 nft 命令：nftables 模式的 kube-proxy 无法工作")
+		a.failf("nft command not found on the node: kube-proxy in nftables mode cannot work")
 	}
 	if !env.HostResolvable {
-		a.failf("主机名 %s 无法被 getent hosts 解析", dashIfEmpty(f.Hostname))
+		a.failf("hostname %s cannot be resolved by getent hosts", dashIfEmpty(f.Hostname))
 	}
 	var badSysctl []string
 	for _, want := range expectedSysctl {
 		if got := env.Sysctl[want.Key]; got != want.Value {
-			badSysctl = append(badSysctl, fmt.Sprintf("%s=%s（应为 %s）", want.Key, dashIfEmpty(got), want.Value))
+			badSysctl = append(badSysctl, fmt.Sprintf("%s=%s (expected %s)", want.Key, dashIfEmpty(got), want.Value))
 		}
 	}
 	if len(badSysctl) > 0 {
-		a.failf("内核参数不符（%d/%d 项）：%s", len(badSysctl), len(expectedSysctl), strings.Join(badSysctl, "；"))
+		a.failf("kernel parameters do not match (%d/%d items): %s", len(badSysctl), len(expectedSysctl), strings.Join(badSysctl, "; "))
 	}
 	if a.n == 0 {
-		ok("主机与内核：cgroup v2、内核 %s、swap 已关、nft 可用、%d 项内核参数一致", env.KernelRelease, len(expectedSysctl))
+		ok("host and kernel: cgroup v2, kernel %s, swap off, nft available, %d kernel parameters match", env.KernelRelease, len(expectedSysctl))
 	}
 
 	// —— B 容器运行时 ——
 	b := &gate{fail: fail}
 	if !env.ContainerdActive {
-		b.failf("节点上 containerd 不是 active：起不了任何 Pod")
+		b.failf("containerd on the node is not active: no Pod can start")
 	}
 	if !env.ContainerdSystemdCgroup {
-		b.failf("containerd 未配置 SystemdCgroup = true：与 kubelet 的 cgroupDriver=systemd 不一致")
+		b.failf("containerd is not configured with SystemdCgroup = true: inconsistent with kubelet cgroupDriver=systemd")
 	}
 	if !env.RegistryMirror {
-		b.failf("镜像加速未就绪：%s（config.toml 的 config_path）下缺少被引用 registry 前缀的 hosts.toml——离线环境会拉不到 pause 与代理镜像", dashIfEmpty(env.ContainerdConfigPath))
+		b.failf("registry mirror not ready: %s (config_path in config.toml) lacks hosts.toml for the referenced registry prefixes; offline, pause and proxy images cannot be pulled", dashIfEmpty(env.ContainerdConfigPath))
 	}
 	if !env.RuncOK {
-		b.failf("containerd 配置的 runc 不存在或不可执行（读到 %q）", dashIfEmpty(env.ContainerdRunc))
+		b.failf("runc from the containerd config does not exist or is not executable (read %q)", dashIfEmpty(env.ContainerdRunc))
 	}
 	if b.n == 0 {
-		ok("容器运行时：containerd active、SystemdCgroup、runc %s、镜像加速已配置", dashIfEmpty(env.ContainerdRunc))
+		ok("container runtime: containerd active, SystemdCgroup, runc %s, registry mirror configured", dashIfEmpty(env.ContainerdRunc))
 	}
 
 	// —— C CNI 与节点本地 API 代理 ——
@@ -147,36 +147,36 @@ func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) 
 		}
 	}
 	if len(missing) > 0 {
-		c.failf("缺少 CNI 插件 %s：在 /opt/cni/bin 下没找到", strings.Join(missing, ", "))
+		c.failf("missing CNI plugin %s: not found under /opt/cni/bin", strings.Join(missing, ", "))
 	}
 	if !env.CNIConfDir {
-		c.failf("缺少 /etc/cni/net.d：cilium-agent 没有地方下发 CNI 配置")
+		c.failf("missing /etc/cni/net.d: cilium-agent has nowhere to install the CNI config")
 	}
 	if !env.ProxyManifest {
-		c.failf("缺少 /etc/kubernetes/manifests/nginx-proxy.yml：Cilium 用 k8sServiceHost=localhost，没有本地代理这个节点永远 NotReady")
+		c.failf("missing /etc/kubernetes/manifests/nginx-proxy.yml: Cilium uses k8sServiceHost=localhost, so without a local proxy this node stays NotReady forever")
 	}
 	if len(f.ProxyUpstreams) == 0 {
-		c.failf("nginx-proxy 的 upstream 为空：节点没有可用的本地 apiserver 入口")
+		c.failf("nginx-proxy upstream is empty: the node has no usable local apiserver entry")
 	}
 	// 镜像必须由节点给出：工具不提供镜像、也不猜镜像。凭空挑一个的后果是 join 那一刻 kubelet
 	// 联网去拉它——正好落在不可逆窗口里，离线环境必然卡死。
 	if env.ProxyManifest && env.ProxyImage == "" {
-		c.failf("nginx-proxy 清单里读不出 image：工具不会替你挑一个镜像（那会变成 join 时联网拉镜像）；请在节点上写明用哪个镜像")
+		c.failf("cannot read image from the nginx-proxy manifest: the tool will not pick an image for you (that would mean pulling one over the network during join); write the image to use on the node")
 	}
 	if c.n == 0 {
-		ok("CNI 与本地代理：%d 个 CNI 插件齐备、上游 %d 个控制面", len(requiredCNIPlugins), len(f.ProxyUpstreams))
+		ok("CNI and local proxy: %d CNI plugins present, %d control-plane upstreams", len(requiredCNIPlugins), len(f.ProxyUpstreams))
 	}
 
 	// —— D kubelet 配置：读不到是硬失败，形态差异留给 notes ——
 	d := &gate{fail: fail}
 	if !env.KubeletConfig {
-		d.failf("读不到 %s：这不是 kubespray 形态的节点", kubeletConfigPath)
+		d.failf("cannot read %s: this is not a kubespray-shaped node", kubeletConfigPath)
 	}
 	if env.KubeletCgroupDriver != "systemd" {
-		d.failf("kubelet 的 cgroupDriver 是 %q（应为 systemd）：与 containerd 不一致", dashIfEmpty(env.KubeletCgroupDriver))
+		d.failf("kubelet cgroupDriver is %q (expected systemd): inconsistent with containerd", dashIfEmpty(env.KubeletCgroupDriver))
 	}
 	if d.n == 0 {
-		ok("kubelet 配置：读得到 %s、cgroupDriver=systemd", kubeletConfigPath)
+		ok("kubelet config: %s readable, cgroupDriver=systemd", kubeletConfigPath)
 	}
 
 	// —— 形态偏离：不阻断，但必须让操作者知道这是未验证形态 ——
@@ -185,38 +185,38 @@ func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) 
 	// 理由：注册表里的 apiserver 可能是外部 LB/VIP，本来就不该出现在节点 nginx 配置里；
 	// 真正"代理指向别的集群"会被 join 后的 verify 当场抓住。
 	if srcAPIHost != "" && !containsString(f.ProxyUpstreams, srcAPIHost) {
-		notes = append(notes, fmt.Sprintf("nginx-proxy 上游（%s）不含注册表里的控制面 %s：若集群用外部 LB 属正常，否则需要重渲染",
+		notes = append(notes, fmt.Sprintf("nginx-proxy upstream (%s) does not include the control plane %s from the registry: normal if the cluster uses an external LB, otherwise a re-render is needed",
 			strings.Join(f.ProxyUpstreams, ", "), srcAPIHost))
 	}
 	if !env.ContainerdEnabled {
-		notes = append(notes, "containerd 未设为开机自启：节点重启后起不来")
+		notes = append(notes, "containerd is not enabled to start on boot: the node will not come up after a reboot")
 	}
 	if env.ContainerdConfigPath == "" {
 		// 取不到 config_path 时判据退回 containerd 默认根；说清楚是因为它决定了"去哪儿找 hosts.toml"。
-		notes = append(notes, fmt.Sprintf("containerd 的 config.toml 里没有 config_path：镜像加速按默认根 %s 判", containerdCertsDir))
+		notes = append(notes, fmt.Sprintf("containerd config.toml has no config_path: registry mirror is judged against the default root %s", containerdCertsDir))
 	}
 	if env.KubeletClientCAFile == "" {
-		notes = append(notes, "kubelet-config.yaml 里暂时没有 clientCAFile：摘除身份后到 join 前缺失属正常，join 会补上")
+		notes = append(notes, "kubelet-config.yaml has no clientCAFile for now: this is expected after the identity is removed and before join; join will restore it")
 	}
 	if p := env.PkiLayout; p != "" && p != kubesprayCertDir {
-		notes = append(notes, fmt.Sprintf("证书目录不是 %s（读到 %s）", kubesprayCertDir, p))
+		notes = append(notes, fmt.Sprintf("certificate directory is not %s (read %s)", kubesprayCertDir, p))
 	}
 	if !env.KubeletEnv {
-		notes = append(notes, "kubelet 不读 /etc/kubernetes/kubelet.env：节点名与 node-ip 的来源与基线不同")
+		notes = append(notes, "kubelet does not read /etc/kubernetes/kubelet.env: node name and node-ip sources differ from the baseline")
 	}
 	if bin := env.KubeletUnitBin; bin != "" && bin != kubesprayKubeletBin {
-		notes = append(notes, fmt.Sprintf("kubelet 二进制在 %s（基线是 %s）", bin, kubesprayKubeletBin))
+		notes = append(notes, fmt.Sprintf("kubelet binary is at %s (baseline is %s)", bin, kubesprayKubeletBin))
 	}
 	if !env.ProtectKernelDefaults {
-		notes = append(notes, "kubelet 未开 protectKernelDefaults：内核参数不再由 kubelet 校验")
+		notes = append(notes, "kubelet does not set protectKernelDefaults: kernel parameters are no longer validated by kubelet")
 	}
 	if env.ServerTLSBootstrap {
-		notes = append(notes, "kubelet 开了 serverTLSBootstrap：join 后须在目标集群批准 kube-serving CSR，否则日志与指标接口不可用")
+		notes = append(notes, "kubelet sets serverTLSBootstrap: after join the kube-serving CSR must be approved on the target cluster, or the log and metrics endpoints will not work")
 	}
 	// 镜像读不出来已经硬失败，这里只说"本地没有"：能不能拉得到我们判不了，但必须赶在
 	// 不可逆窗口之前把这句话说清楚。
 	if env.ProxyImageLocal == "0" {
-		notes = append(notes, fmt.Sprintf("节点本地没有代理镜像 %s：join 时 kubelet 会联网拉取（离线环境请先导入镜像或修好镜像加速）", env.ProxyImage))
+		notes = append(notes, fmt.Sprintf("proxy image %s is not present locally: kubelet will pull it over the network during join (in an offline environment, import the image first or fix the registry mirror)", env.ProxyImage))
 	}
 	return notes
 }

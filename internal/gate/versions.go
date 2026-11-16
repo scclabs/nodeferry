@@ -83,7 +83,7 @@ func (v k8sVersion) atLeast(major, minor int) bool {
 // supportedRangeText 把支持区间渲染成 "1.34–1.36"。
 func supportedRangeText() string {
 	if len(supportedK8sMinors) == 0 {
-		return "(未声明)"
+		return "(not declared)"
 	}
 	return fmt.Sprintf("1.%d–1.%d", supportedK8sMinors[0], supportedK8sMinors[len(supportedK8sMinors)-1])
 }
@@ -105,19 +105,19 @@ const SupportedFormText = "kubespray v2.32.0（Cilium + nftables kube-proxy）"
 //     这里判不了不等于它会坏。
 func (g *gate) checkVersions(f nodefacts.Facts) (notes []string) {
 	if kv, ok := parseVersion(f.KubeletVersion); !ok {
-		g.failf("读不到节点 kubelet 版本（%q）：无法确认它落在支持的 k8s 区间 %s（见 docs/compatibility.md）",
+		g.failf("cannot read node kubelet version (%q): cannot confirm it is within the supported k8s range %s (see docs/compatibility.md)",
 			f.KubeletVersion, supportedRangeText())
 	} else if !kv.inSupportedRange() {
-		g.failf("节点 kubelet %s 不在支持的 k8s 区间 %s（见 docs/compatibility.md）",
+		g.failf("node kubelet %s is not within the supported k8s range %s (see docs/compatibility.md)",
 			kv.Raw, supportedRangeText())
 	}
 	cd, ok := parseVersion(f.ContainerdVersion)
 	switch {
 	case !ok:
-		notes = append(notes, fmt.Sprintf("读不到节点 containerd 版本（%q），未核对 %d.0.0 基线",
+		notes = append(notes, fmt.Sprintf("cannot read node containerd version (%q), the %d.0.0 baseline was not checked",
 			f.ContainerdVersion, minContainerdMajor))
 	case !cd.atLeast(minContainerdMajor, 0):
-		g.failf("节点 containerd %s 低于 %d.0.0：目标集群 1.34+ 需要 CRI 的 RuntimeConfig RPC",
+		g.failf("node containerd %s is below %d.0.0: target cluster 1.34+ requires the CRI RuntimeConfig RPC",
 			cd.Raw, minContainerdMajor)
 	}
 	return notes

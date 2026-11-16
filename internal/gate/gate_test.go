@@ -81,22 +81,22 @@ func TestPreconditionsHardFailures(t *testing.T) {
 	}{
 		{"cgroup v1", func(f *nodefacts.Facts) { f.Env.CgroupVersion = "tmpfs" }, "cgroup"},
 		{"内核过旧", func(f *nodefacts.Facts) { f.Env.KernelRelease = "5.4.0-150-generic" }, "5.13"},
-		{"内核读不到", func(f *nodefacts.Facts) { f.Env.KernelRelease = "" }, "读不到内核版本"},
+		{"内核读不到", func(f *nodefacts.Facts) { f.Env.KernelRelease = "" }, "cannot read kernel version"},
 		{"swap 未关", func(f *nodefacts.Facts) { f.Env.SwapOn = 2 }, "swap"},
-		{"swap 读不到", func(f *nodefacts.Facts) { f.Env.SwapOn = -1 }, "读不到 swap"},
+		{"swap 读不到", func(f *nodefacts.Facts) { f.Env.SwapOn = -1 }, "cannot read swap state"},
 		{"没有 nft", func(f *nodefacts.Facts) { f.Env.NftOK = false }, "nft"},
-		{"主机名不可解析", func(f *nodefacts.Facts) { f.Env.HostResolvable = false }, "解析"},
-		{"sysctl 不符", func(f *nodefacts.Facts) { f.Env.Sysctl["vm.overcommit_memory"] = "0" }, "内核参数不符"},
+		{"主机名不可解析", func(f *nodefacts.Facts) { f.Env.HostResolvable = false }, "cannot be resolved"},
+		{"sysctl 不符", func(f *nodefacts.Facts) { f.Env.Sysctl["vm.overcommit_memory"] = "0" }, "kernel parameters do not match"},
 		{"sysctl 读不到", func(f *nodefacts.Facts) { delete(f.Env.Sysctl, "kernel.panic") }, "kernel.panic"},
 		{"containerd 未运行", func(f *nodefacts.Facts) { f.Env.ContainerdActive = false }, "containerd"},
 		{"cgroup driver 不匹配", func(f *nodefacts.Facts) { f.Env.ContainerdSystemdCgroup = false }, "SystemdCgroup"},
 		{"缺镜像加速", func(f *nodefacts.Facts) { f.Env.RegistryMirror = false }, "hosts.toml"},
 		{"runc 不可执行", func(f *nodefacts.Facts) { f.Env.RuncOK = false }, "runc"},
-		{"缺 CNI 插件", func(f *nodefacts.Facts) { f.Env.CNIBins = []string{"loopback"} }, "缺少 CNI 插件"},
+		{"缺 CNI 插件", func(f *nodefacts.Facts) { f.Env.CNIBins = []string{"loopback"} }, "missing CNI plugin"},
 		{"缺 CNI 目录", func(f *nodefacts.Facts) { f.Env.CNIConfDir = false }, "/etc/cni/net.d"},
 		{"缺 nginx-proxy", func(f *nodefacts.Facts) { f.Env.ProxyManifest = false }, "nginx-proxy.yml"},
-		{"upstream 为空", func(f *nodefacts.Facts) { f.ProxyUpstreams = nil }, "upstream 为空"},
-		{"代理镜像读不出来", func(f *nodefacts.Facts) { f.Env.ProxyImage = "" }, "读不出 image"},
+		{"upstream 为空", func(f *nodefacts.Facts) { f.ProxyUpstreams = nil }, "upstream is empty"},
+		{"代理镜像读不出来", func(f *nodefacts.Facts) { f.Env.ProxyImage = "" }, "cannot read image"},
 		{"缺 kubelet 配置", func(f *nodefacts.Facts) { f.Env.KubeletConfig = false }, kubeletConfigPath},
 		{"kubelet cgroupDriver 不是 systemd", func(f *nodefacts.Facts) { f.Env.KubeletCgroupDriver = "cgroupfs" }, "cgroupDriver"},
 	}
@@ -123,15 +123,15 @@ func TestPreconditionsShapeDeviationsAreNotes(t *testing.T) {
 		mutate  func(*nodefacts.Facts)
 		wantSub string
 	}{
-		{"证书目录非基线", func(f *nodefacts.Facts) { f.Env.PkiLayout = "/etc/kubernetes/pki" }, "证书目录"},
+		{"证书目录非基线", func(f *nodefacts.Facts) { f.Env.PkiLayout = "/etc/kubernetes/pki" }, "certificate directory"},
 		{"无 kubelet.env", func(f *nodefacts.Facts) { f.Env.KubeletEnv = false }, "kubelet.env"},
 		{"二进制位置不同", func(f *nodefacts.Facts) { f.Env.KubeletUnitBin = "/usr/bin/kubelet" }, "/usr/bin/kubelet"},
 		{"未开 protectKernelDefaults", func(f *nodefacts.Facts) { f.Env.ProtectKernelDefaults = false }, "protectKernelDefaults"},
 		{"开了 serverTLSBootstrap", func(f *nodefacts.Facts) { f.Env.ServerTLSBootstrap = true }, "CSR"},
-		{"containerd 未开机自启", func(f *nodefacts.Facts) { f.Env.ContainerdEnabled = false }, "开机自启"},
+		{"containerd 未开机自启", func(f *nodefacts.Facts) { f.Env.ContainerdEnabled = false }, "enabled to start on boot"},
 		{"config_path 取不到（按默认根判）", func(f *nodefacts.Facts) { f.Env.ContainerdConfigPath = "" }, "config_path"},
-		{"上游不含注册表控制面", func(f *nodefacts.Facts) { f.ProxyUpstreams = []string{"10.0.0.9"} }, "不含注册表里的控制面"},
-		{"代理镜像不在本地", func(f *nodefacts.Facts) { f.Env.ProxyImageLocal = "0" }, "join 时 kubelet 会联网拉取"},
+		{"上游不含注册表控制面", func(f *nodefacts.Facts) { f.ProxyUpstreams = []string{"10.0.0.9"} }, "does not include the control plane"},
+		{"代理镜像不在本地", func(f *nodefacts.Facts) { f.Env.ProxyImageLocal = "0" }, "kubelet will pull it over the network during join"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,13 +222,13 @@ func TestBareOSNodeIsRejectedWithFullList(t *testing.T) {
 	_ = Check(f, "", ok, fail)
 
 	for _, want := range []string{
-		"cgroup", "内核", "swap", "nft", "内核参数", "主机名",
+		"cgroup", "kernel", "swap", "nft", "kernel parameters", "hostname",
 		"containerd", "SystemdCgroup", "hosts.toml", "runc",
 		"CNI", "cni/net.d", "nginx-proxy", "upstream",
 		"kubelet-config.yaml", "cgroupDriver",
 	} {
 		if !containsSub(problems, want) {
-			t.Errorf("裸机预检应就 %q 报错，实际: %#v", want, problems)
+			t.Errorf("bare-OS precheck should report %q, got: %#v", want, problems)
 		}
 	}
 	if len(problems) < 15 {

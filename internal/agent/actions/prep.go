@@ -115,24 +115,24 @@ func Prep(ctx context.Context, d Deps, args contract.PrepArgs) (contract.PrepRes
 	// 1. 内核模块：先持久化清单，再逐个 modprobe（每条命令单独调用，绝不 sh -c）。
 	changed, err := prepWriteIfChanged(d, prepModulesLoadPath, []byte(strings.Join(prepModules, "\n")+"\n"), prepFileMode)
 	if err != nil {
-		return res, fmt.Errorf("准备步骤：写入内核模块清单失败: %w", err)
+		return res, fmt.Errorf("prep step: failed to write kernel module list: %w", err)
 	}
 	for _, mod := range prepPlainModules {
 		if _, err := d.Node.RunOK(ctx, "modprobe", mod); err != nil {
 			// 旧脚本这里写的是 `|| true`。不吞：模块没加载的表现是"内核参数设不上/overlay 不可用"，
 			// 那时门禁只会报一句"内核参数不符"，排障的人要绕一大圈才知道是模块没进来。
-			return res, fmt.Errorf("准备步骤：加载内核模块 %s 失败（清单已写入 %s，但模块没进内核）: %w",
+			return res, fmt.Errorf("prep step: failed to load kernel module %s (list written to %s, but module not loaded into the kernel): %w",
 				mod, prepModulesLoadPath, err)
 		}
 	}
 	// dummy 单独一条：numdummies=0 表示只加载模块、不建 dummy 网卡（建了会多出一堆无用接口）。
 	if _, err := d.Node.RunOK(ctx, "modprobe", "dummy", "numdummies=0"); err != nil {
-		return res, fmt.Errorf("准备步骤：加载内核模块 dummy numdummies=0 失败: %w", err)
+		return res, fmt.Errorf("prep step: failed to load kernel module dummy numdummies=0: %w", err)
 	}
 	if changed {
-		res.Applied = append(res.Applied, prepEntry(prepModulesLoadPath, "写入 5 个模块名并 modprobe 加载"))
+		res.Applied = append(res.Applied, prepEntry(prepModulesLoadPath, "wrote 5 module names and loaded them with modprobe"))
 	} else {
-		res.Skipped = append(res.Skipped, prepEntry(prepModulesLoadPath, "内容一致，模块已加载"))
+		res.Skipped = append(res.Skipped, prepEntry(prepModulesLoadPath, "content identical, modules already loaded"))
 	}
 
 	// 2. swap：只认事实，开着才动。判定用节点上的 swapon/ /proc/swaps，不看任何外部记忆。
@@ -140,24 +140,24 @@ func Prep(ctx context.Context, d Deps, args contract.PrepArgs) (contract.PrepRes
 	switch {
 	case !known:
 		// 判不了就不动：宁可留着 swap 让门禁去报，也不做"猜一台机器有没有 swap"这种动作。
-		res.Skipped = append(res.Skipped, prepEntry(prepProcSwapsPath, "读不到 swap 状态，按未开启处理（未改动）"))
+		res.Skipped = append(res.Skipped, prepEntry(prepProcSwapsPath, "cannot read swap state, treated as off (not changed)"))
 	case devices == 0:
-		res.Skipped = append(res.Skipped, prepEntry(prepProcSwapsPath, "swap 未开启，无需处置"))
+		res.Skipped = append(res.Skipped, prepEntry(prepProcSwapsPath, "swap is off, nothing to do"))
 	default:
 		if _, err := d.Node.RunOK(ctx, "swapoff", "-a"); err != nil {
-			return res, fmt.Errorf("准备步骤：关闭 swap 失败（swapoff -a，当前开着 %d 个设备）: %w", devices, err)
+			return res, fmt.Errorf("prep step: failed to turn off swap (swapoff -a, %d device(s) still on): %w", devices, err)
 		}
 		fstabChanged, fstabExists, err := prepCommentSwapInFstab(d)
 		if err != nil {
-			return res, fmt.Errorf("准备步骤：注释 %s 里的 swap 行失败: %w", prepFstabPath, err)
+			return res, fmt.Errorf("prep step: failed to comment out swap lines in %s: %w", prepFstabPath, err)
 		}
 		switch {
 		case !fstabExists:
-			res.Applied = append(res.Applied, prepEntry(prepFstabPath, "已 swapoff -a（文件不存在，无需注释）"))
+			res.Applied = append(res.Applied, prepEntry(prepFstabPath, "ran swapoff -a (file does not exist, nothing to comment out)"))
 		case fstabChanged:
-			res.Applied = append(res.Applied, prepEntry(prepFstabPath, "已 swapoff -a，swap 行已注释"))
+			res.Applied = append(res.Applied, prepEntry(prepFstabPath, "ran swapoff -a, swap lines commented out"))
 		default:
-			res.Skipped = append(res.Skipped, prepEntry(prepFstabPath, "已 swapoff -a，无 swap 行需要注释"))
+			res.Skipped = append(res.Skipped, prepEntry(prepFstabPath, "ran swapoff -a, no swap lines to comment out"))
 		}
 	}
 
@@ -165,62 +165,62 @@ func Prep(ctx context.Context, d Deps, args contract.PrepArgs) (contract.PrepRes
 	// 被改回去的，这句话是"把文件里的值落到内核"的唯一保证）。
 	changed, err = prepWriteIfChanged(d, prepSysctlPath, []byte(prepSysctlFile), prepFileMode)
 	if err != nil {
-		return res, fmt.Errorf("准备步骤：写入内核参数失败: %w", err)
+		return res, fmt.Errorf("prep step: failed to write kernel parameters: %w", err)
 	}
 	if _, err := d.Node.RunOK(ctx, "sysctl", "--system"); err != nil {
-		return res, fmt.Errorf("准备步骤：%s 已写入，但 sysctl --system 失败（内核参数未生效）: %w", prepSysctlPath, err)
+		return res, fmt.Errorf("prep step: %s written, but sysctl --system failed (kernel parameters not in effect): %w", prepSysctlPath, err)
 	}
 	if changed {
-		res.Applied = append(res.Applied, prepEntry(prepSysctlPath, "写入内核参数并 sysctl --system 生效"))
+		res.Applied = append(res.Applied, prepEntry(prepSysctlPath, "wrote kernel parameters and applied them with sysctl --system"))
 	} else {
-		res.Skipped = append(res.Skipped, prepEntry(prepSysctlPath, "内容一致，已重新 sysctl --system"))
+		res.Skipped = append(res.Skipped, prepEntry(prepSysctlPath, "content identical, re-applied with sysctl --system"))
 	}
 
 	// 4. /etc/hosts：kubelet 用 hostname 当 Node 名，解析不了就注册不上。
 	hostname := d.Node.Output(ctx, "hostname")
 	switch {
 	case hostname == "":
-		res.Skipped = append(res.Skipped, prepEntry(prepHostsPath, "取不到主机名，未改动"))
+		res.Skipped = append(res.Skipped, prepEntry(prepHostsPath, "cannot get hostname, not changed"))
 	default:
 		if _, err := d.Node.RunOK(ctx, "getent", "hosts", hostname); err == nil {
-			res.Skipped = append(res.Skipped, prepEntry(prepHostsPath, "主机名 "+hostname+" 已可解析"))
+			res.Skipped = append(res.Skipped, prepEntry(prepHostsPath, "hostname "+hostname+" already resolves"))
 			break
 		}
 		if prepHostsHasLine(d, "127.0.1.1 "+hostname) {
 			// 幂等：getent 不可用的机器上（非 glibc），上一轮 prep 写的行不会让 getent 成功，
 			// 不查一遍就会每跑一次多一行。
-			res.Skipped = append(res.Skipped, prepEntry(prepHostsPath, "已存在 127.0.1.1 "+hostname))
+			res.Skipped = append(res.Skipped, prepEntry(prepHostsPath, "127.0.1.1 "+hostname+" already exists"))
 			break
 		}
 		if err := prepAppendHostsLine(d, hostname); err != nil {
-			return res, fmt.Errorf("准备步骤：补写 %s 失败: %w", prepHostsPath, err)
+			return res, fmt.Errorf("prep step: failed to append to %s: %w", prepHostsPath, err)
 		}
-		res.Applied = append(res.Applied, prepEntry(prepHostsPath, "补写 127.0.1.1 "+hostname))
+		res.Applied = append(res.Applied, prepEntry(prepHostsPath, "appended 127.0.1.1 "+hostname))
 	}
 
 	// 5. NTP：失败不算错（门禁不查它，旧实现也只 warn），但必须留下痕迹让人去确认时间同步。
 	if _, err := d.Node.RunOK(ctx, "timedatectl", "set-ntp", "true"); err != nil {
 		res.Skipped = append(res.Skipped, prepEntry("timedatectl set-ntp true", "failed: "+err.Error()+"; time sync needs manual confirmation"))
 	} else {
-		res.Applied = append(res.Applied, prepEntry("timedatectl set-ntp true", "已开启 NTP 校时"))
+		res.Applied = append(res.Applied, prepEntry("timedatectl set-ntp true", "enabled NTP time sync"))
 	}
 
 	// 6. 目录：先看存不存在，好让结果里能区分"建了"与"本来就有"。
 	for _, dir := range prepDirs {
 		existed := d.Node.DirExists(dir)
 		if err := d.Node.MkdirAll(dir, prepDirMode); err != nil {
-			return res, fmt.Errorf("准备步骤：建目录 %s 失败: %w", dir, err)
+			return res, fmt.Errorf("prep step: failed to create directory %s: %w", dir, err)
 		}
 		if existed {
-			res.Skipped = append(res.Skipped, prepEntry(dir, "目录已存在"))
+			res.Skipped = append(res.Skipped, prepEntry(dir, "directory already exists"))
 		} else {
-			res.Applied = append(res.Applied, prepEntry(dir, "目录已创建"))
+			res.Applied = append(res.Applied, prepEntry(dir, "directory created"))
 		}
 	}
 
 	// 7. 运行时配置。Runtime 为空就是"本批次不带运行时配置"，一个字节都不许动 containerd。
 	if args.Runtime == nil {
-		res.Skipped = append(res.Skipped, prepEntry(prepContainerdConfigPath, "本次未下发运行时配置，保持现状"))
+		res.Skipped = append(res.Skipped, prepEntry(prepContainerdConfigPath, "no runtime config issued this time, left as is"))
 		return res, nil
 	}
 	if err := prepApplyRuntimeConfig(ctx, d, *args.Runtime, &res); err != nil {
@@ -233,7 +233,7 @@ func Prep(ctx context.Context, d Deps, args contract.PrepArgs) (contract.PrepRes
 //
 // 契约要的是"供日志与报告照抄"的可读条目，不是机器解析的路径清单；所以非文件步骤
 // （timedatectl / modprobe 这类）把动作本身写进路径位，读者一眼能看出这一步做了什么。
-func prepEntry(path, note string) string { return path + "（" + note + "）" }
+func prepEntry(path, note string) string { return path + " (" + note + ")" }
 
 // prepWriteIfChanged 逐字节比对后**才**写，返回是否真的写了。
 //
@@ -245,7 +245,7 @@ func prepWriteIfChanged(d Deps, path string, data []byte, mode os.FileMode) (boo
 		return false, nil
 	}
 	if err := d.Node.WriteFile(path, data, mode); err != nil {
-		return false, fmt.Errorf("写 %s: %w", path, err)
+		return false, fmt.Errorf("write %s: %w", path, err)
 	}
 	return true, nil
 }
@@ -308,7 +308,7 @@ func prepCommentSwapInFstab(d Deps) (changed, exists bool, err error) {
 	}
 	mode := fileModeOf(d, prepFstabPath, prepFileMode)
 	if err := d.Node.WriteFile(prepFstabPath, []byte(strings.Join(lines, "\n")), mode); err != nil {
-		return false, true, fmt.Errorf("写 %s: %w", prepFstabPath, err)
+		return false, true, fmt.Errorf("write %s: %w", prepFstabPath, err)
 	}
 	return true, true, nil
 }
@@ -359,7 +359,7 @@ func prepAppendHostsLine(d Deps, hostname string) error {
 	}
 	mode := fileModeOf(d, prepHostsPath, prepFileMode)
 	if err := d.Node.WriteFile(prepHostsPath, []byte(content), mode); err != nil {
-		return fmt.Errorf("写 %s: %w", prepHostsPath, err)
+		return fmt.Errorf("write %s: %w", prepHostsPath, err)
 	}
 	return nil
 }
@@ -378,33 +378,33 @@ func mustRead(d Deps, path string) []byte {
 func prepApplyRuntimeConfig(ctx context.Context, d Deps, rt contract.RuntimeConfig, res *contract.PrepResult) error {
 	if len(bytes.TrimSpace(rt.ConfigTOML)) == 0 {
 		// 空配置写下去 containerd 直接起不来，而这一步在窗口之前——宁可不写并报错。
-		return fmt.Errorf("准备步骤：下发的 %s 内容为空，拒绝覆盖（空配置会让 containerd 起不来）", prepContainerdConfigPath)
+		return fmt.Errorf("prep step: the issued %s is empty, refusing to overwrite (an empty config would stop containerd from starting)", prepContainerdConfigPath)
 	}
 	current := mustRead(d, prepContainerdConfigPath)
 	merged, injected := prepMergeContainerdConfig(rt.ConfigTOML, current)
 
 	if bytes.Equal(merged, current) {
-		res.Skipped = append(res.Skipped, prepEntry(prepContainerdConfigPath, "内容一致，未改动"))
+		res.Skipped = append(res.Skipped, prepEntry(prepContainerdConfigPath, "content identical, not changed"))
 	} else {
-		note := "已写入新配置"
+		note := "wrote new config"
 		if injected {
-			note = "已写入新配置并保留节点上已有的 nvidia 注入"
+			note = "wrote new config and kept the nvidia injection already on the node"
 		}
 		if len(current) > 0 {
 			backup := fmt.Sprintf("%s.bak-%d", prepContainerdConfigPath, time.Now().Unix())
 			// 备份固定 0644：它是给人回滚看的快照，不参与 containerd 启动，所以不复制原文件的权限位。
 			if err := d.Node.WriteFile(backup, current, prepFileMode); err != nil {
-				return fmt.Errorf("准备步骤：备份旧 %s 到 %s 失败: %w", prepContainerdConfigPath, backup, err)
+				return fmt.Errorf("prep step: failed to back up old %s to %s: %w", prepContainerdConfigPath, backup, err)
 			}
-			note += "，旧文件备份为 " + backup
+			note += ", old file backed up as " + backup
 		}
 		if err := d.Node.WriteFile(prepContainerdConfigPath, merged, prepFileMode); err != nil {
-			return fmt.Errorf("准备步骤：写 %s 失败: %w", prepContainerdConfigPath, err)
+			return fmt.Errorf("prep step: failed to write %s: %w", prepContainerdConfigPath, err)
 		}
 		res.Applied = append(res.Applied, prepEntry(prepContainerdConfigPath, note))
 
 		if _, err := d.Node.RunOK(ctx, "systemctl", "restart", "containerd"); err != nil {
-			return fmt.Errorf("准备步骤：配置已写入 %s，但 systemctl restart containerd 失败: %w", prepContainerdConfigPath, err)
+			return fmt.Errorf("prep step: config written to %s, but systemctl restart containerd failed: %w", prepContainerdConfigPath, err)
 		}
 		res.ContainerdRestarted = true
 	}
@@ -418,20 +418,20 @@ func prepApplyRuntimeConfig(ctx context.Context, d Deps, rt contract.RuntimeConf
 	for _, prefix := range prefixes {
 		path, err := prepCertsHostsPath(prefix)
 		if err != nil {
-			return fmt.Errorf("准备步骤：%w", err)
+			return fmt.Errorf("prep step: %w", err)
 		}
 		content := rt.CertsD[prefix]
 		if len(bytes.TrimSpace(content)) == 0 {
-			return fmt.Errorf("准备步骤：下发的 %s 内容为空，拒绝写入", path)
+			return fmt.Errorf("prep step: the issued %s is empty, refusing to write", path)
 		}
 		if cur, ok := d.Node.ReadFile(path); ok && bytes.Equal(cur, content) {
-			res.Skipped = append(res.Skipped, prepEntry(path, "内容一致，未改动"))
+			res.Skipped = append(res.Skipped, prepEntry(path, "content identical, not changed"))
 			continue
 		}
 		if err := d.Node.WriteFile(path, content, prepFileMode); err != nil {
-			return fmt.Errorf("准备步骤：写 %s 失败: %w", path, err)
+			return fmt.Errorf("prep step: failed to write %s: %w", path, err)
 		}
-		res.Applied = append(res.Applied, prepEntry(path, "已写入（certs.d 无需重启 containerd）"))
+		res.Applied = append(res.Applied, prepEntry(path, "written (certs.d does not need a containerd restart)"))
 	}
 	return nil
 }
@@ -447,7 +447,7 @@ func prepCertsHostsPath(prefix string) (string, error) {
 	// 不能随"agent 跑在哪种宿主上"变化（测试在 macOS 上跑，两者恰好相同，容易掩盖这一点）。
 	clean := path.Clean(prefix)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || path.IsAbs(clean) {
-		return "", fmt.Errorf("非法的 certs.d 前缀 %q：必须是 certs.d 之下的相对目录（拒绝空串、绝对路径与 ..）", prefix)
+		return "", fmt.Errorf("invalid certs.d prefix %q: must be a relative directory under certs.d (rejects empty string, absolute paths and ..)", prefix)
 	}
 	return path.Join(prepCertsDir, clean, prepHostsTOMLName), nil
 }
@@ -541,7 +541,7 @@ func prepMergeContainerdConfig(desired, current []byte) ([]byte, bool) {
 	desiredPaths := prepTablePaths(desired)
 	for _, c := range chunks {
 		if desiredPaths[c.path] {
-			continue // desired 里已有同一个规范表路径：不重复搬（"两边都有 → 不重复"）
+			continue // desired already has the same canonical table path: not moved twice ("both sides have it -> not duplicated")
 		}
 		out = prepAppendBlock(out, c.lines)
 		injected = true

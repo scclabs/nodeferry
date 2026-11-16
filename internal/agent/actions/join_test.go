@@ -140,7 +140,7 @@ func joinKubeadmWritesConf(n *fakeNode, conf string) func(string) (string, error
 	}
 }
 
-// joinKubeadmFails 是"kubeadm join 失败"的假实现：stdout 里带一段结论，用于钉住日志与错误表达。
+// joinKubeadmFails 是"kubeadm join failed"的假实现：stdout 里带一段结论，用于钉住日志与错误表达。
 func joinKubeadmFails(out string) func(string) (string, error, bool) {
 	return func(line string) (string, error, bool) {
 		if !strings.HasPrefix(line, "kubeadm join") {
@@ -353,7 +353,7 @@ func TestJoinWithoutAnyCredentials(t *testing.T) {
 	if err == nil {
 		t.Fatal("两边都没有凭据时必须报错")
 	}
-	for _, want := range []string{"没收到过 cutover 下发的凭据", joinSpecFile, deps.Host} {
+	for _, want := range []string{"never received credentials issued by cutover", joinSpecFile, deps.Host} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("错误信息应含 %q，实际: %v", want, err)
 		}
@@ -434,7 +434,7 @@ func TestJoinRejectsHalfSpecFromHub(t *testing.T) {
 	if err == nil {
 		t.Fatal("半份凭据必须报错")
 	}
-	for _, want := range []string{"hub 下发的 join 凭据不完整", "token", "caCertHash"} {
+	for _, want := range []string{"the join credentials issued by the hub are incomplete", "token", "caCertHash"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("错误信息应含 %q，实际: %v", want, err)
 		}
@@ -538,7 +538,7 @@ func TestJoinDoesNotPassUnverifiedKubeadmFlags(t *testing.T) {
 func TestJoinFailureHintNamesTheReclaimedToken(t *testing.T) {
 	kubeadmOut := "error execution phase preflight: couldn't validate the identity of the API Server: " +
 		"could not find a JWS signature in the cluster-info ConfigMap for token ID \"29bexn\""
-	if got := joinFailureHint(kubeadmOut); !strings.Contains(got, "引导 token") {
+	if got := joinFailureHint(kubeadmOut); !strings.Contains(got, "bootstrap token") {
 		t.Fatalf("这条报错的含义应当被说清（token 已不可用），实际补的是 %q", got)
 	}
 	for _, other := range []string{"", "connection refused", "permission denied"} {
@@ -566,7 +566,7 @@ func TestJoinPassesKubeadmOutputToTheHint(t *testing.T) {
 	if err == nil {
 		t.Fatal("kubeadm join 失败时 Join 必须报错")
 	}
-	if !strings.Contains(err.Error(), "引导 token") {
+	if !strings.Contains(err.Error(), "bootstrap token") {
 		t.Fatalf("这条报错的真因应当被补在错误里（token 已不可用），实际: %v", err)
 	}
 }
@@ -613,7 +613,7 @@ func TestJoinRequiresKubeadm(t *testing.T) {
 	if err == nil {
 		t.Fatal("kubeadm 不在 PATH 时必须报错")
 	}
-	for _, want := range []string{"找不到 kubeadm", "旧集群", "目标集群"} {
+	for _, want := range []string{"kubeadm not found", "old cluster", "target cluster"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("错误信息应含 %q，实际: %v", want, err)
 		}
@@ -835,11 +835,11 @@ func TestJoinFailureKeepsCredentialsAndReportsLog(t *testing.T) {
 	if !strings.Contains(err.Error(), "certificate signed by unknown authority") {
 		t.Fatalf("失败错误里应附日志尾部（结论在这里），实际: %v", err)
 	}
-	if !strings.Contains(err.Error(), "kubeadm join 失败") {
+	if !strings.Contains(err.Error(), "kubeadm join failed") {
 		t.Fatalf("错误应点明是 kubeadm join 失败，实际: %v", err)
 	}
 	// 认不出来的失败不该被补上"token 已不可用"那句人话：宁可少说，不要瞎猜。
-	if strings.Contains(err.Error(), "引导 token") {
+	if strings.Contains(err.Error(), "bootstrap token") {
 		t.Fatalf("这条失败与 token 无关，错误里不该出现 token 提示: %v", err)
 	}
 	// 明文 token 不许出现在错误信息里。
@@ -875,14 +875,14 @@ func TestJoinLogTailIsTruncatedToTail(t *testing.T) {
 	if !strings.HasSuffix(got, tail) {
 		t.Fatalf("截断必须保留尾部，实际结尾: %.80q", got)
 	}
-	if !strings.HasPrefix(got, "…（前文省略）") {
+	if !strings.HasPrefix(got, "…(earlier output omitted)") {
 		t.Fatalf("截断应有省略标记，实际开头: %.40q", got)
 	}
 	if len(got) > joinLogTailMax+64 {
 		t.Fatalf("截断后仍过长: %d 字节", len(got))
 	}
 	// 日志读不到时要说明白，不能静默给空串。
-	if got := joinTail(depsWithNode(deps, node), "/var/lib/nodeferry/logs/不存在.log"); !strings.Contains(got, "读不到") {
+	if got := joinTail(depsWithNode(deps, node), "/var/lib/nodeferry/logs/不存在.log"); !strings.Contains(got, "could not be read") {
 		t.Fatalf("日志读不到时应明说，实际: %q", got)
 	}
 }
@@ -1023,9 +1023,9 @@ func TestJoinRejectsForeignClusterIdentity(t *testing.T) {
 			// 两种现场的错误正文不同，但都必须点明"需要先 reset/cutover"。
 			wants := []string{"reset/cutover"}
 			if tc.writeCA {
-				wants = append(wants, "另一个集群")
+				wants = append(wants, "another cluster")
 			} else {
-				wants = append(wants, "不属于目标集群")
+				wants = append(wants, "does not belong to the target cluster")
 			}
 			for _, want := range wants {
 				if !strings.Contains(err.Error(), want) {

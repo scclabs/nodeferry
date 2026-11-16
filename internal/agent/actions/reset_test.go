@@ -256,7 +256,7 @@ func TestResetKubeadmFailureStopsWithState(t *testing.T) {
 	if err == nil {
 		t.Fatal("kubeadm reset 失败必须报错，不能吞掉")
 	}
-	for _, want := range []string{"kubeadm reset", "kubelet 已停止", "身份文件尚未删除", resetTestJoinSpecPath} {
+	for _, want := range []string{"kubeadm reset", "kubelet stopped", "identity files not yet deleted", resetTestJoinSpecPath} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("错误信息里缺少 %q（要能看出停在哪一步、节点什么状态、已删了什么）:\n%v", want, err)
 		}
@@ -281,13 +281,13 @@ func TestResetRefusesToDeletePreservedPaths(t *testing.T) {
 		path     string
 		contains string
 	}{
-		{"kubelet.env", resetKubeletEnvPath, "保留清单"},
-		{"kubelet-config.yaml", resetKubeletConfigPath, "保留清单"},
-		{"manifests 里的清单", filepath.Join(resetManifestsDir, "nginx-proxy.yml"), "保留清单"},
-		{"nginx.conf", resetNginxConfPath, "保留清单"},
-		{"containerd 配置", resetContainerdConfPath, "保留清单"},
-		{"不在允许前缀内", "/etc/passwd", "允许清理的前缀"},
-		{"相对路径", "join-spec.json", "绝对路径"},
+		{"kubelet.env", resetKubeletEnvPath, "keep list"},
+		{"kubelet-config.yaml", resetKubeletConfigPath, "keep list"},
+		{"manifests 里的清单", filepath.Join(resetManifestsDir, "nginx-proxy.yml"), "keep list"},
+		{"nginx.conf", resetNginxConfPath, "keep list"},
+		{"containerd 配置", resetContainerdConfPath, "keep list"},
+		{"不在允许前缀内", "/etc/passwd", "reset may clean"},
+		{"相对路径", "join-spec.json", "absolute paths"},
 	}
 	for _, tc := range cases {
 		err := resetCheckRemovable(deps, tc.path)

@@ -46,19 +46,19 @@ func writeJoinSpec(deps Deps, spec contract.JoinSpec) error {
 	// 目录由 WriteFile 一并创建（同目录内的临时文件 + rename 才是原子的）。
 	data, err := json.Marshal(spec)
 	if err != nil {
-		return fmt.Errorf("编码 join 凭据: %w", err)
+		return fmt.Errorf("encode join credentials: %w", err)
 	}
 	if err := deps.Node.WriteFile(joinSpecPath(deps), data, 0o600); err != nil {
-		return fmt.Errorf("写本地 join 凭据 %s: %w", joinSpecFile, err)
+		return fmt.Errorf("write local join credentials %s: %w", joinSpecFile, err)
 	}
 	// 写完自查一次权限：凭据文件放开读就等于把明文 token 交给同机其他用户。
 	// nodeio.WriteFile 本该已经设成 0600，这里再确认一次——真的不该出错的地方值得多一句断言。
 	st, err := os.Stat(deps.Node.Path(joinSpecPath(deps)))
 	if err != nil {
-		return fmt.Errorf("确认本地 join 凭据 %s 权限: %w", joinSpecFile, err)
+		return fmt.Errorf("confirm permissions of local join credentials %s: %w", joinSpecFile, err)
 	}
 	if perm := st.Mode().Perm(); perm != 0o600 {
-		return fmt.Errorf("本地 join 凭据 %s 权限是 %o，必须是 600", joinSpecFile, perm)
+		return fmt.Errorf("local join credentials %s have mode %o, must be 600", joinSpecFile, perm)
 	}
 	return nil
 }
@@ -76,14 +76,14 @@ func readJoinSpec(deps Deps) (contract.JoinSpec, bool, error) {
 	if !ok {
 		// FileExists 与 ReadFile 之间被别的进程删掉了（或权限不足读不到）：
 		// 这仍是"没有凭据"，但要说清是哪一种，否则排障只能靠猜。
-		return contract.JoinSpec{}, false, fmt.Errorf("本地 join 凭据 %s 在存在性检查之后读不到了（被删或不可读）", joinSpecFile)
+		return contract.JoinSpec{}, false, fmt.Errorf("local join credentials %s could not be read after the existence check (deleted or unreadable)", joinSpecFile)
 	}
 	var spec contract.JoinSpec
 	if err := json.Unmarshal(data, &spec); err != nil {
-		return contract.JoinSpec{}, false, fmt.Errorf("本地 join 凭据 %s 已损坏（崩溃时可能被截断），需要重新下发: %w", joinSpecFile, err)
+		return contract.JoinSpec{}, false, fmt.Errorf("local join credentials %s are corrupt (may have been truncated by a crash), must be re-issued: %w", joinSpecFile, err)
 	}
 	if err := validateJoinSpec(spec); err != nil {
-		return contract.JoinSpec{}, false, fmt.Errorf("本地 join 凭据 %s 不完整，需要重新下发: %w", joinSpecFile, err)
+		return contract.JoinSpec{}, false, fmt.Errorf("local join credentials %s are incomplete, must be re-issued: %w", joinSpecFile, err)
 	}
 	return spec, true, nil
 }
@@ -101,7 +101,7 @@ func JoinSpecOnNode(d Deps) (contract.JoinSpec, bool, error) {
 // 删除是幂等的——文件已经不在也算成功。
 func removeJoinSpec(deps Deps) error {
 	if err := deps.Node.Remove(joinSpecPath(deps)); err != nil {
-		return fmt.Errorf("删除本地 join 凭据 %s: %w", joinSpecFile, err)
+		return fmt.Errorf("delete local join credentials %s: %w", joinSpecFile, err)
 	}
 	return nil
 }
@@ -119,7 +119,7 @@ func validateJoinSpec(spec contract.JoinSpec) error {
 		missing = append(missing, "caCertHash")
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("join 凭据缺少 %s：hub 下发的 JoinSpec 不完整", strings.Join(missing, "/"))
+		return fmt.Errorf("join credentials are missing %s: the JoinSpec issued by the hub is incomplete", strings.Join(missing, "/"))
 	}
 	return nil
 }

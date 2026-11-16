@@ -80,7 +80,7 @@ const (
 // 采集成功之后的任何"不通过"都是 CheckResult 里的 OK=false。
 func Verify(ctx context.Context, d Deps, args contract.VerifyArgs) (contract.VerifyResult, error) {
 	if d.Node == nil {
-		return contract.VerifyResult{}, fmt.Errorf("verify 没有节点环境（Deps.Node 为空），无法采集事实")
+		return contract.VerifyResult{}, fmt.Errorf("verify has no node environment (Deps.Node is empty), cannot collect facts")
 	}
 	facts, err := nodefacts.CollectFacts(ctx, d.Node.Env, nodefacts.Options{
 		Host:     d.Host,
@@ -89,7 +89,7 @@ func Verify(ctx context.Context, d Deps, args contract.VerifyArgs) (contract.Ver
 	if err != nil {
 		// 注意措辞：这是 error，不是"验收不通过"。调用方（hub）据 error 判"结果未知"，
 		// 据 OK=false 判"明确不通过"——两者在对账时的处理完全不同。
-		return contract.VerifyResult{}, fmt.Errorf("verify 无法采集节点事实（动作没跑起来，不是验收不通过）: %w", err)
+		return contract.VerifyResult{}, fmt.Errorf("verify could not collect node facts (the action did not run, not a failed acceptance): %w", err)
 	}
 
 	checks := []contract.CheckResult{
@@ -114,14 +114,14 @@ func Verify(ctx context.Context, d Deps, args contract.VerifyArgs) (contract.Ver
 func verifyKubeletActiveCheck(d Deps, facts nodefacts.Facts) contract.CheckResult {
 	const name = verifyCheckKubeletActive
 	if !d.Node.HasCommand("systemctl") {
-		return contract.CheckResult{Name: name, Detail: "节点上没有 systemctl，无法判定 kubelet 是否在运行"}
+		return contract.CheckResult{Name: name, Detail: "no systemctl on the node, cannot determine whether kubelet is running"}
 	}
 	if facts.KubeletState == "active" {
 		return contract.CheckResult{Name: name, OK: true,
-			Detail: "kubelet 正在运行（systemctl is-active kubelet = active）"}
+			Detail: "kubelet is running (systemctl is-active kubelet = active)"}
 	}
 	return contract.CheckResult{Name: name,
-		Detail: fmt.Sprintf("kubelet 未在运行：systemctl is-active kubelet = %s（期望 active）", facts.KubeletState)}
+		Detail: fmt.Sprintf("kubelet is not running: systemctl is-active kubelet = %s (expected active)", facts.KubeletState)}
 }
 
 // verifyKubeletConfCheck 判 /etc/kubernetes/kubelet.conf 存在且非空。
@@ -133,14 +133,14 @@ func verifyKubeletConfCheck(d Deps) contract.CheckResult {
 	data, ok := d.Node.ReadFile(verifyKubeletConfPath)
 	if !ok {
 		return contract.CheckResult{Name: name,
-			Detail: verifyKubeletConfPath + " 不存在：kubelet 还没有集群身份（kubeadm join 尚未写完它）"}
+			Detail: verifyKubeletConfPath + " does not exist: kubelet has no cluster identity yet (kubeadm join has not finished writing it)"}
 	}
 	if strings.TrimSpace(string(data)) == "" {
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("%s 存在但内容为空（%d 字节），等同于没有身份", verifyKubeletConfPath, len(data))}
+			Detail: fmt.Sprintf("%s exists but is empty (%d bytes), equivalent to having no identity", verifyKubeletConfPath, len(data))}
 	}
 	return contract.CheckResult{Name: name, OK: true,
-		Detail: fmt.Sprintf("%s 存在且非空（%d 字节）", verifyKubeletConfPath, len(data))}
+		Detail: fmt.Sprintf("%s exists and is non-empty (%d bytes)", verifyKubeletConfPath, len(data))}
 }
 
 // verifyCAFingerprintCheck 判节点 ca.crt 的公钥 sha256 是否等于 hub 给的期望指纹。
@@ -156,18 +156,18 @@ func verifyCAFingerprintCheck(facts nodefacts.Facts, expect contract.VerifyExpec
 	switch {
 	case want == "":
 		return contract.CheckResult{Name: name,
-			Detail: "hub 没有给出期望的 CA 指纹（Expect.CAFingerprint 为空），无法比对"}
+			Detail: "hub did not provide an expected CA fingerprint (Expect.CAFingerprint is empty), cannot compare"}
 	case actual == "":
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("节点上没有可读的 %s，取不到它信任的 CA，无法与期望指纹 %s 比对",
+			Detail: fmt.Sprintf("no readable %s on the node, cannot get the CA it trusts, cannot compare with expected fingerprint %s",
 				verifyCACertPath, want)}
 	case actual == want:
 		return contract.CheckResult{Name: name, OK: true,
-			Detail: fmt.Sprintf("节点 %s 的 CA 公钥 sha256 = %s，与 hub 给的期望一致",
+			Detail: fmt.Sprintf("CA public key sha256 of node %s = %s, matches the expectation from the hub",
 				verifyCACertPath, actual)}
 	default:
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("节点 %s 的 CA 公钥 sha256 = %s，hub 给的期望 = %s：节点信任的不是这套集群的 CA",
+			Detail: fmt.Sprintf("CA public key sha256 of node %s = %s, expectation from the hub = %s: the node trusts a CA that is not this cluster's",
 				verifyCACertPath, actual, want)}
 	}
 }
@@ -190,18 +190,18 @@ func verifyKubeletServerCheck(facts nodefacts.Facts, expect contract.VerifyExpec
 	switch {
 	case want == "":
 		return contract.CheckResult{Name: name,
-			Detail: "hub 没有给出期望的 API 入口（Expect.APIServer 为空），无法比对"}
+			Detail: "hub did not provide an expected API endpoint (Expect.APIServer is empty), cannot compare"}
 	case got == "":
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("读不到 %s 里的 server:（文件不存在或没有该字段），期望 %s",
+			Detail: fmt.Sprintf("cannot read server: in %s (file missing or without that field), expected %s",
 				verifyKubeletConfPath, want)}
 	case joinEndpoint(got) == joinEndpoint(want):
 		return contract.CheckResult{Name: name, OK: true,
-			Detail: fmt.Sprintf("%s 的 server: = %s，与 hub 给的期望一致（端点 %s）",
+			Detail: fmt.Sprintf("server: in %s = %s, matches the expectation from the hub (endpoint %s)",
 				verifyKubeletConfPath, got, joinEndpoint(want))}
 	default:
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("%s 的 server: = %s（端点 %s），hub 给的期望 = %s：kubelet 连的不是期望的 API 入口",
+			Detail: fmt.Sprintf("server: in %s = %s (endpoint %s), expectation from the hub = %s: kubelet is not connecting to the expected API endpoint",
 				verifyKubeletConfPath, got, joinEndpoint(got), want)}
 	}
 }
@@ -230,17 +230,17 @@ func verifyClientCertCNCheck(d Deps, facts nodefacts.Facts) contract.CheckResult
 	switch {
 	case want == "":
 		return contract.CheckResult{Name: name,
-			Detail: "取不到节点主机名（hostname 为空），无法判定客户端证书 CN 是否正确"}
+			Detail: "cannot get the node hostname (hostname is empty), cannot determine whether the client certificate CN is correct"}
 	case cn == "":
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("读不到 kubelet 客户端证书（%s 与 %s 都没有可用证书），无法判定 CN，期望 %s",
+			Detail: fmt.Sprintf("cannot read the kubelet client certificate (neither %s nor %s has a usable certificate), cannot determine CN, expected %s",
 				verifyClientCertPath, verifyKubeletConfPath, want)}
 	case cn == want:
 		return contract.CheckResult{Name: name, OK: true,
-			Detail: fmt.Sprintf("客户端证书 CN = %s，与主机名一致（来源 %s）", cn, source)}
+			Detail: fmt.Sprintf("client certificate CN = %s, matches the hostname (source %s)", cn, source)}
 	default:
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("客户端证书 CN = %s，期望 %s（来源 %s）：节点身份用的不是本机名",
+			Detail: fmt.Sprintf("client certificate CN = %s, expected %s (source %s): the node identity is not using this machine's name",
 				cn, want, source)}
 	}
 }
@@ -252,7 +252,7 @@ func verifyClientCertCNCheck(d Deps, facts nodefacts.Facts) contract.CheckResult
 func verifyCertCNFromKubeletConf(d Deps) (string, error) {
 	data, ok := d.Node.ReadFile(verifyKubeletConfPath)
 	if !ok {
-		return "", fmt.Errorf("读不到 %s", verifyKubeletConfPath)
+		return "", fmt.Errorf("cannot read %s", verifyKubeletConfPath)
 	}
 	var b64 string
 	for _, line := range strings.Split(string(data), "\n") {
@@ -264,19 +264,19 @@ func verifyCertCNFromKubeletConf(d Deps) (string, error) {
 		break
 	}
 	if b64 == "" {
-		return "", fmt.Errorf("%s 里没有 client-certificate-data", verifyKubeletConfPath)
+		return "", fmt.Errorf("%s has no client-certificate-data", verifyKubeletConfPath)
 	}
 	der, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		return "", fmt.Errorf("解码 %s 的 client-certificate-data: %w", verifyKubeletConfPath, err)
+		return "", fmt.Errorf("failed to decode client-certificate-data in %s: %w", verifyKubeletConfPath, err)
 	}
 	block, _ := pem.Decode(der)
 	if block == nil {
-		return "", fmt.Errorf("%s 的 client-certificate-data 不是合法 PEM", verifyKubeletConfPath)
+		return "", fmt.Errorf("client-certificate-data in %s is not valid PEM", verifyKubeletConfPath)
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return "", fmt.Errorf("解析 %s 的客户端证书: %w", verifyKubeletConfPath, err)
+		return "", fmt.Errorf("failed to parse the client certificate in %s: %w", verifyKubeletConfPath, err)
 	}
 	return cert.Subject.CommonName, nil
 }
@@ -286,18 +286,18 @@ func verifyKubeletPortCheck(ctx context.Context, d Deps) contract.CheckResult {
 	const name = verifyCheckKubeletPort
 	if !d.Node.HasCommand("ss") {
 		return contract.CheckResult{Name: name,
-			Detail: "节点上没有 ss 工具，无法判定 10250 是否在监听"}
+			Detail: "no ss tool on the node, cannot determine whether 10250 is listening"}
 	}
 	out := d.Node.Output(ctx, "ss", "-lnt")
 	if strings.TrimSpace(out) == "" {
-		return contract.CheckResult{Name: name, Detail: "ss -lnt 没有输出，无法判定 10250 是否在监听"}
+		return contract.CheckResult{Name: name, Detail: "ss -lnt produced no output, cannot determine whether 10250 is listening"}
 	}
 	if line := verifyLineContaining(out, ":10250"); line != "" {
 		return contract.CheckResult{Name: name, OK: true,
-			Detail: fmt.Sprintf("ss -lnt 里有 :10250 的监听：%s", snippet(line, verifyDetailSnippetMax))}
+			Detail: fmt.Sprintf("ss -lnt shows a listener on :10250: %s", snippet(line, verifyDetailSnippetMax))}
 	}
 	return contract.CheckResult{Name: name,
-		Detail: "ss -lnt 里没有 :10250 的监听：kubelet 的只读端口没开"}
+		Detail: "ss -lnt shows no listener on :10250: kubelet read-only port is not open"}
 }
 
 // verifyContainerdActiveCheck 判 containerd 是否在运行（复用事实里的 ContainerdActive）。
@@ -305,14 +305,14 @@ func verifyContainerdActiveCheck(d Deps, facts nodefacts.Facts) contract.CheckRe
 	const name = verifyCheckContainerdActive
 	if !d.Node.HasCommand("systemctl") {
 		return contract.CheckResult{Name: name,
-			Detail: "节点上没有 systemctl，无法判定 containerd 是否在运行"}
+			Detail: "no systemctl on the node, cannot determine whether containerd is running"}
 	}
 	if facts.Env.ContainerdActive {
 		return contract.CheckResult{Name: name, OK: true,
-			Detail: "containerd 正在运行（systemctl is-active containerd = active）"}
+			Detail: "containerd is running (systemctl is-active containerd = active)"}
 	}
 	return contract.CheckResult{Name: name,
-		Detail: "containerd 未在运行：systemctl is-active containerd 不是 active（期望 active）"}
+		Detail: "containerd is not running: systemctl is-active containerd is not active (expected active)"}
 }
 
 // verifyAPIHealthzCheck 探本机 API 入口 `https://<Expect.APIServer>/healthz`，**带有限的等待**。
@@ -333,7 +333,7 @@ func verifyAPIHealthzCheck(ctx context.Context, d Deps, expect contract.VerifyEx
 	}
 	if !d.Node.HasCommand("curl") {
 		return contract.CheckResult{Name: name,
-			Detail: "节点上没有 curl 工具，无法探测 " + url}
+			Detail: "no curl tool on the node, cannot probe " + url}
 	}
 	deadline := time.Now().Add(verifyHealthzWait)
 	var lastErr error
@@ -347,20 +347,20 @@ func verifyAPIHealthzCheck(ctx context.Context, d Deps, expect contract.VerifyEx
 			// 等待预算为 0 时（用例里会这么设）不写"等了 0s"这种废话。
 			waited := ""
 			if verifyHealthzWait > 0 {
-				waited = fmt.Sprintf("；等了 %s 仍未起来", verifyHealthzWait)
+				waited = fmt.Sprintf("; still not up after waiting %s", verifyHealthzWait)
 			}
 			return contract.CheckResult{Name: name,
-				Detail: fmt.Sprintf("%s 不可达：curl 退出非 0（%v）%s", url, lastErr, waited)}
+				Detail: fmt.Sprintf("%s unreachable: curl exited non-zero (%v)%s", url, lastErr, waited)}
 		}
 		select {
 		case <-ctx.Done():
 			return contract.CheckResult{Name: name,
-				Detail: fmt.Sprintf("%s 不可达：等待被取消（%v）", url, ctx.Err())}
+				Detail: fmt.Sprintf("%s unreachable: wait was cancelled (%v)", url, ctx.Err())}
 		case <-time.After(verifyHealthzInterval):
 		}
 	}
 	return contract.CheckResult{Name: name, OK: true,
-		Detail: fmt.Sprintf("%s 可通（curl 退出码 0，响应 %q）", url, snippet(out, verifyDetailSnippetMax))}
+		Detail: fmt.Sprintf("%s is reachable (curl exit code 0, response %q)", url, snippet(out, verifyDetailSnippetMax))}
 }
 
 // verifyImagesCheck 拉取"这台机器上真的会被用到的镜像"，逐条报到同一条结论里。
@@ -372,12 +372,12 @@ func verifyImagesCheck(ctx context.Context, d Deps, facts nodefacts.Facts) contr
 	images := verifyPullImages(facts)
 	if !d.Node.HasCommand("crictl") {
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("节点上没有 crictl 工具，无法完成镜像拉取检查（需要拉取的镜像：%s）",
+			Detail: fmt.Sprintf("no crictl tool on the node, cannot complete the image pull check (images to pull: %s)",
 				orNone(images))}
 	}
 	if len(images) == 0 {
 		return contract.CheckResult{Name: name,
-			Detail: "取不到需要拉取的镜像（containerd 没配 sandbox 镜像、也没有代理镜像清单），无法判定"}
+			Detail: "cannot get the images to pull (containerd has no sandbox image configured and there is no proxy image manifest), cannot determine"}
 	}
 
 	var failed, pulled []string
@@ -390,11 +390,11 @@ func verifyImagesCheck(ctx context.Context, d Deps, facts nodefacts.Facts) contr
 	}
 	if len(failed) > 0 {
 		return contract.CheckResult{Name: name,
-			Detail: fmt.Sprintf("镜像拉取失败：%s；已成功：%s",
-				strings.Join(failed, "、"), orNone(pulled))}
+			Detail: fmt.Sprintf("image pull failed: %s; succeeded: %s",
+				strings.Join(failed, ", "), orNone(pulled))}
 	}
 	return contract.CheckResult{Name: name, OK: true,
-		Detail: fmt.Sprintf("镜像拉取完成（%s）", strings.Join(pulled, "、"))}
+		Detail: fmt.Sprintf("image pull completed (%s)", strings.Join(pulled, ", "))}
 }
 
 // verifyPullImages 返回这台机器上真的会被拉取的镜像：沙箱镜像与本地代理镜像，去重保序。
@@ -419,7 +419,7 @@ func verifyPullImages(facts nodefacts.Facts) []string {
 func verifyHealthzURL(apiServer string) (string, error) {
 	s := strings.TrimSpace(apiServer)
 	if s == "" {
-		return "", fmt.Errorf("hub 没有给出期望的 API 入口（Expect.APIServer 为空），无法探测 healthz")
+		return "", fmt.Errorf("hub did not provide an expected API endpoint (Expect.APIServer is empty), cannot probe healthz")
 	}
 	if !strings.Contains(s, "://") {
 		// 注册表里的入口通常是 `<ip>:6443` 这种裸地址；curl 需要 scheme。

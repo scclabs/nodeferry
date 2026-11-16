@@ -208,20 +208,20 @@ func TestPrepModulesSysctlDirsAndNilRuntime(t *testing.T) {
 	}
 
 	prepAssertList(t, "Applied", res.Applied, []string{
-		"/etc/modules-load.d/k8s.conf（写入 5 个模块名并 modprobe 加载）",
-		"/etc/sysctl.d/99-kubernetes-cri.conf（写入内核参数并 sysctl --system 生效）",
-		"timedatectl set-ntp true（已开启 NTP 校时）",
-		"/opt/cni/bin（目录已创建）",
-		"/etc/cni/net.d（目录已创建）",
-		"/var/lib/cni（目录已创建）",
-		"/etc/kubernetes/manifests（目录已创建）",
-		"/etc/nginx（目录已创建）",
-		"/etc/containerd（目录已创建）",
+		"/etc/modules-load.d/k8s.conf (wrote 5 module names and loaded them with modprobe)",
+		"/etc/sysctl.d/99-kubernetes-cri.conf (wrote kernel parameters and applied them with sysctl --system)",
+		"timedatectl set-ntp true (enabled NTP time sync)",
+		"/opt/cni/bin (directory created)",
+		"/etc/cni/net.d (directory created)",
+		"/var/lib/cni (directory created)",
+		"/etc/kubernetes/manifests (directory created)",
+		"/etc/nginx (directory created)",
+		"/etc/containerd (directory created)",
 	})
 	prepAssertList(t, "Skipped", res.Skipped, []string{
-		"/proc/swaps（swap 未开启，无需处置）",
-		"/etc/hosts（主机名 gpu-1 已可解析）",
-		"/etc/containerd/config.toml（本次未下发运行时配置，保持现状）",
+		"/proc/swaps (swap is off, nothing to do)",
+		"/etc/hosts (hostname gpu-1 already resolves)",
+		"/etc/containerd/config.toml (no runtime config issued this time, left as is)",
 	})
 }
 
@@ -254,12 +254,12 @@ func TestPrepSecondRunIsIdempotent(t *testing.T) {
 		t.Fatalf("modprobe 每遍都该跑（模块可能被卸载过），累计 %d 次", n)
 	}
 	prepAssertList(t, "第二遍 Applied", second.Applied, []string{
-		"timedatectl set-ntp true（已开启 NTP 校时）",
+		"timedatectl set-ntp true (enabled NTP time sync)",
 	})
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/containerd/config.toml（内容一致，未改动）")
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/modules-load.d/k8s.conf（内容一致，模块已加载）")
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/sysctl.d/99-kubernetes-cri.conf（内容一致，已重新 sysctl --system）")
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/opt/cni/bin（目录已存在）")
+	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/containerd/config.toml (content identical, not changed)")
+	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/modules-load.d/k8s.conf (content identical, modules already loaded)")
+	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/sysctl.d/99-kubernetes-cri.conf (content identical, re-applied with sysctl --system)")
+	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/opt/cni/bin (directory already exists)")
 }
 
 // TestPrepSwapOnCommentsFstab 钉住"swap 开着才动"：swapoff -a 被调用一次，
@@ -277,14 +277,14 @@ func TestPrepSwapOnCommentsFstab(t *testing.T) {
 	if got := f.content(prepFstabPath); got != want {
 		t.Fatalf("%s 内容不对\n实际: %q\n期望: %q", prepFstabPath, got, want)
 	}
-	prepAssertHas(t, "Applied", res.Applied, "/etc/fstab（已 swapoff -a，swap 行已注释）")
+	prepAssertHas(t, "Applied", res.Applied, "/etc/fstab (ran swapoff -a, swap lines commented out)")
 
 	// 第二遍：事实仍说 swap 开着（假节点不因 swapoff 改变输出），但已注释的行不许再加一层前缀。
 	second := f.run(contract.PrepArgs{})
 	if got := f.content(prepFstabPath); got != want {
 		t.Fatalf("重跑后 %s 变了\n实际: %q\n期望: %q", prepFstabPath, got, want)
 	}
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/fstab（已 swapoff -a，无 swap 行需要注释）")
+	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/fstab (ran swapoff -a, no swap lines to comment out)")
 }
 
 // TestPrepSwapOffLeavesEverythingAlone 钉住"关着就什么都不做"的两条判据路径。
@@ -298,14 +298,14 @@ func TestPrepSwapOffLeavesEverythingAlone(t *testing.T) {
 		{
 			name:     "swapon 报 0 个设备",
 			setup:    func(f *prepFixture) {},
-			wantNote: "/proc/swaps（swap 未开启，无需处置）",
+			wantNote: "/proc/swaps (swap is off, nothing to do)",
 		},
 		{
 			name: "没有 swapon 命令、/proc/swaps 也读不到",
 			setup: func(f *prepFixture) {
 				delete(f.paths, "swapon")
 			},
-			wantNote: "/proc/swaps（读不到 swap 状态，按未开启处理（未改动））",
+			wantNote: "/proc/swaps (cannot read swap state, treated as off (not changed))",
 		},
 		{
 			name: "没有 swapon 命令，靠 /proc/swaps 兜底判出开着",
@@ -361,7 +361,7 @@ func TestPrepContainerdConfigChangedBacksUpAndRestarts(t *testing.T) {
 	}
 	foundApplied := false
 	for _, entry := range res.Applied {
-		if strings.HasPrefix(entry, "/etc/containerd/config.toml（已写入新配置，旧文件备份为 /etc/containerd/config.toml.bak-") {
+		if strings.HasPrefix(entry, "/etc/containerd/config.toml (wrote new config, old file backed up as /etc/containerd/config.toml.bak-") {
 			foundApplied = true
 		}
 	}
@@ -392,10 +392,10 @@ func TestPrepCertsDPerPrefix(t *testing.T) {
 	if got := f.content("/etc/containerd/certs.d/docker.io/hosts.toml"); got != "server = \"https://mirror.example.com\"\n" {
 		t.Fatalf("一致的前缀不该被改写: %q", got)
 	}
-	prepAssertHas(t, "Applied", res.Applied, "/etc/containerd/certs.d/registry.k8s.io/hosts.toml（已写入（certs.d 无需重启 containerd））")
-	prepAssertHas(t, "Skipped", res.Skipped, "/etc/containerd/certs.d/docker.io/hosts.toml（内容一致，未改动）")
-	prepAssertHas(t, "Skipped", res.Skipped, "/etc/containerd/config.toml（内容一致，未改动）")
-	prepAssertNotHas(t, "Applied", res.Applied, "/etc/containerd/certs.d/docker.io/hosts.toml（已写入（certs.d 无需重启 containerd））")
+	prepAssertHas(t, "Applied", res.Applied, "/etc/containerd/certs.d/registry.k8s.io/hosts.toml (written (certs.d does not need a containerd restart))")
+	prepAssertHas(t, "Skipped", res.Skipped, "/etc/containerd/certs.d/docker.io/hosts.toml (content identical, not changed)")
+	prepAssertHas(t, "Skipped", res.Skipped, "/etc/containerd/config.toml (content identical, not changed)")
+	prepAssertNotHas(t, "Applied", res.Applied, "/etc/containerd/certs.d/docker.io/hosts.toml (written (certs.d does not need a containerd restart))")
 
 	// certs.d 改了不重启：containerd 每次拉镜像时按前缀现查这个目录。
 	if n := f.count("systemctl restart containerd"); n != 0 {
@@ -413,7 +413,7 @@ func TestPrepRejectsUnsafeRuntimeInput(t *testing.T) {
 		_, err := Prep(context.Background(), f.deps(), contract.PrepArgs{
 			Runtime: &contract.RuntimeConfig{ConfigTOML: []byte("  \n")},
 		})
-		if err == nil || !strings.Contains(err.Error(), "内容为空") {
+		if err == nil || !strings.Contains(err.Error(), "is empty") {
 			t.Fatalf("空配置必须报错并点明原因，实际: %v", err)
 		}
 		if f.env.FileExists(prepContainerdConfigPath) {
@@ -435,7 +435,7 @@ func TestPrepRejectsUnsafeRuntimeInput(t *testing.T) {
 					CertsD:     map[string][]byte{prefix: []byte("x\n")},
 				},
 			})
-			if err == nil || !strings.Contains(err.Error(), "非法的 certs.d 前缀") {
+			if err == nil || !strings.Contains(err.Error(), "invalid certs.d prefix") {
 				t.Fatalf("越界前缀 %q 必须报错，实际: %v", prefix, err)
 			}
 			if got := f.env.Glob("/etc/containerd/certs.d/*/hosts.toml"); len(got) != 0 {
@@ -484,7 +484,7 @@ func TestPrepFailuresNameTheStep(t *testing.T) {
 			name:     "空运行时配置点明拒绝原因",
 			breakIt:  func(f *prepFixture) {},
 			args:     contract.PrepArgs{Runtime: &contract.RuntimeConfig{ConfigTOML: []byte(" ")}},
-			wantSubs: []string{"内容为空"},
+			wantSubs: []string{"is empty"},
 		},
 	}
 	for _, tc := range cases {
@@ -514,7 +514,7 @@ func TestPrepHostsHandling(t *testing.T) {
 		if got := f.content(prepHostsPath); got != hosts {
 			t.Fatalf("%s 不该被改：%q", prepHostsPath, got)
 		}
-		prepAssertHas(t, "Skipped", res.Skipped, "/etc/hosts（主机名 gpu-1 已可解析）")
+		prepAssertHas(t, "Skipped", res.Skipped, "/etc/hosts (hostname gpu-1 already resolves)")
 	})
 
 	t.Run("不可解析时补一行且不重复", func(t *testing.T) {
@@ -526,14 +526,14 @@ func TestPrepHostsHandling(t *testing.T) {
 		if got := f.content(prepHostsPath); got != want {
 			t.Fatalf("%s 内容不对\n实际: %q\n期望: %q", prepHostsPath, got, want)
 		}
-		prepAssertHas(t, "Applied", res.Applied, "/etc/hosts（补写 127.0.1.1 gpu-1）")
+		prepAssertHas(t, "Applied", res.Applied, "/etc/hosts (appended 127.0.1.1 gpu-1)")
 
 		// 第二遍：getent 仍然不可用（非 glibc 的机器就是这种形态），靠"行已存在"保证幂等。
 		second := f.run(contract.PrepArgs{})
 		if got := f.content(prepHostsPath); got != want {
 			t.Fatalf("重跑后 %s 变了\n实际: %q\n期望: %q", prepHostsPath, got, want)
 		}
-		prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/hosts（已存在 127.0.1.1 gpu-1）")
+		prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/hosts (127.0.1.1 gpu-1 already exists)")
 	})
 
 	t.Run("原文件没有结尾换行也不粘行", func(t *testing.T) {
@@ -731,7 +731,7 @@ func TestPrepKeepsNvidiaInjectionEndToEnd(t *testing.T) {
 	}
 	foundNote := false
 	for _, entry := range first.Applied {
-		if strings.Contains(entry, "保留节点上已有的 nvidia 注入") {
+		if strings.Contains(entry, "kept the nvidia injection already on the node") {
 			foundNote = true
 		}
 	}
@@ -746,7 +746,7 @@ func TestPrepKeepsNvidiaInjectionEndToEnd(t *testing.T) {
 	if got := f.content(prepContainerdConfigPath); got != written {
 		t.Fatalf("第二遍改了文件\n实际:\n%s\n期望:\n%s", got, written)
 	}
-	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/containerd/config.toml（内容一致，未改动）")
+	prepAssertHas(t, "第二遍 Skipped", second.Skipped, "/etc/containerd/config.toml (content identical, not changed)")
 	if n := f.count("systemctl restart containerd"); n != 1 {
 		t.Fatalf("两遍 prep 累计只应重启 1 次，实际 %d 次", n)
 	}

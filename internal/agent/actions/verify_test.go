@@ -154,21 +154,21 @@ func TestVerifyHealthyTreeReportsEveryCheckOK(t *testing.T) {
 	}
 	want := []contract.CheckResult{
 		{Name: verifyCheckKubeletActive, OK: true,
-			Detail: "kubelet 正在运行（systemctl is-active kubelet = active）"},
+			Detail: "kubelet is running (systemctl is-active kubelet = active)"},
 		{Name: verifyCheckKubeletConf, OK: true,
-			Detail: "/etc/kubernetes/kubelet.conf 存在且非空（30 字节）"},
+			Detail: "/etc/kubernetes/kubelet.conf exists and is non-empty (30 bytes)"},
 		{Name: verifyCheckCAFingerprint, OK: true,
-			Detail: "节点 /etc/kubernetes/ssl/ca.crt 的 CA 公钥 sha256 = " + caFP + "，与 hub 给的期望一致"},
+			Detail: "CA public key sha256 of node /etc/kubernetes/ssl/ca.crt = " + caFP + ", matches the expectation from the hub"},
 		{Name: verifyCheckKubeletServer, OK: true,
-			Detail: "/etc/kubernetes/kubelet.conf 的 server: = https://10.0.0.1:6443，与 hub 给的期望一致（端点 10.0.0.1:6443）"},
+			Detail: "server: in /etc/kubernetes/kubelet.conf = https://10.0.0.1:6443, matches the expectation from the hub (endpoint 10.0.0.1:6443)"},
 		{Name: verifyCheckClientCertCN, OK: true,
-			Detail: "客户端证书 CN = system:node:gpu-a1，与主机名一致（来源 /var/lib/kubelet/pki/kubelet-client-current.pem）"},
+			Detail: "client certificate CN = system:node:gpu-a1, matches the hostname (source /var/lib/kubelet/pki/kubelet-client-current.pem)"},
 		{Name: verifyCheckKubeletPort, OK: true,
-			Detail: "ss -lnt 里有 :10250 的监听：LISTEN 0 4096 *:10250 *:*"},
+			Detail: "ss -lnt shows a listener on :10250: LISTEN 0 4096 *:10250 *:*"},
 		{Name: verifyCheckContainerdActive, OK: true,
-			Detail: "containerd 正在运行（systemctl is-active containerd = active）"},
+			Detail: "containerd is running (systemctl is-active containerd = active)"},
 		{Name: verifyCheckAPIHealthz, OK: true,
-			Detail: `https://10.0.0.1:6443/healthz 可通（curl 退出码 0，响应 "ok"）`},
+			Detail: `https://10.0.0.1:6443/healthz is reachable (curl exit code 0, response "ok")`},
 	}
 	verifyAssertChecks(t, res, want)
 }
@@ -240,7 +240,7 @@ func TestVerifyHealthzWaitsForAFreshlyStartedEntry(t *testing.T) {
 	// 预算为零时不再重试：一次不通就是不通。
 	verifyHealthzWait, alwaysFail = 0, true
 	res = verifyAPIHealthzCheck(context.Background(), deps, contract.VerifyExpect{APIServer: "localhost:6443"})
-	if res.OK || !strings.Contains(res.Detail, "不可达") {
+	if res.OK || !strings.Contains(res.Detail, "unreachable") {
 		t.Fatalf("预算用完仍不通必须报 FAIL，实际 %+v", res)
 	}
 }
@@ -266,22 +266,22 @@ func TestVerifyMissingTreeReportsEveryCheckFailed(t *testing.T) {
 	}
 	want := []contract.CheckResult{
 		{Name: verifyCheckKubeletActive,
-			Detail: "kubelet 未在运行：systemctl is-active kubelet = inactive（期望 active）"},
+			Detail: "kubelet is not running: systemctl is-active kubelet = inactive (expected active)"},
 		{Name: verifyCheckKubeletConf,
-			Detail: "/etc/kubernetes/kubelet.conf 不存在：kubelet 还没有集群身份（kubeadm join 尚未写完它）"},
+			Detail: "/etc/kubernetes/kubelet.conf does not exist: kubelet has no cluster identity yet (kubeadm join has not finished writing it)"},
 		{Name: verifyCheckCAFingerprint,
-			Detail: "节点上没有可读的 /etc/kubernetes/ssl/ca.crt，取不到它信任的 CA，无法与期望指纹 " + wantFP + " 比对"},
+			Detail: "no readable /etc/kubernetes/ssl/ca.crt on the node, cannot get the CA it trusts, cannot compare with expected fingerprint " + wantFP},
 		{Name: verifyCheckKubeletServer,
-			Detail: "读不到 /etc/kubernetes/kubelet.conf 里的 server:（文件不存在或没有该字段），期望 https://10.0.0.1:6443"},
+			Detail: "cannot read server: in /etc/kubernetes/kubelet.conf (file missing or without that field), expected https://10.0.0.1:6443"},
 		{Name: verifyCheckClientCertCN,
-			Detail: "读不到 kubelet 客户端证书（/var/lib/kubelet/pki/kubelet-client-current.pem 与 " +
-				"/etc/kubernetes/kubelet.conf 都没有可用证书），无法判定 CN，期望 system:node:gpu-a1"},
+			Detail: "cannot read the kubelet client certificate (neither /var/lib/kubelet/pki/kubelet-client-current.pem nor " +
+				"/etc/kubernetes/kubelet.conf has a usable certificate), cannot determine CN, expected system:node:gpu-a1"},
 		{Name: verifyCheckKubeletPort,
-			Detail: "ss -lnt 里没有 :10250 的监听：kubelet 的只读端口没开"},
+			Detail: "ss -lnt shows no listener on :10250: kubelet read-only port is not open"},
 		{Name: verifyCheckContainerdActive,
-			Detail: "containerd 未在运行：systemctl is-active containerd 不是 active（期望 active）"},
+			Detail: "containerd is not running: systemctl is-active containerd is not active (expected active)"},
 		{Name: verifyCheckAPIHealthz,
-			Detail: "https://10.0.0.1:6443/healthz 不可达：curl 退出非 0（executable file not found in $PATH: curl）"},
+			Detail: "https://10.0.0.1:6443/healthz unreachable: curl exited non-zero (executable file not found in $PATH: curl)"},
 	}
 	verifyAssertChecks(t, res, want)
 }
@@ -343,7 +343,7 @@ func TestVerifySSMissingIsAFailedCheckNotAnError(t *testing.T) {
 	if got.OK {
 		t.Fatalf("没有 ss 时不能判通过: %+v", got)
 	}
-	if got.Detail != "节点上没有 ss 工具，无法判定 10250 是否在监听" {
+	if got.Detail != "no ss tool on the node, cannot determine whether 10250 is listening" {
 		t.Fatalf("Detail 要说清是工具缺失导致判不了，实际: %s", got.Detail)
 	}
 }
@@ -393,7 +393,7 @@ func TestVerifyPullImagesOnPullsSandboxAndProxy(t *testing.T) {
 	if !got.OK {
 		t.Fatalf("两个镜像都能拉时必须通过，实际: %+v", got)
 	}
-	wantDetail := "镜像拉取完成（" + verifyTestSandboxImage + "、" + verifyTestProxyImage + "）"
+	wantDetail := "image pull completed (" + verifyTestSandboxImage + ", " + verifyTestProxyImage + ")"
 	if got.Detail != wantDetail {
 		t.Fatalf("Detail 不对:\n got=%s\nwant=%s", got.Detail, wantDetail)
 	}
@@ -414,8 +414,8 @@ func TestVerifyPullImagesWithoutCrictlIsAFailedCheck(t *testing.T) {
 	if got.OK {
 		t.Fatalf("没有 crictl 时不能判通过: %+v", got)
 	}
-	wantDetail := "节点上没有 crictl 工具，无法完成镜像拉取检查（需要拉取的镜像：" +
-		verifyTestSandboxImage + "、" + verifyTestProxyImage + "）"
+	wantDetail := "no crictl tool on the node, cannot complete the image pull check (images to pull: " +
+		verifyTestSandboxImage + ", " + verifyTestProxyImage + ")"
 	if got.Detail != wantDetail {
 		t.Fatalf("Detail 不对:\n got=%s\nwant=%s", got.Detail, wantDetail)
 	}
@@ -432,7 +432,7 @@ func TestVerifyReturnsErrorOnlyWhenFactsCollectionFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("事实采集失败（ca.crt 不是合法 PEM）必须返回 error")
 	}
-	if !strings.Contains(err.Error(), "不是合法的 PEM") {
+	if !strings.Contains(err.Error(), "verify could not collect node facts") {
 		t.Fatalf("错误要说清采集为什么失败，实际: %v", err)
 	}
 	if len(res.Checks) != 0 {

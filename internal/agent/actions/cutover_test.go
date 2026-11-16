@@ -276,7 +276,7 @@ func TestCutoverGateFailureChangesNothing(t *testing.T) {
 	if err == nil {
 		t.Fatal("门禁不过时必须报错")
 	}
-	if !strings.Contains(err.Error(), "门禁") || !strings.Contains(err.Error(), "未改动任何文件") {
+	if !strings.Contains(err.Error(), "local gate did not pass") || !strings.Contains(err.Error(), "no files changed") {
 		t.Fatalf("错误信息必须点明是门禁拦下且未改动任何文件，实际: %v", err)
 	}
 	if res != (contract.CutoverResult{}) {
@@ -548,7 +548,7 @@ func TestCutoverHygieneSkipsMissingTools(t *testing.T) {
 		t.Fatal("kubelet 在跑，清场应把它停掉")
 	}
 	joined := strings.Join(rep.Skipped, "\n")
-	for _, want := range []string{"nft 未安装", "crictl 未安装"} {
+	for _, want := range []string{"nft is not installed", "crictl is not installed"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("跳过的清理必须写清原因（缺 %q），实际 Skipped:\n%s", want, joined)
 		}
@@ -652,8 +652,8 @@ func TestCutoverEmptyProxyImageIsRejectedBeforeTouchingAnything(t *testing.T) {
 	if err == nil {
 		t.Fatal("读不出代理镜像时必须报错")
 	}
-	if !strings.Contains(err.Error(), "镜像") {
-		t.Fatalf("错误信息必须说清是镜像缺失: %v", err)
+	if !strings.Contains(err.Error(), "local gate did not pass") || !strings.Contains(err.Error(), "no files changed") {
+		t.Fatalf("错误信息必须说清是门禁拦下且未改动任何文件: %v", err)
 	}
 	if string(readNodeFile(t, n, cutoverNginxConfPath)) != string(beforeConf) ||
 		string(readNodeFile(t, n, cutoverKubeletConfPath)) != string(beforeKubeletConf) {
@@ -675,7 +675,7 @@ func TestCutoverFailureSaysWhereItStopped(t *testing.T) {
 	if err == nil {
 		t.Fatal("kubelet 停不下来时必须失败")
 	}
-	for _, want := range []string{"hygiene", "节点现状", "不回滚"} {
+	for _, want := range []string{"hygiene", "node state", "does not roll back"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("失败信息缺少 %q，实际:\n%v", want, err)
 		}

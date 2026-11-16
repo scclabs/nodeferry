@@ -109,7 +109,7 @@ func TestJoinSpecTruncatedFileIsReported(t *testing.T) {
 	}
 	if _, _, err := readJoinSpec(deps); err == nil {
 		t.Fatal("截断的凭据必须报错")
-	} else if !strings.Contains(err.Error(), "重新下发") {
+	} else if !strings.Contains(err.Error(), "re-issued") {
 		t.Fatalf("错误信息要说清后果（需要重新下发），实际: %v", err)
 	}
 }

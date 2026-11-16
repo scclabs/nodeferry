@@ -165,7 +165,7 @@ func Join(ctx context.Context, d Deps, args contract.JoinArgs) (contract.JoinRes
 	if err := removeJoinSpec(d); err != nil {
 		// join 已经成了，删不掉只是"明文 token 还留在节点上"这一个问题。把它报出去让 hub 留痕，
 		// 但**不**因此判 join 失败——那会让 hub 去重发一个已经完成的破坏性动作。
-		return result, fmt.Errorf("join 已完成，但本地凭据没能删除（明文 token 仍在节点上，需人工确认）: %w", err)
+		return result, fmt.Errorf("join finished, but the local credentials could not be deleted (plaintext token still on the node, needs manual confirmation): %w", err)
 	}
 	return result, nil
 }
@@ -182,7 +182,7 @@ func joinRemoveStaleBootstrap(d Deps) error {
 		return nil
 	}
 	if err := d.Node.Remove(joinBootstrapConfPath); err != nil {
-		return fmt.Errorf("清理上一次失败留下的 %s（内含明文 token，且会挡住重试）: %w",
+		return fmt.Errorf("cleaning up %s left by the previous failed attempt (contains a plaintext token and blocks retries): %w",
 			joinBootstrapConfPath, err)
 	}
 	return nil
@@ -199,7 +199,7 @@ func joinResolveSpec(d Deps, args contract.JoinArgs) (contract.JoinSpec, error) 
 		// hub 提了凭据就必须是完整的一份：半份凭据不是"hub 没给"，本动作不许猜
 		// （猜错的方向只有拿半个 token 去连集群）。
 		if err := validateJoinSpec(hub); err != nil {
-			return contract.JoinSpec{}, fmt.Errorf("hub 下发的 join 凭据不完整（本动作拒绝使用半份凭据）: %w", err)
+			return contract.JoinSpec{}, fmt.Errorf("the join credentials issued by the hub are incomplete (this action refuses to use half a credential): %w", err)
 		}
 		return hub, nil
 	}
@@ -211,8 +211,8 @@ func joinResolveSpec(d Deps, args contract.JoinArgs) (contract.JoinSpec, error) 
 	if ok {
 		return local, nil
 	}
-	return contract.JoinSpec{}, fmt.Errorf("节点没收到过 cutover 下发的凭据（本动作参数里没有 JoinSpec，"+
-		"本地 %s 也不存在），无法 join：需要先重跑 cutover 把凭据落到节点 %s 上", joinSpecFile, d.Host)
+	return contract.JoinSpec{}, fmt.Errorf("the node never received credentials issued by cutover (no JoinSpec in the action arguments, "+
+		"and local %s does not exist): cannot join, rerun cutover first so the credentials are placed on node %s", joinSpecFile, d.Host)
 }
 
 // joinSpecMentionsCredentials 判"hub 这份 Spec 到底提没提凭据"。
@@ -252,16 +252,16 @@ func joinConfirmTargetCluster(d Deps, spec contract.JoinSpec) error {
 	got, err := joinNodeCAFingerprint(d)
 	if err != nil {
 		// 有身份但读不出 CA：不能猜，更不能当成"一致"。
-		return fmt.Errorf("本机已有 %s，但读不出 %s 的指纹，无法确认它属于目标集群: %w",
+		return fmt.Errorf("this machine already has %s, but the fingerprint of %s cannot be read, so it cannot be confirmed to belong to the target cluster: %w",
 			joinKubeletConfPath, joinCACertPath, err)
 	}
 	if got == "" {
-		return fmt.Errorf("本机已有 %s，但 %s 不存在或为空：这份身份不属于目标集群（CA 指纹为空，"+
-			"无法确认），需要先 reset/cutover 再 join", joinKubeletConfPath, joinCACertPath)
+		return fmt.Errorf("this machine already has %s, but %s is missing or empty: this identity does not belong to the target cluster (CA fingerprint is empty, "+
+			"cannot be confirmed), so run reset/cutover before join", joinKubeletConfPath, joinCACertPath)
 	}
 	if got != want {
-		return fmt.Errorf("本机已有 %s，但它的 CA 指纹 %s ≠ 凭据里的 %s：这个 kubelet.conf 属于"+
-			"**另一个集群**（或身份是半途的），需要先 reset/cutover 再 join；本动作不会覆盖它",
+		return fmt.Errorf("this machine already has %s, but its CA fingerprint %s ≠ the %s in the credentials: this kubelet.conf belongs to "+
+			"**another cluster** (or the identity was left half-done): run reset/cutover before join; this action will not overwrite it",
 			joinKubeletConfPath, joinShortHash(got), joinShortHash(want))
 	}
 	return nil
@@ -335,20 +335,20 @@ func joinEnsureKubeletCACert(d Deps, spec contract.JoinSpec) (string, error) {
 	if want != "" {
 		got, err := nodefacts.FingerprintFromCertPEM([]byte(pem))
 		if err != nil {
-			return "", fmt.Errorf("hub 下发的 CA 不是合法 PEM: %w", err)
+			return "", fmt.Errorf("the CA issued by the hub is not valid PEM: %w", err)
 		}
 		if got != want {
-			return "", fmt.Errorf("hub 下发的 CA 指纹 %s 与本次 join 的 CA 指纹 %s 不一致："+
-				"拒绝把它写到 %s（先查 hub 的注册表与登记凭据）", got, want, joinCACertPath)
+			return "", fmt.Errorf("the CA fingerprint %s issued by the hub does not match the CA fingerprint %s of this join: "+
+				"refusing to write it to %s (check the hub registry and the enrollment credentials first)", got, want, joinCACertPath)
 		}
 	}
 	if err := d.Node.MkdirAll(joinCACertDir, 0o755); err != nil {
-		return "", fmt.Errorf("准备 %s 失败: %w", joinCACertDir, err)
+		return "", fmt.Errorf("failed to prepare %s: %w", joinCACertDir, err)
 	}
 	if err := d.Node.WriteFile(joinCACertPath, []byte(pem), 0o644); err != nil {
-		return "", fmt.Errorf("把目标集群 CA 写到 %s 失败: %w", joinCACertPath, err)
+		return "", fmt.Errorf("failed to write the target cluster CA to %s: %w", joinCACertPath, err)
 	}
-	return fmt.Sprintf("目标集群的 CA 已落到 %s（本机 %s 解析到 %s，不是 %s，kubeadm 只会写前者、kubelet 读后者）",
+	return fmt.Sprintf("the target cluster CA was placed at %s (this machine resolves %s to %s, not %s; kubeadm writes the former, kubelet reads the latter)",
 		joinCACertPath, joinPKIDir, joinOrUnknown(pkiReal), certReal), nil
 }
 
@@ -360,16 +360,16 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	// 前置一：containerd 必须在跑。kubeadm 会通过 CRI 去问运行时，问不到时的报错
 	// （"failed to get runtime ... connection refused"）指向的是 socket，不是"你还没 prep"。
 	if state := d.Node.Output(ctx, "systemctl", "is-active", "containerd"); state != "active" {
-		return fmt.Errorf("containerd 不是 active（实际 %q）：请先跑 prep 再 join——"+
-			"kubeadm 要通过 %s 找运行时，containerd 没起来时它只会报一句看不懂的 socket 错误",
+		return fmt.Errorf("containerd is not active (actually %q): run prep before join—"+
+			"kubeadm finds the runtime via %s, and when containerd is not up it only reports an unhelpful socket error",
 			joinOrUnknown(state), joinCRISocket)
 	}
 	// 前置二：kubeadm 得在。缺它时节点停在"旧身份已经删了、新的还没入网"的窗口里，
 	// 这句话必须出现在错误里，否则看到的人只会去想 token 的问题。
 	if !d.Node.HasCommand("kubeadm") {
-		return fmt.Errorf("找不到 kubeadm：节点没有安装 kubeadm，无法完成 join。" +
-			"此时 cutover 已经把旧身份删掉了，节点会停在「已离开旧集群、还没进入目标集群」的窗口里，" +
-			"需要先装上与目标集群版本一致的 kubeadm 再重试本动作")
+		return fmt.Errorf("kubeadm not found: the node has no kubeadm installed, so join cannot finish. " +
+			"cutover has already deleted the old identity, so the node is stuck in the window of \"left the old cluster, not yet in the target cluster\"; " +
+			"install a kubeadm matching the target cluster version first, then retry this action")
 	}
 
 	// 上一次失败的 join 会留下 kubeadm 的 bootstrap kubeconfig：既挡着重试，又是又一份明文凭据。
@@ -404,14 +404,14 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 		// 日志写不下去不该把一次**成功**的 join 说成失败（凭据清理与收尾还在后面）。
 		// 但它会让"失败时把日志尾部附进错误"这条承诺失效，所以成功路径也要说一声。
 		if runErr == nil {
-			return fmt.Errorf("kubeadm join 已执行成功，但日志写不进 %s: %w", logPath, err)
+			return fmt.Errorf("kubeadm join succeeded, but the log could not be written to %s: %w", logPath, err)
 		}
 		// 失败路径：日志是排障的第一手材料，写不下去就得在错误里显式说明缺了它。
-		return fmt.Errorf("kubeadm join 失败: %w（另外日志也写不进 %s: %v，没有可附的日志）", runErr, logPath, err)
+		return fmt.Errorf("kubeadm join failed: %w (the log also could not be written to %s: %v, so there is no log to attach)", runErr, logPath, err)
 	}
 	if runErr != nil {
 		// token 不在参数里回显：joinKubeadmArgs 的输出会带上明文 token，绝不许进错误信息。
-		return fmt.Errorf("kubeadm join 失败: %w\n  完整日志: %s\n日志尾部:\n%s%s",
+		return fmt.Errorf("kubeadm join failed: %w\n  full log: %s\nlog tail:\n%s%s",
 			runErr, logPath, joinIndent(joinTail(d, logPath), "    | "), joinFailureHint(out))
 	}
 	return nil
@@ -447,9 +447,9 @@ func joinFailureHint(out string) string {
 	if !strings.Contains(out, "could not find a JWS signature") {
 		return ""
 	}
-	return "\n提示：这条报错通常意味着引导 token 已经不可用（被 hub 回收、过期或抄错）。" +
-		"窗口凭据只在批次还没跑完时有效；批次已经结束时要在 hub 侧重开一次窗口，" +
-		"在节点上重试同一条命令不会变好。"
+	return "\nHint: this error usually means the bootstrap token is no longer usable (revoked by the hub, expired, or mistyped). " +
+		"the window credentials are only valid while the batch is still running; once the batch has ended, reopen the window on the hub side; " +
+		"retrying the same command on the node will not help."
 }
 
 // joinEndpoint 把凭据里的地址归一成 kubeadm 要的 `host:port`。
@@ -488,7 +488,7 @@ func joinLogPath(d Deps) string {
 // （含明文 token），它不是公开材料。
 func joinWriteLog(d Deps, path, out string) error {
 	if err := d.Node.WriteFile(path, []byte(out), 0o600); err != nil {
-		return fmt.Errorf("写 join 日志 %s: %w", path, err)
+		return fmt.Errorf("write join log %s: %w", path, err)
 	}
 	return nil
 }
@@ -497,15 +497,15 @@ func joinWriteLog(d Deps, path, out string) error {
 func joinTail(d Deps, path string) string {
 	data, ok := d.Node.ReadFile(path)
 	if !ok {
-		return "（日志文件读不到）"
+		return "(log file could not be read)"
 	}
 	s := strings.TrimSpace(string(data))
 	if s == "" {
-		return "（日志为空）"
+		return "(log is empty)"
 	}
 	if len(s) > joinLogTailMax {
 		// 截断必须从**尾部**保留：结论在最后。
-		s = "…（前文省略）\n" + s[len(s)-joinLogTailMax:]
+		s = "…(earlier output omitted)\n" + s[len(s)-joinLogTailMax:]
 	}
 	return s
 }
@@ -534,8 +534,8 @@ func joinWaitKubeletConf(ctx context.Context, d Deps) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("等了 %s 仍不见 %s 被写出（kubelet 的 TLS 引导没完成）："+
-				"本动作保留本地凭据以便重试；先看 journalctl -u kubelet 与 %s 里的 kubeadm 日志",
+			return fmt.Errorf("waited %s and %s was still not written (kubelet TLS bootstrap did not finish): "+
+				"this action keeps the local credentials so it can be retried; check journalctl -u kubelet and the kubeadm log in %s first",
 				joinKubeletConfTimeout, joinKubeletConfPath, d.ToolsDir)
 		}
 		select {
@@ -563,11 +563,11 @@ func joinFinalize(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	// （kubeadm 已经成功、节点也已经注册，却因为这句收尾命令把整批记成失败）。
 	// 它刷新的是全部单元定义，与具体单元无关，所以单独跑一次。
 	if _, err := d.Node.RunOK(ctx, "systemctl", "daemon-reload"); err != nil {
-		return fmt.Errorf("systemctl daemon-reload 失败: %w", err)
+		return fmt.Errorf("systemctl daemon-reload failed: %w", err)
 	}
 	for _, unit := range []string{"enable", "restart"} {
 		if _, err := d.Node.RunOK(ctx, "systemctl", unit, "kubelet"); err != nil {
-			return fmt.Errorf("systemctl %s kubelet 失败: %w", unit, err)
+			return fmt.Errorf("systemctl %s kubelet failed: %w", unit, err)
 		}
 	}
 	return nil
@@ -602,7 +602,7 @@ func joinRewriteServer(d Deps, target string) error {
 	if !ok {
 		// 走到这里说明前面刚确认过它非空——读不到就是"我们刚写的东西没了"，
 		// 继续下去会拿一个空文件去覆盖 kubelet 的身份配置。
-		return fmt.Errorf("要改写 server 时读不到 %s（前面刚确认它存在）", joinKubeletConfPath)
+		return fmt.Errorf("when rewriting the server, could not read %s (it was just confirmed to exist)", joinKubeletConfPath)
 	}
 	want := "https://" + target
 	updated, changed := joinReplaceServerLine(string(data), want)
@@ -612,10 +612,10 @@ func joinRewriteServer(d Deps, target string) error {
 	// 备份用 WriteFile（原子替换）而不是直接 cp：备份本身也不该以"写了一半"的状态存在。
 	backup := fmt.Sprintf("%s.bak-%d", joinKubeletConfPath, time.Now().Unix())
 	if err := d.Node.WriteFile(backup, data, 0o600); err != nil {
-		return fmt.Errorf("备份 %s 到 %s 失败（不备份就不改写）: %w", joinKubeletConfPath, backup, err)
+		return fmt.Errorf("failed to back up %s to %s (no rewrite without a backup): %w", joinKubeletConfPath, backup, err)
 	}
 	if err := d.Node.WriteFile(joinKubeletConfPath, []byte(updated), 0o600); err != nil {
-		return fmt.Errorf("改写 %s 的 server 为 %s 失败: %w", joinKubeletConfPath, want, err)
+		return fmt.Errorf("failed to rewrite the server of %s to %s: %w", joinKubeletConfPath, want, err)
 	}
 	return nil
 }

@@ -143,7 +143,7 @@ var resetTargets = map[string]resetTargetSpec{
 // Reset 清理节点上的集群身份（白名单第 6 个动作）。
 func Reset(ctx context.Context, d Deps, args contract.ResetArgs) (contract.ResetResult, error) {
 	if d.Node == nil {
-		return contract.ResetResult{}, fmt.Errorf("reset 没有节点环境（Deps.Node 为空），无法清理")
+		return contract.ResetResult{}, fmt.Errorf("reset has no node environment (Deps.Node is empty), cannot clean up")
 	}
 	targets, err := resetSelectTargets(args.Targets)
 	if err != nil {
@@ -158,7 +158,7 @@ func Reset(ctx context.Context, d Deps, args contract.ResetArgs) (contract.Reset
 			// 已经生效的删除不回滚（删除本身不该被"半途失败"变成未定义状态），
 			// 所以错误里要带上"本次已删除"，让人知道节点现在处于什么状态。
 			return contract.ResetResult{}, fmt.Errorf(
-				"reset 停在目标 %q（节点未回滚；本次已删除：%s）: %w", name, orNone(removed), err)
+				"reset stopped at target %q (node not rolled back; already removed: %s): %w", name, orNone(removed), err)
 		}
 		for _, p := range got {
 			if !seenRemoved[p] {
@@ -195,8 +195,8 @@ func resetSelectTargets(requested []string) ([]string, error) {
 	for _, raw := range requested {
 		name := strings.TrimSpace(raw)
 		if _, ok := resetTargets[name]; !ok {
-			return nil, fmt.Errorf("未知的 reset 目标 %q；可用目标: %s",
-				raw, strings.Join(resetTargetOrder, "、"))
+			return nil, fmt.Errorf("unknown reset target %q; available targets: %s",
+				raw, strings.Join(resetTargetOrder, ", "))
 		}
 		want[name] = true
 	}
@@ -249,7 +249,7 @@ func resetRemoveKubeletIdentity(ctx context.Context, d Deps) ([]string, error) {
 
 	state, err := resetStopKubelet(ctx, d)
 	if err != nil {
-		return nil, fmt.Errorf("停在“停 kubelet”这一步（身份文件一个都还没删，节点上仍有 %s）: %w",
+		return nil, fmt.Errorf("stopped at the \"stop kubelet\" step (no identity file deleted yet, node still has %s): %w",
 			orNone(present), err)
 	}
 
@@ -261,13 +261,13 @@ func resetRemoveKubeletIdentity(ctx context.Context, d Deps) ([]string, error) {
 		out, err := d.Node.RunCapture(ctx, "kubeadm", "reset", "-f", "--cri-socket", resetCRISocket)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"停在“kubeadm reset”这一步（%s；身份文件尚未删除，kubeadm 可能删了一半）: %w（kubeadm 输出: %s）",
+				"stopped at the \"kubeadm reset\" step (%s; identity files not yet deleted, kubeadm may have removed some): %w (kubeadm output: %s)",
 				state, err, snippet(out, resetDetailSnippetMax))
 		}
 	}
 	// kubeadm 不在 PATH：见文件头的说明——kubeadm 自己的残留不手工删，于是会出现在 Remaining 里。
 	if _, err := resetRestoreManifests(d, snapshot); err != nil {
-		return nil, fmt.Errorf("停在“还原静态 Pod 清单”这一步（kubeadm reset 已跑完，身份文件尚未删除）: %w", err)
+		return nil, fmt.Errorf("stopped at the \"restore static Pod manifests\" step (kubeadm reset already finished, identity files not yet deleted): %w", err)
 	}
 	return resetRemoveIdentityFiles(d)
 }
@@ -351,7 +351,7 @@ func resetRemoveVarLibKubelet(ctx context.Context, d Deps) ([]string, error) {
 		return nil, nil
 	}
 	if _, err := resetStopKubelet(ctx, d); err != nil {
-		return nil, fmt.Errorf("停在“停 kubelet”这一步（/var/lib/kubelet 下的内容一个都没删）: %w", err)
+		return nil, fmt.Errorf("stopped at the \"stop kubelet\" step (nothing under /var/lib/kubelet deleted): %w", err)
 	}
 	return resetRemoveDirEntries(d, resetVarLibKubelet, resetKubeadmOwnedPaths...)
 }
@@ -406,18 +406,18 @@ func resetRemainingKubeConf(d Deps) []string {
 // 该信息最终会出现在任何一步的错误信息里。
 func resetStopKubelet(ctx context.Context, d Deps) (string, error) {
 	if !d.Node.HasCommand("systemctl") {
-		return "节点上没有 systemctl，无法确认 kubelet 是否在运行（非 systemd 节点）", nil
+		return "no systemctl on the node, cannot confirm whether kubelet is running (non-systemd node)", nil
 	}
 	state := d.Node.Output(ctx, "systemctl", "is-active", "kubelet")
 	if state != "active" {
-		return fmt.Sprintf("kubelet 本来就没在运行（systemctl is-active kubelet = %s）", resetOrUnknown(state)), nil
+		return fmt.Sprintf("kubelet was not running to begin with (systemctl is-active kubelet = %s)", resetOrUnknown(state)), nil
 	}
 	out, err := d.Node.RunOK(ctx, "systemctl", "stop", "kubelet")
 	if err != nil {
-		return "", fmt.Errorf("停 kubelet 失败（systemctl stop kubelet 退出非 0，kubelet 可能仍在运行）: %w（输出: %s）",
+		return "", fmt.Errorf("failed to stop kubelet (systemctl stop kubelet exited non-zero, kubelet may still be running): %w (output: %s)",
 			err, snippet(out, resetDetailSnippetMax))
 	}
-	return "kubelet 已停止（systemctl stop kubelet 执行完成）", nil
+	return "kubelet stopped (systemctl stop kubelet completed)", nil
 }
 
 // ---- manifests 快照/还原 ----
@@ -459,7 +459,7 @@ func resetRestoreManifests(d Deps, snapshot []resetManifestFile) ([]string, erro
 			continue
 		}
 		if err := d.Node.WriteFile(f.path, f.data, f.mode); err != nil {
-			return restored, fmt.Errorf("还原 %s 失败（kubeadm reset 删掉了它，写回也失败）: %w", f.path, err)
+			return restored, fmt.Errorf("failed to restore %s (kubeadm reset deleted it, and the write-back also failed): %w", f.path, err)
 		}
 		restored = append(restored, f.path)
 	}
@@ -511,7 +511,7 @@ func resetRemoveAny(d Deps, path string) (bool, error) {
 		return false, nil
 	}
 	if err := d.Node.RemoveAll(path); err != nil {
-		return false, fmt.Errorf("删除 %s: %w", path, err)
+		return false, fmt.Errorf("delete %s: %w", path, err)
 	}
 	return true, nil
 }
@@ -572,12 +572,12 @@ func resetRemoveGlobFiles(d Deps, pattern string) ([]string, error) {
 // 没人看得出来的中间态。
 func resetCheckRemovable(d Deps, path string) error {
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("拒绝删除 %q：reset 只删节点内的绝对路径（Deps.ToolsDir 是否为空？）", path)
+		return fmt.Errorf("refusing to delete %q: reset only deletes absolute paths inside the node (is Deps.ToolsDir empty?)", path)
 	}
 	clean := filepath.Clean(path)
 	if resetPathInList(clean, resetKeepPaths) || resetInPrefix(clean, resetKeepPrefixes) {
-		return fmt.Errorf("拒绝删除 %s：它在 reset 的保留清单里（kubelet.env / kubelet-config.yaml / "+
-			"manifests 里的静态 Pod 清单 / nginx.conf / containerd 配置）", path)
+		return fmt.Errorf("refusing to delete %s: it is on reset's keep list (kubelet.env / kubelet-config.yaml / "+
+			"static Pod manifests in manifests / nginx.conf / containerd config)", path)
 	}
 	allowed := resetAllowedPrefixes
 	if toolsDir := strings.TrimSpace(d.ToolsDir); toolsDir != "" {
@@ -585,7 +585,7 @@ func resetCheckRemovable(d Deps, path string) error {
 		allowed = append(append([]string(nil), resetAllowedPrefixes...), toolsDir)
 	}
 	if !nodeio.SafeRemovePrefix(clean, allowed...) {
-		return fmt.Errorf("拒绝删除 %s：它不在 reset 允许清理的前缀内（%s）", path, strings.Join(allowed, "、"))
+		return fmt.Errorf("refusing to delete %s: it is not under a prefix reset may clean (%s)", path, strings.Join(allowed, ", "))
 	}
 	return nil
 }

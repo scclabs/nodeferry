@@ -70,9 +70,9 @@ func snippet(s string, max int) string {
 // orNone 把空列表显示成"无"，避免 Detail 里出现尾随的空白说明。
 func orNone(items []string) string {
 	if len(items) == 0 {
-		return "无"
+		return "none"
 	}
-	return strings.Join(items, "、")
+	return strings.Join(items, ", ")
 }
 
 // fileModeOf 取节点上某文件**已有**的权限位，取不到时退回 fallback。

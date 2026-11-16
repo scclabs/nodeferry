@@ -91,18 +91,18 @@ func (p cutoverProgress) String() string {
 		}
 		return no
 	}
-	return fmt.Sprintf("kubelet %s、运行时清场 %s、旧身份 %s、代理 %s、本地 join 凭据 %s",
-		yn(p.kubeletStopped, "已停", "未确认停止"),
-		yn(p.hygieneDone, "已完成", "未完成"),
-		yn(p.identityRemoved, "已删", "未删"),
-		yn(p.proxyRepointed, "已改指目标", "未改指"),
-		yn(p.joinSpecWritten, "已写入", "未写入"))
+	return fmt.Sprintf("kubelet %s, runtime cleanup %s, old identity %s, proxy %s, local join credentials %s",
+		yn(p.kubeletStopped, "stopped", "not confirmed stopped"),
+		yn(p.hygieneDone, "done", "not done"),
+		yn(p.identityRemoved, "removed", "not removed"),
+		yn(p.proxyRepointed, "repointed to target", "not repointed"),
+		yn(p.joinSpecWritten, "written", "not written"))
 }
 
 // cutoverFail 组装失败信息：停在哪一步 + 节点现状 + "不回滚"这句必须写出来，
 // 否则运维会以为重跑等于回滚（重跑只是继续向前）。
 func cutoverFail(step string, p cutoverProgress, err error) error {
-	return fmt.Errorf("cutover 停在「%s」：%w\n节点现状：%s\n（失败不回滚、保留现场与备份；要回退只能反向再 move 一次）",
+	return fmt.Errorf("cutover stopped at \"%s\": %w\nnode state: %s\n(a failure does not roll back; the scene and backups are kept; to revert, move in reverse once more)",
 		step, err, p)
 }
 
@@ -137,24 +137,24 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 	if strings.TrimSpace(d.ToolsDir) == "" {
 		// 备份与 join 凭据都要落在 ToolsDir 下；空的 ToolsDir 会让它们落到进程的当前目录，
 		// 窗口一开就又丢一份"窗口内必须在本机"的东西。
-		return contract.CutoverResult{}, fmt.Errorf("cutover 拒绝执行：ToolsDir 为空，无法确定备份与 join 凭据的落点（未改动任何文件）")
+		return contract.CutoverResult{}, fmt.Errorf("cutover refused: ToolsDir is empty, cannot determine where backups and join credentials go (no files changed)")
 	}
 	facts, err := nodefacts.CollectFacts(ctx, d.Node.Env, nodefacts.Options{Host: d.Host, ToolsDir: d.ToolsDir})
 	if err != nil {
-		return contract.CutoverResult{}, fmt.Errorf("cutover 本地门禁采集节点事实失败（未改动任何文件）: %w", err)
+		return contract.CutoverResult{}, fmt.Errorf("cutover local gate failed to collect node facts (no files changed): %w", err)
 	}
 	if fails := gate.Fails(facts, args.OldCP); len(fails) > 0 {
 		// gate.Fails 只收硬失败（形态偏离的 notes 被丢弃），返回空切片即放行。
 		// 注意：这里刻意用返回结论的 Fails，而不是 CLI 那份逐行打印的 Check——
 		// 动作只需要一个"能不能动手"，不该把报告逻辑搬进节点。
-		return contract.CutoverResult{}, fmt.Errorf("cutover 本地门禁未通过（未改动任何文件，共 %d 项）:\n  - %s",
+		return contract.CutoverResult{}, fmt.Errorf("cutover local gate did not pass (no files changed, %d item(s)):\n  - %s",
 			len(fails), strings.Join(fails, "\n  - "))
 	}
 
 	// —— 2. 方向性幂等：按当下事实决定还剩什么要做（契约 §2.3 的表）。
 	targetUpstreams, err := cutoverTargetUpstreams(args.To)
 	if err != nil {
-		return contract.CutoverResult{}, fmt.Errorf("cutover 参数无效（未改动任何文件）: %w", err)
+		return contract.CutoverResult{}, fmt.Errorf("invalid cutover arguments (no files changed): %w", err)
 	}
 	needIdentityRemoval := cutoverOldIdentityPresent(facts)
 	needProxyRepoint := !cutoverProxyPointsAt(facts, targetUpstreams)
@@ -164,7 +164,7 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 		// （见 cutoverEnsureJoinSpec 的注释），补齐它不改变节点状态、也不会让重试失去幂等性。
 		if args.Join != nil {
 			if err := cutoverEnsureJoinSpec(d, *args.Join); err != nil {
-				return contract.CutoverResult{}, cutoverFail("补齐本地 join 凭据", p, err)
+				return contract.CutoverResult{}, cutoverFail("fill in local join credentials", p, err)
 			}
 			p.joinSpecWritten = true
 		}
@@ -177,9 +177,9 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 		image := strings.TrimSpace(facts.Env.ProxyImage)
 		if image == "" {
 			return contract.CutoverResult{}, fmt.Errorf(
-				"cutover 拒绝执行（未改动任何文件）：节点上没有代理镜像（%s 里读不出 image）。"+
-					"该字段由部署时注入，空值意味着这台节点本不该有本地代理；"+
-					"硬写一个空镜像的静态 Pod 会让 kubelet 起不来——那正好落在不可逆窗口里",
+				"cutover refused (no files changed): the node has no proxy image (could not read the image from %s). "+
+					"this field is injected at deploy time, and an empty value means this node should not have a local proxy at all; "+
+					"writing a static Pod with an empty image would stop kubelet from starting, and that falls right inside the irreversible window",
 				cutoverProxyManifestPath)
 		}
 		nginxConf = cutoverRenderNginxConf(targetUpstreams)
@@ -195,13 +195,13 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 		hygiene, err := cutoverHygiene(ctx, d)
 		p.kubeletStopped = hygiene.StoppedKubelet
 		if err != nil {
-			return contract.CutoverResult{}, cutoverFail("运行时清场（hygiene）", p, err)
+			return contract.CutoverResult{}, cutoverFail("runtime cleanup (hygiene)", p, err)
 		}
 		p.hygieneDone = true
 		p.kubeletStopped = true
 
 		if err := cutoverPurgeIdentity(ctx, d); err != nil {
-			return contract.CutoverResult{}, cutoverFail("清除旧身份（purge）", p, err)
+			return contract.CutoverResult{}, cutoverFail("purge old identity", p, err)
 		}
 		p.identityRemoved = true
 	}
@@ -210,17 +210,17 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 	if needProxyRepoint {
 		backupDir, err := cutoverBackupProxy(d)
 		if err != nil {
-			return contract.CutoverResult{}, cutoverFail("备份现有代理配置", p, err)
+			return contract.CutoverResult{}, cutoverFail("back up the existing proxy config", p, err)
 		}
 		if err := d.Node.WriteFile(cutoverNginxConfPath, nginxConf, 0o644); err != nil {
 			return contract.CutoverResult{}, cutoverFail(
-				"写代理 upstream（"+cutoverNginxConfPath+"；现场已备份到 "+cutoverBackupText(backupDir)+"）", p, err)
+				"write proxy upstream ("+cutoverNginxConfPath+"; scene backed up to "+cutoverBackupText(backupDir)+")", p, err)
 		}
 		if err := d.Node.WriteFile(cutoverProxyManifestPath, podManifest, 0o644); err != nil {
 			// nginx.conf 已经改了而清单没写：这份清单里的 checksum 还是旧的，kubelet 不会因它
 			// 重启静态 Pod；但文件不一致这件事必须写进错误里，不能只说"写清单失败"。
 			return contract.CutoverResult{}, cutoverFail(
-				"写代理静态 Pod 清单（"+cutoverProxyManifestPath+"；nginx.conf 已改指目标；现场已备份到 "+cutoverBackupText(backupDir)+"）", p, err)
+				"write proxy static Pod manifest ("+cutoverProxyManifestPath+"; nginx.conf already repointed to target; scene backed up to "+cutoverBackupText(backupDir)+")", p, err)
 		}
 		p.proxyRepointed = true
 	}
@@ -230,7 +230,7 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 	// "purge 成功、凭据写失败、重试直接短路 → 节点永远没有凭据"这种死结。
 	if args.Join != nil {
 		if err := cutoverEnsureJoinSpec(d, *args.Join); err != nil {
-			return contract.CutoverResult{}, cutoverFail("写入本地 join 凭据", p, err)
+			return contract.CutoverResult{}, cutoverFail("write local join credentials", p, err)
 		}
 		p.joinSpecWritten = true
 	}
@@ -239,8 +239,8 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 	// 完全相同的纯函数判一遍。这样"重试得到同样结论"是构造上成立的，而不是靠人记。
 	final, err := nodefacts.CollectFacts(ctx, d.Node.Env, nodefacts.Options{Host: d.Host, ToolsDir: d.ToolsDir})
 	if err != nil {
-		return contract.CutoverResult{}, cutoverFail("收尾复核（重新采集节点事实）", p,
-			fmt.Errorf("节点改动可能已经完成，但事实采集失败、无法给出可信结果: %w", err))
+		return contract.CutoverResult{}, cutoverFail("final check (re-collect node facts)", p,
+			fmt.Errorf("node changes may have completed, but fact collection failed and no trustworthy result can be given: %w", err))
 	}
 	return contract.CutoverResult{
 		OldIdentityRemoved: !cutoverOldIdentityPresent(final),
@@ -276,7 +276,7 @@ func cutoverTargetUpstreams(to contract.TargetRef) ([]string, error) {
 		for _, cp := range to.ControlPlanes {
 			host := gate.HostOf(cp)
 			if host == "" {
-				return nil, fmt.Errorf("目标 ControlPlanes 里的 %q 解析不出主机", cp)
+				return nil, fmt.Errorf("%q in the target ControlPlanes cannot be resolved to a host", cp)
 			}
 			hosts = append(hosts, host)
 		}
@@ -284,7 +284,7 @@ func cutoverTargetUpstreams(to contract.TargetRef) ([]string, error) {
 	}
 	host := gate.HostOf(to.APIServer)
 	if host == "" {
-		return nil, fmt.Errorf("目标 APIServer %q 解析不出主机（ControlPlanes 也为空）", to.APIServer)
+		return nil, fmt.Errorf("target APIServer %q cannot be resolved to a host (ControlPlanes is also empty)", to.APIServer)
 	}
 	return []string{host}, nil
 }
@@ -343,7 +343,7 @@ func cutoverStopKubelet(ctx context.Context, d Deps) (bool, error) {
 		return false, nil
 	}
 	if _, err := d.Node.RunOK(ctx, "systemctl", "stop", "kubelet"); err != nil {
-		return false, fmt.Errorf("kubelet 处于 active 但停不下来（后续清理都会白做，且 hub 删掉的源记录会被它注册回来）: %w", err)
+		return false, fmt.Errorf("kubelet is active but cannot be stopped (all later cleanup would be wasted, and the source record deleted by the hub would be re-registered by it): %w", err)
 	}
 	return true, nil
 }
@@ -380,12 +380,12 @@ func cutoverHygiene(ctx context.Context, d Deps) (cutoverHygieneReport, error) {
 
 	// crictl：固定 endpoint，且只在真的有容器/Pod 时才动手。
 	if !d.Node.HasCommand("crictl") {
-		skipped("crictl 未安装：跳过旧容器与 Pod 沙箱清理（留到新集群起来时由 kubelet 回收）")
+		skipped("crictl is not installed: skipping old container and Pod sandbox cleanup (left for kubelet to reclaim when the new cluster comes up)")
 	} else {
 		if ids := strings.Fields(d.Node.Output(ctx, "crictl", cutoverCRIArgs("ps", "-aq")...)); len(ids) > 0 {
 			args := append(cutoverCRIArgs("rm", "-f"), ids...)
 			if _, err := d.Node.RunOK(ctx, "crictl", args...); err != nil {
-				skipped("crictl rm -f 失败（%d 个旧容器）: %v", len(ids), err)
+				skipped("crictl rm -f failed (%d old container(s)): %v", len(ids), err)
 			} else {
 				rep.RemovedContainers = len(ids)
 			}
@@ -393,7 +393,7 @@ func cutoverHygiene(ctx context.Context, d Deps) (cutoverHygieneReport, error) {
 		if ids := strings.Fields(d.Node.Output(ctx, "crictl", cutoverCRIArgs("pods", "-q")...)); len(ids) > 0 {
 			args := append(cutoverCRIArgs("rmp", "-f"), ids...)
 			if _, err := d.Node.RunOK(ctx, "crictl", args...); err != nil {
-				skipped("crictl rmp -f 失败（%d 个旧 Pod 沙箱）: %v", len(ids), err)
+				skipped("crictl rmp -f failed (%d old Pod sandbox(es)): %v", len(ids), err)
 			} else {
 				rep.RemovedPodSandboxes = len(ids)
 			}
@@ -403,21 +403,21 @@ func cutoverHygiene(ctx context.Context, d Deps) (cutoverHygieneReport, error) {
 	// CNI / Cilium 的宿主机残留。按目录条目删，保留目录自身。
 	for _, dir := range []string{cutoverCNIConfDir, cutoverVarLibCNIDir, cutoverBpfGlobalsDir, cutoverBpfCiliumDir} {
 		if err := cutoverRemoveChildren(d, dir); err != nil {
-			skipped("清空 %s 失败: %v", dir, err)
+			skipped("failed to empty %s: %v", dir, err)
 		}
 	}
 	// /var/run/cilium 整个目录（含子目录）都清。
 	if err := d.Node.RemoveAll(cutoverCiliumRunDir); err != nil {
-		skipped("递归删除 %s 失败: %v", cutoverCiliumRunDir, err)
+		skipped("failed to recursively delete %s: %v", cutoverCiliumRunDir, err)
 	}
 
 	// cilium 与 lxc* 网卡：从 `ip -o link` 的当下输出里挑，逐个删。
 	if !d.Node.HasCommand("ip") {
-		skipped("ip 未安装：跳过 cilium/lxc 网卡清理")
+		skipped("ip is not installed: skipping cilium/lxc interface cleanup")
 	} else {
 		for _, name := range cutoverParseCiliumLinks(d.Node.Output(ctx, "ip", "-o", "link")) {
 			if _, err := d.Node.RunOK(ctx, "ip", "link", "del", name); err != nil {
-				skipped("删除网卡 %s 失败: %v", name, err)
+				skipped("failed to delete interface %s: %v", name, err)
 			} else {
 				rep.RemovedLinks++
 			}
@@ -426,14 +426,14 @@ func cutoverHygiene(ctx context.Context, d Deps) (cutoverHygieneReport, error) {
 
 	// 旧集群的 nft 表（kube-proxy / cilium）：表名里带这两个词的都是上一个集群留下的。
 	if !d.Node.HasCommand("nft") {
-		skipped("nft 未安装：跳过旧集群 nft 表清理（旧表会留到新集群重建时被覆盖）")
+		skipped("nft is not installed: skipping old-cluster nft table cleanup (old tables will be overwritten when the new cluster rebuilds them)")
 	} else {
 		for _, t := range cutoverParseNftTables(d.Node.Output(ctx, "nft", "list", "tables")) {
 			if !cutoverIsOldClusterTable(t.name) {
 				continue
 			}
 			if _, err := d.Node.RunOK(ctx, "nft", "delete", "table", t.family, t.name); err != nil {
-				skipped("删除 nft 表 %s %s 失败: %v", t.family, t.name, err)
+				skipped("failed to delete nft table %s %s: %v", t.family, t.name, err)
 			} else {
 				rep.RemovedNftTables++
 			}
@@ -442,7 +442,7 @@ func cutoverHygiene(ctx context.Context, d Deps) (cutoverHygieneReport, error) {
 
 	// kubelet 插件注册残留：死 socket 会让新 kubelet 反复 dial 失败并按 1m/2m 退避重试。
 	if err := cutoverRemoveSockets(d, cutoverPluginRegistryDir); err != nil {
-		skipped("清理 %s 下的 .sock 失败: %v", cutoverPluginRegistryDir, err)
+		skipped("failed to clean .sock files under %s: %v", cutoverPluginRegistryDir, err)
 	}
 	for _, name := range d.Node.ListDir(cutoverPluginsDir) {
 		if name == "kubernetes.io" {
@@ -450,7 +450,7 @@ func cutoverHygiene(ctx context.Context, d Deps) (cutoverHygieneReport, error) {
 			continue
 		}
 		if err := d.Node.RemoveAll(filepath.Join(cutoverPluginsDir, name)); err != nil {
-			skipped("删除旧驱动目录 %s 失败: %v", filepath.Join(cutoverPluginsDir, name), err)
+			skipped("failed to delete old driver directory %s: %v", filepath.Join(cutoverPluginsDir, name), err)
 		}
 	}
 	return rep, nil
@@ -479,7 +479,7 @@ func cutoverPurgeIdentity(ctx context.Context, d Deps) error {
 	for _, f := range files {
 		// nodeio.Remove 对"本来就不在"是成功的：purge 必须幂等。
 		if err := d.Node.Remove(f); err != nil {
-			return fmt.Errorf("删旧身份文件 %s: %w", f, err)
+			return fmt.Errorf("delete old identity file %s: %w", f, err)
 		}
 	}
 
@@ -493,7 +493,7 @@ func cutoverPurgeIdentity(ctx context.Context, d Deps) error {
 	} {
 		for _, name := range d.Node.Glob(filepath.Join(g.dir, g.pattern)) {
 			if err := d.Node.Remove(filepath.Join(g.dir, name)); err != nil {
-				return fmt.Errorf("删旧身份残留 %s: %w", filepath.Join(g.dir, name), err)
+				return fmt.Errorf("delete old identity leftover %s: %w", filepath.Join(g.dir, name), err)
 			}
 		}
 	}
@@ -501,7 +501,7 @@ func cutoverPurgeIdentity(ctx context.Context, d Deps) error {
 	// kubelet 的客户端证书与 kubeconfig：join 会重新签发。
 	// 只删目录内的条目、保留 /var/lib/kubelet/pki 自身（kubelet 期望它存在）。
 	if err := cutoverRemoveChildren(d, cutoverKubeletPkiDir); err != nil {
-		return fmt.Errorf("清空 %s: %w", cutoverKubeletPkiDir, err)
+		return fmt.Errorf("empty %s: %w", cutoverKubeletPkiDir, err)
 	}
 	return nil
 }
@@ -510,7 +510,7 @@ func cutoverPurgeIdentity(ctx context.Context, d Deps) error {
 // 同等重要。没有可备份的文件时也要说清楚，否则读到的只是一句空路径。
 func cutoverBackupText(dir string) string {
 	if dir == "" {
-		return "（两个代理文件本来都不存在，无需备份）"
+		return "(neither proxy file existed, no backup needed)"
 	}
 	return dir
 }
@@ -533,7 +533,7 @@ func cutoverBackupProxy(d Deps) (string, error) {
 	for _, p := range existing {
 		data, err := os.ReadFile(d.Node.Path(p))
 		if err != nil {
-			return "", fmt.Errorf("备份前读 %s: %w", p, err)
+			return "", fmt.Errorf("read %s before backup: %w", p, err)
 		}
 		mode := os.FileMode(0o644)
 		if st, err := os.Stat(d.Node.Path(p)); err == nil {
@@ -541,7 +541,7 @@ func cutoverBackupProxy(d Deps) (string, error) {
 		}
 		dst := filepath.Join(dir, filepath.Base(p))
 		if err := d.Node.WriteFile(dst, data, mode); err != nil {
-			return "", fmt.Errorf("把 %s 备份到 %s: %w", p, dst, err)
+			return "", fmt.Errorf("back up %s to %s: %w", p, dst, err)
 		}
 	}
 	return dir, nil

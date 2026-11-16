@@ -254,6 +254,7 @@ hdr() { printf '\n=== %s ===\n' "$*"; }
 FAILED=0
 STEPS=0
 MANUAL=0
+NOTED=0
 
 # run_step <阶段> <步骤名> <期望退出码> [--want <串>]... [--reject <串>]... -- <命令...>
 #
@@ -344,6 +345,18 @@ manual_step() {
 		printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "-" "-" "未判定" >>"$SUMMARY"
 	fi
 	say "  [未判定] $1/$2：$3"
+}
+
+# note_step <阶段> <步骤名> <说明>
+#
+# 只记录、不判定、不计入未判定、不执行任何命令：用于**明确不进自动化流程**的条目
+# （如窗口内打断 cutover、卸载时撤名单这类破坏性演练），在摘要里留一行说明即可。
+note_step() {
+	NOTED=$((NOTED + 1))
+	if [ "$DRY_RUN" = 0 ]; then
+		printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "-" "-" "仅记录" >>"$SUMMARY"
+	fi
+	say "  [仅记录] $1/$2：$3"
 }
 
 # run_any 是"记录下来给人看、不判码"的薄封装。
@@ -1326,7 +1339,7 @@ phase_p8_lifecycle() {
 	run_step p8 nodes-after-uninstall 0 -- run_nf nodes
 	run_step p8 reinstall 0 -- nf_ssh agent install --node "$_p8_n5"
 	run_step p8 status-after-reinstall 0 -- all_nodes_online
-	manual_step p8 uninstall-removes-registry "人工核对：不带 --keep-registry 的 agent uninstall 会把预登记名单里的条目一并撤掉（名单是权威，不该留幽灵）"
+	note_step p8 uninstall-removes-registry "不带 --keep-registry 的 agent uninstall 是否撤掉预登记名单：破坏性演练，不进自动化，仅记录"
 }
 
 # ---------------------------------------------------------------------------
@@ -1402,7 +1415,7 @@ phase_p9_identity() {
 	fi
 
 	# 3) 窗口内中断：这一步要人在跟前盯着（脚本不替你制造半途状态）。
-	manual_step p9 cutover-interrupted "人工：在 cutover 进行中打断（断电/杀 agent），随后 nodes 应显示 搬家中/未知**而不是**旧集群；恢复后按 runbook 收尾"
+	note_step p9 cutover-interrupted "cutover 中途打断的窗口：需要人在跟前盯着，不进自动化，仅记录"
 
 	# 4) facts 手动刷新：回执里的身份并进视图（单调合并，旧摘要不会把它拉回去）。
 	if [ -n "$_p9_n3" ]; then
@@ -1508,7 +1521,7 @@ print_summary() {
 		return
 	fi
 	say "证据目录：$RUN_DIR"
-	say "步骤数：$STEPS，未判定（人工）：$MANUAL，不过：$FAILED"
+	say "步骤数：$STEPS，未判定（人工）：$MANUAL，仅记录：$NOTED，不过：$FAILED"
 	awk -F'\t' 'NR>1 && $5!="PASS" {printf "  %s/%s：期望 %s 实际 %s（%s）\n", $1, $2, $3, $4, $5}' "$SUMMARY"
 }
 

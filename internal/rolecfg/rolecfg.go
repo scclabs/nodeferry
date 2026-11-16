@@ -56,6 +56,9 @@ const (
 	StateDirName = "state"
 	// PKIDirName 放 CA 与叶子证书、私钥。
 	PKIDirName = "pki"
+	// LogsDirName 是 nodeferry 所有日志的唯一落点（运维约定：只看这一个目录）：
+	// hub / agent 的按天运行日志、kubeadm join 日志都在这里（见 internal/logfile）。
+	LogsDirName = "logs"
 	// EnrollFileName 是随 agent 一起投放的一次性入网凭据，同时携带信任锚（契约 §2.2）。
 	EnrollFileName = "enroll.yaml"
 	// EnrollTokensDirName 是 hub 侧入网凭据目录：<machine-id>.yaml，与节点侧 enroll.yaml 同格式。
@@ -100,6 +103,9 @@ func SocketPath() (string, error) { return pathIn(SocketFileName) }
 
 // StateDir 是 agent 的本地进度目录。
 func StateDir() (string, error) { return pathIn(StateDirName) }
+
+// LogsDir 是 nodeferry 日志目录（hub / agent 运行日志与 join 日志）。
+func LogsDir() (string, error) { return pathIn(LogsDirName) }
 
 // PKIDir 是 hub 与 agent 的证书目录。
 func PKIDir() (string, error) { return pathIn(PKIDirName) }

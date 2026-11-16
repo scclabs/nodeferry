@@ -354,8 +354,8 @@ func joinEnsureKubeletCACert(d Deps, spec contract.JoinSpec) (string, error) {
 
 // joinRunKubeadm 检查前置条件、跑一次 kubeadm join，并把输出落到 0600 日志。
 //
-// 路径是 kubeadm 与 --cri-socket 给的，日志写在 ToolsDir/logs 下（与旧脚本同处）：
-// 那是**节点的**工作目录，reset 明确保留它，所以失败日志不会被下一次 reset 顺手删掉。
+// 日志落在 Deps.LogsDir（节点的 ~/.nodeferry/logs，运维统一看这一个目录）。它不在 ToolsDir 之下，
+// reset 只清 ToolsDir 与身份路径，因此失败日志不会被下一次 reset 顺手删掉。
 func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	// 前置一：containerd 必须在跑。kubeadm 会通过 CRI 去问运行时，问不到时的报错
 	// （"failed to get runtime ... connection refused"）指向的是 socket，不是"你还没 prep"。
@@ -477,7 +477,11 @@ func joinEndpoint(raw string) string {
 // 文件名带 unix 秒：同一节点上重试多次时，上一轮的失败日志必须留着（它可能就是这一轮
 // 唯一能拿来做对比的东西），所以不能覆盖同名文件。
 func joinLogPath(d Deps) string {
-	return filepath.Join(d.ToolsDir, "logs", fmt.Sprintf("kubeadm-join-%d.log", time.Now().Unix()))
+	dir := d.LogsDir
+	if dir == "" {
+		dir = filepath.Join(d.ToolsDir, "logs")
+	}
+	return filepath.Join(dir, fmt.Sprintf("kubeadm-join-%d.log", time.Now().Unix()))
 }
 
 // joinWriteLog 以 0600 写日志：kubeadm 的输出里会出现 kubeadm 自己打印的 join 命令

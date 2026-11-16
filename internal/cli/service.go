@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/exitcode"
 	"github.com/scclabs/nodeferry/internal/hub"
 	"github.com/scclabs/nodeferry/internal/lifecycle"
+	"github.com/scclabs/nodeferry/internal/logfile"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/systemd"
 	"github.com/scclabs/nodeferry/internal/version"
@@ -206,7 +208,12 @@ func (a *App) runServiceLocal(ctx context.Context, action string, f serviceFlags
 		}
 		return err
 	case lifecycle.ServiceLogs:
-		out, err := lifecycle.AgentServiceLocal(ctx, lifecycle.ServiceOptions{Action: action, Unit: unit, Lines: f.lines})
+		// 主出口是 logs/ 下当天的 hub 运行日志；文件不在时 AgentServiceLocal 退回 journal 并标明来源。
+		logFile := ""
+		if dir, err := rolecfg.LogsDir(); err == nil {
+			logFile = filepath.Join(dir, logfile.FileName("hub", time.Now().Format("2006-01-02")))
+		}
+		out, err := lifecycle.AgentServiceLocal(ctx, lifecycle.ServiceOptions{Action: action, Unit: unit, Lines: f.lines, LogFile: logFile})
 		if out != "" {
 			fmt.Fprint(a.Out, out+"\n")
 		}

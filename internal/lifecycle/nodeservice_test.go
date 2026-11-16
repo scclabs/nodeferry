@@ -27,8 +27,11 @@ type svcRunner struct {
 	active       bool
 	becomeActive bool
 	journal      string
-	restartErr   error
-	calls        [][]string
+	// tail 是 `tail` 读运行日志文件的回答；tailMissing 模拟文件不存在（tail 退 1）。
+	tail        string
+	tailMissing bool
+	restartErr  error
+	calls       [][]string
 }
 
 func (r *svcRunner) Run(_ context.Context, argv []string) (string, error) {
@@ -56,6 +59,11 @@ func (r *svcRunner) Run(_ context.Context, argv []string) (string, error) {
 		return "enabled", nil
 	case argv[0] == "journalctl":
 		return r.journal, nil
+	case argv[0] == "tail":
+		if r.tailMissing {
+			return "", exitStatus(1)
+		}
+		return r.tail, nil
 	}
 	return "", nil
 }
@@ -154,6 +162,43 @@ func TestServiceLogsLocalReturnsJournalText(t *testing.T) {
 	}
 	if !run.has("journalctl", "-u", systemd.AgentUnit, "-n", "20") {
 		t.Error("要按 --lines 取行数")
+	}
+}
+
+// 运行日志文件存在时，service logs 读它（运维主出口），并标明来源。
+func TestServiceLogsPrefersRunLogFile(t *testing.T) {
+	run := &svcRunner{tail: "hub line A\nhub line B", journal: "systemd noise"}
+	out, err := AgentServiceLocal(context.Background(), ServiceOptions{
+		Action: ServiceLogs, Unit: systemd.HubUnit, Runner: run, Lines: 20, LogFile: "/root/.nodeferry/logs/hub-2026-11-20.log",
+	})
+	if err != nil {
+		t.Fatalf("取日志失败: %v", err)
+	}
+	if !strings.Contains(out, "hub line B") || strings.Contains(out, "systemd noise") {
+		t.Errorf("应读运行日志文件而不是 journal：%s", out)
+	}
+	if !strings.Contains(out, "来源：/root/.nodeferry/logs/hub-2026-11-20.log") {
+		t.Errorf("要标明来源：%s", out)
+	}
+	if !run.has("tail", "-n", "20", "/root/.nodeferry/logs/hub-2026-11-20.log") {
+		t.Error("要按 --lines 取尾部")
+	}
+}
+
+// 文件还不存在（服务从未成功启动）时退回 journal，并说明它是回退来源。
+func TestServiceLogsFallsBackToJournalWhenFileMissing(t *testing.T) {
+	run := &svcRunner{tailMissing: true, journal: "Failed to start: bad config"}
+	out, err := AgentServiceLocal(context.Background(), ServiceOptions{
+		Action: ServiceLogs, Unit: systemd.HubUnit, Runner: run, Lines: 20, LogFile: "/root/.nodeferry/logs/hub-x.log",
+	})
+	if err != nil {
+		t.Fatalf("回退 journal 不应报错: %v", err)
+	}
+	if !strings.Contains(out, "bad config") {
+		t.Errorf("回退时要带上 journal 原文：%s", out)
+	}
+	if !strings.Contains(out, "运行日志文件尚不存在") {
+		t.Errorf("回退要说明来源：%s", out)
 	}
 }
 

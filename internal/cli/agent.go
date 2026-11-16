@@ -3,10 +3,12 @@ package cli
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/agent"
+	"github.com/scclabs/nodeferry/internal/logfile"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
 
@@ -102,11 +104,21 @@ func (a *App) runAgent(ctx context.Context, once bool) error {
 	}
 	handlers := agent.NewActionHandlers(actionDeps)
 
-	// 日志一律走 stderr：stdout 留给机器可读输出（与其它子命令一致）；
-	// 并经 a.logger 补上全局的 --log-level/--log-format/--quiet 覆盖。
-	log, err := a.logger(cfg.Log)
+	// 日志：stderr（journal 兜底）+ <logs>/agent-YYYY-MM-DD.log（日常主出口）。
+	// stdout 留给机器可读输出；--once 自检也写文件，便于事后回看入网过程。
+	log, rot, err := a.daemonLogger(cfg.Log, "agent")
 	if err != nil {
 		return err
+	}
+	defer func() { _ = rot.Close() }()
+	// 升级迁移：旧版本把 join 日志写在 toolsDir/logs。整体移到 logs/archive（只移不删），
+	// 失败只提示、不阻断 agent 启动（迁移是运维便利，不是运行前提）。
+	if logsDir, lerr := rolecfg.LogsDir(); lerr == nil {
+		if n, merr := logfile.MigrateJoinLogs(filepath.Join(actionDeps.ToolsDir, "logs"), logsDir); merr != nil {
+			log.Warn("旧 join 日志归档失败（不影响运行）", "err", merr)
+		} else if n > 0 {
+			log.Info("已把旧 join 日志归档到 logs/archive", "count", n)
+		}
 	}
 
 	opts := agent.Options{

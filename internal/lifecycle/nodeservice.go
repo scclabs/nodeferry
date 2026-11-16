@@ -40,8 +40,36 @@ type ServiceOptions struct {
 	// 可调是有原因的：慢机器上单元起来要十几秒，而体检/自动化不该因为等得不够就说"没起来"。
 	Wait time.Duration
 	// Unit 覆盖单元名（测试与"查别的单元"用）；空 = 节点上的 agent 单元。
-	Unit   string
-	Runner Runner
+	Unit string
+	// LogFile 是 logs 动作读取的运行日志文件（当天的 <role>-YYYY-MM-DD.log）。
+	// 空 = 不读文件，直接用 journal（仅 agent 远程路径与单测使用）。
+	LogFile string
+	Runner  Runner
+}
+
+// serviceLogsLocal 取服务日志。
+//
+// 日常主出口是 <logs>/<role>-YYYY-MM-DD.log（运维统一看的那个目录），所以优先读它的尾部；
+// 文件不存在（服务从未成功启动过）时退回 journal——那正是此时唯一有内容的地方（启动失败的 systemd 报错）。
+// 两种来源都会在输出前标明，避免运维误以为日志是空的。
+func serviceLogsLocal(ctx context.Context, run Runner, unit string, lines int, logFile string) (string, error) {
+	if lines <= 0 {
+		lines = 50
+	}
+	if logFile != "" {
+		out, err := run.Run(ctx, systemd.TailFile(logFile, lines))
+		if err == nil && strings.TrimSpace(out) != "" {
+			return fmt.Sprintf("# 来源：%s（最近 %d 行）\n%s", logFile, lines, strings.TrimSpace(out)), nil
+		}
+	}
+	out, err := run.Run(ctx, systemd.Journal(unit, lines))
+	if err != nil {
+		return out, fmt.Errorf("取 %s 的日志失败（日志文件与 journalctl 都读不到）: %w", unit, err)
+	}
+	if strings.TrimSpace(out) == "" {
+		return "（既没有运行日志文件，journal 里也没有这个单元的输出）", nil
+	}
+	return fmt.Sprintf("# 来源：journal（%s，最近 %d 行；运行日志文件尚不存在）\n%s", unit, lines, strings.TrimSpace(out)), nil
 }
 
 // AgentServiceLocal 在**本机**执行服务动作，返回要给人看的输出。
@@ -60,14 +88,7 @@ func AgentServiceLocal(ctx context.Context, opts ServiceOptions) (string, error)
 	case ServiceRestart:
 		return serviceRestartLocal(ctx, run, unit, opts.Wait)
 	case ServiceLogs:
-		out, err := run.Run(ctx, systemd.Journal(unit, opts.Lines))
-		if err != nil {
-			return out, fmt.Errorf("取 %s 的日志失败（journalctl 在这台机器上可用吗？）: %w", unit, err)
-		}
-		if strings.TrimSpace(out) == "" {
-			return "（journal 里没有这个单元的输出）", nil
-		}
-		return out, nil
+		return serviceLogsLocal(ctx, run, unit, opts.Lines, opts.LogFile)
 	default:
 		return "", fmt.Errorf("不认识的服务动作 %q（只认 %s / %s / %s）", opts.Action, ServiceStatus, ServiceRestart, ServiceLogs)
 	}

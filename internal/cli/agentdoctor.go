@@ -16,12 +16,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/scclabs/nodeferry/internal/exitcode"
 	"github.com/scclabs/nodeferry/internal/lifecycle"
+	"github.com/scclabs/nodeferry/internal/logfile"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
 )
 
@@ -327,9 +330,15 @@ stdout 是 systemctl / journalctl 的原文，执行机原样转给人看。
 				return usagef("--action 只认 %s / %s / %s（得到 %q）",
 					lifecycle.ServiceStatus, lifecycle.ServiceRestart, lifecycle.ServiceLogs, action)
 			}
+			// 节点侧与执行机一致：主出口是 logs/ 下当天的 agent 运行日志，文件不在时退回 journal。
+			logFile := ""
+			if dir, derr := rolecfg.LogsDir(); derr == nil {
+				logFile = filepath.Join(dir, logfile.FileName("agent", time.Now().Format("2006-01-02")))
+			}
 			out, err := lifecycle.AgentServiceLocal(cmd.Context(), lifecycle.ServiceOptions{
-				Action: action,
-				Lines:  lines,
+				Action:  action,
+				Lines:   lines,
+				LogFile: logFile,
 			})
 			if out != "" {
 				fmt.Fprint(a.Out, out+"\n")

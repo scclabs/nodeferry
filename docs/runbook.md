@@ -152,7 +152,7 @@ trustAnchor:
   caCert: /root/.nodeferry/pki/hub-ca.crt   # hub CA 信任锚：首次入网时从 token 文件写到这个路径
 tokenFile: /root/.nodeferry/enroll.yaml     # 一次性入网凭据
 stateDir: /root/.nodeferry/state            # 执行进度账（0600，append-only）
-toolsDir: ~/.nodeferry/tools                # join 日志（logs/）与窗口内那份明文 join 凭据（`~` 按节点自己的 $HOME 展开）
+toolsDir: ~/.nodeferry/tools                # 节点工作目录：窗口内那份明文 join 凭据（join-spec.json）。日志不在这里，统一在 ~/.nodeferry/logs/
 ```
 
 前台跑用 `nodeferry agent run`，生产用 `systemctl start nodeferry-agent`。
@@ -268,7 +268,7 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 - `cutover` 失败：**重跑**继续。删源集群记录与代理渲染都是幂等的（删已删的对象、渲染收敛到同一份
   配置）；若中断在"停 kubelet 之后、销毁身份之前"，节点处于"半摘除"，重跑时会按节点现状接着做完，
   不要求额外参数。决定不搬了就**掉头**：`nodeferry move --from B --to A --node <ip>`；
-- `join` 失败：错误里会带 `kubeadm join` 的原文、完整日志路径与日志尾部（日志落在 `toolsDir/logs`）；
+- `join` 失败：错误里会带 `kubeadm join` 的原文、完整日志路径与日志尾部（日志落在 `~/.nodeferry/logs/kubeadm-join-<unix秒>.log`）；
   常见原因是节点时间不同步、代理未生效、目标集群侧准入被拒。kubelet 侧不会自动附带，要看
   `journalctl -u kubelet`。修好后**重跑**（会重新准备 token 并再 join 一次）；
 - `verify` 失败：报告里给的是八条判据里哪几条不通过（`kubelet-active` / `kubelet-conf` / `ca-fingerprint` /
@@ -300,8 +300,8 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 | 现场 | 语义与处理 |
 | --- | --- |
 | hub 重启 | **批次不恢复**（运行态不落盘）：agent 重连后补报状态，在线视图自动恢复；要接着搬就重新提交同一批（幂等） |
-| agent 掉线 | 这台机器在视图里变 `offline`；已下发的动作在节点上继续落进度账，重连后补报。恢复不了就上节点看 `stateDir`（进度账）与 `toolsDir/logs`（join 的原文日志） |
-| 动作卡住 | `status` 看是哪个动作、卡多久；`join` 的原文日志在节点 `toolsDir/logs`，其余动作的过程输出走 agent 自己的日志（stderr，systemd 下即 `journalctl`） |
+| agent 掉线 | 这台机器在视图里变 `offline`；已下发的动作在节点上继续落进度账，重连后补报。恢复不了就上节点看 `stateDir`（进度账）与 `~/.nodeferry/logs/`（运行日志与 join 原文日志） |
+| 动作卡住 | `status` 看是哪个动作、卡多久；过程输出与 `join` 原文都在节点 `~/.nodeferry/logs/agent-<日期>.log` 与 `kubeadm-join-*.log` |
 | 需要单动作排查 | `nodeferry hub dispatch --node <ip> --action facts --from A --to B --wait`（走同一个提交面、同一批护栏，**不是旁路**） |
 
 ### 3.2 新节点上线前的准备（nodeferry 不做这一步）
@@ -347,7 +347,23 @@ nodeferry status --batch <批次 id>       # 每台的动作状态与原因
 > 刚 join 完的十几秒内 `cilium-agent` 可能"Running 但未就绪"，属正常收敛；`verify` 只对节点本机的
 > API 入口 `/healthz` 轮询等待（上限 30 秒），集群侧的收敛要自己看。
 
-清理建议：节点上会累积的是 `toolsDir/logs` 里的 join 日志（`kubeadm-join-<时间戳>.log`），可定期清理；
+### 日志在哪里看
+
+所有日志都在 `~/.nodeferry/logs/`（执行机与节点各一份）：
+
+```bash
+ls -la /root/.nodeferry/logs/                      # 总览
+nodeferry service logs --lines 200                 # 执行机：当天的 hub 日志尾部（文件不在时退回 journal）
+tail -f /root/.nodeferry/logs/hub-$(date +%F).log  # 实时跟随
+tail -f /root/.nodeferry/logs/agent-$(date +%F).log  # 节点上
+```
+
+- 运行日志按天切分（`hub-YYYY-MM-DD.log` / `agent-YYYY-MM-DD.log`），保留最近 14 天，过期自动删除。
+- `kubeadm-join-<unix秒>.log` 是 join 的原文，**不会自动删除**；确认排障结束后再人工清理。
+- 升级前的 join 日志（旧位置 `toolsDir/logs`）会在 agent 启动时被移到 `logs/archive/`，不会删除。
+- 启动失败、systemd 层面的报错仍在 `journalctl -u nodeferry-hub`（或 `-agent`）里，这是兜底出口。
+
+清理建议：`~/.nodeferry/logs/` 里运行日志（`agent-*.log`）按天轮转、默认保留 14 天，自动清理；join 日志（`kubeadm-join-<时间戳>.log`，以及升级时从旧位置归档到 `logs/archive/` 的）**不自动删除**，排障确认后人工清理；
 `toolsDir/join-spec.json` 是窗口内落盘的明文 bootstrap token（工具不主动删——它是窗口内"只能向前"的依据，
 要清就跑 `reset`，`join-credential` 排在清理列表最前）；`staging` 目录当前已无人写入。
 `stateDir` 的进度账是**事实记录**，保留即可（很小）。

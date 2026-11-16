@@ -18,6 +18,7 @@ import (
 
 	"github.com/scclabs/nodeferry/internal/exitcode"
 	"github.com/scclabs/nodeferry/internal/gate"
+	"github.com/scclabs/nodeferry/internal/logfile"
 	"github.com/scclabs/nodeferry/internal/logging"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
@@ -262,9 +263,19 @@ func (a *App) setupClient() error {
 // logger 按"命令行 > 环境变量 > 文件 > 默认值"建日志器：文件与环境变量那两层已经由
 // rolecfg 的加载函数做完（applyLogEnv），这里补命令行那一层。
 func (a *App) logger(lg rolecfg.Log) (*slog.Logger, error) {
+	resolved, err := a.resolveLog(lg)
+	if err != nil {
+		return nil, err
+	}
+	// 日志一律走 stderr：stdout 要留给 --json 之类的机器可读输出。
+	return resolved.Logger(a.ErrOut), nil
+}
+
+// resolveLog 按"命令行 > 配置"合并日志设置并校验；logger 与 daemonLogger 共用，保证两条路径的级别/格式一致。
+func (a *App) resolveLog(lg rolecfg.Log) (rolecfg.Log, error) {
 	// 先单独校验命令行给的值：写错的是参数（退出码 2），不该和"配置文件本身坏了"（1）混成一个码。
 	if err := a.Flags.validateLog(); err != nil {
-		return nil, err
+		return rolecfg.Log{}, err
 	}
 	if v := strings.TrimSpace(a.Flags.logLevel); v != "" {
 		lg.Level = v
@@ -276,10 +287,28 @@ func (a *App) logger(lg rolecfg.Log) (*slog.Logger, error) {
 		lg.Level = "warn"
 	}
 	if err := lg.Validate(); err != nil {
-		return nil, err
+		return rolecfg.Log{}, err
 	}
-	// 日志一律走 stderr：stdout 要留给 --json 之类的机器可读输出。
-	return lg.Logger(a.ErrOut), nil
+	return lg, nil
+}
+
+// daemonLogger 是守护进程（hub serve / agent run）的日志器：同时写 stderr 与
+// <logs>/<role>-YYYY-MM-DD.log。stderr 保留是为了 systemd 启动失败时仍能在 journal 里看到原因；
+// 文件才是日常运维的主出口。文件打不开只报错，不退化成"只写 stderr"悄悄丢掉落盘。
+func (a *App) daemonLogger(lg rolecfg.Log, role string) (*slog.Logger, *logfile.Rotator, error) {
+	resolved, err := a.resolveLog(lg)
+	if err != nil {
+		return nil, nil, err
+	}
+	dir, err := rolecfg.LogsDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	rot, err := logfile.Open(dir, role, logfile.DefaultKeepDays)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved.Logger(logfile.Tee(a.ErrOut, rot)), rot, nil
 }
 
 // prepare 是"自己不加载配置"的命令的 pre-run：只校验全局标志。

@@ -20,6 +20,22 @@
 
 ## [Unreleased]
 
+## [0.7.10] - 2026-11-18
+
+### Changed
+
+- **所有日志统一落在 `~/.nodeferry/logs/`**（运维只看这一个目录）：
+  - hub / agent 运行日志按天切分为 `hub-YYYY-MM-DD.log` / `agent-YYYY-MM-DD.log`，保留最近 14 天，过期自动删除（程序内切分，不依赖 logrotate）；
+  - join 的 kubeadm 原文日志 `kubeadm-join-<unix秒>.log` 从 `toolsDir/logs` 移到 `logs/`，**不自动删除**。
+- 守护进程（`hub serve` / `agent run`）的日志同时写 stderr 与当天文件；stderr 保留进 journal，作为启动失败时的兜底出口。
+- `nodeferry service logs`（本机）优先读当天的 hub 运行日志文件，文件不存在时退回 journal，并在输出里标明来源。
+
+### Migration
+
+- 升级后 agent 启动时，旧的 `toolsDir/logs/kubeadm-join-*.log` 整体移到 `logs/archive/`（**只移不删**；同名冲突时改名保留）。
+- **只对新日志生效**：不回溯迁移旧运行日志（旧版本的运行日志只在 journal 里，不做搬运）。
+- 旧 join 日志不会被自动删除；排障结束后由运维人工清理 `logs/archive/`。
+
 ## [0.7.9] - 2026-11-17
 
 ### Changed

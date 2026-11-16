@@ -25,7 +25,11 @@ type Deps struct {
 	// Host 是报告里代表本节点的标识（IP 或名字），进 Facts.Host，也用于错误信息定位是哪台节点。
 	Host string
 	// ToolsDir 是**已展开**的节点工作目录（配置里的 `~` 由角色配置层展开）。
+	// 它只放 staging、窗口内的 join 凭据等**工作文件**；日志不在这里（见 LogsDir）。
 	ToolsDir string
+	// LogsDir 是**已展开**的节点日志目录（运维约定：<~/.nodeferry>/logs，所有日志统一落在这里）。
+	// join 的 kubeadm 原文日志写在这里；为空时 join 退回到 ToolsDir/logs（仅供不关心日志位置的测试）。
+	LogsDir string
 	// Logf 是可选的过程日志（nil 表示不打）。动作只报结果，这一格专给"会安静很久的一步"用：
 	// kubeadm join 可能几十秒到几分钟没有输出（2026-11-14 真机：token 被回收后 kubeadm 每 5 秒
 	// 重试一次），而带外通道上的运维看不到任何东西，无法区分"在跑"与"挂死"。

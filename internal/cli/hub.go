@@ -80,11 +80,13 @@ func (a *App) runHubServe(ctx context.Context) error {
 		}
 		return err
 	}
-	// 日志经 a.logger：全局的 --log-level/--log-format/--quiet 必须对所有命令生效。
-	log, err := a.logger(loaded.Config.Log)
+	// 日志：stderr（journal 兜底）+ <logs>/hub-YYYY-MM-DD.log（日常主出口）。
+	// 全局的 --log-level/--log-format/--quiet 对两路输出同样生效。
+	log, rot, err := a.daemonLogger(loaded.Config.Log, "hub")
 	if err != nil {
 		return err
 	}
+	defer func() { _ = rot.Close() }()
 	srv, err := hub.New(hub.Options{Config: loaded.Config, Log: log, SubmitSocketPath: loaded.Config.Socket})
 	if err != nil {
 		return err

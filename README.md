@@ -4,7 +4,7 @@
   <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.9-ea7233" alt="最新版本"></a>
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.10-ea7233" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Go-1.27.3-007ec6" alt="Go 版本">
   <img src="https://img.shields.io/badge/许可证-Apache--2.0-67ac09" alt="许可证">
 </p>
@@ -177,7 +177,7 @@ containerd 版本读不到只记 WARN（运行时由 `prep` 负责，判不了�
 | 文件 | 谁读 | 关键字段 |
 | --- | --- | --- |
 | `nodeferry.yaml` | **执行机**：hub，以及本机的 `move` / `status` / `hub dispatch` | `listen.address/port`（必须是节点能连到的**具体 IP**，默认端口 27443）· `pki`（`ca init` 生成）· `identity.enrolled`（预登记名单）· `clusters`（名字/控制面/CA 指纹）· `limits`（护栏）· `socket`（提交面：hub 监听、客户端连接，**同一个值只写一遍**）· `move.timeout`（等批次结束的上限，默认 0 = 不限） |
-| `agent.yaml` | **节点**：agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：join 日志落在 `logs/`，窗口内那份明文 bootstrap token 落在 `join-spec.json`） |
+| `agent.yaml` | **节点**：agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：窗口内那份明文 bootstrap token 落在 `join-spec.json`；日志不在这里，统一在 `~/.nodeferry/logs/`） |
 
 为什么 `move` 没有自己的文件：它与 hub 同机（提交面是 unix socket，只有本机同 uid 的调用方能连），
 读的就是执行机那一份。分成两份只会让 socket 被写两遍，改了一边就得到"hub 明明在跑、move 报连不上"

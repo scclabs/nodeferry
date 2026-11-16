@@ -93,7 +93,7 @@
    - 节点在目标集群里注册：目标集群 `kubectl get node <名字>` 可见、状态 `Ready`
      （这一步由 hub 侧确认；节点侧只看 `NodeRegistered` 这个**代理判据**）；
    - **`join-spec.json` 已消失**（明文 token 不留在节点上）；
-   - `~/.nodeferry/tools/logs/kubeadm-join-<unix秒>.log` 存在、权限 0600、**日志里没有明文 token**。
+   - `~/.nodeferry/logs/kubeadm-join-<unix秒>.log` 存在、权限 0600、**日志里没有明文 token**。
 3. 反例（必须能判错）：让 `kubeadm join` 失败（例如给错 token）→ 必须报错、错误里带日志尾部、
    **`join-spec.json` 仍在**（可重试）。
 4. 幂等：成功之后再下发一次 `join` → 不重跑 `kubeadm`、`KubeletConfGenerated=true`、

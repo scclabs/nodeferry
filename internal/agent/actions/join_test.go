@@ -221,10 +221,11 @@ func joinClientCert(t *testing.T, cn string) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// joinLogFiles 列出 <ToolsDir>/logs 下的日志文件名（宿主机路径，用于 os.Stat 查权限）。
-func joinLogFiles(t *testing.T, n *fakeNode, toolsDir string) []string {
+// joinLogFiles 列出 LogsDir 下的 join 日志文件名（宿主机路径，用于 os.Stat 查权限）。
+// 日志统一在 ~/.nodeferry/logs（运维约定），不再在 toolsDir/logs。
+func joinLogFiles(t *testing.T, n *fakeNode, logsDir string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(n.root, strings.TrimPrefix(toolsDir, "/"), "logs"))
+	entries, err := os.ReadDir(filepath.Join(n.root, strings.TrimPrefix(logsDir, "/")))
 	if err != nil {
 		t.Fatalf("读 join 日志目录失败: %v", err)
 	}
@@ -787,7 +788,7 @@ func TestJoinWrites0600Log(t *testing.T) {
 	if _, err := Join(context.Background(), depsWithNode(deps, node), contract.JoinArgs{}); err != nil {
 		t.Fatalf("join 不该失败: %v", err)
 	}
-	names := joinLogFiles(t, n, deps.ToolsDir)
+	names := joinLogFiles(t, n, deps.LogsDir)
 	if len(names) != 1 {
 		t.Fatalf("应恰好有一个 join 日志，实际: %v", names)
 	}
@@ -823,11 +824,11 @@ func TestJoinFailureKeepsCredentialsAndReportsLog(t *testing.T) {
 	if err == nil {
 		t.Fatal("kubeadm join 失败时 Join 必须报错")
 	}
-	names := joinLogFiles(t, n, deps.ToolsDir)
+	names := joinLogFiles(t, n, deps.LogsDir)
 	if len(names) != 1 {
 		t.Fatalf("失败也要留日志，实际: %v", names)
 	}
-	logPath := filepath.Join(deps.ToolsDir, "logs", names[0])
+	logPath := filepath.Join(deps.LogsDir, names[0])
 	if !strings.Contains(err.Error(), logPath) {
 		t.Fatalf("失败错误里应含完整日志路径 %s，实际: %v", logPath, err)
 	}

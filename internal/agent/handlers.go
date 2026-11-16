@@ -42,6 +42,8 @@ type ActionDeps struct {
 	Host string
 	// ToolsDir 是节点工作目录。为空时取 DefaultToolsDir（`~` 按本机 $HOME 展开）。
 	ToolsDir string
+	// LogsDir 是节点日志目录。为空时取 rolecfg.LogsDir（~/.nodeferry/logs）。
+	LogsDir string
 	// Logf 是可选的过程日志，原样透传给 actions.Deps（动作侧用它解释"正在做什么、为什么慢"）。
 	// 为空表示不打：不需要它的调用方（例如测试）不用为这一格做任何事。
 	Logf func(format string, args ...any)
@@ -73,7 +75,23 @@ func (d ActionDeps) Resolve() (actions.Deps, error) {
 	if err != nil {
 		return actions.Deps{}, err
 	}
-	return actions.Deps{Node: node, Host: host, ToolsDir: resolved, Logf: d.Logf}, nil
+	logsDir, err := resolveLogsDir(d.LogsDir)
+	if err != nil {
+		return actions.Deps{}, err
+	}
+	return actions.Deps{Node: node, Host: host, ToolsDir: resolved, LogsDir: logsDir, Logf: d.Logf}, nil
+}
+
+// resolveLogsDir 取节点日志目录：显式给了就展开 `~`，否则落在 ~/.nodeferry/logs。
+func resolveLogsDir(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		p, err := rolecfg.LogsDir()
+		if err != nil {
+			return "", err
+		}
+		return p, nil
+	}
+	return ExpandToolsDir(dir)
 }
 
 // ExpandToolsDir 展开节点工作目录里的 `~` 前缀。

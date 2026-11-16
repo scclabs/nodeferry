@@ -73,6 +73,9 @@ const hubUnitTemplate = `# nodeferry hub 的 systemd 单元（执行机生产形
 # 常量），而 systemd 交给进程的 HOME 未必是运行用户的家目录——真机 2026-11-14 踩过：单元里不写它，
 # nodeferry.yaml 与凭据一个都找不到。
 #
+# 日志：日常运维看 ~/.nodeferry/logs/hub-YYYY-MM-DD.log（nodeferry service logs 读的就是它）。
+# 这里刻意不设 StandardOutput：stderr 仍进 journal，作为启动失败（配置坏、端口占用）时的兜底出口。
+#
 # hub **不需要 root**：配置校验阶段就会拒绝特权端口（<1024）与其余端口禁区。以 root 跑是
 # **目录约定**（/root/.nodeferry）；换成别的用户时，HOME 与 ExecStart 的路径由 hub init 一起改。
 [Unit]
@@ -131,6 +134,7 @@ RestartSec=5
 # 所以这里必须比最坏动作更长（300 秒发现阶段 + 收尾余量）。
 TimeoutStopSec=600
 KillSignal=SIGTERM
+# 日志：日常运维看 ~/.nodeferry/logs/agent-YYYY-MM-DD.log；stderr 仍进 journal 作为启动兜底（同 hub 单元）。
 # 动作会起 kubeadm / containerd / nginx-proxy 等子进程，句柄上限给足。
 LimitNOFILE=65536
 # 刻意**不设** UMask：动作写入的每个文件权限都由代码显式指定（join 凭据与日志 0600、CA 0644…），
@@ -163,13 +167,20 @@ func Status(unit string) []string {
 
 // Journal 取单元最近 lines 行日志；lines <= 0 时取默认 50 行。
 //
-// 用 journalctl 而不是读文件：单元没有配 StandardOutput，日志本来就在 journal 里；
-// 去读一个不存在的日志文件会让人以为"agent 什么都没写"。
+// 这是 systemd 自己的输出（启动失败、崩溃），与运行日志文件互补：运行日志见 logs/ 目录（TailFile）。
 func Journal(unit string, lines int) []string {
 	if lines <= 0 {
 		lines = 50
 	}
 	return []string{"journalctl", "-u", unit, "-n", strconv.Itoa(lines), "--no-pager"}
+}
+
+// TailFile 取文件最近 lines 行。用 tail 而不是 Go 直接读：本函数的 argv 同样要经 SSH 在节点上执行。
+func TailFile(path string, lines int) []string {
+	if lines <= 0 {
+		lines = 50
+	}
+	return []string{"tail", "-n", strconv.Itoa(lines), path}
 }
 
 // UnitNameFromPath 从单元文件路径取单元名（安装后的回显与排障提示里用）。

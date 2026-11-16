@@ -436,6 +436,7 @@ func ensureNodeLayout(root string) error {
 		{filepath.Join(root, "pki"), 0o700},
 		{filepath.Join(root, "state"), 0o700},
 		{filepath.Join(root, "tools"), 0o700},
+		{filepath.Join(root, "logs"), 0o700},
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d.path, d.mode); err != nil {

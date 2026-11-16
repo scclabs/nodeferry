@@ -18,7 +18,7 @@ func specFixture() contract.JoinSpec {
 }
 
 func specDeps(n *fakeNode) Deps {
-	return Deps{Node: n.node(), Host: "exec-01", ToolsDir: "/var/lib/nodeferry"}
+	return Deps{Node: n.node(), Host: "exec-01", ToolsDir: "/var/lib/nodeferry", LogsDir: "/var/lib/nodeferry/logs"}
 }
 
 // TestJoinSpecRoundTrip 是最基本的一条：cutover 写下去的东西，join 必须原样读回来。

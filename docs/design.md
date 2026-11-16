@@ -204,7 +204,29 @@ hub 已经把每条路的"下一步命令"打在失败输出里，照着抄即�
 源/目标集群记录在案（`--from` 缺省时记的是 hub 推断出来的那个源集群）。
 
 节点侧动作是**原生 Go**（`internal/actions`），不经 shell 下发脚本：节点上不散落脚本、也不会版本漂移，
-动作的日志按固定路径落在 `toolsDir/logs` 下，权限 0600。
+动作的日志（kubeadm join 原文）按固定路径落在 `~/.nodeferry/logs/kubeadm-join-<unix秒>.log`，权限 0600。
+日志的统一约定见下文「日志」一节。
+
+### 日志（运维约定）
+
+nodeferry 的所有日志**统一落在 `~/.nodeferry/logs/`**，运维只看这一个目录：
+
+| 文件 | 来源 | 保留 |
+| --- | --- | --- |
+| `hub-YYYY-MM-DD.log` | hub 运行日志（执行机） | 按天切分，保留 14 天，自动删除 |
+| `agent-YYYY-MM-DD.log` | agent 运行日志（节点） | 同上 |
+| `kubeadm-join-<unix秒>.log` | join 动作的 kubeadm 原文（节点，0600） | **不自动删除**（排障的一手材料） |
+| `archive/` | 升级时从旧位置迁来的 join 日志 | 不自动删除 |
+
+实现要点：
+
+- 切分与清理由程序自己做（`internal/logfile`），不依赖 logrotate：一条二进制、跨平台行为一致，
+  也没有 copytruncate 的丢行窗口。只删 `<角色>-YYYY-MM-DD.log` 这一种严格匹配的文件。
+- 守护进程的日志同时写 stderr 与当天文件。stderr 进 journal，作为**启动兜底**（配置坏、端口被占用时
+  程序还没来得及开文件，只能靠它看到原因），不算双写。
+- `nodeferry service logs`（本机）优先读当天的运行日志文件；文件不存在时退回 journal，并在输出里标明来源。
+- 升级兼容：旧版本把 join 日志写在 `toolsDir/logs`。agent 启动时把它整体移到 `logs/archive/`（只移不删；
+  同名冲突时改名保留）。**只对新日志生效**：不回溯迁移旧运行日志，旧的运行日志本来就在 journal 里。
 
 ## 7. 后续方向
 

@@ -84,7 +84,7 @@ func (a Action) IdentityChanging() bool {
 func ParseAction(s string) (Action, error) {
 	a := Action(s)
 	if !a.Valid() {
-		return "", fmt.Errorf("未知动作 %q：动作必须取自白名单（%s）", s, actionList())
+		return "", fmt.Errorf("unknown action %q: actions must come from the allowlist (%s)", s, actionList())
 	}
 	return a, nil
 }
@@ -115,7 +115,7 @@ func (a Action) wireAction() (wire.Action, error) {
 			return w, nil
 		}
 	}
-	return wire.Action_UNSPECIFIED, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
+	return wire.Action_UNSPECIFIED, fmt.Errorf("action %q is not in the allowlist (%s)", a, actionList())
 }
 
 // ActionFromWire 是 actionFromWire 的导出形态：提交面（move → hub）也要把请求里的
@@ -130,5 +130,5 @@ func actionFromWire(w wire.Action) (Action, error) {
 	if a, ok := wireActionNames[w]; ok {
 		return a, nil
 	}
-	return "", fmt.Errorf("线格式里的动作 %s 不在白名单内", w)
+	return "", fmt.Errorf("action %s in wire format is not in the allowlist", w)
 }

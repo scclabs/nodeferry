@@ -75,14 +75,14 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 			return LocateResult{
 				Path:       PathVerifyOnly,
 				NextAction: ActionJoin,
-				Reason: fmt.Sprintf("节点已是目标集群 %s 的完整成员，但本地还留着窗口凭据：%s 只走收尾（改 server、重启 kubelet、删凭据），不碰集群身份",
+				Reason: fmt.Sprintf("node is already a complete member of target cluster %s, but local window credentials remain: %s only runs wrap-up (change server, restart kubelet, delete credentials) and does not touch cluster identity",
 					to.Name, ActionJoin),
 			}
 		}
 		return LocateResult{
 			Path:       PathVerifyOnly,
 			NextAction: ActionVerify,
-			Reason:     fmt.Sprintf("节点已是目标集群 %s 的完整成员：只做验收（纯只读）", to.Name),
+			Reason:     fmt.Sprintf("node is already a complete member of target cluster %s: acceptance only (strictly read-only)", to.Name),
 		}
 	}
 
@@ -98,20 +98,20 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 				return LocateResult{
 					Path:       PathNoSource,
 					NextAction: ActionCutover,
-					Reason: fmt.Sprintf("节点上没有集群身份、代理已指向目标（%s），但本地没有窗口凭据："+
-						"必须重开窗口拿到凭据，否则 %s 无从下手", to.Name, ActionJoin),
+					Reason: fmt.Sprintf("node has no cluster identity and the proxy already points to the target (%s), but there are no local window credentials: "+
+						"the window must be reopened to obtain credentials, otherwise %s cannot proceed", to.Name, ActionJoin),
 				}
 			}
 			return LocateResult{
 				Path:       PathNoSource,
 				NextAction: ActionJoin,
-				Reason:     "节点上没有集群身份、代理已指向目标控制面、窗口凭据在本地：上次中断在窗口内，继续向前做完 join",
+				Reason:     "node has no cluster identity, the proxy already points to the target control plane, window credentials are local: the last attempt was interrupted inside the window, continue and finish join",
 			}
 		}
 		return LocateResult{
 			Path:       PathNoSource,
 			NextAction: ActionCutover,
-			Reason:     fmt.Sprintf("节点上没有集群身份：走无源接入（%s → 改指代理 → %s）", ActionPrep, ActionJoin),
+			Reason:     fmt.Sprintf("node has no cluster identity: take the no-source path (%s → repoint proxy → %s)", ActionPrep, ActionJoin),
 		}
 	}
 
@@ -127,14 +127,14 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 			return LocateResult{
 				Path:       PathNoSource,
 				NextAction: ActionJoin,
-				Reason: fmt.Sprintf("节点上有目标集群 %s 的 CA、身份不齐（无 kubelet.conf 或缺客户端证书），代理已指向目标：向前做完 join",
+				Reason: fmt.Sprintf("node has the CA of target cluster %s, identity incomplete (no kubelet.conf or missing client certificate), and the proxy already points to the target: finish join",
 					to.Name),
 			}
 		}
 		return LocateResult{
 			Path:       PathNoSource,
 			NextAction: ActionCutover,
-			Reason: fmt.Sprintf("节点上有目标集群 %s 的 CA、身份不齐（无 kubelet.conf 或缺客户端证书），代理还没改指：补做窗口里剩下的改指，然后 join",
+			Reason: fmt.Sprintf("node has the CA of target cluster %s, identity incomplete (no kubelet.conf or missing client certificate), proxy not yet repointed: finish the rest of the repoint inside the window, then join",
 				to.Name),
 		}
 	}
@@ -152,7 +152,7 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 			// 完整身份 + 不认识的 CA = 这台机器正活在别处，但注册表不知道是谁。停。
 			return LocateResult{
 				Path:   PathAmbiguous,
-				Reason: fmt.Sprintf("节点带着完整集群身份（CA %s），但该 CA 不在注册表里：无法判定它属于谁，需人工确认后再搬（本次按跳过处理并留痕）", shortHash(facts.CAFingerprint)),
+				Reason: fmt.Sprintf("node carries a complete cluster identity (CA %s), but that CA is not in the registry: cannot determine its owner, needs manual confirmation before moving (skipped this time and recorded)", shortHash(facts.CAFingerprint)),
 			}
 		}
 		// 只有 CA、没有 kubelet.conf：上一次尝试的残留，清掉重做即可（不是"别人的完整身份"）。
@@ -160,28 +160,28 @@ func Locate(facts nodefacts.Facts, reg *registry.Registry, to registry.Cluster) 
 			return LocateResult{
 				Path:       PathNoSource,
 				NextAction: ActionJoin,
-				Reason: fmt.Sprintf("节点上只有上一次尝试的残留（CA %s 但无 kubelet.conf）、代理已指向目标：继续向前做完 join",
+				Reason: fmt.Sprintf("node has only leftovers of a previous attempt (CA %s but no kubelet.conf), proxy already points to the target: continue and finish join",
 					shortHash(facts.CAFingerprint)),
 			}
 		}
 		return LocateResult{
 			Path:       PathNoSource,
 			NextAction: ActionCutover,
-			Reason: fmt.Sprintf("节点上只有上一次尝试的残留（CA %s 但无 kubelet.conf）：清理后重做（%s → 改指代理 → %s）",
+			Reason: fmt.Sprintf("node has only leftovers of a previous attempt (CA %s but no kubelet.conf): clean up and redo (%s → repoint proxy → %s)",
 				shortHash(facts.CAFingerprint), ActionPrep, ActionJoin),
 		}
 	case 1:
 		return LocateResult{
 			Path:       PathSource,
 			NextAction: ActionCutover,
-			Reason:     fmt.Sprintf("节点当前属于源集群 %s：本次要开窗口（%s → %s）", owners[0], ActionCutover, ActionJoin),
+			Reason:     fmt.Sprintf("node currently belongs to source cluster %s: this run opens a window (%s → %s)", owners[0], ActionCutover, ActionJoin),
 		}
 	default:
 		// 注册表已保证 CA 不重复（registry.New 会拒绝），这里是防御性分支：
 		// 真出现两套集群共用 CA，任何"选一个"的判断都是错的。
 		return LocateResult{
 			Path:   PathAmbiguous,
-			Reason: fmt.Sprintf("注册表里有多个集群（%s）的 CA 与节点一致：配置有误，需先修注册表（本次按跳过处理并留痕）", strings.Join(owners, "、")),
+			Reason: fmt.Sprintf("multiple clusters in the registry (%s) have a CA matching the node: misconfiguration, fix the registry first (skipped this time and recorded)", strings.Join(owners, ", ")),
 		}
 	}
 }

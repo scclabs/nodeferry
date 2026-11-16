@@ -105,7 +105,7 @@ func TestLocateAmbiguousIsSkippedNotGuessed(t *testing.T) {
 	if n.GetState() != "skipped" {
 		t.Fatalf("节点状态 = %q，期望 skipped", n.GetState())
 	}
-	if !contains(n.GetReason(), "不在注册表里") {
+	if !contains(n.GetReason(), "not in the registry") {
 		t.Fatalf("跳过原因要能自解释: %q", n.GetReason())
 	}
 	// 关键：**一个写入类动作都不许派发**（判不了就不许动手）。

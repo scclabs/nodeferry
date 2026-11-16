@@ -40,7 +40,7 @@ type GRPCChannel struct {
 //
 // 在途动作遇到它时结果是**未知**，不是失败：hub 据此记"未知"并对账，绝不盲目重发
 // （contract-identity-protocol.md §3.5）。
-var ErrChannelClosed = errors.New("动作流已关闭")
+var ErrChannelClosed = errors.New("action stream is closed")
 
 // ActionFailedError 表示**动作真的执行了，并且失败了**。
 //
@@ -53,7 +53,7 @@ type ActionFailedError struct {
 }
 
 func (e *ActionFailedError) Error() string {
-	return fmt.Sprintf("节点 %s（%s）的 %s 失败: %s", e.Node.Name, e.Node.Key(), e.Action, e.Reason)
+	return fmt.Sprintf("node %s (%s) %s failed: %s", e.Node.Name, e.Node.Key(), e.Action, e.Reason)
 }
 
 // NewGRPCChannel 绑定一条动作流（hub 侧的服务端流）。
@@ -103,7 +103,7 @@ func (c *GRPCChannel) Run(ctx context.Context) error {
 				// 对端正常收流：不是错误。
 				return nil
 			}
-			return fmt.Errorf("读动作流失败: %w", err)
+			return fmt.Errorf("failed to read action stream: %w", err)
 		}
 
 		id := frame.GetActionId()
@@ -158,7 +158,7 @@ func (c *GRPCChannel) Facts(ctx context.Context, node Node) (nodefacts.Facts, er
 	}
 	f, ok := res.(nodefacts.Facts)
 	if !ok {
-		return nodefacts.Facts{}, fmt.Errorf("节点 %s 的 facts 结果类型是 %T，与契约不符", node.Name, res)
+		return nodefacts.Facts{}, fmt.Errorf("node %s facts result type is %T, which does not match the contract", node.Name, res)
 	}
 	return f, nil
 }
@@ -171,7 +171,7 @@ func (c *GRPCChannel) Prep(ctx context.Context, node Node, args PrepArgs) (PrepR
 	}
 	r, ok := res.(PrepResult)
 	if !ok {
-		return PrepResult{}, fmt.Errorf("节点 %s 的 prep 结果类型是 %T，与契约不符", node.Name, res)
+		return PrepResult{}, fmt.Errorf("node %s prep result type is %T, which does not match the contract", node.Name, res)
 	}
 	return r, nil
 }
@@ -184,7 +184,7 @@ func (c *GRPCChannel) Cutover(ctx context.Context, node Node, args CutoverArgs) 
 	}
 	r, ok := res.(CutoverResult)
 	if !ok {
-		return CutoverResult{}, fmt.Errorf("节点 %s 的 cutover 结果类型是 %T，与契约不符", node.Name, res)
+		return CutoverResult{}, fmt.Errorf("node %s cutover result type is %T, which does not match the contract", node.Name, res)
 	}
 	return r, nil
 }
@@ -197,7 +197,7 @@ func (c *GRPCChannel) Join(ctx context.Context, node Node, args JoinArgs) (JoinR
 	}
 	r, ok := res.(JoinResult)
 	if !ok {
-		return JoinResult{}, fmt.Errorf("节点 %s 的 join 结果类型是 %T，与契约不符", node.Name, res)
+		return JoinResult{}, fmt.Errorf("node %s join result type is %T, which does not match the contract", node.Name, res)
 	}
 	return r, nil
 }
@@ -210,7 +210,7 @@ func (c *GRPCChannel) Verify(ctx context.Context, node Node, args VerifyArgs) (V
 	}
 	r, ok := res.(VerifyResult)
 	if !ok {
-		return VerifyResult{}, fmt.Errorf("节点 %s 的 verify 结果类型是 %T，与契约不符", node.Name, res)
+		return VerifyResult{}, fmt.Errorf("node %s verify result type is %T, which does not match the contract", node.Name, res)
 	}
 	return r, nil
 }
@@ -223,7 +223,7 @@ func (c *GRPCChannel) Reset(ctx context.Context, node Node, args ResetArgs) (Res
 	}
 	r, ok := res.(ResetResult)
 	if !ok {
-		return ResetResult{}, fmt.Errorf("节点 %s 的 reset 结果类型是 %T，与契约不符", node.Name, res)
+		return ResetResult{}, fmt.Errorf("node %s reset result type is %T, which does not match the contract", node.Name, res)
 	}
 	return r, nil
 }
@@ -263,29 +263,29 @@ func (c *GRPCChannel) run(ctx context.Context, node Node, a Action, args any) (a
 	err = c.stream.Send(&wire.Envelope{ActionId: id, Action: wa, Payload: payload})
 	c.writeMu.Unlock()
 	if err != nil {
-		return nil, fmt.Errorf("向节点 %s（%s）下发 %s 失败: %w", node.Name, node.Key(), a, err)
+		return nil, fmt.Errorf("failed to dispatch %s to node %s (%s): %w", a, node.Name, node.Key(), err)
 	}
 
 	var frame *wire.Envelope
 	select {
 	case frame = <-wait:
 	case <-ctx.Done():
-		return nil, fmt.Errorf("等节点 %s（%s）的 %s 回执: %w", node.Name, node.Key(), a, ctx.Err())
+		return nil, fmt.Errorf("waiting for %s receipt from node %s (%s): %w", a, node.Name, node.Key(), ctx.Err())
 	case <-c.done:
-		return nil, fmt.Errorf("节点 %s（%s）的 %s: %w", node.Name, node.Key(), a, c.closedError())
+		return nil, fmt.Errorf("node %s (%s) %s: %w", node.Name, node.Key(), a, c.closedError())
 	}
 
 	env, err := envelopeFromWire(frame)
 	if err != nil {
-		return nil, fmt.Errorf("节点 %s 的 %s 回执不可用: %w", node.Name, a, err)
+		return nil, fmt.Errorf("the %s receipt from node %s is unusable: %w", a, node.Name, err)
 	}
 	// 回执必须自报家门：对不上就丢弃，绝不按"这个节点刚回过一个结果"来认领。
 	if env.ActionID != id {
-		return nil, fmt.Errorf("节点 %s 的 %s 回执 actionId 是 %q，期望 %q：丢弃以免把结果记到别的动作名下",
+		return nil, fmt.Errorf("node %s %s receipt actionId is %q, expected %q: dropped so the result is not recorded under another action",
 			node.Name, a, env.ActionID, id)
 	}
 	if env.Action != a {
-		return nil, fmt.Errorf("节点 %s 的回执动作是 %s，期望 %s：丢弃", node.Name, env.Action, a)
+		return nil, fmt.Errorf("node %s receipt action is %s, expected %s: dropped", node.Name, env.Action, a)
 	}
 	if env.Error != "" {
 		return nil, &ActionFailedError{Node: node, Action: a, Reason: env.Error}
@@ -303,7 +303,7 @@ func (c *GRPCChannel) register(id string) (chan *wire.Envelope, error) {
 	}
 	if _, dup := c.waiters[id]; dup {
 		// 同一批次/节点/动作只能有一个在飞：并发同发两个由编程错误造成，不是网络问题。
-		return nil, fmt.Errorf("actionId %q 已经有一个动作在途，不重复下发", id)
+		return nil, fmt.Errorf("actionId %q already has an action in flight, not dispatching again", id)
 	}
 	wait := make(chan *wire.Envelope, 1)
 	c.waiters[id] = wait

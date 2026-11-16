@@ -20,7 +20,7 @@ func envelopeToWire(e Envelope) (*wire.Envelope, error) {
 
 func envelopeFromWire(w *wire.Envelope) (Envelope, error) {
 	if w == nil {
-		return Envelope{}, fmt.Errorf("外壳为空")
+		return Envelope{}, fmt.Errorf("envelope is empty")
 	}
 	a, err := actionFromWire(w.Action)
 	if err != nil {

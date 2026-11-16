@@ -212,7 +212,7 @@ func (f *FakeChannel) dispatch(ctx context.Context, node Node, a Action, args an
 
 // typeErr 报告替身配置错误：结果类型与契约不符。
 func (f *FakeChannel) typeErr(a Action, got any) error {
-	return fmt.Errorf("替身为 %s 配置的结果类型是 %T，与契约（%T）不符", a, got, ZeroResult(a))
+	return fmt.Errorf("the fake for %s was configured with result type %T, which does not match the contract (%T)", a, got, ZeroResult(a))
 }
 
 // 编译期断言：替身与真实现都满足同一个接口。

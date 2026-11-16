@@ -46,13 +46,13 @@ func ActionID(batchID string, node Node, action Action) string {
 // 序列化出来就是 0 字节，把它们判成不合法等于拒绝合法请求。
 func ValidateEnvelope(env *Envelope) error {
 	if env == nil {
-		return fmt.Errorf("外壳为空")
+		return fmt.Errorf("envelope is empty")
 	}
 	if env.ActionID == "" {
-		return fmt.Errorf("actionId 为空：幂等键不能缺")
+		return fmt.Errorf("actionId is empty: the idempotency key must not be missing")
 	}
 	if !env.Action.Valid() {
-		return fmt.Errorf("动作 %q 不在白名单内（%s）", env.Action, actionList())
+		return fmt.Errorf("action %q is not in the allowlist (%s)", env.Action, actionList())
 	}
 	return nil
 }

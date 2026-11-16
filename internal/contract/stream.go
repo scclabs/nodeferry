@@ -65,15 +65,15 @@ func ServeActionChannel(ctx context.Context, stream Stream, h ActionHandler) err
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
-			return fmt.Errorf("读动作流失败: %w", err)
+			return fmt.Errorf("failed to read action stream: %w", err)
 		}
 
 		req, err := envelopeFromWire(frame)
 		if err != nil {
-			return fmt.Errorf("动作流上的帧不可用: %w", err)
+			return fmt.Errorf("frame on action stream is unusable: %w", err)
 		}
 		if err := ValidateEnvelope(&req); err != nil {
-			return fmt.Errorf("动作流上的帧不合法: %w", err)
+			return fmt.Errorf("frame on action stream is invalid: %w", err)
 		}
 
 		payload, runErr := h.RunAction(ctx, req)
@@ -86,7 +86,7 @@ func ServeActionChannel(ctx context.Context, stream Stream, h ActionHandler) err
 			reply.Payload = payload
 		}
 		if err := stream.Send(reply); err != nil {
-			return fmt.Errorf("回执 %s/%s 写不回 hub: %w", req.ActionID, req.Action, err)
+			return fmt.Errorf("receipt %s/%s could not be written back to the hub: %w", req.ActionID, req.Action, err)
 		}
 	}
 }

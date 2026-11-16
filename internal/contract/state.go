@@ -34,7 +34,7 @@ const (
 func ParseState(s string) (State, error) {
 	st := State(s)
 	if !st.Valid() {
-		return "", fmt.Errorf("未知的动作状态 %q（只认 pending/running/succeeded/failed/unknown）", s)
+		return "", fmt.Errorf("unknown action state %q (only pending/running/succeeded/failed/unknown are accepted)", s)
 	}
 	return st, nil
 }
@@ -138,7 +138,7 @@ func actionStateToWire(s ActionState) (*wire.ActionState, error) {
 
 func actionStateFromWire(w *wire.ActionState) (ActionState, error) {
 	if w == nil {
-		return ActionState{}, fmt.Errorf("动作进度记录为空")
+		return ActionState{}, fmt.Errorf("action progress record is empty")
 	}
 	a, err := actionFromWire(w.GetAction())
 	if err != nil {
@@ -166,7 +166,7 @@ func EncodeStates(states []ActionState) ([]*wire.ActionState, error) {
 	for _, s := range states {
 		ws, err := actionStateToWire(s)
 		if err != nil {
-			return nil, fmt.Errorf("进度 %s/%s 无法上线: %w", s.ActionID, s.Action, err)
+			return nil, fmt.Errorf("progress %s/%s cannot be brought online: %w", s.ActionID, s.Action, err)
 		}
 		out = append(out, ws)
 	}
@@ -182,7 +182,7 @@ func DecodeStates(ws []*wire.ActionState) ([]ActionState, error) {
 	for i, w := range ws {
 		s, err := actionStateFromWire(w)
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 条进度不可用: %w", i+1, err)
+			return nil, fmt.Errorf("progress entry #%d is unusable: %w", i+1, err)
 		}
 		out = append(out, s)
 	}

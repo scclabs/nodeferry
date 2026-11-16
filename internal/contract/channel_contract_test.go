@@ -333,7 +333,7 @@ func TestGRPCChannelRejectsWrongAction(t *testing.T) {
 
 	if _, err := ch.Prep(context.Background(), sampleNode(), PrepArgs{}); err == nil {
 		t.Fatal("回执动作对不上时应当报错，而不是把它当成结果")
-	} else if !strings.Contains(err.Error(), "回执动作") {
+	} else if !strings.Contains(err.Error(), "receipt action") {
 		t.Errorf("错误信息应当说清是动作对不上：%v", err)
 	}
 }

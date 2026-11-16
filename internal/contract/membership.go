@@ -71,7 +71,7 @@ func DeriveMembership(id nodefacts.Identity, reg *registry.Registry) Membership 
 		return Membership{
 			State: MembershipUnknown,
 			// 原因不重复写"归属未知"：状态本身就是它，展示层会按词表显示"未知"。
-			Reason: "这台没有上报身份摘要（agent 版本过老，或本次连接尚未上报）",
+			Reason: "this machine has not reported an identity summary (agent version too old, or it has not reported on this connection yet)",
 		}
 	}
 
@@ -103,40 +103,40 @@ func DeriveMembership(id nodefacts.Identity, reg *registry.Registry) Membership 
 			m.State = MembershipMigrating
 			m.MigratingFrom = owner.Name
 			m.MigratingTo = m.PointsTo
-			m.Reason = fmt.Sprintf("本地还留着窗口凭据：上一次 %s 没走到收尾，窗口仍然开着", "join")
+			m.Reason = fmt.Sprintf("local window credentials remain: the previous %s did not reach its wrap-up, the window is still open", "join")
 		case m.PointsTo != "" && m.PointsTo != owner.Name:
 			m.State = MembershipMigrating
 			m.MigratingFrom = owner.Name
 			m.MigratingTo = m.PointsTo
-			m.Reason = fmt.Sprintf("身份还属于 %s，代理已经指向 %s：搬了一半（或有人手工改了指向）", owner.Name, m.PointsTo)
+			m.Reason = fmt.Sprintf("identity still belongs to %s, and the proxy already points to %s: the move is half done (or someone changed the pointer by hand)", owner.Name, m.PointsTo)
 		default:
 			m.State = MembershipAssigned
-			m.Reason = fmt.Sprintf("%s 的完整成员", owner.Name)
+			m.Reason = fmt.Sprintf("complete member of %s", owner.Name)
 		}
 	case hasOwner:
 		// 有 CA、身份不齐：kubeadm join 半途（先落 PKI，再写 kubelet.conf，最后才有客户端证书）。
 		m.Cluster = owner.Name
 		m.State = MembershipIncomplete
-		m.Reason = fmt.Sprintf("CA 属于 %s，但身份不齐（%s）：join 半途", owner.Name, incompleteWhat(id))
+		m.Reason = fmt.Sprintf("CA belongs to %s, but identity is incomplete (%s): join was interrupted", owner.Name, incompleteWhat(id))
 	case id.KubeletConf:
 		// 完整身份 + 认不出的 CA：这台正活在别处，但注册表不知道是谁。停，问人。
 		m.State = MembershipUnconfirmed
-		m.Reason = fmt.Sprintf("带着集群身份（CA %s），但该 CA 不在注册表里：无法判定它属于谁，需人工确认",
+		m.Reason = fmt.Sprintf("carries a cluster identity (CA %s), but that CA is not in the registry: cannot determine its owner, needs manual confirmation",
 			shortHash(id.CAFingerprint))
 	case id.JoinSpecPresent:
 		// 没有身份、但本地有窗口凭据：窗口内（cutover 已清身份、join 还没装上新身份）。
 		m.State = MembershipMigrating
 		m.MigratingTo = m.PointsTo
-		m.Reason = "没有集群身份，但本地留着窗口凭据：窗口内的机器，只能向前走完"
+		m.Reason = "no cluster identity, but local window credentials remain: a machine inside the window can only move forward and finish"
 	default:
 		m.State = MembershipUnassigned
 		switch {
 		case m.PointsTo != "":
 			// 这里刻意不判成"搬家中"：新机器按部署基线也会把代理指向某套集群，
 			// 与"搬了一半"在节点上看不出区别。两种可能都写出来，让人去核实。
-			m.Reason = fmt.Sprintf("没有集群身份；代理指向 %s（可能是新机器的部署基线，也可能是搬运在窗口内中断）：需人工确认", m.PointsTo)
+			m.Reason = fmt.Sprintf("no cluster identity; proxy points to %s (either a new machine's deployment baseline, or a move interrupted inside the window): needs manual confirmation", m.PointsTo)
 		default:
-			m.Reason = "没有集群身份（全新机器，或上一次搬离已经把它清掉）"
+			m.Reason = "no cluster identity (a fresh machine, or the previous move already cleaned it up)"
 		}
 	}
 	return m
@@ -146,11 +146,11 @@ func DeriveMembership(id nodefacts.Identity, reg *registry.Registry) Membership 
 func incompleteWhat(id nodefacts.Identity) string {
 	switch {
 	case !id.KubeletConf:
-		return "没有 kubelet.conf"
+		return "no kubelet.conf"
 	case id.ClientCertCN == "" && !id.KubeletActive:
-		return "有 kubelet.conf 但既没有客户端证书、kubelet 也不在跑"
+		return "has kubelet.conf but no client certificate, and kubelet is not running"
 	default:
-		return "身份不完整"
+		return "identity incomplete"
 	}
 }
 

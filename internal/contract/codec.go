@@ -23,7 +23,7 @@ func EncodeArgs(a Action, args any) ([]byte, error) {
 	}
 	payload, err := proto.Marshal(msg)
 	if err != nil {
-		return nil, fmt.Errorf("动作 %s 的参数序列化失败: %w", a, err)
+		return nil, fmt.Errorf("action %s: failed to serialize arguments: %w", a, err)
 	}
 	return payload, nil
 }
@@ -35,7 +35,7 @@ func DecodeArgs(a Action, payload []byte) (any, error) {
 		return nil, err
 	}
 	if err := proto.Unmarshal(payload, msg); err != nil {
-		return nil, fmt.Errorf("动作 %s 的参数反序列化失败: %w", a, err)
+		return nil, fmt.Errorf("action %s: failed to deserialize arguments: %w", a, err)
 	}
 	return argsFromMessage(a, msg)
 }
@@ -48,7 +48,7 @@ func EncodeResult(a Action, result any) ([]byte, error) {
 	}
 	payload, err := proto.Marshal(msg)
 	if err != nil {
-		return nil, fmt.Errorf("动作 %s 的结果序列化失败: %w", a, err)
+		return nil, fmt.Errorf("action %s: failed to serialize result: %w", a, err)
 	}
 	return payload, nil
 }
@@ -60,7 +60,7 @@ func DecodeResult(a Action, payload []byte) (any, error) {
 		return nil, err
 	}
 	if err := proto.Unmarshal(payload, msg); err != nil {
-		return nil, fmt.Errorf("动作 %s 的结果反序列化失败: %w", a, err)
+		return nil, fmt.Errorf("action %s: failed to deserialize result: %w", a, err)
 	}
 	return resultFromMessage(a, msg)
 }
@@ -91,41 +91,41 @@ func argsMessage(a Action, args any) (proto.Message, error) {
 	case ActionFacts:
 		v, ok := args.(FactsArgs)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的参数类型是 %T，期望 %T", a, args, v)
+			return nil, fmt.Errorf("action %s: argument type is %T, expected %T", a, args, v)
 		}
 		return &wire.FactsArgs{}, nil
 	case ActionPrep:
 		v, ok := args.(PrepArgs)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的参数类型是 %T，期望 %T", a, args, v)
+			return nil, fmt.Errorf("action %s: argument type is %T, expected %T", a, args, v)
 		}
 		return prepArgsToWire(v), nil
 	case ActionCutover:
 		v, ok := args.(CutoverArgs)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的参数类型是 %T，期望 %T", a, args, v)
+			return nil, fmt.Errorf("action %s: argument type is %T, expected %T", a, args, v)
 		}
 		return cutoverArgsToWire(v), nil
 	case ActionJoin:
 		v, ok := args.(JoinArgs)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的参数类型是 %T，期望 %T", a, args, v)
+			return nil, fmt.Errorf("action %s: argument type is %T, expected %T", a, args, v)
 		}
 		return joinArgsToWire(v), nil
 	case ActionVerify:
 		v, ok := args.(VerifyArgs)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的参数类型是 %T，期望 %T", a, args, v)
+			return nil, fmt.Errorf("action %s: argument type is %T, expected %T", a, args, v)
 		}
 		return verifyArgsToWire(v), nil
 	case ActionReset:
 		v, ok := args.(ResetArgs)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的参数类型是 %T，期望 %T", a, args, v)
+			return nil, fmt.Errorf("action %s: argument type is %T, expected %T", a, args, v)
 		}
 		return resetArgsToWire(v), nil
 	default:
-		return nil, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
+		return nil, fmt.Errorf("action %q is not in the allowlist (%s)", a, actionList())
 	}
 }
 
@@ -135,41 +135,41 @@ func resultMessage(a Action, result any) (proto.Message, error) {
 	case ActionFacts:
 		v, ok := result.(nodefacts.Facts)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的结果类型是 %T，期望 %T", a, result, v)
+			return nil, fmt.Errorf("action %s: result type is %T, expected %T", a, result, v)
 		}
 		return factsToWire(v), nil
 	case ActionPrep:
 		v, ok := result.(PrepResult)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的结果类型是 %T，期望 %T", a, result, v)
+			return nil, fmt.Errorf("action %s: result type is %T, expected %T", a, result, v)
 		}
 		return prepResultToWire(v), nil
 	case ActionCutover:
 		v, ok := result.(CutoverResult)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的结果类型是 %T，期望 %T", a, result, v)
+			return nil, fmt.Errorf("action %s: result type is %T, expected %T", a, result, v)
 		}
 		return cutoverResultToWire(v), nil
 	case ActionJoin:
 		v, ok := result.(JoinResult)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的结果类型是 %T，期望 %T", a, result, v)
+			return nil, fmt.Errorf("action %s: result type is %T, expected %T", a, result, v)
 		}
 		return joinResultToWire(v), nil
 	case ActionVerify:
 		v, ok := result.(VerifyResult)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的结果类型是 %T，期望 %T", a, result, v)
+			return nil, fmt.Errorf("action %s: result type is %T, expected %T", a, result, v)
 		}
 		return verifyResultToWire(v), nil
 	case ActionReset:
 		v, ok := result.(ResetResult)
 		if !ok {
-			return nil, fmt.Errorf("动作 %s 的结果类型是 %T，期望 %T", a, result, v)
+			return nil, fmt.Errorf("action %s: result type is %T, expected %T", a, result, v)
 		}
 		return resetResultToWire(v), nil
 	default:
-		return nil, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
+		return nil, fmt.Errorf("action %q is not in the allowlist (%s)", a, actionList())
 	}
 }
 
@@ -189,7 +189,7 @@ func newArgsMessage(a Action) (proto.Message, error) {
 	case ActionReset:
 		return &wire.ResetArgs{}, nil
 	default:
-		return nil, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
+		return nil, fmt.Errorf("action %q is not in the allowlist (%s)", a, actionList())
 	}
 }
 
@@ -209,7 +209,7 @@ func newResultMessage(a Action) (proto.Message, error) {
 	case ActionReset:
 		return &wire.ResetResult{}, nil
 	default:
-		return nil, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
+		return nil, fmt.Errorf("action %q is not in the allowlist (%s)", a, actionList())
 	}
 }
 
@@ -228,7 +228,7 @@ func argsFromMessage(a Action, msg proto.Message) (any, error) {
 	case ActionReset:
 		return resetArgsFromWire(msg.(*wire.ResetArgs)), nil
 	default:
-		return nil, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
+		return nil, fmt.Errorf("action %q is not in the allowlist (%s)", a, actionList())
 	}
 }
 
@@ -247,6 +247,6 @@ func resultFromMessage(a Action, msg proto.Message) (any, error) {
 	case ActionReset:
 		return resetResultFromWire(msg.(*wire.ResetResult)), nil
 	default:
-		return nil, fmt.Errorf("动作 %q 不在白名单内（%s）", a, actionList())
+		return nil, fmt.Errorf("action %q is not in the allowlist (%s)", a, actionList())
 	}
 }

@@ -82,7 +82,7 @@ func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 	if quietForReport(reportFile) {
 		return nil
 	}
-	fmt.Fprintf(a.Out, "hub 提交面可达：%s（hub %s%s）\n", sock, resp.GetHubVersion(), hubUptimeText(resp))
+	fmt.Fprintf(a.Out, "hub 可达（%s%s）\n", resp.GetHubVersion(), hubUptimeText(resp))
 	names, known := clusterNames()
 	a.printNodes(resp.GetNodes(), names, known)
 	a.printBatches(resp.GetBatches())

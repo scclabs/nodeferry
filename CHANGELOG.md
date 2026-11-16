@@ -20,6 +20,12 @@
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-11-17
+
+### Changed
+
+- **`nodeferry status` 的提交面行改为 `hub 可达（<hub 版本>，已运行 <时长>）`**：不再把 hub.sock 的路径打在人读视图里。路径属于实现细节，运维要看时可以用 `--report` 或直接查 socket。
+
 ## [0.7.8] - 2026-11-16
 
 ### Changed

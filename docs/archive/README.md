@@ -6,7 +6,7 @@
 
 | 文档 | 内容 | 归档原因 | 现在该看什么 |
 | --- | --- | --- | --- |
-| [verification.md](verification.md) | 0.2.x 快照与 0.4.0 复测的真机数字与结论 | v0.7 重构把执行链换成 hub + agent（无 SSH），文中的命令名、步骤数、`--plan`/`--force` 之类的旗标都已不存在；只有"约 40 秒/台"这个身份平移本身的量级仍然可用 | [../runbook.md](../runbook.md)（部署与运行）、[../refactor/agent-acceptance-runbook.md](../refactor/agent-acceptance-runbook.md)（当前验收） |
+| [verification.md](verification.md) | 0.2.x 快照与 0.4.0 复测的真机数字与结论 | v0.7 重构把执行链换成 hub + agent（无 SSH），文中的命令名、步骤数、`--plan`/`--force` 之类的旗标都已不存在；只有"约 40 秒/台"这个身份平移本身的量级仍然可用 | [../runbook.md](../runbook.md)（部署与运行）、[../acceptance/agent-runbook.md](../acceptance/agent-runbook.md)（当前验收） |
 
 约定：
 

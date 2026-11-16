@@ -6,7 +6,7 @@
 
 > **已归档**：本文件在 U5 文档收敛时移入 `docs/archive/`，作为历史测量记录**不再随实现更新**；
 > 文中的相对链接已按新位置改写。当前的要求、运行与验收文档见 [../requirements.md](../requirements.md)、
-> [../runbook.md](../runbook.md) 与 [../refactor/agent-acceptance-runbook.md](../refactor/agent-acceptance-runbook.md)。
+> [../runbook.md](../runbook.md) 与 [../acceptance/agent-runbook.md](../acceptance/agent-runbook.md)。
 
 > **本文件是历史测量记录。**第 1 节起是 0.2.x 时期的快照；第 0 节是 0.4.0 的复测。两者的命令面
 >（`move` / `join` / `audit` / `registry` / `ssh`、本地 flock、内嵌节点脚本）**都已经不是当前实现**：
@@ -14,7 +14,7 @@
 > 并发/冷却/熔断/限速全部归 hub。因此文中的命令名、步骤数、`--plan`/`--force`/`--allow-*` 之类的旗标
 > 都不存在了，**只有"身份平移本身的耗时量级"（约 40 秒/台）仍然可用**——那是节点上真实发生的动作，
 > 与客户端形态无关。当前的真机验收流程见
-> [docs/refactor/agent-acceptance-runbook.md](../refactor/agent-acceptance-runbook.md)。
+> [docs/acceptance/agent-runbook.md](../acceptance/agent-runbook.md)。
 
 ## 0. 0.4.0 复测（2026-11-06）
 

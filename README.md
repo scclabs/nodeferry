@@ -152,7 +152,7 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 
 工具**只搬运身份，不安装组件、不提供镜像**——节点侧的代理清单（含镜像）、运行时资产、CNI 插件必须
 已经就位；因此节点上**不留任何副本**，摘除就是删除旧身份文件（没有快照、没有归档）。裸机（只有 OS +
-IP）的先决准备见[真机验收手册](docs/refactor/agent-acceptance-runbook.md)与 [前提条件](docs/requirements.md) 的 A–D 节。
+IP）的先决准备见[真机验收手册](docs/acceptance/agent-runbook.md)与 [前提条件](docs/requirements.md) 的 A–D 节。
 
 判据每次现算：**环境形态**只有一份实现（`internal/gate`），两处调用（hub 的决策拍、`cutover` 动手前的本地复核）；**身份归属**是另一个纯函数（`contract.Locate`），由 hub 的决策拍调用。
 
@@ -283,8 +283,8 @@ make help    # 查看全部目标
 当前设计与契约在 `docs/refactor/`：[总体计划与边界](docs/refactor/dev-plan-by-boundary.md) ·
 [身份与协议](docs/refactor/contract-identity-protocol.md) · [提交面](docs/refactor/contract-submit.md) ·
 [动作与门禁](docs/refactor/contract-actions.md) · [CLI 与退出码](docs/refactor/contract-cli-errors.md) ·
-[机器可读报告](docs/refactor/contract-report.md) · [真机验收手册](docs/refactor/agent-acceptance-runbook.md) ·
-[全流程真机验收](docs/acceptance-full-flow.md)（清零基线 + P0–P10，长期复用；采集壳在
+[机器可读报告](docs/refactor/contract-report.md) · [真机验收手册](docs/acceptance/agent-runbook.md) ·
+[全流程真机验收](docs/acceptance/procedure.md)（清零基线 + P0–P10，长期复用；采集壳在
 `tools/acceptance/run.sh`）。
 兼容范围（含唯一支持的部署形态）见 [docs/compatibility.md](docs/compatibility.md)。
 

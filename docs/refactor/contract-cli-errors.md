@@ -78,7 +78,7 @@
 
 - **不读配置的命令必须真的不读**：`version` 完全不碰配置；`config check` / `status` / `ca` 只读自己要的那一份，且**不要求整份配置可用**（它们恰恰用在"环境可能有问题"的时候）。`move` / `status` / `hub dispatch` 只取 `socket` 与 `move` 段，hub 那一半残缺也不会把它们挡在门外。
 - **`status` 的"在线"不等于"健康"**：心跳（`Heartbeat`）只证明通道活着；节点健不健康要看 `facts` 与集群 API 的结论（[身份与协议契约](contract-identity-protocol.md) §3.2）。输出里必须让这句话字面成立，否则运维会在该去看节点的时候去看 hub。
-- **`hub dispatch` 不是第二条通路**：它就是 `Submit`（[本机提交面契约](contract-submit.md)）；参数装配与 `move` 将来用的是同一份代码。它的用途是让[验收 runbook](agent-acceptance-runbook.md) 能逐动作验证，不能长成"绕过就绪核对"的后门——所以它同样受就绪核对与批次锁约束（未执行退 3）。
+- **`hub dispatch` 不是第二条通路**：它就是 `Submit`（[本机提交面契约](contract-submit.md)）；参数装配与 `move` 将来用的是同一份代码。它的用途是让[验收 runbook](../acceptance/agent-runbook.md) 能逐动作验证，不能长成"绕过就绪核对"的后门——所以它同样受就绪核对与批次锁约束（未执行退 3）。
   - **两个动作写法二选一**：`--action`（一个动作）与 `--actions`（有序序列，如 `prep,cutover,join,verify`）；**两个都不给 = hub 的默认流水线**，且受理时会把"默认流水线"这句话原样打出来（空白会让人以为自己漏写了动作）。
   - `--concurrency` 只能**收窄** hub 配置里的窗口宽度（0 = 取配置值）；`--force-cooling` 只放宽冷却，不绕过并发与熔断（契约 §3.1）。被按台跳过的节点会在受理后逐条打在 **stderr**（受理了但没跑的那几台，正是事后最容易被误读的地方）。
   - `--wait` 按 `Status` 轮询到批次结束：成功退 0、失败退 1、超过 `--wait-timeout` 退 1。**它复用的是 `status` 看到的那份数据**（排障入口的全部价值就是"打出来的与 `status` 一致"），连续进度显示是 `move` 的事（U4 走 `Watch`）。

@@ -7,7 +7,7 @@
 > **前提**：U2（hub）已能经 `ActionChannel` 下发动作；agent 已入网（`agent run --once` 能过）。
 > **分片前提（2026-11-17）**：U2 切片1 只装配得出一类动作的参数——`facts`（它不带参数），
 > 因此 **§0 与 §1 在切片1 就能跑**；`prep`/`cutover`/`join`/`verify` 的参数要读集群、现取控制面配置、
-> 生成 bootstrap token，属**切片2**（[开发计划](dev-plan-by-boundary.md) §4 U2 的出口条件修订）。
+> 生成 bootstrap token，属**切片2**（[开发计划](../refactor/dev-plan-by-boundary.md) §4 U2 的出口条件修订）。
 > 逐动作下发用 `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`——
 > 它是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路。
 > 本文里的地址与名字一律是占位：`192.0.2.x`、`gpu-a1`/`gpu-a2`、`cp-a*`。执行前替换成现场值。
@@ -23,7 +23,7 @@
 | 0.0b | hub 侧 `nodeferry hub serve` | 常驻；日志出现监听地址与提交面 socket 路径（先跑它，后面的步骤才有可连的 hub） |
 | 0.1 | `nodeferry agent run --once` | 退出码 0；日志出现 Enroll/Hello 与"动作流已建立" |
 | 0.2 | `nodeferry agent recover --dry-run` | 退出码 0；输出"没有可收尾的东西"（此刻还没下发过动作） |
-| 0.3 | hub 侧 `nodeferry status`（U2 提供，经[本机提交面](contract-submit.md)查在线视图） | 两台节点都显示在线、心跳新鲜 |
+| 0.3 | hub 侧 `nodeferry status`（U2 提供，经[本机提交面](../refactor/contract-submit.md)查在线视图） | 两台节点都显示在线、心跳新鲜 |
 | 0.4 | 节点侧 `ls -l ~/.nodeferry/state` | 进度账文件存在（append-only JSONL）；权限 0600/目录 0700 |
 | 0.5 | 执行机 `kubectl config current-context` | **必须是目标集群**：`config init <kubeconfig>` 登记的是"当前 context 所在的集群"，context 选错就会把另一个集群登记成目标（真机踩过） |
 | 0.6 | 改过 `hub.yaml` 的 `clusters` 之后重启 hub | hub 会把集群客户端**缓存**起来；`config init` 之后不重启，护栏与参数装配读到的还是旧登记（真机踩过：新登记的集群被判成"不在注册表里"） |
@@ -129,7 +129,7 @@
    会以 `a Node with name "<…>" and status "Ready" already exists in the cluster` 失败
    （真机 2026-11-14）。
    **走 `move`/`cutover` 时不用人工删**：目标侧的同名旧登记由 hub 在派发 `join` 之前按
-   machine-id 判掉，源侧的墓碑由 hub 在 `cutover` 成功后清掉（见[动作契约](contract-actions.md) §2.3）。
+   machine-id 判掉，源侧的墓碑由 hub 在 `cutover` 成功后清掉（见[动作契约](../refactor/contract-actions.md) §2.3）。
 4. 幂等：紧接着**再下发一次** `reset` → `Removed` 必须为空、`Remaining` 与上一轮相同。
 5. 反例（必须拒绝而不是误删）：`ResetArgs.Targets` 里给一个未知名字 → 必须报错并列出可用名字，
    且**零改动**。
@@ -150,7 +150,7 @@
    - 再跑一次 → 幂等：没有可收尾的东西，明说理由。
 3. 反向演练：只下发过 `cutover`、本地**没有**凭据时执行 `recover` → 必须不动作、只说
    "需要 hub 才能做"，**不得**清身份或改代理指向。
-4. 三条真机口径（2026-11-14，都在 `docs/refactor/acceptance-record-live.md` §9 有原始输出）：
+4. 三条真机口径（2026-11-14，都在 `docs/acceptance/records/0.6.1-live.md` §9 有原始输出）：
    - **窗口凭据只在"批次还没跑完"时有意义**：批次一结束 hub 就回收引导 token。造现场要把 hub
      **在 join 跑完之前**弄死（真机做法：`cutover,join` 下发后立刻 `kill -9`），否则回收过的
      token 会让 recover 以一条与真实原因无关的 JWS/TLS 报错结束。
@@ -165,7 +165,7 @@
      自己的保护，先 `kubectl delete node` 再重试。
    - `kubeadm` 失败会留下 `/etc/kubernetes/bootstrap-kubelet.conf`（明文 token）与半程的
      `kubelet.conf`；`join` 已经会清前者、并在"只有 `kubelet.conf` 没有客户端证书"时重跑
-     `kubeadm`（见 [contract-actions.md](contract-actions.md) §2.1.1）。
+     `kubeadm`（见 [contract-actions.md](../refactor/contract-actions.md) §2.1.1）。
 
 ## 9. 判定总表（U3 的出口证据）
 

@@ -1,12 +1,20 @@
 #!/bin/sh
 # nodeferry 全流程真机验收脚本（采集壳）
 #
-# 它是 [docs/acceptance-full-flow.md](../../docs/acceptance-full-flow.md) 里那套阶段的执行体：
+# 它是 [docs/acceptance/procedure.md](../../docs/acceptance/procedure.md) 里那套阶段的执行体：
 # **在执行机上运行**（hub、kubeconfig、到节点的 SSH 都在这台机器上），按阶段跑命令、留原始输出、
 # 机械判"退出码 + 关键串"，末尾汇总。
 #
 # 它**不代替人判**：界面说清不清楚、理由能不能照着做，这类主观项一律记成"未判定"，由人写进记录。
 # 判据改动改在手册里，本脚本只跟着改命令与期望码。
+#
+# 目录约定（执行机；所有与本测试相关的临时文件都收在 <root> 下，/root 里只留产品自己的 .nodeferry）：
+#   <root>/inputs/    待测产物、install.sh、上一发布版（inputs/prev/nodeferry）——需要人先放好
+#   <root>/runs/<run-id>/  每轮证据（.out/.err/summary.tsv/baseline.tsv/...）
+#   <root>/staging/   install.sh 的暂存目录（每阶段一个子目录）
+#   <root>/tmp/       判定用的临时文件（用完即删）
+#   <root>/logs/      外层包装的整轮输出（acc-<run-id>.log，见 docs/acceptance/procedure.md 附录）
+# 测试环境不做备份：P0 清零直接删除旧的 .nodeferry（执行机与节点都是）。
 #
 # 为什么是 POSIX sh（与仓库根的 install.sh 同一种写法）：执行机是干净的服务器，能少一个依赖就少一个。
 # 因此这里不用数组、不用进程替换、不依赖 bash。
@@ -20,17 +28,18 @@
 # 常用选项：
 #   --path upgrade|zero   all 走哪条入口（默认 upgrade：先装上一发布版，再用待测版升级）
 #   --prev-binary <文件>  上一发布版二进制（--path upgrade 必需）
-#   --new-binary <文件>   待测二进制（默认 /root/nodeferry-linux-amd64，同名 .sha256 存在即校验）
-#   --install-sh <文件>   install.sh（默认 /root/install.sh；执行机上与产物放同一目录）
+#   --root <目录>         验收工作根目录（默认 /root/nodeferry-acceptance）：所有测试临时文件都收在这里，
+#                         不再散落在 /root 下。子目录：inputs/ runs/ staging/ tmp/ logs/
+#   --new-binary <文件>   待测二进制（默认 <root>/inputs/nodeferry-linux-amd64，同名 .sha256 存在即校验）
+#   --install-sh <文件>   install.sh（默认 <root>/inputs/install.sh）
 #   --run-id <id>         证据目录名（默认 <UTC 时间戳>-<版本>）
 #   --nodes "a b c"       节点清单，写 **SSH 能连到的地址**（默认本环境的 192.168.3.50-54）
 #   --clusters "A B"      两套集群短名（默认 maas mlops；kubeconfig 取 <kube-dir>/<短名>.yaml）
 #   --kube-dir <目录>     kubeconfig 目录（默认 /root/.kube）
 #   --listen <IP>         推给节点的 hub 地址（默认按"到节点的路由源地址"推；多网卡推不准就显式给）
-#   --evidence-root <目录> 证据根目录（默认 /root/nodeferry-accept）
+#   --evidence-root <目录> 证据根目录（默认 <root>/runs）
 #   --ssh-user/-port/-key 透传给 agent 命令（默认交给 ssh 自己决定）
 #   --confirm             允许动节点：p0 / p5 / p6 / p9 / p10 必需
-#   --purge               清零时直接删除而不是改名备份（默认改名成 .bak-<run-id>）
 #   --dry-run             只打印要跑的命令，不做任何改动
 #
 # 退出码：0 全部通过 ｜ 1 有步骤不过 ｜ 2 用法错误。
@@ -47,10 +56,11 @@ export LC_ALL
 NF=/root/.nodeferry/bin/nodeferry
 PATH_MODE=upgrade
 PREV_BINARY=
-NEW_BINARY=/root/nodeferry-linux-amd64
-INSTALL_SH=/root/install.sh
+ACC_ROOT=/root/nodeferry-acceptance
+NEW_BINARY=
+INSTALL_SH=
 RUN_ID=
-EVIDENCE_ROOT=/root/nodeferry-accept
+EVIDENCE_ROOT=
 # --nodes 要写 **SSH 能连到的地址**（IP，或执行机上真能解析的名字）。
 # 真机踩过：执行机上 `cn-192-168-3-*` 不解析（Could not resolve hostname），而 IP 一直是通的；
 # 集群侧的名字（kubectl API 里的 node 名）另有来源——baseline.tsv 与 --discover 会给出，不靠这里。
@@ -62,7 +72,6 @@ SSH_USER=
 SSH_PORT=
 SSH_KEY=
 CONFIRM=0
-PURGE=0
 DRY_RUN=0
 PHASE=
 
@@ -90,7 +99,7 @@ nodeferry 全流程真机验收（采集壳）
 
 选项见文件头注释（--path / --prev-binary / --new-binary / --run-id / --nodes / --clusters /
 --kube-dir / --listen / --evidence-root / --ssh-user / --ssh-port / --ssh-key / --confirm /
---purge / --dry-run）。
+--dry-run）。
 EOF
 }
 
@@ -139,6 +148,11 @@ while [ $# -gt 0 ]; do
 		EVIDENCE_ROOT=$2
 		shift 2
 		;;
+	--root)
+		need_value "$1" "${2:-}"
+		ACC_ROOT=$2
+		shift 2
+		;;
 	--nodes)
 		need_value "$1" "${2:-}"
 		NODES=$2
@@ -179,7 +193,7 @@ while [ $# -gt 0 ]; do
 		shift
 		;;
 	--purge)
-		PURGE=1
+		die "--purge 已取消：测试环境不做备份，清零一律直接删除（选项已移除）"
 		shift
 		;;
 	--dry-run)
@@ -203,6 +217,14 @@ done
 	usage >&2
 	exit 2
 }
+# 验收临时文件统一收在 $ACC_ROOT 下（参数解析完才能推导，--root 可以出现在任何位置）。
+case $ACC_ROOT in /*) ;; *) die "--root 必须是绝对路径（给了 $ACC_ROOT）" ;; esac
+[ -n "$NEW_BINARY" ] || NEW_BINARY=$ACC_ROOT/inputs/nodeferry-linux-amd64
+[ -n "$INSTALL_SH" ] || INSTALL_SH=$ACC_ROOT/inputs/install.sh
+[ -n "$EVIDENCE_ROOT" ] || EVIDENCE_ROOT=$ACC_ROOT/runs
+STAGE_ROOT=$ACC_ROOT/staging
+TMP_DIR=$ACC_ROOT/tmp
+LOG_DIR=$ACC_ROOT/logs
 case $PATH_MODE in
 upgrade | zero) ;;
 *) die "--path 只能是 upgrade 或 zero（给了 $PATH_MODE）" ;;
@@ -211,7 +233,7 @@ esac
 # ---------------------------------------------------------------------------
 # 证据目录与摘要
 # ---------------------------------------------------------------------------
-[ "$DRY_RUN" = 1 ] || mkdir -p "$EVIDENCE_ROOT" || die "建不了证据根目录 $EVIDENCE_ROOT"
+[ "$DRY_RUN" = 1 ] || mkdir -p "$EVIDENCE_ROOT" "$STAGE_ROOT" "$TMP_DIR" "$LOG_DIR" || die "建不了验收工作目录 $ACC_ROOT"
 if [ -z "$RUN_ID" ]; then
 	ver=$([ -x "$NF" ] && "$NF" version 2>/dev/null | head -1 | tr -dc '0-9.' || echo unknown)
 	RUN_ID=$(date -u +%Y%m%dT%H%M)-v${ver:-unknown}
@@ -275,8 +297,8 @@ run_step() {
 		say "[dry] $_rs_phase/$_rs_name: $*"
 		return 0
 	fi
-	_rs_want=$RUN_DIR/.want-$
-	_rs_reject=$RUN_DIR/.reject-$
+	_rs_want=$TMP_DIR/want.$$
+	_rs_reject=$TMP_DIR/reject.$$
 	printf '%s' "$_rs_want_text" >"$_rs_want"
 	printf '%s' "$_rs_reject_text" >"$_rs_reject"
 
@@ -917,12 +939,12 @@ phase_p0() {
 		run_any p0 hub-nodes-before-wipe run_nf nodes
 	fi
 
-	# 2) 停本机 hub 并移走它的整份目录（改名而不是删除：验收要可回溯，--purge 才真删）。
+	# 2) 停本机 hub 并删除它的整份目录（测试环境不备份，直接删）。
 	# 基线现场 hub 可能根本没装，所以"停"只记录不判码。
 	run_any p0 stop-hub systemctl stop nodeferry-hub
 	run_any p0 disable-hub-unit systemctl disable nodeferry-hub
 	run_any p0 hub-service-status systemctl status nodeferry-hub --no-pager
-	# 移走目录不够：单元文件还在系统里，会留下一个指向不存在二进制的服务——清零要连单元一起卸掉。
+	# 删目录不够：单元文件还在系统里，会留下一个指向不存在二进制的服务——清零要连单元一起卸掉。
 	run_any p0 remove-hub-unit rm -f /etc/systemd/system/nodeferry-hub.service
 	# 执行机自己也常常装着一个 agent（部署脚本会把 hub 这台机器一起纳管）。清零必须连它一起停：
 	# 否则"没有 nodeferry 进程"这一条会假失败，而且新 hub 起来后它还会拿着旧身份来连。
@@ -931,11 +953,7 @@ phase_p0() {
 	run_any p0 remove-local-agent-unit rm -f /etc/systemd/system/nodeferry-agent.service
 	run_any p0 reload-systemd systemctl daemon-reload
 	# 幂等：目录本来就不在（上一次跑过清零）也算过——清零是"到达状态"，不是"执行动作"。
-	if [ "$PURGE" = 1 ]; then
-		run_step p0 purge-executor-dir 0 -- rm -rf /root/.nodeferry
-	else
-		run_step p0 move-executor-dir 0 -- sh -c "[ -d /root/.nodeferry ] && mv /root/.nodeferry /root/.nodeferry.bak-$RUN_ID; true"
-	fi
+	run_step p0 purge-executor-dir 0 -- rm -rf /root/.nodeferry
 	run_step p0 no-executor-dir 1 -- test -d /root/.nodeferry
 	run_step p0 no-nodeferry-proc 1 -- pgrep -a nodeferry
 
@@ -944,19 +962,15 @@ phase_p0() {
 	_p0_rc=0
 	for _p0_n in $(node_list); do
 		if [ "$DRY_RUN" = 1 ]; then
-			say "[dry] p0/clean-node-$_p0_n: 停 nodeferry-agent、删单元、移走 ~/.nodeferry"
+			say "[dry] p0/clean-node-$_p0_n: 停 nodeferry-agent、删单元、删 ~/.nodeferry"
 			continue
 		fi
 		_p0_rc=0
 		ssh_node "$_p0_n" 'systemctl stop nodeferry-agent 2>/dev/null; systemctl disable nodeferry-agent 2>/dev/null; rm -f /etc/systemd/system/nodeferry-agent.service; systemctl daemon-reload 2>/dev/null; true' >"$RUN_DIR/p0-ssh-stop-$_p0_n.out" 2>&1 || _p0_rc=$?
 		say "  节点 $_p0_n 停服务与删单元：退 $_p0_rc"
 		_p0_rc=0
-		if [ "$PURGE" = 1 ]; then
-			ssh_node "$_p0_n" 'rm -rf /root/.nodeferry; true' >>"$RUN_DIR/p0-ssh-stop-$_p0_n.out" 2>&1 || _p0_rc=$?
-		else
-			ssh_node "$_p0_n" "mv /root/.nodeferry /root/.nodeferry.bak-$RUN_ID 2>/dev/null; true" >>"$RUN_DIR/p0-ssh-stop-$_p0_n.out" 2>&1 || _p0_rc=$?
-		fi
-		say "  节点 $_p0_n 清理目录：退 $_p0_rc（0 = 已清或本来就没有）"
+		ssh_node "$_p0_n" 'rm -rf /root/.nodeferry; true' >>"$RUN_DIR/p0-ssh-stop-$_p0_n.out" 2>&1 || _p0_rc=$?
+		say "  节点 $_p0_n 删除目录：退 $_p0_rc（0 = 已删或本来就没有）"
 	done
 	run_step p0 baseline-recorded 0 -- test -s "$BASELINE"
 	manual_step p0 old-mechanisms "确认执行机与节点上没有第二套动这批机器的机制（旧 crontab / 旧守护进程），有则先停掉再继续"
@@ -970,7 +984,7 @@ phase_p0() {
 install_and_enroll() {
 	_ie_phase=$1
 	_ie_src=$2
-	_ie_stage=/root/nf-stage-$_ie_phase
+	_ie_stage=$STAGE_ROOT/$_ie_phase
 	run_step "$_ie_phase" stage-binary 0 -- stage_bin "$_ie_src" "$_ie_stage"
 	run_step "$_ie_phase" install-binary 0 -- sh "$_ie_stage/install.sh" install
 	run_step "$_ie_phase" version 0 -- "$NF" version
@@ -1031,7 +1045,7 @@ phase_p1_prev() {
 # ---------------------------------------------------------------------------
 phase_p2_upgrade() {
 	hdr "P2 升级（待测版替换上一发布版）"
-	_p2_stage=/root/nf-stage-p2
+	_p2_stage=$STAGE_ROOT/p2
 	_p2_old=$("$NF" version 2>/dev/null | head -1 | awk '{print $2}')
 	_p2_new=
 

@@ -448,7 +448,7 @@ func TestNoSecondMechanism(t *testing.T) {
 // 会渲染成 `--detach nodeferry status --batch <id>   提交后返回…`——类型位置变成一句话，
 // 读起来像参数要带个值，实际它是 bool。
 //
-// 这条不是凭空想的：2026-11-14 的真机验收（docs/refactor/acceptance-record-live.md）
+// 这条不是凭空想的：2026-11-14 的真机验收（docs/acceptance/records/0.6.1-live.md）
 // 在 `nodeferry move --help` 上直接看到了这个渲染，才回头补的这条测试。
 func TestNoFlagUsageIsHijackedByBackticks(t *testing.T) {
 	root := NewApp().NewRootCmd()

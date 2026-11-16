@@ -94,7 +94,7 @@
 
 | 片 | 内容 | 出口条件 |
 |---|---|---|
-| 切片1 最小可下发 | hub 常驻进程与 mTLS 监听（启动自检端口合法性与占用）· 六个 RPC 的**服务端**（`Hello` 版本协商 / `Heartbeat` / `Enroll` / `Renew` / `ActionChannel` / `ReportState`）· 连接准入（`rolecfg.Identity.CanAccept`）· 入网在线签发与 enrollment token 签发 · 在线视图 · 提交面服务端与单动作下发 | [验收 runbook](agent-acceptance-runbook.md) §0 全过，且 `facts` 能经提交面下发到一台真机并取回结果（**其余五个动作的参数装配属切片2**，理由见下一条） |
+| 切片1 最小可下发 | hub 常驻进程与 mTLS 监听（启动自检端口合法性与占用）· 六个 RPC 的**服务端**（`Hello` 版本协商 / `Heartbeat` / `Enroll` / `Renew` / `ActionChannel` / `ReportState`）· 连接准入（`rolecfg.Identity.CanAccept`）· 入网在线签发与 enrollment token 签发 · 在线视图 · 提交面服务端与单动作下发 | [验收 runbook](../acceptance/agent-runbook.md) §0 全过，且 `facts` 能经提交面下发到一台真机并取回结果（**其余五个动作的参数装配属切片2**，理由见下一条） |
 | 切片2 批次与护栏 | 就绪核对（清单 → 地址 + `machine-id`）· `Locate` 决策接线 · 并发（`prep` / `cutover` 两个信号量）· 熔断 · 冷却 · 限速 · 异步验收 · 断连对账 · 决策类审计 · 只读 Pod 现取运行时配置 · bootstrap token API 化 | fake agent 下跑通完整批次（含并发/熔断/冷却的确定性用例） |
 **为什么必须切成两片**：U3 的真机验收卡在切片1，而切片2 的护栏参数只有真机数字才能调；把两者绑成一坨，等于让"能下发"这件事被护栏的实现细节拖住。
 
@@ -143,7 +143,7 @@
 | 项 | 内容 |
 |---|---|
 | 拥有 | `facts` / `prep` / `cutover` / `join` / `verify` / `reset` · 本地门禁 · 本地判据与收尾权 · 断连续跑与本地落盘 · 带外 `recover` |
-| 完成态 | **代码收口**（已达成）：每动作单测（78 个用例）+ 零 shell（不生成也不执行脚本、不 `sh -c`）。**真机验收**（未达成）：按[验收 runbook](agent-acceptance-runbook.md) 每动作各跑一次 + 一轮端到端——**前提是 U2 切片1 能把动作下发下来**，判据取节点本地事实与目标集群 API 结果 |
+| 完成态 | **代码收口**（已达成）：每动作单测（78 个用例）+ 零 shell（不生成也不执行脚本、不 `sh -c`）。**真机验收**（未达成）：按[验收 runbook](../acceptance/agent-runbook.md) 每动作各跑一次 + 一轮端到端——**前提是 U2 切片1 能把动作下发下来**，判据取节点本地事实与目标集群 API 结果 |
 | 依赖 | U1 |
 
 **本单元是工作量大头，也是真机验证的集中点。** 动作按 Go 原生化实现；`recover` 复用同一份动作代码，不是第二套逻辑。
@@ -167,7 +167,7 @@
 hub 侧 staging 与 agent 侧动作必须落在同一目录，否则 facts 分区/verify 镜像/join 凭据会**静默**对不上。
 三处"同一规则两份实现"已合并（指纹归一化进 `nodefacts`，截断/列表/权限位进 `actions.go` 共享工具）。
 **U3 代码到此收口**：`make ci` 全绿（含 `-race`、docs-check、build），六个动作零 shell（不生成也不
-执行脚本、不 `sh -c`）。**剩余**：真机验收按[验收 runbook](agent-acceptance-runbook.md)执行——它需要
+执行脚本、不 `sh -c`）。**剩余**：真机验收按[验收 runbook](../acceptance/agent-runbook.md)执行——它需要
 U2 能把动作下发下来，判据全部取节点本地事实与目标集群 API 结果，**不做新旧通道对照**。
 ### U4 move
 
@@ -197,7 +197,7 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
             └──> U4 ──────────────────────┘
 ```
 
-**关键路径是 `U0 → U1 → U2(切片1) → U3 真机验收 → U5`。**（2026-11-17 修订：原写 `U0 → U1 → U3 → U5`，与 U3 的完成态"真机各跑一次"及[验收 runbook](agent-acceptance-runbook.md) §0 的前提"U2 已能把动作下发"矛盾——改节点的权力全在 agent 上、动作只从 `ActionChannel` 来，U2 不立项则 U3 一步都跑不了；计划 §10 第一条正是为这种情况写的。）U2 与 U3 的**代码**在 U1 冻结后并行；U4 另需提交面契约（[本机提交面](contract-submit.md)）与 U2 的服务端，**不再是"几乎立刻可收口"**；**U5 另需 U2 与 U4 完成**（见 §4 的 U5 依赖行）。
+**关键路径是 `U0 → U1 → U2(切片1) → U3 真机验收 → U5`。**（2026-11-17 修订：原写 `U0 → U1 → U3 → U5`，与 U3 的完成态"真机各跑一次"及[验收 runbook](../acceptance/agent-runbook.md) §0 的前提"U2 已能把动作下发"矛盾——改节点的权力全在 agent 上、动作只从 `ActionChannel` 来，U2 不立项则 U3 一步都跑不了；计划 §10 第一条正是为这种情况写的。）U2 与 U3 的**代码**在 U1 冻结后并行；U4 另需提交面契约（[本机提交面](contract-submit.md)）与 U2 的服务端，**不再是"几乎立刻可收口"**；**U5 另需 U2 与 U4 完成**（见 §4 的 U5 依赖行）。
 
 ## 6. 横切功能归属
 
@@ -271,7 +271,7 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 | S0 基线 | W=19.9s 时 C=50 得 200 秒 ≤ 600 秒 | 已满足 | 已并入方案 §1，不单独测 |
 | S1 控制面去 SSH | 控制面 SSH 调用点逐条归零 + 旧路径回归测试全通过 | 完成 | token 走 API、CA 指纹离线、containerd 现取现发都落在 `internal/cluster` |
 | S2 `NodeChannel` + agent 最小版 | agent 版 facts 与节点本地事实一致（真机核对） | 完成 | 记录 §1/§3/§6 |
-| S3 agent 承接三个动作 | **GPU 节点真机往返一致（按实际资源 2 台）** + token TTL 内自愈 | 完成 | 两台 8×RTX 4090 节点在 `maas` / `mlops` 之间双向往返，GPU 容量跟着走（8 → 0 → 8 → 8）、`prep` 不抹 nvidia 注入、带外 `recover` 拿到了一次“从窗口走到全绿”（[记录](acceptance-record-live.md) §14）；三个动作本身的真机证据见记录 §3–§9 |
+| S3 agent 承接三个动作 | **GPU 节点真机往返一致（按实际资源 2 台）** + token TTL 内自愈 | 完成 | 两台 8×RTX 4090 节点在 `maas` / `mlops` 之间双向往返，GPU 容量跟着走（8 → 0 → 8 → 8）、`prep` 不抹 nvidia 注入、带外 `recover` 拿到了一次“从窗口走到全绿”（[记录](../acceptance/records/0.6.1-live.md) §14）；三个动作本身的真机证据见记录 §3–§9 |
 | S4 流水线/护栏 + 生产化部署 | 并发 5 → 20 → 50 → 100 逐档压测通过；agent 通道成为默认传输 | 部分 | 代码与护栏全部落地、agent 通道是**唯一**通道、5 台并发实测通过；**20/50/100 档没有测量**；hub 的 systemd 托管只有 [runbook](../runbook.md) §0.4 示例（`install.sh` 明确不写 systemd），原出口里的"定时任务依赖"随 U5 删掉 cron 版定时摆渡而作废 |
 | S5 500 台 | 端到端（同步验收）≤ 10 分钟 | 未做 | 本文 §9 明说"不追求 500 台真机，可用脚本构造"，但**那个预演脚本不存在**，因此连近似测量也没有 |
 
@@ -282,11 +282,11 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 | # | 缺口 | 性质 | 补法 |
 | --- | --- | --- | --- |
 | 1 | **目标集群版本类判据**：与目标 apiserver 的版本比较、kubelet skew（≤3 个 minor）、"节点 kubeadm 旧于目标集群 kubeadm" | **功能缺口**（旧实现是 SSH 读控制面 `admin.conf` 顺带取版本，那条通路已随 U5 删除；`internal/gate/versions.go` 只有节点侧那一半） | hub 从目标集群 API 读版本后传进门禁（不在节点侧留"自己连过去读"的近路） |
-| 2 | **GPU 风险没接进报告**：两条集群侧查询（`GPUProviderDaemonSets()` / `GPUCapacityNodes()`）已实现，但没接进决策拍报告 | **功能缺口**（`move` 不打印 GPU 风险，要靠人按表核对） | 接线时一并给出“WARN 落在哪条报告字段”的契约——`ReportNode` 目前没有 `warnings` 字段。本轮已在真机上确认这条风险的实际表现：目标集群有 GPU 供给方时容量会回来、没有时不会（[记录](acceptance-record-live.md) §14.1） |
+| 2 | **GPU 风险没接进报告**：两条集群侧查询（`GPUProviderDaemonSets()` / `GPUCapacityNodes()`）已实现，但没接进决策拍报告 | **功能缺口**（`move` 不打印 GPU 风险，要靠人按表核对） | 接线时一并给出“WARN 落在哪条报告字段”的契约——`ReportNode` 目前没有 `warnings` 字段。本轮已在真机上确认这条风险的实际表现：目标集群有 GPU 供给方时容量会回来、没有时不会（[记录](../acceptance/records/0.6.1-live.md) §14.1） |
 | 3 | 内核模块判据只在人工核对清单里 | 范围界定（加载模块会改内核状态，不进只读采集） | 不补，保持人工 |
 | 4 | 协调器层（`ferryctl`）"什么时候搬、搬哪几台" | 未来工作（批次清单是唯一入口格式） | 另立项 |
 
-另有三段验收**未跑**（记录 §10 自列，都是需要额外窗口的破坏性反例，不是能力缺口）：`registryMirror` 反例、备份回滚演练、多控制面部分不可用。原来记在 §10 的“§2.3 GPU 检查 = 不适用”已在第二轮补跑（[记录](acceptance-record-live.md) §14）；那里剩下的 GPU 空白只有“目标集群没有 GPU 供给方”这一格。
+另有三段验收**未跑**（记录 §10 自列，都是需要额外窗口的破坏性反例，不是能力缺口）：`registryMirror` 反例、备份回滚演练、多控制面部分不可用。原来记在 §10 的“§2.3 GPU 检查 = 不适用”已在第二轮补跑（[记录](../acceptance/records/0.6.1-live.md) §14）；那里剩下的 GPU 空白只有“目标集群没有 GPU 供给方”这一格。
 
 **末行：SSH 残留的三处核对（U5 的"无残留"判据）——只覆盖业务面**——源码（`internal/move` 与 `internal/sshx` 已删、`internal/hub` 与 `internal/agent` 无 `exec ssh/scp` 调用）、脚本（`install.sh` / `bin/rehearse.sh` 无 ssh/scp）、文档（`docs/ferry/`、`docs/how-it-works.svg` 已删，`docs/verification.md` 已移入 `docs/archive/`）。旧命令面的缺席有测试钉着：`ssh:` 配置段必须被拒、旧命令名不再注册。**2026-11 起**这条判据只针对业务面：生命周期管理按[设计稿](design-lifecycle-ssh.md)重新引入 SSH（见 §12），落点单独成包，业务面仍不得出现 SSH。
 

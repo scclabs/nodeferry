@@ -119,7 +119,7 @@
 | prep 不跑门禁 | prep 修的就是门禁查的项 | 坏机器不会被 prep 自己挡住；hub 侧的门禁仍在 cutover 前 |
 | verify 的 `OK=false` 不返回 error | "不通过"是给 hub 的数据 | 调用方必须自己看 `Checks`，不能把 `err == nil` 当通过 |
 
-## 4. 真机验收要盯的点（已展开为[验收 runbook](agent-acceptance-runbook.md)）
+## 4. 真机验收要盯的点（已展开为[验收 runbook](../acceptance/agent-runbook.md)）
 
 1. prep 之后 `Env.SwapOn==0`、sysctl 十项达标、`containerd` 只重启一次（没改就不重启）；
 2. GPU 节点的 `/etc/containerd/config.toml` 里 nvidia 段与 `conf.d` 注入**仍在**（这是旧脚本会抹掉的地方）；

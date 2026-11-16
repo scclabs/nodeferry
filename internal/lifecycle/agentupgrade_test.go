@@ -170,7 +170,7 @@ func TestAgentUpgradeLocalReportsRestartFailureWithBackup(t *testing.T) {
 	if !strings.Contains(err.Error(), res.Backup) {
 		t.Errorf("错误里要写清回滚点在哪：%v", err)
 	}
-	if s := stepWith(res.Steps, "重启服务"); s == nil || s.State != StepFailed {
+	if s := stepWith(res.Steps, "restart service"); s == nil || s.State != StepFailed {
 		t.Errorf("步骤里要有失败的重启：%+v", res.Steps)
 	}
 }

@@ -93,7 +93,7 @@ func (h LocalHub) Enroll(machineID, name string) (bool, error) {
 		return false, nil
 	}
 	if err := loaded.Config.Validate(); err != nil {
-		return false, fmt.Errorf("登记 %s 之后的配置过不了校验: %w", machineID, err)
+		return false, fmt.Errorf("config fails validation after enrolling %s: %w", machineID, err)
 	}
 	if err := loaded.Config.Save(loaded.Path); err != nil {
 		return false, err
@@ -118,7 +118,7 @@ func (h LocalHub) Revoke(machineID string) (bool, error) {
 		return false, nil
 	}
 	if err := loaded.Config.Validate(); err != nil {
-		return false, fmt.Errorf("撤销 %s 之后的配置过不了校验: %w", machineID, err)
+		return false, fmt.Errorf("config fails validation after revoking %s: %w", machineID, err)
 	}
 	if err := loaded.Config.Save(loaded.Path); err != nil {
 		return false, err
@@ -157,10 +157,10 @@ func (h LocalHub) EnsureToken(machineID string) ([]byte, error) {
 func (h LocalHub) Restart(ctx context.Context) error {
 	run := h.run()
 	if ok, why := systemdAvailable(ctx, run); !ok {
-		return fmt.Errorf("需要重启一次 hub 才能让新登记的 machine-id 生效（hub 没有配置热重载），但%w。请手工重启后再重跑", errors.New(why))
+		return fmt.Errorf("a hub restart is needed for the newly enrolled machine-id to take effect (the hub has no config hot-reload), but %w. Restart it by hand, then rerun", errors.New(why))
 	}
 	if _, err := run.Run(ctx, systemd.Restart(systemd.HubUnit)); err != nil {
-		return fmt.Errorf("重启 hub 失败（新登记的 machine-id 还没生效）: %w", err)
+		return fmt.Errorf("hub restart failed (the newly enrolled machine-id is not in effect yet): %w", err)
 	}
 	sock := ""
 	if loaded, err := rolecfg.LoadHub(rolecfg.Options{SkipValidate: true}); err == nil && strings.TrimSpace(loaded.Config.Socket) != "" {
@@ -175,7 +175,7 @@ func (h LocalHub) Restart(ctx context.Context) error {
 		// 重启命令成功了但提交面没回来：按契约这是**连不上 hub**（退 4），不是“节点上执行失败”。
 		// 处置也不同：要去看的是 hub 进程与它的监听，而节点侧什么都还没开始装。
 		return exitcode.Wrap(exitcode.HubUnreachable,
-			fmt.Errorf("重启后 hub 的提交面还没回来（hub 没有监听 %s）：本次没有节点开始安装，先看 hub: %w", sock, err))
+			fmt.Errorf("after restart the hub submit surface is not back (hub is not listening on %s): no node started installing this time; check the hub first: %w", sock, err))
 	}
 	return nil
 }
@@ -265,7 +265,7 @@ func (r *InstallResult) Changed() bool {
 // AgentInstall 执行一次（批量）节点安装。
 func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	if len(opts.Targets) == 0 {
-		return nil, errors.New("agent install 需要至少一个 --node 或一份 --from-file 清单")
+		return nil, errors.New("agent install needs at least one --node or a --from-file list")
 	}
 	sshOpts := opts.SSH
 	for _, t := range opts.Targets {
@@ -273,7 +273,7 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 			return nil, err
 		}
 	}
-	res := &InstallResult{DryRun: opts.DryRun, Target: hostnameOr("(未知主机)")}
+	res := &InstallResult{DryRun: opts.DryRun, Target: hostnameOr("(unknown host)")}
 	started := time.Now()
 	for _, t := range opts.Targets {
 		// Started 在开工前就定下：逐台报告里的 startedAt 要能对得上“这次命令什么时候开始碰这台”，
@@ -294,10 +294,10 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 		for i := range res.Nodes {
 			n := &res.Nodes[i]
 			n.Steps = append(n.Steps,
-				Step{Name: "推二进制并探测", State: StepSkipped, Reason: "dry-run：不碰节点"},
-				Step{Name: "登记 machine-id 并重启 hub", State: StepSkipped, Reason: "dry-run：只登记本轮探测到的机器，然后一批重启一次"},
-				Step{Name: "投放入网凭据并安装", State: StepSkipped, Reason: fmt.Sprintf("dry-run：推 %s，节点本机执行 agent install --local（hub=%s）", systemd.BinaryName, addr)},
-				Step{Name: "接入自检", State: StepSkipped, Reason: "dry-run"},
+				Step{Name: "push binary and probe", State: StepSkipped, Reason: "dry-run: node untouched"},
+				Step{Name: "enroll machine-id and restart hub", State: StepSkipped, Reason: "dry-run: enrolls only the machines probed this round, then restarts the hub once"},
+				Step{Name: "deliver enrollment credential and install", State: StepSkipped, Reason: fmt.Sprintf("dry-run: push %s, run agent install --local on the node (hub=%s)", systemd.BinaryName, addr)},
+				Step{Name: "enrollment self-check", State: StepSkipped, Reason: "dry-run"},
 			)
 		}
 		return res, nil
@@ -307,7 +307,7 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 	if self == "" {
 		exe, err := os.Executable()
 		if err != nil {
-			return res, fmt.Errorf("取当前二进制路径失败（要把它推给节点）: %w", err)
+			return res, fmt.Errorf("failed to get the current binary path (needed to push it to the node): %w", err)
 		}
 		self = exe
 	}
@@ -417,10 +417,10 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 	}
 	got, _, _ := strings.Cut(strings.TrimSpace(out), " ")
 	if !strings.EqualFold(strings.TrimSpace(got), localFP) {
-		return Probe{}, fmt.Errorf("推到节点 %s 的二进制与执行机上的不一致（节点侧 sha256 %s，执行机 %s）：传输被截断或中途被改动，拒绝执行它",
+		return Probe{}, fmt.Errorf("binary pushed to node %s differs from the exec host copy (node sha256 %s, exec host %s): transfer was truncated or changed in transit; refusing to run it",
 			n.Host, strings.TrimSpace(got), localFP)
 	}
-	n.Steps = append(n.Steps, Step{Name: "推送二进制并校验 sha256", State: StepDone, Reason: tmp})
+	n.Steps = append(n.Steps, Step{Name: "push binary and verify sha256", State: StepDone, Reason: tmp})
 	out, err = sess.Run(ctx, []string{tmp, "agent", "install", "--local", "--dry-run"})
 	if err != nil {
 		return Probe{}, err
@@ -429,8 +429,8 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 	if err != nil {
 		return Probe{}, err
 	}
-	n.Steps = append(n.Steps, Step{Name: "探测节点现状", State: StepDone,
-		Reason: fmt.Sprintf("machine-id %s；已装 %v、已入网 %v、单元 %s", p.MachineID, p.Installed, p.Enrolled, p.Unit)})
+	n.Steps = append(n.Steps, Step{Name: "probe node state", State: StepDone,
+		Reason: fmt.Sprintf("machine-id %s; installed %v, enrolled %v, unit %s", p.MachineID, p.Installed, p.Enrolled, p.Unit)})
 	return p, nil
 }
 
@@ -448,19 +448,19 @@ func installNodeRemote(ctx context.Context, sess NodeSession, tmp string, token 
 	// 它要说清"做了什么、现在是什么样"，明细在节点侧那条命令的输出里。
 	// 节点侧自己报的 changed 决定这句话：说"已是最新"还是"装了什么"。
 	// （执行机看不到节点上的文件，凭猜测写"已就位"会在重跑时骗人。）
-	installed := "二进制、凭据、agent.yaml、单元已就位"
+	installed := "binary, credential, agent.yaml and unit in place"
 	if p.Changed != nil && !*p.Changed {
-		installed = "节点侧已是最新（未改动）"
+		installed = "already latest on the node (unchanged)"
 	} else if p.Changed == nil {
-		installed = "二进制、凭据、agent.yaml、单元已就位（节点未报改动标志）"
+		installed = "binary, credential, agent.yaml and unit in place (node reported no change flag)"
 	}
 	steps := []Step{
-		{Name: "登记 machine-id", State: StepDone, Reason: p.MachineID},
-		{Name: "安装到节点本机", State: StepDone,
-			Reason: fmt.Sprintf("%s；服务 %s", installed, p.Unit)},
+		{Name: "enroll machine-id", State: StepDone, Reason: p.MachineID},
+		{Name: "install on the node", State: StepDone,
+			Reason: fmt.Sprintf("%s; service %s", installed, p.Unit)},
 	}
 	if p.Enrolled {
-		steps = append(steps, Step{Name: "接入自检", State: StepDone, Reason: "节点已有客户端证书：入网成功"})
+		steps = append(steps, Step{Name: "enrollment self-check", State: StepDone, Reason: "node already has a client certificate: enrollment succeeded"})
 	}
 	return &LocalResult{MachineID: p.MachineID, Enrolled: p.Enrolled, Service: p.Unit, Probe: p, Steps: steps}, nil
 }

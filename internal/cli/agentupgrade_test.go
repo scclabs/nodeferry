@@ -82,7 +82,7 @@ func TestUpgradeReportKeepsRollbackPoint(t *testing.T) {
 				Host: "cn-1", MachineID: "0123456789abcdef0123456789abcdef",
 				Installed: true, Changed: true, Backup: backup, Unit: lifecycle.UnitActive,
 				Started: started, Finished: time.Now(),
-				Steps: []lifecycle.Step{{Name: "替换二进制", State: lifecycle.StepDone, Reason: backup}},
+				Steps: []lifecycle.Step{{Name: "replace binary", State: lifecycle.StepDone, Reason: backup}},
 			},
 			{Host: "cn-2", Unreachable: true, Err: errors.New("ssh: no route to host"), Started: started, Finished: time.Now()},
 			{Host: "cn-3", Installed: true, Changed: false, Unit: lifecycle.UnitActive, Started: started, Finished: time.Now()},
@@ -104,7 +104,7 @@ func TestUpgradeReportKeepsRollbackPoint(t *testing.T) {
 	if rep.Operations[2].Result != lifecycle.StepDone || rep.Operations[2].Reason == "" {
 		t.Errorf("“已是最新”也要在报告里说清：%+v", rep.Operations[2])
 	}
-	if len(rep.Operations[0].Steps) != 1 || rep.Operations[0].Steps[0].Name != "替换二进制" {
+	if len(rep.Operations[0].Steps) != 1 || rep.Operations[0].Steps[0].Name != "replace binary" {
 		t.Errorf("步骤要带进报告：%+v", rep.Operations[0].Steps)
 	}
 }

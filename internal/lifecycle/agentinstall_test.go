@@ -255,11 +255,11 @@ func TestAgentInstallReportsNodeSideChanged(t *testing.T) {
 	}
 	var found bool
 	for _, st := range res.Nodes[0].Steps {
-		if st.Name != "安装到节点本机" {
+		if st.Name != "install on the node" {
 			continue
 		}
 		found = true
-		if !strings.Contains(st.Reason, "未改动") {
+		if !strings.Contains(st.Reason, "unchanged") {
 			t.Errorf("节点说没改动时这一步要说实话，得到 %q", st.Reason)
 		}
 	}

@@ -341,7 +341,7 @@ func TestAgentInstallLocalSelfCheckFailureFailsInstall(t *testing.T) {
 	if err == nil {
 		t.Fatal("接入自检失败必须让整条命令失败：装完却连不上等于没装好")
 	}
-	if !strings.Contains(err.Error(), "接入自检失败") {
+	if !strings.Contains(err.Error(), "enrollment self-check failed") {
 		t.Errorf("错误文本要指出是哪一步：%v", err)
 	}
 }

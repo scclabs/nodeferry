@@ -67,13 +67,13 @@ func TestAgentDoctorLocalHealthyNode(t *testing.T) {
 	if res.MachineID != f.machineID {
 		t.Errorf("machine-id 应当是本机的那一份：want %s got %s", f.machineID, res.MachineID)
 	}
-	for _, name := range []string{"机器身份", "配置", "项目根", "入网凭据", "agent 私钥", "服务"} {
+	for _, name := range []string{"machine identity", "config", "project root", "enrollment credential", "agent private key", "service"} {
 		if _, ok := checkState(res, name); !ok {
 			t.Errorf("缺了检查项 %q：%s", name, res.Text())
 		}
 	}
 	// 服务在跑：接入自检必须是 skip（不是 ok）——把没查的东西说成好的最误事。
-	if state, ok := checkState(res, "接入自检"); !ok || state != StepSkipped {
+	if state, ok := checkState(res, "enrollment self-check"); !ok || state != StepSkipped {
 		t.Errorf("服务在跑时接入自检应当记 skip，得到 %q（%s）", state, res.Text())
 	}
 	if !strings.Contains(res.Text(), "skip") {
@@ -94,7 +94,7 @@ func TestAgentDoctorLocalFindsLoosePermissions(t *testing.T) {
 	if !res.Failed() {
 		t.Fatal("凭据是 0644（同机任何用户都能拿走身份）必须报问题")
 	}
-	state, ok := checkState(res, "入网凭据")
+	state, ok := checkState(res, "enrollment credential")
 	if !ok || state != StepFailed {
 		t.Errorf("入网凭据那一项应当失败，得到 %q", state)
 	}
@@ -112,10 +112,10 @@ func TestAgentDoctorLocalAcceptsCertModeButNotLooseKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("体检失败: %v", err)
 	}
-	if state, _ := checkState(res, "agent 证书"); state != StepDone {
+	if state, _ := checkState(res, "agent certificate"); state != StepDone {
 		t.Errorf("证书 0644 是正常的，不该报问题，得到 %q（%s）", state, res.Text())
 	}
-	if state, _ := checkState(res, "agent 私钥"); state != StepDone {
+	if state, _ := checkState(res, "agent private key"); state != StepDone {
 		t.Errorf("私钥 0600 应当通过，得到 %q", state)
 	}
 
@@ -127,7 +127,7 @@ func TestAgentDoctorLocalAcceptsCertModeButNotLooseKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("体检失败: %v", err)
 	}
-	state, ok := checkState(res, "agent 私钥")
+	state, ok := checkState(res, "agent private key")
 	if !ok || state != StepFailed {
 		t.Errorf("私钥 0644 必须报问题（那才是能冒用身份的钥匙），得到 %q（%s）", state, res.Text())
 	}
@@ -140,10 +140,10 @@ func TestAgentDoctorLocalRunsSelfCheckWhenServiceStopped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("体检失败: %v", err)
 	}
-	if state, _ := checkState(res, "服务"); state != StepFailed {
+	if state, _ := checkState(res, "service"); state != StepFailed {
 		t.Errorf("服务没在跑应当报问题，得到 %q", state)
 	}
-	if state, _ := checkState(res, "接入自检"); state != StepDone {
+	if state, _ := checkState(res, "enrollment self-check"); state != StepDone {
 		t.Errorf("服务没在跑时应当真的连一次 hub（记 done），得到 %q（%s）", state, res.Text())
 	}
 	if !stopped.has(f.doctorOpts(stopped).SelfPath, "agent", "run") {
@@ -162,7 +162,7 @@ func TestAgentDoctorLocalMissingBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("体检失败: %v", err)
 	}
-	if state, _ := checkState(res, "接入自检"); state != StepFailed {
+	if state, _ := checkState(res, "enrollment self-check"); state != StepFailed {
 		t.Errorf("找不到二进制应当报问题，得到 %q", state)
 	}
 }
@@ -175,14 +175,14 @@ func TestParseDoctorLocalRejectsBrokenOutput(t *testing.T) {
 		{"空输出", ""},
 		{"不是 JSON", "体检通过，一切正常\n"},
 		{"没有检查项", `{"machineId":"0123456789abcdef0123456789abcdef","checks":[]}`},
-		{"状态不认识", `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"服务","state":"maybe"}]}`},
+		{"状态不认识", `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"service","state":"maybe"}]}`},
 	}
 	for _, c := range cases {
 		if _, err := ParseDoctorLocal(c.in); err == nil {
 			t.Errorf("%s：应当报错，但通过了", c.name)
 		}
 	}
-	ok := `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"服务","state":"failed","reason":"没在跑"}]}`
+	ok := `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"service","state":"failed","reason":"not running"}]}`
 	parsed, err := ParseDoctorLocal(ok)
 	if err != nil {
 		t.Fatalf("合法结论应当解析成功: %v", err)
@@ -196,8 +196,8 @@ func TestDoctorLocalJSONRoundTrip(t *testing.T) {
 	src := &DoctorLocal{
 		MachineID: "0123456789abcdef0123456789abcdef",
 		Checks: []Check{
-			{Name: "服务", State: StepDone, Reason: "在跑"},
-			{Name: "接入自检", State: StepSkipped, Reason: "服务在跑"},
+			{Name: "service", State: StepDone, Reason: "running"},
+			{Name: "enrollment self-check", State: StepSkipped, Reason: "service running"},
 		},
 	}
 	out, err := src.JSON()
@@ -208,7 +208,7 @@ func TestDoctorLocalJSONRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.Checks) != 2 || parsed.Checks[0].Name != "服务" || parsed.Checks[1].State != StepSkipped {
+	if len(parsed.Checks) != 2 || parsed.Checks[0].Name != "service" || parsed.Checks[1].State != StepSkipped {
 		t.Errorf("往返不一致：%+v", parsed)
 	}
 }
@@ -256,7 +256,7 @@ func (n *doctorNode) ran(prefix ...string) bool {
 }
 
 func TestAgentDoctorParsesRemoteChecks(t *testing.T) {
-	node := &doctorNode{out: `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"服务","state":"done","reason":"在跑"}]}` + "\n"}
+	node := &doctorNode{out: `{"machineId":"0123456789abcdef0123456789abcdef","checks":[{"name":"service","state":"done","reason":"running"}]}` + "\n"}
 	res, err := AgentDoctor(context.Background(), DoctorRunOptions{
 		Targets:    []string{"cn-1"},
 		NodeBinary: "/root/.nodeferry/bin/nodeferry",

@@ -99,24 +99,24 @@ func ParseUpgradeLocal(out string) (UpgradeLocal, error) {
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
-			return UpgradeLocal{}, fmt.Errorf("节点侧输出了无法解析的一行 %q：期望 `键=值`（这一般是版本不一致——执行机与节点上的二进制不是同一份）", line)
+			return UpgradeLocal{}, fmt.Errorf("node printed an unparseable line %q: expected `key=value` (usually a version mismatch: the exec host and node binaries are not the same build)", line)
 		}
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 		if seen[key] {
-			return UpgradeLocal{}, fmt.Errorf("节点侧输出里 %q 出现了两次：无法确定该用哪一个", key)
+			return UpgradeLocal{}, fmt.Errorf("node output has %q twice: cannot tell which one to use", key)
 		}
 		seen[key] = true
 		switch key {
 		case upgradeKeyMachineID:
 			id, err := identity.CanonicalMachineID(value)
 			if err != nil {
-				return UpgradeLocal{}, fmt.Errorf("节点侧报的 machine-id 不可用: %w", err)
+				return UpgradeLocal{}, fmt.Errorf("machine-id reported by the node is not usable: %w", err)
 			}
 			u.MachineID = id
 		case upgradeKeyInstalled, upgradeKeyChanged:
 			b, err := strconv.ParseBool(value)
 			if err != nil {
-				return UpgradeLocal{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+				return UpgradeLocal{}, fmt.Errorf("node %s value %q is not a boolean: %w", key, value, err)
 			}
 			if key == upgradeKeyInstalled {
 				u.Installed = b
@@ -134,16 +134,16 @@ func ParseUpgradeLocal(out string) (UpgradeLocal, error) {
 			case UnitActive, UnitInactive, UnitAbsent, UnitUnknown:
 				u.Unit = value
 			default:
-				return UpgradeLocal{}, fmt.Errorf("节点侧 %s 的值 %q 不是 %s / %s / %s / %s 之一",
+				return UpgradeLocal{}, fmt.Errorf("node %s value %q is not one of %s / %s / %s / %s",
 					key, value, UnitActive, UnitInactive, UnitAbsent, UnitUnknown)
 			}
 		default:
-			return UpgradeLocal{}, fmt.Errorf("节点侧输出了未知的键 %q：执行机与节点上的二进制版本不一致（不能忽略它——静默忽略未知键会让“少看了一件事”看起来像“一切正常”）", key)
+			return UpgradeLocal{}, fmt.Errorf("node printed unknown key %q: exec host and node binary versions differ (do not ignore it: silently skipping unknown keys makes \"one thing unchecked\" look like \"all fine\")", key)
 		}
 	}
 	for _, k := range []string{upgradeKeyMachineID, upgradeKeyInstalled, upgradeKeyChanged, upgradeKeyBackup, upgradeKeyBinaryPath, upgradeKeyUnit} {
 		if !seen[k] {
-			return UpgradeLocal{}, fmt.Errorf("节点侧输出里缺 %q：这台机器上的 nodeferry 版本可能比执行机旧", k)
+			return UpgradeLocal{}, fmt.Errorf("node output is missing %q: the nodeferry on this machine may be older than the exec host", k)
 		}
 	}
 	return u, nil
@@ -182,19 +182,19 @@ func AgentUpgradeLocal(ctx context.Context, opts UpgradeOptions) (*UpgradeLocal,
 	res.MachineID = machineID
 	res.Installed = fileExists(res.BinaryPath)
 	if !res.Installed {
-		return res, fmt.Errorf("这台机器上还没有 nodeferry（%s 不存在）：upgrade 只换已装的那一份，"+
-			"全新机器用 `agent install --node <地址>`", res.BinaryPath)
+		return res, fmt.Errorf("nodeferry is not installed on this machine (%s does not exist): upgrade only replaces an existing install; "+
+			"on a fresh machine use `agent install --node <address>`", res.BinaryPath)
 	}
 	before := unitState(ctx, run, filepath.Join(unitDir, systemd.AgentUnit), systemd.AgentUnit)
-	res.Steps = append(res.Steps, Step{Name: "探测现状", State: StepDone,
-		Reason: fmt.Sprintf("machine-id %s；已装 %s；单元 %s", shortMachineID(machineID), res.BinaryPath, before)})
+	res.Steps = append(res.Steps, Step{Name: "probe current state", State: StepDone,
+		Reason: fmt.Sprintf("machine-id %s; installed %s; unit %s", shortMachineID(machineID), res.BinaryPath, before)})
 
 	// ② 取新二进制：默认就是"正在跑的这一份"（执行机推过来的）。
 	self := opts.SelfPath
 	if self == "" {
 		exe, err := os.Executable()
 		if err != nil {
-			return res, fmt.Errorf("取当前二进制路径失败: %w", err)
+			return res, fmt.Errorf("failed to get the current binary path: %w", err)
 		}
 		self = exe
 	}
@@ -205,13 +205,13 @@ func AgentUpgradeLocal(ctx context.Context, opts UpgradeOptions) (*UpgradeLocal,
 	res.Changed = changed
 	if changed {
 		res.Backup = res.BinaryPath + payload.BackupSuffix
-		res.Steps = append(res.Steps, Step{Name: "替换二进制", State: StepDone,
-			Reason: fmt.Sprintf("%s（旧版备份为 %s；回滚是人的决定，工具不自动回滚）", res.BinaryPath, res.Backup)})
+		res.Steps = append(res.Steps, Step{Name: "replace binary", State: StepDone,
+			Reason: fmt.Sprintf("%s (previous version backed up as %s; rollback is an operator decision, the tool never rolls back automatically)", res.BinaryPath, res.Backup)})
 	} else {
 		// 幂等：内容一致就**不换 inode、不重启服务**——正在跑的 agent 还开着那个文件，
 		// 而"重跑一次升级"最常见的原因就是"我不确定它升没升"，此时重启是纯粹的扰动。
-		res.Steps = append(res.Steps, Step{Name: "替换二进制", State: StepSkipped,
-			Reason: fmt.Sprintf("已是最新（内容一致）：%s", res.BinaryPath)})
+		res.Steps = append(res.Steps, Step{Name: "replace binary", State: StepSkipped,
+			Reason: fmt.Sprintf("already latest (content identical): %s", res.BinaryPath)})
 	}
 
 	// ③ 服务：换了才重启；没换就只报现状（幂等的另一半）。
@@ -223,12 +223,12 @@ func AgentUpgradeLocal(ctx context.Context, opts UpgradeOptions) (*UpgradeLocal,
 		// 换都换了，服务却没起来：这才是升级真正的失败，而且**不自动回滚**——
 		// 旧二进制就在 .bak，回滚是人的决定（设计稿 §6.3）。
 		res.Unit = unitState(ctx, run, filepath.Join(unitDir, systemd.AgentUnit), systemd.AgentUnit)
-		res.Steps = append(res.Steps, Step{Name: "重启服务", State: StepFailed,
-			Reason: fmt.Sprintf("%v；回滚点：%s（cp %s %s）", err, res.Backup, res.Backup, res.BinaryPath)})
-		return res, fmt.Errorf("新二进制已就位，但服务没起来：%w（回滚点 %s）", err, res.Backup)
+		res.Steps = append(res.Steps, Step{Name: "restart service", State: StepFailed,
+			Reason: fmt.Sprintf("%v; rollback point: %s (cp %s %s)", err, res.Backup, res.Backup, res.BinaryPath)})
+		return res, fmt.Errorf("new binary is in place but the service did not start: %w (rollback point %s)", err, res.Backup)
 	}
 	res.Unit = UnitActive
-	res.Steps = append(res.Steps, Step{Name: "重启服务", State: StepDone, Reason: "服务已重启并在跑"})
+	res.Steps = append(res.Steps, Step{Name: "restart service", State: StepDone, Reason: "service restarted and running"})
 	return res, nil
 }
 
@@ -284,24 +284,24 @@ func ParseUninstallLocal(out string) (UninstallLocal, error) {
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
-			return UninstallLocal{}, fmt.Errorf("节点侧输出了无法解析的一行 %q：期望 `键=值`（这一般是版本不一致——执行机与节点上的二进制不是同一份）", line)
+			return UninstallLocal{}, fmt.Errorf("node printed an unparseable line %q: expected `key=value` (usually a version mismatch: the exec host and node binaries are not the same build)", line)
 		}
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 		if seen[key] {
-			return UninstallLocal{}, fmt.Errorf("节点侧输出里 %q 出现了两次：无法确定该用哪一个", key)
+			return UninstallLocal{}, fmt.Errorf("node output has %q twice: cannot tell which one to use", key)
 		}
 		seen[key] = true
 		switch key {
 		case uninstallKeyMachineID:
 			id, err := identity.CanonicalMachineID(value)
 			if err != nil {
-				return UninstallLocal{}, fmt.Errorf("节点侧报的 machine-id 不可用: %w", err)
+				return UninstallLocal{}, fmt.Errorf("machine-id reported by the node is not usable: %w", err)
 			}
 			u.MachineID = id
 		case uninstallKeyChanged, uninstallKeyRootGone, uninstallKeyUnitGone:
 			b, err := strconv.ParseBool(value)
 			if err != nil {
-				return UninstallLocal{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+				return UninstallLocal{}, fmt.Errorf("node %s value %q is not a boolean: %w", key, value, err)
 			}
 			switch key {
 			case uninstallKeyChanged:
@@ -312,12 +312,12 @@ func ParseUninstallLocal(out string) (UninstallLocal, error) {
 				u.UnitGone = b
 			}
 		default:
-			return UninstallLocal{}, fmt.Errorf("节点侧输出了未知的键 %q：执行机与节点上的二进制版本不一致（不能忽略它——静默忽略未知键会让“少看了一件事”看起来像“一切正常”）", key)
+			return UninstallLocal{}, fmt.Errorf("node printed unknown key %q: exec host and node binary versions differ (do not ignore it: silently skipping unknown keys makes \"one thing unchecked\" look like \"all fine\")", key)
 		}
 	}
 	for _, k := range []string{uninstallKeyMachineID, uninstallKeyChanged, uninstallKeyRootGone, uninstallKeyUnitGone} {
 		if !seen[k] {
-			return UninstallLocal{}, fmt.Errorf("节点侧输出里缺 %q：这台机器上的 nodeferry 版本可能比执行机旧", k)
+			return UninstallLocal{}, fmt.Errorf("node output is missing %q: the nodeferry on this machine may be older than the exec host", k)
 		}
 	}
 	return u, nil
@@ -360,12 +360,12 @@ func AgentUninstallLocal(ctx context.Context, opts UninstallOptions) (*Uninstall
 	unitExists := fileExists(unitPath)
 	if !rootExists && !unitExists {
 		res.RootGone, res.UnitGone = true, true
-		res.Steps = append(res.Steps, Step{Name: "检查现状", State: StepSkipped,
-			Reason: fmt.Sprintf("这台机器上没有 nodeferry 的痕迹（%s 与单元都不在）：不用卸", root)})
+		res.Steps = append(res.Steps, Step{Name: "check current state", State: StepSkipped,
+			Reason: fmt.Sprintf("no nodeferry traces on this machine (%s and the unit are both absent): nothing to uninstall", root)})
 		return res, nil
 	}
-	res.Steps = append(res.Steps, Step{Name: "检查现状", State: StepDone,
-		Reason: fmt.Sprintf("目录 %v、单元 %v", rootExists, unitExists)})
+	res.Steps = append(res.Steps, Step{Name: "check current state", State: StepDone,
+		Reason: fmt.Sprintf("directory %v, unit %v", rootExists, unitExists)})
 
 	// ② 停服务并删单元。
 	//
@@ -375,51 +375,51 @@ func AgentUninstallLocal(ctx context.Context, opts UninstallOptions) (*Uninstall
 	if systemdOK {
 		out, err := run.Run(ctx, systemd.DisableNow(systemd.AgentUnit))
 		if err != nil && !unitMissing(err) {
-			return res, fmt.Errorf("停用 %s 失败: %w\n%s", systemd.AgentUnit, err, strings.TrimSpace(out))
+			return res, fmt.Errorf("failed to stop %s: %w\n%s", systemd.AgentUnit, err, strings.TrimSpace(out))
 		}
 	}
 	res.Changed = true
 	if unitExists {
 		if err := os.Remove(unitPath); err != nil && !os.IsNotExist(err) {
-			return res, fmt.Errorf("删单元文件 %s 失败: %w", unitPath, err)
+			return res, fmt.Errorf("failed to delete unit file %s: %w", unitPath, err)
 		}
 		reason := unitPath
 		if !systemdOK {
-			reason = fmt.Sprintf("%s（本机没有可用的 systemd：%s，只删文件）", unitPath, systemdWhy)
+			reason = fmt.Sprintf("%s (no usable systemd on this machine: %s; files deleted only)", unitPath, systemdWhy)
 		}
-		res.Steps = append(res.Steps, Step{Name: "停服务并删单元", State: StepDone, Reason: reason})
+		res.Steps = append(res.Steps, Step{Name: "stop service and delete unit", State: StepDone, Reason: reason})
 	} else {
-		res.Steps = append(res.Steps, Step{Name: "停服务并删单元", State: StepDone,
-			Reason: "服务已停（单元文件本来就不在）"})
+		res.Steps = append(res.Steps, Step{Name: "stop service and delete unit", State: StepDone,
+			Reason: "service stopped (the unit file was already absent)"})
 	}
 	if !systemdOK {
-		res.Steps = append(res.Steps, Step{Name: "重载 systemd", State: StepSkipped,
-			Reason: "本机没有可用的 systemd：不用 daemon-reload"})
+		res.Steps = append(res.Steps, Step{Name: "reload systemd", State: StepSkipped,
+			Reason: "no usable systemd on this machine: no daemon-reload needed"})
 	} else if _, err := run.Run(ctx, systemd.DaemonReload()); err != nil {
 		// daemon-reload 失败不该拦住卸载：单元文件已经没了，重启 systemd 也不会把它变回来。
-		res.Steps = append(res.Steps, Step{Name: "重载 systemd", State: StepFailed,
-			Reason: fmt.Sprintf("%v（不拦住卸载：单元文件已经删了）", err)})
+		res.Steps = append(res.Steps, Step{Name: "reload systemd", State: StepFailed,
+			Reason: fmt.Sprintf("%v (does not block uninstall: the unit file is already deleted)", err)})
 	} else {
-		res.Steps = append(res.Steps, Step{Name: "重载 systemd", State: StepDone, Reason: "daemon-reload"})
+		res.Steps = append(res.Steps, Step{Name: "reload systemd", State: StepDone, Reason: "daemon-reload"})
 	}
 
 	// ③ 清目录：凭据、私钥、配置、二进制都在里面，一次删掉才是"卸干净"。
 	if rootExists {
 		if err := os.RemoveAll(root); err != nil {
-			return res, fmt.Errorf("清 %s 失败: %w（服务已经停了，请手工删掉它）", root, err)
+			return res, fmt.Errorf("failed to clear %s: %w (the service is already stopped; delete it by hand)", root, err)
 		}
-		res.Steps = append(res.Steps, Step{Name: "清理项目根", State: StepDone, Reason: root})
+		res.Steps = append(res.Steps, Step{Name: "clean project root", State: StepDone, Reason: root})
 	} else {
-		res.Steps = append(res.Steps, Step{Name: "清理项目根", State: StepSkipped, Reason: root + " 本来就不在"})
+		res.Steps = append(res.Steps, Step{Name: "clean project root", State: StepSkipped, Reason: root + " was already absent"})
 	}
 
 	// ④ 复核：报"卸干净了"之前先看一眼。删不掉才是它该说的话。
 	res.RootGone = !dirExists(root)
 	res.UnitGone = !fileExists(unitPath)
 	if !res.RootGone || !res.UnitGone {
-		return res, errors.New("卸载后复核没通过：目录或单元还在（上面的步骤里有失败项）")
+		return res, errors.New("post-uninstall check failed: the directory or unit still exists (see failed steps above)")
 	}
-	res.Steps = append(res.Steps, Step{Name: "复核", State: StepDone, Reason: "目录与单元都已不在"})
+	res.Steps = append(res.Steps, Step{Name: "verify", State: StepDone, Reason: "directory and unit both gone"})
 	return res, nil
 }
 

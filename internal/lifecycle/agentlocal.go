@@ -94,36 +94,36 @@ func ParseProbe(out string) (Probe, error) {
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
-			return Probe{}, fmt.Errorf("节点侧输出了无法解析的一行 %q：期望 `键=值`（这一般是版本不一致——执行机与节点上的二进制不是同一份）", line)
+			return Probe{}, fmt.Errorf("node printed an unparseable line %q: expected `key=value` (usually a version mismatch: the exec host and node binaries are not the same build)", line)
 		}
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
 		if seen[key] {
-			return Probe{}, fmt.Errorf("节点侧输出里 %q 出现了两次：无法确定该用哪一个", key)
+			return Probe{}, fmt.Errorf("node output has %q twice: cannot tell which one to use", key)
 		}
 		seen[key] = true
 		switch key {
 		case probeKeyMachineID:
 			id, err := identity.CanonicalMachineID(value)
 			if err != nil {
-				return Probe{}, fmt.Errorf("节点侧报的 machine-id 不可用: %w", err)
+				return Probe{}, fmt.Errorf("machine-id reported by the node is not usable: %w", err)
 			}
 			p.MachineID = id
 		case probeKeyInstalled:
 			b, err := strconv.ParseBool(value)
 			if err != nil {
-				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+				return Probe{}, fmt.Errorf("node %s value %q is not a boolean: %w", key, value, err)
 			}
 			p.Installed = b
 		case probeKeyEnrolled:
 			b, err := strconv.ParseBool(value)
 			if err != nil {
-				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+				return Probe{}, fmt.Errorf("node %s value %q is not a boolean: %w", key, value, err)
 			}
 			p.Enrolled = b
 		case probeKeyChanged:
 			b, err := strconv.ParseBool(value)
 			if err != nil {
-				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是布尔：%w", key, value, err)
+				return Probe{}, fmt.Errorf("node %s value %q is not a boolean: %w", key, value, err)
 			}
 			p.Changed = &b
 		case probeKeyUnit:
@@ -131,16 +131,16 @@ func ParseProbe(out string) (Probe, error) {
 			case UnitActive, UnitInactive, UnitAbsent, UnitUnknown:
 				p.Unit = value
 			default:
-				return Probe{}, fmt.Errorf("节点侧 %s 的值 %q 不是 %s / %s / %s / %s 之一",
+				return Probe{}, fmt.Errorf("node %s value %q is not one of %s / %s / %s / %s",
 					key, value, UnitActive, UnitInactive, UnitAbsent, UnitUnknown)
 			}
 		default:
-			return Probe{}, fmt.Errorf("节点侧输出了未知的键 %q：执行机与节点上的二进制版本不一致（不能忽略它——静默忽略未知键会让“少看了一件事”看起来像“一切正常”）", key)
+			return Probe{}, fmt.Errorf("node printed unknown key %q: exec host and node binary versions differ (do not ignore it: silently skipping unknown keys makes \"one thing unchecked\" look like \"all fine\")", key)
 		}
 	}
 	for _, k := range []string{probeKeyMachineID, probeKeyInstalled, probeKeyEnrolled, probeKeyUnit} {
 		if !seen[k] {
-			return Probe{}, fmt.Errorf("节点侧输出里缺 %q：这台机器上的 nodeferry 版本可能比执行机旧", k)
+			return Probe{}, fmt.Errorf("node output is missing %q: the nodeferry on this machine may be older than the exec host", k)
 		}
 	}
 	return p, nil
@@ -246,24 +246,24 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 	res.Enrolled = before.Enrolled
 
 	if opts.DryRun {
-		res.step(StepSkipped, "安装二进制", "dry-run：只探测现状，未写任何文件")
-		res.step(StepSkipped, "投放入网凭据与配置", "dry-run")
-		res.step(StepSkipped, "安装 systemd 单元与起服务", "dry-run")
+		res.step(StepSkipped, "install binary", "dry-run: only probed the current state, no files written")
+		res.step(StepSkipped, "deliver enrollment credential and config", "dry-run")
+		res.step(StepSkipped, "install systemd unit and start service", "dry-run")
 		return res, nil
 	}
 
 	// ① 入网凭据：执行机经 stdin 送来的那一份。它是"这台机器是谁"的凭据，
 	// 因此先解析、后写盘——解析不过就一个字节都不该落地。
 	if len(opts.Token) == 0 {
-		return res, errors.New("没有收到入网凭据：`agent install --local` 由执行机经 stdin 投放凭据，" +
-			"直接在本机跑时要先想清楚凭据从哪来（它内含 hub 地址、token 与 hub CA）")
+		return res, errors.New("no enrollment credential received: `agent install --local` receives the credential from the exec host over stdin, " +
+			"when run directly on this machine, first work out where the credential comes from (it contains the hub address, token and hub CA)")
 	}
 	tf, err := identity.ParseTokenFile(opts.Token)
 	if err != nil {
-		return res, fmt.Errorf("入网凭据不可用: %w", err)
+		return res, fmt.Errorf("enrollment credential unusable: %w", err)
 	}
 	if err := tf.Validate(); err != nil {
-		return res, fmt.Errorf("入网凭据不可用: %w", err)
+		return res, fmt.Errorf("enrollment credential unusable: %w", err)
 	}
 
 	// ② 目录：与执行机那套不同——节点上没有 kubeconfig，也不该有 enroll-tokens
@@ -271,14 +271,14 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 	if err := ensureNodeLayout(root); err != nil {
 		return res, err
 	}
-	res.step(StepDone, "准备目录", "%s（bin 0755，其余 0700）", root)
+	res.step(StepDone, "prepare directories", "%s (bin 0755, others 0700)", root)
 
 	// ③ 二进制：内容一致就不换 inode（正在跑的 agent 还开着旧的）。
 	self := opts.SelfPath
 	if self == "" {
 		exe, err := os.Executable()
 		if err != nil {
-			return res, fmt.Errorf("取当前二进制路径失败: %w", err)
+			return res, fmt.Errorf("failed to get the current binary path: %w", err)
 		}
 		self = exe
 	}
@@ -288,9 +288,9 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 	}
 	res.BinaryChanged = binChanged
 	if binChanged {
-		res.step(StepDone, "安装二进制", "%s（旧版备份为 %s%s）", res.BinaryPath, res.BinaryPath, payload.BackupSuffix)
+		res.step(StepDone, "install binary", "%s (previous version backed up as %s%s)", res.BinaryPath, res.BinaryPath, payload.BackupSuffix)
 	} else {
-		res.step(StepSkipped, "安装二进制", "已是最新（内容一致）：%s", res.BinaryPath)
+		res.step(StepSkipped, "install binary", "already latest (content identical): %s", res.BinaryPath)
 	}
 
 	// ④ 凭据落盘 0600：agent 首次入网时读它换正式证书（契约 §2.4：重装、丢私钥都走同一条路）。
@@ -300,9 +300,9 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 	}
 	res.TokenChanged = tokenChanged
 	if tokenChanged {
-		res.step(StepDone, "投放入网凭据", "%s（0600）", res.TokenFile)
+		res.step(StepDone, "deliver enrollment credential", "%s (0600)", res.TokenFile)
 	} else {
-		res.step(StepSkipped, "投放入网凭据", "已是最新（内容一致）：%s", res.TokenFile)
+		res.step(StepSkipped, "deliver enrollment credential", "already latest (content identical): %s", res.TokenFile)
 	}
 
 	// ⑤ agent.yaml：hub 地址取凭据里那一个（**不另立一份**地址来源），其余用 rolecfg 的默认落点。
@@ -312,9 +312,9 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 	}
 	res.ConfigChanged = cfgChanged
 	if cfgChanged {
-		res.step(StepDone, "写入 agent.yaml", "hub=%s → %s", tf.Hub, res.ConfigPath)
+		res.step(StepDone, "write agent.yaml", "hub=%s → %s", tf.Hub, res.ConfigPath)
 	} else {
-		res.step(StepSkipped, "写入 agent.yaml", "已是最新（内容一致）：hub=%s", tf.Hub)
+		res.step(StepSkipped, "write agent.yaml", "already latest (content identical): hub=%s", tf.Hub)
 	}
 
 	// ⑥ 单元：内容一致就不重写（写一次 daemon-reload 是白折腾）。
@@ -324,12 +324,12 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 	case err == nil:
 		res.UnitChanged = unitChanged
 		if unitChanged {
-			res.step(StepDone, "安装 systemd 单元", "%s", res.UnitPath)
+			res.step(StepDone, "install systemd unit", "%s", res.UnitPath)
 		} else {
-			res.step(StepSkipped, "安装 systemd 单元", "已是最新（内容一致）：%s", res.UnitPath)
+			res.step(StepSkipped, "install systemd unit", "already latest (content identical): %s", res.UnitPath)
 		}
 	case errors.Is(err, fs.ErrPermission) && !systemdUp:
-		res.step(StepSkipped, "安装 systemd 单元", "%v；%s", err, systemdWhy)
+		res.step(StepSkipped, "install systemd unit", "%v; %s", err, systemdWhy)
 	default:
 		return res, err
 	}
@@ -341,16 +341,16 @@ func AgentInstallLocal(ctx context.Context, opts LocalOptions) (*LocalResult, er
 			return res, err
 		}
 		res.SelfChecked = true
-		res.step(StepDone, "接入自检", "`agent run --once` 通过（Hello + 动作流已建立）")
+		res.step(StepDone, "enrollment self-check", "`agent run --once` passed (Hello + action stream established)")
 	} else {
-		res.step(StepSkipped, "接入自检", "服务已经在跑，跳过（自检会与在跑的 agent 抢会话）；服务本身是它接入成功的证据")
+		res.step(StepSkipped, "enrollment self-check", "service already running, skipped (the self-check would compete with the running agent for the session); the service itself is the evidence of enrollment")
 	}
 
 	// ⑧ 起服务（幂等：本轮无改动且服务在跑就不重启）。
 	ready := fileExists(res.TokenFile) && fileExists(res.ConfigPath)
 	service, reason, err := activate(ctx, run, systemd.AgentUnit, "agent", ready, res.Changed(), systemdUp, systemdWhy, agentNotReadyReason(res))
 	res.Service, res.ServiceReason = service, reason
-	res.step(serviceStepState(service), "启动 agent", "%s", reason)
+	res.step(serviceStepState(service), "start agent", "%s", reason)
 	if err != nil {
 		return res, err
 	}
@@ -440,10 +440,10 @@ func ensureNodeLayout(root string) error {
 	}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d.path, d.mode); err != nil {
-			return fmt.Errorf("创建目录 %s: %w", d.path, err)
+			return fmt.Errorf("create directory %s: %w", d.path, err)
 		}
 		if err := os.Chmod(d.path, d.mode); err != nil {
-			return fmt.Errorf("设置目录权限 %s → %o: %w", d.path, d.mode, err)
+			return fmt.Errorf("set directory mode %s → %o: %w", d.path, d.mode, err)
 		}
 	}
 	return nil
@@ -476,7 +476,7 @@ func ensureAgentConfig(path, hub string) (bool, error) {
 		return false, nil
 	}
 	if err := cfg.Validate(); err != nil {
-		return false, fmt.Errorf("生成的 agent.yaml 过不了校验: %w", err)
+		return false, fmt.Errorf("generated agent.yaml fails validation: %w", err)
 	}
 	if err := cfg.Save(path); err != nil {
 		return false, err
@@ -488,7 +488,7 @@ func ensureAgentConfig(path, hub string) (bool, error) {
 func installAgentUnit(path, binary string) (bool, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return false, fmt.Errorf("取 HOME 失败（单元里必须写死绝对路径）: %w", err)
+		return false, fmt.Errorf("failed to get HOME (the unit must hard-code an absolute path): %w", err)
 	}
 	text, err := systemd.RenderAgent(systemd.UnitOptions{Home: home, Binary: binary})
 	if err != nil {
@@ -504,8 +504,8 @@ func installAgentUnit(path, binary string) (bool, error) {
 func selfCheck(ctx context.Context, run Runner, binary string) error {
 	out, err := run.Run(ctx, []string{binary, "agent", "run", "--once"})
 	if err != nil {
-		return fmt.Errorf("接入自检失败（`agent run --once`）：这台机器还没能接入 hub。"+
-			"先看凭据里的 hub 地址与 CA 对不对、hub 是否在跑、端口是否可达；节点侧输出:\n%s\n%w", out, err)
+		return fmt.Errorf("enrollment self-check failed (`agent run --once`): this machine could not enroll with the hub yet. "+
+			"check the hub address and CA in the credential, whether the hub is running, and whether the port is reachable; node output:\n%s\n%w", out, err)
 	}
 	return nil
 }
@@ -520,9 +520,9 @@ func agentNotReadyReason(res *LocalResult) string {
 		missing = append(missing, res.ConfigPath)
 	}
 	if len(missing) == 0 {
-		return "配置与凭据都在"
+		return "config and credential both present"
 	}
-	return "缺 " + strings.Join(missing, "、")
+	return "missing " + strings.Join(missing, ", ")
 }
 
 // writeFileIfChanged 内容一致就不写（幂等：报告里的 changed 要反映"真的改了吗"）。
@@ -532,29 +532,29 @@ func writeFileIfChanged(path string, data []byte, mode fs.FileMode) (bool, error
 			// 权限也要对：文件是上一版脚本（或人手）建的，0600 是凭据契约的一部分。
 			if info, serr := os.Stat(path); serr == nil && info.Mode().Perm() != mode {
 				if cerr := os.Chmod(path, mode); cerr != nil {
-					return false, fmt.Errorf("设置权限 %s → %o: %w", path, mode, cerr)
+					return false, fmt.Errorf("set mode %s → %o: %w", path, mode, cerr)
 				}
 				return true, nil
 			}
 			return false, nil
 		}
 	} else if !os.IsNotExist(err) {
-		return false, fmt.Errorf("读 %s: %w", path, err)
+		return false, fmt.Errorf("read %s: %w", path, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return false, fmt.Errorf("创建目录 %s: %w", filepath.Dir(path), err)
+		return false, fmt.Errorf("create directory %s: %w", filepath.Dir(path), err)
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return false, fmt.Errorf("写 %s: %w", tmp, err)
+		return false, fmt.Errorf("write %s: %w", tmp, err)
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
 		_ = os.Remove(tmp)
-		return false, fmt.Errorf("设置权限 %s → %o: %w", tmp, mode, err)
+		return false, fmt.Errorf("set mode %s → %o: %w", tmp, mode, err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return false, fmt.Errorf("安装 %s: %w", path, err)
+		return false, fmt.Errorf("install %s: %w", path, err)
 	}
 	return true, nil
 }

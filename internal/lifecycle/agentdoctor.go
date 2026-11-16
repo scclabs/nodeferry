@@ -64,7 +64,7 @@ func (d *DoctorLocal) Text() string {
 func (d *DoctorLocal) JSON() (string, error) {
 	data, err := json.Marshal(d)
 	if err != nil {
-		return "", fmt.Errorf("序列化体检结论失败: %w", err)
+		return "", fmt.Errorf("failed to serialize doctor result: %w", err)
 	}
 	return string(data) + "\n", nil
 }
@@ -76,20 +76,20 @@ func (d *DoctorLocal) JSON() (string, error) {
 func ParseDoctorLocal(out string) (*DoctorLocal, error) {
 	trimmed := strings.TrimSpace(out)
 	if trimmed == "" {
-		return nil, fmt.Errorf("节点没有输出体检结论（stdout 为空）：它可能根本没跑起来")
+		return nil, fmt.Errorf("node produced no doctor result (stdout empty): it probably did not start at all")
 	}
 	var d DoctorLocal
 	if err := json.Unmarshal([]byte(trimmed), &d); err != nil {
-		return nil, fmt.Errorf("节点输出的体检结论不是 JSON（%w）；原文：%.200s", err, trimmed)
+		return nil, fmt.Errorf("node doctor output is not JSON (%w); raw: %.200s", err, trimmed)
 	}
 	if len(d.Checks) == 0 {
-		return nil, fmt.Errorf("体检结论里没有任何检查项：这不算体检通过（原文：%.200s）", trimmed)
+		return nil, fmt.Errorf("doctor result contains no checks: this does not count as a pass (raw: %.200s)", trimmed)
 	}
 	for _, c := range d.Checks {
 		switch c.State {
 		case StepDone, StepFailed, StepSkipped:
 		default:
-			return nil, fmt.Errorf("体检项 %q 的状态 %q 不认识（只认 %s / %s / %s）",
+			return nil, fmt.Errorf("doctor check %q has unknown state %q (only %s / %s / %s are accepted)",
 				c.Name, c.State, StepDone, StepFailed, StepSkipped)
 		}
 	}
@@ -142,26 +142,26 @@ func AgentDoctorLocal(ctx context.Context, opts DoctorOptions) (*DoctorLocal, er
 	}
 	machineID, idErr := paths.ReadMachineID()
 	if idErr != nil {
-		out.add(StepFailed, "机器身份", "%v", idErr)
+		out.add(StepFailed, "machine identity", "%v", idErr)
 	} else {
 		out.MachineID = machineID
-		out.add(StepDone, "机器身份", "%s", shortMachineID(machineID))
+		out.add(StepDone, "machine identity", "%s", shortMachineID(machineID))
 	}
 
 	// ② 配置：能读出来才谈得上"按配置检查文件"。
 	loaded, cfgErr := rolecfg.LoadAgent(rolecfg.Options{})
 	if cfgErr != nil {
-		out.add(StepFailed, "配置", "%v（先看 %s）", cfgErr, filepath.Join(root, rolecfg.AgentFileName))
+		out.add(StepFailed, "config", "%v (check %s first)", cfgErr, filepath.Join(root, rolecfg.AgentFileName))
 	} else {
-		out.add(StepDone, "配置", "%s 可读且通过运行期校验（hub=%s）", loaded.Path, loaded.Config.Hub)
+		out.add(StepDone, "config", "%s readable and passes runtime validation (hub=%s)", loaded.Path, loaded.Config.Hub)
 	}
 
 	// ③ 目录与权限：宽了就换人拿身份，缺了就装不起来。
 	dirs := []dirCheck{
-		{"项目根", root, 0o700},
-		{"二进制目录", filepath.Join(root, "bin"), 0o755},
-		{"证书目录", filepath.Join(root, "pki"), 0o700},
-		{"状态目录", filepath.Join(root, "state"), 0o700},
+		{"project root", root, 0o700},
+		{"binary directory", filepath.Join(root, "bin"), 0o755},
+		{"certificate directory", filepath.Join(root, "pki"), 0o700},
+		{"state directory", filepath.Join(root, "state"), 0o700},
 	}
 	for _, d := range dirs {
 		out.checkDir(d.name, d.path, d.want)
@@ -175,13 +175,13 @@ func AgentDoctorLocal(ctx context.Context, opts DoctorOptions) (*DoctorLocal, er
 	// 于是每一台健康节点都报"agent 证书权限 0644，应为 0600"——一条永远修不掉的 FAIL 会训练人
 	// 忽略体检输出，那比漏检更糟。
 	files := []fileCheck{
-		{"入网凭据", filepath.Join(root, rolecfg.EnrollFileName), 0o600},
+		{"enrollment credential", filepath.Join(root, rolecfg.EnrollFileName), 0o600},
 	}
 	if cfgErr == nil {
 		files = append(files,
-			fileCheck{"agent 证书", loaded.Config.PKI.Cert, 0o644},
-			fileCheck{"agent 私钥", loaded.Config.PKI.Key, 0o600},
-			fileCheck{"信任锚", loaded.Config.TrustAnchor.CACert, 0o644},
+			fileCheck{"agent certificate", loaded.Config.PKI.Cert, 0o644},
+			fileCheck{"agent private key", loaded.Config.PKI.Key, 0o600},
+			fileCheck{"trust anchor", loaded.Config.TrustAnchor.CACert, 0o644},
 		)
 	}
 	for _, f := range files {
@@ -196,13 +196,13 @@ func AgentDoctorLocal(ctx context.Context, opts DoctorOptions) (*DoctorLocal, er
 	unitPath := filepath.Join(unitDir, systemd.AgentUnit)
 	switch state := unitState(ctx, run, unitPath, systemd.AgentUnit); state {
 	case UnitActive:
-		out.add(StepDone, "服务", "%s 在跑（%s）", systemd.AgentUnit, unitPath)
+		out.add(StepDone, "service", "%s running (%s)", systemd.AgentUnit, unitPath)
 	case UnitInactive:
-		out.add(StepFailed, "服务", "%s 装了但没在跑：`systemctl status %s` 看原因", systemd.AgentUnit, systemd.AgentUnit)
+		out.add(StepFailed, "service", "%s installed but not running: check the cause with `systemctl status %s`", systemd.AgentUnit, systemd.AgentUnit)
 	case UnitAbsent:
-		out.add(StepFailed, "服务", "没有 %s：这台机器还没装（执行机上跑 `agent install --node <地址>`）", unitPath)
+		out.add(StepFailed, "service", "no %s: this machine is not installed yet (run `agent install --node <address>` on the exec host)", unitPath)
 	default:
-		out.add(StepFailed, "服务", "本机没有可用的 systemd（systemctl 跑不了），单元 %s 的现状查不出来", unitPath)
+		out.add(StepFailed, "service", "no usable systemd on this machine (systemctl cannot run); cannot determine the state of unit %s", unitPath)
 	}
 
 	// ⑥ 接入自检：真的连一次 hub。服务在跑时**不跑**它——那会与在跑的 agent 抢同一条会话，
@@ -212,13 +212,13 @@ func AgentDoctorLocal(ctx context.Context, opts DoctorOptions) (*DoctorLocal, er
 		self = filepath.Join(root, "bin", systemd.BinaryName)
 	}
 	if !fileExists(self) {
-		out.add(StepFailed, "接入自检", "找不到 %s：先装（或先修好服务）再体检", self)
+		out.add(StepFailed, "enrollment self-check", "cannot find %s: install (or repair the service) before running the check", self)
 	} else if isActive(ctx, run, systemd.AgentUnit) {
-		out.add(StepSkipped, "接入自检", "服务已经在跑，不重复拨号（避免与它抢同一条会话）；要单独验接入就先 `systemctl stop %s`", systemd.AgentUnit)
+		out.add(StepSkipped, "enrollment self-check", "service is already running; not dialing again (to avoid competing for the same session); to verify enrollment alone, first run `systemctl stop %s`", systemd.AgentUnit)
 	} else if err := selfCheck(ctx, run, self); err != nil {
-		out.add(StepFailed, "接入自检", "%v", err)
+		out.add(StepFailed, "enrollment self-check", "%v", err)
 	} else {
-		out.add(StepDone, "接入自检", "`agent run --once` 成功：hub 可达、凭据可用")
+		out.add(StepDone, "enrollment self-check", "`agent run --once` succeeded: hub reachable, credential usable")
 	}
 	return out, nil
 }
@@ -247,15 +247,15 @@ func (d *DoctorLocal) add(state, name, format string, args ...any) {
 func (d *DoctorLocal) checkDir(name, path string, want fs.FileMode) {
 	info, err := os.Stat(path)
 	if err != nil {
-		d.add(StepFailed, name, "%s 不存在或读不了：%v", path, err)
+		d.add(StepFailed, name, "%s missing or unreadable: %v", path, err)
 		return
 	}
 	if !info.IsDir() {
-		d.add(StepFailed, name, "%s 不是目录", path)
+		d.add(StepFailed, name, "%s is not a directory", path)
 		return
 	}
 	if got := info.Mode().Perm(); got != want {
-		d.add(StepFailed, name, "%s 权限 %#o，应为 %#o（`chmod %#o %s`）", path, got, want, want, path)
+		d.add(StepFailed, name, "%s mode %#o, expected %#o (`chmod %#o %s`)", path, got, want, want, path)
 		return
 	}
 	d.add(StepDone, name, "%s（%#o）", path, want)
@@ -265,15 +265,15 @@ func (d *DoctorLocal) checkDir(name, path string, want fs.FileMode) {
 func (d *DoctorLocal) checkFile(name, path string, want fs.FileMode) {
 	info, err := os.Stat(path)
 	if err != nil {
-		d.add(StepFailed, name, "%s 不存在或读不了：%v", path, err)
+		d.add(StepFailed, name, "%s missing or unreadable: %v", path, err)
 		return
 	}
 	if info.IsDir() {
-		d.add(StepFailed, name, "%s 是目录，不是文件", path)
+		d.add(StepFailed, name, "%s is a directory, not a file", path)
 		return
 	}
 	if got := info.Mode().Perm(); got != want {
-		d.add(StepFailed, name, "%s 权限 %#o，应为 %#o（`chmod %#o %s`）", path, got, want, want, path)
+		d.add(StepFailed, name, "%s mode %#o, expected %#o (`chmod %#o %s`)", path, got, want, want, path)
 		return
 	}
 	d.add(StepDone, name, "%s（%#o）", path, want)
@@ -364,7 +364,7 @@ func nodeBinaryPath() string {
 // AgentDoctor 逐台体检：调节点上已经装好的那份二进制，解析它的 JSON 结论。
 func AgentDoctor(ctx context.Context, opts DoctorRunOptions) (*DoctorResult, error) {
 	if len(opts.Targets) == 0 {
-		return nil, fmt.Errorf("agent doctor 需要至少一个 --node 或一份 --from-file 清单")
+		return nil, fmt.Errorf("agent doctor needs at least one --node or a --from-file list")
 	}
 	sshOpts := opts.SSH
 	for _, t := range opts.Targets {
@@ -380,7 +380,7 @@ func AgentDoctor(ctx context.Context, opts DoctorRunOptions) (*DoctorResult, err
 	if bin == "" {
 		bin = nodeBinaryPath()
 	}
-	res := &DoctorResult{Target: hostnameOr("(未知主机)"), DryRun: opts.DryRun}
+	res := &DoctorResult{Target: hostnameOr("(unknown host)"), DryRun: opts.DryRun}
 	started := time.Now()
 	for _, t := range opts.Targets {
 		res.Nodes = append(res.Nodes, DoctorNode{Host: strings.TrimSpace(t), Started: started})
@@ -388,7 +388,7 @@ func AgentDoctor(ctx context.Context, opts DoctorRunOptions) (*DoctorResult, err
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		if opts.DryRun {
-			n.Checks = []Check{{Name: "体检", State: StepSkipped, Reason: fmt.Sprintf("dry-run：将在节点上执行 %s agent doctor --local", bin)}}
+			n.Checks = []Check{{Name: "doctor", State: StepSkipped, Reason: fmt.Sprintf("dry-run: would run %s agent doctor --local on the node", bin)}}
 			n.Finished = time.Now()
 			continue
 		}
@@ -398,7 +398,7 @@ func AgentDoctor(ctx context.Context, opts DoctorRunOptions) (*DoctorResult, err
 			if isNotInstalled(err) {
 				// 这是体检的**结论**（没装），不是工具故障：报告里要一眼看得出来。
 				n.NotInstalled = true
-				n.Err = fmt.Errorf("节点上没有可执行的 %s：这台机器还没装（在节点上装好，或跑 `agent install --node %s`）", bin, n.Host)
+				n.Err = fmt.Errorf("no executable %s on the node: this machine is not installed (install it on the node, or run `agent install --node %s`)", bin, n.Host)
 				continue
 			}
 			n.Err = err

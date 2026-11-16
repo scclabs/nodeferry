@@ -82,7 +82,7 @@ type UpgradeRunOptions struct {
 // 多出来的参数都不认识。
 func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, error) {
 	if len(opts.Targets) == 0 {
-		return nil, errors.New("agent upgrade 需要至少一个 --node、--in <集群> 或一份 --from-file 清单")
+		return nil, errors.New("agent upgrade needs at least one --node, --in <cluster> or a --from-file list")
 	}
 	sshOpts := opts.SSH
 	for _, t := range opts.Targets {
@@ -90,7 +90,7 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 			return nil, err
 		}
 	}
-	res := &UpgradeResult{DryRun: opts.DryRun, Target: hostnameOr("(未知主机)")}
+	res := &UpgradeResult{DryRun: opts.DryRun, Target: hostnameOr("(unknown host)")}
 	started := time.Now()
 	for _, t := range opts.Targets {
 		res.Nodes = append(res.Nodes, UpgradeNode{Host: strings.TrimSpace(t), Started: started})
@@ -99,7 +99,7 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 	if self == "" {
 		exe, err := os.Executable()
 		if err != nil {
-			return res, fmt.Errorf("取当前二进制路径失败（要把它推给节点）: %w", err)
+			return res, fmt.Errorf("failed to get the current binary path (needed to push it to the node): %w", err)
 		}
 		self = exe
 	}
@@ -110,10 +110,10 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 	if opts.DryRun {
 		for i := range res.Nodes {
 			res.Nodes[i].Steps = append(res.Nodes[i].Steps,
-				Step{Name: "推二进制并校验 sha256", State: StepSkipped, Reason: "dry-run：不碰节点"},
-				Step{Name: "替换二进制（旧版备份 .bak）", State: StepSkipped,
-					Reason: fmt.Sprintf("dry-run：推 %s 到节点的临时路径，节点本机执行 agent upgrade --local", systemd.BinaryName)},
-				Step{Name: "重启服务", State: StepSkipped, Reason: "dry-run：内容一致就不重启（幂等）"},
+				Step{Name: "push binary and verify sha256", State: StepSkipped, Reason: "dry-run: node untouched"},
+				Step{Name: "replace binary (previous version kept as .bak)", State: StepSkipped,
+					Reason: fmt.Sprintf("dry-run: push %s to a temporary path on the node, then run agent upgrade --local there", systemd.BinaryName)},
+				Step{Name: "restart service", State: StepSkipped, Reason: "dry-run: no restart if content is identical (idempotent)"},
 			)
 		}
 		return res, nil
@@ -142,7 +142,7 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 		n.Installed = p.Installed
 		if !p.Installed {
 			// 没装的机器不是"升级失败"，但也不能当成功：这条命令的语义是"把已装的那一份换掉"。
-			n.Err = fmt.Errorf("这台机器上还没有 nodeferry：upgrade 只换已装的那一份，全新机器用 "+
+			n.Err = fmt.Errorf("nodeferry is not installed on this machine: upgrade only replaces an existing install; for a fresh machine use "+
 				"`agent install --node %s`", n.Host)
 			n.Finished = time.Now()
 			cleanupRemote(ctx, sess, tmp)
@@ -167,8 +167,8 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 		}
 		n.Changed, n.Backup, n.Unit = up.Changed, up.Backup, up.Unit
 		n.Steps = append(n.Steps,
-			Step{Name: "替换二进制", State: stepFor(up.Changed), Reason: upgradeBinaryReason(up)},
-			Step{Name: "重启服务", State: StepDone, Reason: fmt.Sprintf("单元 %s", up.Unit)},
+			Step{Name: "replace binary", State: stepFor(up.Changed), Reason: upgradeBinaryReason(up)},
+			Step{Name: "restart service", State: StepDone, Reason: fmt.Sprintf("unit %s", up.Unit)},
 		)
 	}
 	return res, nil
@@ -176,9 +176,9 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 
 func upgradeBinaryReason(up UpgradeLocal) string {
 	if !up.Changed {
-		return "已是最新（内容一致，未改动、未重启）"
+		return "already latest (content identical; not changed, not restarted)"
 	}
-	return fmt.Sprintf("%s（回滚点 %s）", up.BinaryPath, up.Backup)
+	return fmt.Sprintf("%s (rollback point %s)", up.BinaryPath, up.Backup)
 }
 
 func stepFor(changed bool) string {
@@ -255,7 +255,7 @@ type UninstallRunOptions struct {
 // 重跑同一条命令即可（名单操作是幂等的）。
 func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallResult, error) {
 	if len(opts.Targets) == 0 {
-		return nil, errors.New("agent uninstall 需要至少一个 --node 或一份 --from-file 清单")
+		return nil, errors.New("agent uninstall needs at least one --node or a --from-file list")
 	}
 	sshOpts := opts.SSH
 	for _, t := range opts.Targets {
@@ -263,7 +263,7 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 			return nil, err
 		}
 	}
-	res := &UninstallResult{DryRun: opts.DryRun, Target: hostnameOr("(未知主机)")}
+	res := &UninstallResult{DryRun: opts.DryRun, Target: hostnameOr("(unknown host)")}
 	started := time.Now()
 	for _, t := range opts.Targets {
 		res.Nodes = append(res.Nodes, UninstallNode{Host: strings.TrimSpace(t), Started: started})
@@ -273,15 +273,15 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 		bin = nodeBinaryPath()
 	}
 	if opts.DryRun {
-		reason := fmt.Sprintf("dry-run：节点本机执行 %s agent uninstall --local（停服务、删单元、清 ~/.nodeferry）", systemd.BinaryName)
-		regReason := "dry-run：从执行机的 identity.enrolled 里删掉这些 machine-id，然后重启一次 hub"
+		reason := fmt.Sprintf("dry-run: run %s agent uninstall --local on the node (stop service, delete unit, clear ~/.nodeferry)", systemd.BinaryName)
+		regReason := "dry-run: remove these machine-ids from the exec host identity.enrolled, then restart the hub once"
 		if opts.KeepRegistry {
-			regReason = "dry-run：--keep-registry，不动名单"
+			regReason = "dry-run: --keep-registry, registry left untouched"
 		}
 		for i := range res.Nodes {
 			res.Nodes[i].Steps = append(res.Nodes[i].Steps,
-				Step{Name: "停止并删除节点上的安装", State: StepSkipped, Reason: reason},
-				Step{Name: "撤销预登记", State: StepSkipped, Reason: regReason},
+				Step{Name: "stop and remove the install on the node", State: StepSkipped, Reason: reason},
+				Step{Name: "revoke pre-enrollment", State: StepSkipped, Reason: regReason},
 			)
 		}
 		return res, nil
@@ -310,8 +310,8 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 		n.MachineID = p.MachineID
 		if !p.Installed && p.Unit == UnitAbsent {
 			// 已经干净了：不装作做了事，也不当成失败（幂等）。
-			n.Steps = append(n.Steps, Step{Name: "停止并删除节点上的安装", State: StepSkipped,
-				Reason: "这台机器上没有 nodeferry 的痕迹：不用卸"})
+			n.Steps = append(n.Steps, Step{Name: "stop and remove the install on the node", State: StepSkipped,
+				Reason: "no nodeferry traces on this machine: nothing to uninstall"})
 			n.Finished = time.Now()
 			continue
 		}
@@ -331,13 +331,13 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 			continue
 		}
 		n.Changed = un.Changed
-		n.Steps = append(n.Steps, Step{Name: "停止并删除节点上的安装", State: stepFor(un.Changed),
-			Reason: fmt.Sprintf("目录已清 %v、单元已删 %v", un.RootGone, un.UnitGone)})
+		n.Steps = append(n.Steps, Step{Name: "stop and remove the install on the node", State: stepFor(un.Changed),
+			Reason: fmt.Sprintf("directory cleared %v, unit deleted %v", un.RootGone, un.UnitGone)})
 	}
 	if opts.KeepRegistry {
 		for i := range res.Nodes {
-			res.Nodes[i].Steps = append(res.Nodes[i].Steps, Step{Name: "撤销预登记", State: StepSkipped,
-				Reason: "--keep-registry：名单保持不动（要收就再跑一次不带这个开关的命令）"})
+			res.Nodes[i].Steps = append(res.Nodes[i].Steps, Step{Name: "revoke pre-enrollment", State: StepSkipped,
+				Reason: "--keep-registry: registry left untouched (to revoke it, rerun without this flag)"})
 		}
 		return res, nil
 	}
@@ -362,8 +362,8 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 	if !res.RegistryChanged {
 		for i := range res.Nodes {
 			if res.Nodes[i].Err == nil {
-				res.Nodes[i].Steps = append(res.Nodes[i].Steps, Step{Name: "撤销预登记", State: StepSkipped,
-					Reason: "名单里本来就没有它"})
+				res.Nodes[i].Steps = append(res.Nodes[i].Steps, Step{Name: "revoke pre-enrollment", State: StepSkipped,
+					Reason: "it was not in the registry to begin with"})
 			}
 		}
 		return res, nil
@@ -381,8 +381,8 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 	res.HubRestarted = true
 	for i := range res.Nodes {
 		if res.Nodes[i].Err == nil && res.Nodes[i].RegistryRevoked {
-			res.Nodes[i].Steps = append(res.Nodes[i].Steps, Step{Name: "撤销预登记", State: StepDone,
-				Reason: "已从执行机的 identity.enrolled 删除，并重启了一次 hub"})
+			res.Nodes[i].Steps = append(res.Nodes[i].Steps, Step{Name: "revoke pre-enrollment", State: StepDone,
+				Reason: "removed from the exec host identity.enrolled and the hub restarted once"})
 		}
 	}
 	return res, nil

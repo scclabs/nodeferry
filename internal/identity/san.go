@@ -27,7 +27,7 @@ const sanHost = "node"
 func SANURI(machineID string) (string, error) {
 	id, err := CanonicalMachineID(machineID)
 	if err != nil {
-		return "", fmt.Errorf("生成身份 SAN URI 失败（期望形态 %s<machine-id>）: %w", SANPrefix, err)
+		return "", fmt.Errorf("generate identity SAN URI failed (expected form %s<machine-id>): %w", SANPrefix, err)
 	}
 	return SANPrefix + id, nil
 }
@@ -47,22 +47,22 @@ func MachineIDFromURLs(uris []*url.URL) (string, error) {
 			continue
 		}
 		if !strings.EqualFold(u.Host, sanHost) {
-			return "", fmt.Errorf("SAN 里的 URI %q 用了 nodeferry scheme，但 host 是 %q 而不是 %q：身份 URI 只有 %s<machine-id> 一种合法形态，别的形态取不出身份，请重新签发", u.String(), u.Host, sanHost, SANPrefix)
+			return "", fmt.Errorf("the URI %q in the SAN uses the nodeferry scheme, but its host is %q instead of %q: the identity URI has only one valid form, %s<machine-id>; other forms cannot yield an identity, so reissue", u.String(), u.Host, sanHost, SANPrefix)
 		}
 		id, err := CanonicalMachineID(strings.TrimPrefix(u.Path, "/"))
 		if err != nil {
-			return "", fmt.Errorf("SAN 里的 URI %q 取不出 machine-id: %w", u.String(), err)
+			return "", fmt.Errorf("cannot extract machine-id from the URI %q in the SAN: %w", u.String(), err)
 		}
 		if found == "" {
 			found = id
 			continue
 		}
 		if found != id {
-			return "", fmt.Errorf("SAN 里有多个 nodeferry 身份 URI，且指向不同 machine-id（%s 与 %s）：一份证书只能有一个身份，否则 hub 无法判断该按哪台机器下发动作", found, id)
+			return "", fmt.Errorf("the SAN has several nodeferry identity URIs pointing at different machine-ids (%s and %s): a certificate can carry only one identity, otherwise the hub cannot tell which machine to dispatch actions to", found, id)
 		}
 	}
 	if found == "" {
-		return "", fmt.Errorf("SAN 里没有 %s<machine-id> 形式的身份 URI：客户端证书必须携带 machine-id（hub 的准入与预登记名单都以它为键），请用 identity.SANURI 生成后重新签发", SANPrefix)
+		return "", fmt.Errorf("the SAN has no identity URI of the form %s<machine-id>: a client certificate must carry the machine-id (the hub admission and pre-registration lists are both keyed by it); generate it with identity.SANURI and reissue", SANPrefix)
 	}
 	return found, nil
 }
@@ -70,7 +70,7 @@ func MachineIDFromURLs(uris []*url.URL) (string, error) {
 // MachineIDFromCert 从已解析的证书里取出 machine-id。
 func MachineIDFromCert(cert *x509.Certificate) (string, error) {
 	if cert == nil {
-		return "", fmt.Errorf("证书为 nil：先用 identity.ParseCertPEM 把 PEM 解析成 *x509.Certificate，再取身份")
+		return "", fmt.Errorf("certificate is nil: first parse the PEM into *x509.Certificate with identity.ParseCertPEM, then read the identity")
 	}
 	return MachineIDFromURLs(cert.URIs)
 }
@@ -81,7 +81,7 @@ func MachineIDFromCert(cert *x509.Certificate) (string, error) {
 // 各写一份迟早会在"重复 URI 算不算合法"这类细节上分叉。
 func MachineIDFromCSR(csr *x509.CertificateRequest) (string, error) {
 	if csr == nil {
-		return "", fmt.Errorf("CSR 为 nil：无法取出 machine-id")
+		return "", fmt.Errorf("CSR is nil: cannot extract the machine-id")
 	}
 	return MachineIDFromURLs(csr.URIs)
 }
@@ -103,18 +103,18 @@ func MachineIDFromCertPEM(certPEM []byte) (string, error) {
 func ParseCertPEM(certPEM []byte) (*x509.Certificate, error) {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
-		return nil, fmt.Errorf("不是合法的 PEM 证书：缺少 -----BEGIN CERTIFICATE----- 块（常见原因是把 DER 二进制、kubeconfig 里的 base64 或空文件当成了 PEM）")
+		return nil, fmt.Errorf("not a valid PEM certificate: the -----BEGIN CERTIFICATE----- block is missing (a common cause is treating DER binary, base64 from a kubeconfig, or an empty file as PEM)")
 	}
 	// openssl 的 "TRUSTED CERTIFICATE" 与标准 "CERTIFICATE" 的 body 相同，一并以证书处理；
 	// 其它类型（如私钥、CSR）直接给出类型名，比 x509 的 "malformed certificate" 好照做。
 	switch block.Type {
 	case "CERTIFICATE", "TRUSTED CERTIFICATE":
 	default:
-		return nil, fmt.Errorf("PEM 块类型是 %q，不是证书：identity.ParseCertPEM 只接受 CERTIFICATE（证书文件与私钥文件别写反）", block.Type)
+		return nil, fmt.Errorf("the PEM block type is %q, not a certificate: identity.ParseCertPEM only accepts CERTIFICATE (check that the certificate and key files are not swapped)", block.Type)
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("解析证书 DER 失败: %w", err)
+		return nil, fmt.Errorf("parse certificate DER failed: %w", err)
 	}
 	return cert, nil
 }
@@ -128,16 +128,16 @@ func ParseCertPEM(certPEM []byte) (*x509.Certificate, error) {
 func ParseCSRPEM(csrPEM []byte) (*x509.CertificateRequest, error) {
 	block, _ := pem.Decode(csrPEM)
 	if block == nil {
-		return nil, fmt.Errorf("不是合法的 PEM CSR：缺少 -----BEGIN CERTIFICATE REQUEST----- 块（agent 应提交 PEM 文本，而不是 DER 或 base64）")
+		return nil, fmt.Errorf("not a valid PEM CSR: the -----BEGIN CERTIFICATE REQUEST----- block is missing (the agent should submit PEM text, not DER or base64)")
 	}
 	switch block.Type {
 	case "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST":
 	default:
-		return nil, fmt.Errorf("PEM 块类型是 %q，不是 CSR：identity.ParseCSRPEM 只接受 CERTIFICATE REQUEST", block.Type)
+		return nil, fmt.Errorf("the PEM block type is %q, not a CSR: identity.ParseCSRPEM only accepts CERTIFICATE REQUEST", block.Type)
 	}
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("解析 CSR DER 失败: %w", err)
+		return nil, fmt.Errorf("parse CSR DER failed: %w", err)
 	}
 	return csr, nil
 }

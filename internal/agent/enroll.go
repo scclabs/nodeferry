@@ -92,18 +92,18 @@ func newCertificateRequest(machineID string) (certificateRequest, error) {
 	}
 	u, err := url.Parse(sanURI)
 	if err != nil {
-		return certificateRequest{}, fmt.Errorf("解析身份 URI %q 失败: %w", sanURI, err)
+		return certificateRequest{}, fmt.Errorf("parse identity URI %q failed: %w", sanURI, err)
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return certificateRequest{}, fmt.Errorf("生成私钥失败: %w", err)
+		return certificateRequest{}, fmt.Errorf("generate private key failed: %w", err)
 	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: machineID},
 		URIs:    []*url.URL{u},
 	}, key)
 	if err != nil {
-		return certificateRequest{}, fmt.Errorf("生成 CSR 失败: %w", err)
+		return certificateRequest{}, fmt.Errorf("generate CSR failed: %w", err)
 	}
 	keyPEM, err := identity.EncodeKeyPEM(key)
 	if err != nil {
@@ -136,8 +136,8 @@ func newCertificateRequest(machineID string) (certificateRequest, error) {
 func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID string, log logger) (*certInspection, error) {
 	tokenPath := cfg.TokenFile
 	if strings.TrimSpace(tokenPath) == "" {
-		return nil, errors.New("首次入网需要 token 文件（配置里的 tokenFile 为空）：它同时是入网凭据与信任锚，" +
-			"没有它 agent 既不知道拿什么入网、也不知道该信谁")
+		return nil, errors.New("first enrollment needs the token file (tokenFile is empty in the config): it is both the enrollment credential and the trust anchor, " +
+			"without it the agent knows neither what to enroll with nor whom to trust")
 	}
 	tf, err := identity.LoadTokenFile(tokenPath)
 	if err != nil {
@@ -149,7 +149,7 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 	if anchorFP == "" {
 		anchorFP, err = identity.Fingerprint([]byte(tf.CACertPEM))
 		if err != nil {
-			return nil, fmt.Errorf("按 token 文件里的 caCert 计算信任锚指纹失败: %w", err)
+			return nil, fmt.Errorf("compute trust-anchor fingerprint from caCert in the token file failed: %w", err)
 		}
 	}
 
@@ -161,7 +161,7 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 		hub = strings.TrimSpace(tf.Hub)
 	}
 	if hub == "" {
-		return nil, fmt.Errorf("不知道 hub 地址：配置里的 hub 与 token 文件 %s 里的 hub 都是空的", tokenPath)
+		return nil, fmt.Errorf("unknown hub address: the hub in the config and the hub in token file %s are both empty", tokenPath)
 	}
 
 	// 拨号走调用方注入的实现（Options.Dial）：入网用的是一条**未入网模式**的连接
@@ -173,7 +173,7 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 		Fingerprint: anchorFP,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("入网前连接 hub %s 失败: %w", hub, err)
+		return nil, fmt.Errorf("connect to hub %s before enrollment failed: %w", hub, err)
 	}
 	// 首跳用完**立刻断**：这条连接在 hub 侧没有（也不该有）客户端身份校验，
 	// 因此它只能承载 hello/enroll。会话必须另起一条 mTLS 连接（见 Run 的会话循环：
@@ -190,7 +190,7 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 		CsrPem:    req.CSRPEM,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("向 hub %s 提交入网请求失败（machine-id %s）: %w", hub, machineID, err)
+		return nil, fmt.Errorf("submit enrollment request to hub %s failed (machine-id %s): %w", hub, machineID, err)
 	}
 
 	// 第 4 步：校验 hub 回的 CA 就是 token 里的信任锚。
@@ -198,8 +198,8 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 		return nil, err
 	}
 	if len(resp.GetClientCertPem()) == 0 {
-		return nil, fmt.Errorf("hub 的入网响应没有客户端证书：hub 说入网成功却什么都没签发"+
-			"（already_enrolled=%v）——不写空证书，否则下一次启动会拿着空文件去握手", resp.GetAlreadyEnrolled())
+		return nil, fmt.Errorf("the hub enrollment response has no client certificate: the hub reported success but issued nothing "+
+			"(already_enrolled=%v). Do not write an empty certificate, or the next start would handshake with an empty file", resp.GetAlreadyEnrolled())
 	}
 	// 回执里的证书必须真的是我们的 CSR 对应的那张：SAN 里的 machine-id 对不上就说明
 	// hub 签给了别的身份（或响应串了号），此时落盘等于把别人的身份装到本机。
@@ -225,16 +225,16 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 // verifyAnchor 校验 hub 出示的 CA 与信任锚指纹一致。
 func verifyAnchor(caPEM []byte, wantFP string) error {
 	if len(bytes.TrimSpace(caPEM)) == 0 {
-		return errors.New("hub 的入网响应里没有 CA 证书：无法确认对面是 token 文件里指定的那个 hub，拒绝落盘任何凭据")
+		return errors.New("the hub enrollment response has no CA certificate: cannot confirm the peer is the hub named in the token file; refusing to write any credential to disk")
 	}
 	got, err := identity.Fingerprint(caPEM)
 	if err != nil {
-		return fmt.Errorf("计算入网响应里 CA 证书的指纹失败: %w", err)
+		return fmt.Errorf("compute the fingerprint of the CA certificate in the enrollment response failed: %w", err)
 	}
 	if !strings.EqualFold(got, wantFP) {
-		return fmt.Errorf("入网响应里的 CA 指纹 %s 与 token 文件的信任锚 %s 不一致：**拒绝写入任何凭据**。"+
-			"这说明入网请求被换了个 hub 应答（或 token 文件与 hub 不是一套）。绝不继续——"+
-			"写下去就等于把本机身份交给冒名者", got, wantFP)
+		return fmt.Errorf("the CA fingerprint %s in the enrollment response does not match the trust anchor %s in the token file: **refusing to write any credential**. "+
+			"This means the enrollment request was answered by a different hub (or the token file and the hub are not from the same set). Do not continue: "+
+			"writing now would hand this machine's identity to an impostor", got, wantFP)
 	}
 	return nil
 }
@@ -243,21 +243,21 @@ func verifyAnchor(caPEM []byte, wantFP string) error {
 func verifyIssuedCert(certPEM []byte, machineID string, req certificateRequest) error {
 	leaf, err := identity.ParseCertPEM(certPEM)
 	if err != nil {
-		return fmt.Errorf("入网响应里的客户端证书不可用: %w", err)
+		return fmt.Errorf("the client certificate in the enrollment response is unusable: %w", err)
 	}
 	got, err := identity.MachineIDFromCert(leaf)
 	if err != nil {
-		return fmt.Errorf("入网响应里的客户端证书取不出 machine-id: %w", err)
+		return fmt.Errorf("cannot extract machine-id from the client certificate in the enrollment response: %w", err)
 	}
 	if got != machineID {
-		return fmt.Errorf("入网响应里的客户端证书身份是 %s，本机是 %s：拒绝落盘（这张证书属于另一台机器）", got, machineID)
+		return fmt.Errorf("the client certificate identity in the enrollment response is %s, but this machine is %s: refusing to write (the certificate belongs to another machine)", got, machineID)
 	}
 	// 公钥必须是本次 CSR 里那把：不符说明证书不是照着我们的 CSR 签的，
 	// 配套私钥将无法完成握手——早失败在入网这一步，比启动后每一次 TLS 握手都失败好得多。
 	issued, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok || !issued.Equal(&req.Key.PublicKey) {
-		return fmt.Errorf("入网响应里的客户端证书公钥与本次 CSR 不一致：证书配不上这把私钥，" +
-			"拿着它连不上 hub（拒绝落盘，请检查 hub 侧签发路径）")
+		return fmt.Errorf("the client certificate public key in the enrollment response does not match this CSR: the certificate does not pair with this private key, " +
+			"so it cannot connect to the hub (refusing to write; check the hub-side signing path)")
 	}
 	return nil
 }
@@ -270,14 +270,14 @@ func verifyIssuedCert(certPEM []byte, machineID string, req certificateRequest) 
 // "信任锚不是可用的 PEM 证书"。
 func saveIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
 	if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
-		return fmt.Errorf("落地客户端证书/私钥失败: %w", err)
+		return fmt.Errorf("writing the client certificate/private key failed: %w", err)
 	}
 	if err := writeTrustAnchor(cfg.TrustAnchor.CACert, caPEM); err != nil {
 		// 证书已经写下去了，CA 没写成功：这不是"半套"而是"下次启动仍会去入网"，
 		// 因为 inspectIdentity 只认证书+私钥这一对，而重复入网会被 hub 判成 already_enrolled，
 		// 走同一条路径补写。这里只把原因说清楚，不做回滚（删掉刚写好的证书会让 hub 侧的
 		// token 状态与本地文件更难对上）。
-		return fmt.Errorf("客户端证书已落到 %s，但信任锚写入 %s 失败: %w",
+		return fmt.Errorf("the client certificate was written to %s, but writing the trust anchor to %s failed: %w",
 			cfg.PKI.Cert, cfg.TrustAnchor.CACert, err)
 	}
 	return nil
@@ -286,15 +286,15 @@ func saveIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
 // writeTrustAnchor 原子地把 hub CA 写到信任锚路径（目录 0700、文件 0644）。
 func writeTrustAnchor(path string, caPEM []byte) error {
 	if strings.TrimSpace(path) == "" {
-		return errors.New("信任锚路径为空（trustAnchor.caCert）：入网后必须把它落下来，否则下次启动没有东西可校验")
+		return errors.New("trust-anchor path is empty (trustAnchor.caCert): it must be written after enrollment, or the next start has nothing to verify against")
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("创建信任锚目录 %s 失败: %w", dir, err)
+		return fmt.Errorf("create trust-anchor directory %s failed: %w", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, ".hub-ca-*.tmp")
 	if err != nil {
-		return fmt.Errorf("在 %s 建临时文件失败: %w", dir, err)
+		return fmt.Errorf("create temp file in %s failed: %w", dir, err)
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -304,18 +304,18 @@ func writeTrustAnchor(path string, caPEM []byte) error {
 	}()
 	if _, err := tmp.Write(caPEM); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("写信任锚临时文件 %s 失败: %w", tmpName, err)
+		return fmt.Errorf("write trust-anchor temp file %s failed: %w", tmpName, err)
 	}
 	// 0644：CA 证书本来就要分发给节点，不是秘密；但也不能宽到任意用户可改（那等于可换信任锚）。
 	if err := tmp.Chmod(0o644); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("设置 %s 权限失败: %w", tmpName, err)
+		return fmt.Errorf("set permissions on %s failed: %w", tmpName, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关闭信任锚临时文件 %s 失败: %w", tmpName, err)
+		return fmt.Errorf("close trust-anchor temp file %s failed: %w", tmpName, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("把信任锚落到 %s 失败: %w", path, err)
+		return fmt.Errorf("write trust anchor to %s failed: %w", path, err)
 	}
 	tmpName = ""
 	return nil
@@ -325,10 +325,10 @@ func writeTrustAnchor(path string, caPEM []byte) error {
 func loadIssuedIdentity(certPath, keyPath, machineID string) (certInspection, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
-		return certInspection{}, fmt.Errorf("回读刚落盘的证书 %s 失败: %w", certPath, err)
+		return certInspection{}, fmt.Errorf("read back the just-written certificate %s failed: %w", certPath, err)
 	}
 	if _, err := os.ReadFile(keyPath); err != nil {
-		return certInspection{}, fmt.Errorf("回读刚落盘的私钥 %s 失败: %w", keyPath, err)
+		return certInspection{}, fmt.Errorf("read back the just-written private key %s failed: %w", keyPath, err)
 	}
 	leaf, err := identity.ParseCertPEM(certPEM)
 	if err != nil {
@@ -339,7 +339,7 @@ func loadIssuedIdentity(certPath, keyPath, machineID string) (certInspection, er
 		return certInspection{}, err
 	}
 	if got != machineID {
-		return certInspection{}, fmt.Errorf("刚落盘的证书身份是 %s，本机是 %s：落盘过程中文件被改动了", got, machineID)
+		return certInspection{}, fmt.Errorf("the just-written certificate identity is %s, but this machine is %s: the file was modified while being written", got, machineID)
 	}
 	return certInspection{Enrolled: true, CertPEM: certPEM, Leaf: leaf}, nil
 }
@@ -377,11 +377,11 @@ func renewIdentity(ctx context.Context, pipe Pipe, cfg rolecfg.Agent, machineID 
 	}
 	resp, err := pipe.Renew(ctx, &wire.RenewRequest{MachineId: machineID, CsrPem: req.CSRPEM})
 	if err != nil {
-		return nil, fmt.Errorf("提交续期请求失败（machine-id %s）: %w", machineID, err)
+		return nil, fmt.Errorf("submit renewal request failed (machine-id %s): %w", machineID, err)
 	}
 	certPEM := resp.GetClientCertPem()
 	if len(certPEM) == 0 {
-		return nil, errors.New("hub 的续期响应没有客户端证书：不写空证书（那会让下一次启动直接失去身份）")
+		return nil, errors.New("the hub renewal response has no client certificate: do not write an empty certificate (that would leave the next start with no identity)")
 	}
 	if err := verifyIssuedCert(certPEM, machineID, req); err != nil {
 		return nil, err
@@ -411,10 +411,10 @@ func renewIdentity(ctx context.Context, pipe Pipe, cfg rolecfg.Agent, machineID 
 // 而反过来的顺序会留下一段"证书是新的、私钥是旧的"窗口，失败表现同样是握不上手。
 func replaceCertKey(certPath, keyPath string, certPEM, keyPEM []byte) error {
 	if err := replaceFile(certPath, certPEM, 0o644); err != nil {
-		return fmt.Errorf("替换客户端证书 %s 失败: %w", certPath, err)
+		return fmt.Errorf("replace client certificate %s failed: %w", certPath, err)
 	}
 	if err := replaceFile(keyPath, keyPEM, 0o600); err != nil {
-		return fmt.Errorf("替换客户端私钥 %s 失败: %w", keyPath, err)
+		return fmt.Errorf("replace client private key %s failed: %w", keyPath, err)
 	}
 	return nil
 }
@@ -422,15 +422,15 @@ func replaceCertKey(certPath, keyPath string, certPEM, keyPEM []byte) error {
 // replaceFile 原子地把内容写到 path（同目录临时文件 + rename），权限精确设为 mode。
 func replaceFile(path string, data []byte, mode os.FileMode) error {
 	if strings.TrimSpace(path) == "" {
-		return errors.New("路径为空")
+		return errors.New("path is empty")
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("创建目录 %s 失败: %w", dir, err)
+		return fmt.Errorf("create directory %s failed: %w", dir, err)
 	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*.tmp")
 	if err != nil {
-		return fmt.Errorf("建临时文件失败: %w", err)
+		return fmt.Errorf("create temp file failed: %w", err)
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -440,18 +440,18 @@ func replaceFile(path string, data []byte, mode os.FileMode) error {
 	}()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("写临时文件 %s 失败: %w", tmpName, err)
+		return fmt.Errorf("write temp file %s failed: %w", tmpName, err)
 	}
 	// Chmod 显式设置：创建时的 mode 会被 umask 削，而 0600/0644 是安全契约的一部分。
 	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("设置 %s 权限为 %o 失败: %w", tmpName, mode, err)
+		return fmt.Errorf("set permissions of %s to %o failed: %w", tmpName, mode, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关闭临时文件 %s 失败: %w", tmpName, err)
+		return fmt.Errorf("close temp file %s failed: %w", tmpName, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("落到 %s 失败: %w", path, err)
+		return fmt.Errorf("write to %s failed: %w", path, err)
 	}
 	tmpName = ""
 	return nil

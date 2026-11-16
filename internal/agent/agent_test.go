@@ -193,7 +193,7 @@ func TestEnrollAlreadyEnrolledRejectsForeignCA(t *testing.T) {
 	if gerr == nil {
 		t.Fatal("already_enrolled 响应里带的是另一套 CA，Run 必须失败")
 	}
-	if !strings.Contains(gerr.Error(), "拒绝写入任何凭据") {
+	if !strings.Contains(gerr.Error(), "refusing to write any credential") {
 		t.Fatalf("错误里应当说明拒绝落盘凭据：%v", gerr)
 	}
 }

@@ -240,7 +240,7 @@ func TestVerifyAnchorRejectsMismatch(t *testing.T) {
 	}
 	if err := verifyAnchor(otherCA.CertPEM, wantFP); err == nil {
 		t.Fatal("指纹不一致时必须拒绝")
-	} else if !strings.Contains(err.Error(), "拒绝写入任何凭据") {
+	} else if !strings.Contains(err.Error(), "refusing to write any credential") {
 		t.Fatalf("错误里应当明确说拒绝落盘：%v", err)
 	}
 	if err := verifyAnchor(nil, wantFP); err == nil {
@@ -276,7 +276,7 @@ func TestVerifyIssuedCertRejectsForeignIdentity(t *testing.T) {
 	}
 	if err := verifyIssuedCert(foreign, testMachine, req); err == nil {
 		t.Fatal("身份不是本机的证书必须被拒绝")
-	} else if !strings.Contains(err.Error(), "拒绝落盘") {
+	} else if !strings.Contains(err.Error(), "refusing to write") {
 		t.Fatalf("错误里应当说明拒绝落盘：%v", err)
 	}
 
@@ -291,7 +291,7 @@ func TestVerifyIssuedCertRejectsForeignIdentity(t *testing.T) {
 	}
 	if err := verifyIssuedCert(mismatched, testMachine, req); err == nil {
 		t.Fatal("公钥与本次 CSR 不一致的证书必须被拒绝")
-	} else if !strings.Contains(err.Error(), "公钥与本次 CSR 不一致") {
+	} else if !strings.Contains(err.Error(), "does not match this CSR") {
 		t.Fatalf("错误里应当说明公钥对不上：%v", err)
 	}
 }

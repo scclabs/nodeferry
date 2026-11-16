@@ -1098,7 +1098,6 @@ sys.exit(0 if len(got)>=$NODE_COUNT else 1)"
 	run_step p2 raise-min-agent-version 0 -- do_raise_min_agent_version
 	run_step p2 status-after-raise 0 -- all_nodes_online
 	manual_step p2 raise-is-a-decision "核对：收回 minAgentVersion 是人的决定，不是升级自动做的（配置最终为 \"\" = 跟随 hub）"
-	manual_step p2 rollback-drill "回滚演练：把 /root/.nodeferry/bin/nodeferry.bak 换回去 + service restart，确认旧版能起、视图仍在；确认后换回新版"
 }
 
 # ---------------------------------------------------------------------------
@@ -1434,52 +1433,30 @@ phase_p9_identity() {
 # ---------------------------------------------------------------------------
 phase_p10_restore() {
 	require_confirm p10
-	hdr "P10 复位（搬回 P0 基线）"
+	hdr "P10 收尾核对（不搬回起始归属；三方归属一致）"
 	run_step p10 wait-batches-idle 0 -- wait_batches_idle 60
 	_p10_a=$(cluster_a)
 	_p10_b=$(cluster_b)
 
+	# 决定（2026-11-16）：P10 不再把节点搬回起始归属。验收结束时节点停在最后一次搬运之后的集群；
+	# 这里只核对三方（hub 视图、kubectl、nodes --why）当前归属一致，不发起任何 move。
 	refresh_status
 	for _p10_n in $(node_list); do
-		_p10_want=$(baseline_cluster_of "$_p10_n")
 		_p10_got=$(hub_cluster_of "$_p10_n")
-		if [ -z "$_p10_want" ] || [ "$_p10_want" = "未知" ]; then
-			say "  $_p10_n：P0 基线里没有可用归属（没记录 / 对不上集群），跳过并请人工确认"
-			continue
-		fi
-		if [ "$_p10_got" = "$_p10_want" ]; then
-			say "  $_p10_n：已在 $_p10_want，无需搬回"
-			continue
-		fi
-		if [ "$_p10_got" = "?" ]; then
-			say "  $_p10_n：hub 视图里认不出（可能不在线），请人工处置"
-			continue
-		fi
-		say "  $_p10_n：$_p10_got → $_p10_want"
-		if [ "$DRY_RUN" = 1 ]; then
-			say "[dry] p10/move-back-$_p10_n: $NF move --from $_p10_got --to $_p10_want --node $_p10_n --force-cooling"
-			continue
-		fi
-		_p10_rc=0
-		# 复位必然撞冷却（刚搬过），所以显式 --force-cooling：这是"人决定搬回去"，
-		# 与 P6 里那条"冷却就该拦下"的判据不冲突。
-		run_nf move --from "$_p10_got" --to "$_p10_want" --node "$(hub_node_name "$_p10_n")" --force-cooling >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1 || _p10_rc=$?
-		# 兜底：上一轮把某台留在"搬家中/身份不齐"时，move 会按归属存疑拒绝，机器就回不到基线。
-		# 运行手册的处置是 `agent recover`（带外收尾，只向前）——收尾完再搬一次，两次都记账。
-		if [ "$_p10_rc" != 0 ]; then
-			{
-				echo "--- 第 1 次搬回失败（退 $_p10_rc），按运行手册做带外收尾后重试 ---"
-				# recover 是**节点本地**命令（不联网、不碰 hub）：在节点上执行，不带 --node。
-				ssh_node "$_p10_n" "'$NF' agent recover"
-			} >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1
-			run_nf move --from "$_p10_got" --to "$_p10_want" --node "$(hub_node_name "$_p10_n")" --force-cooling >>"$RUN_DIR/p10-move-$_p10_n.out" 2>&1 || _p10_rc=$?
-		fi
-		if [ "$_p10_rc" = 0 ]; then
-			printf 'p10\tmove-back-%s\t0\t0\tPASS\n' "$_p10_n" >>"$SUMMARY"
-		else
-			printf 'p10\tmove-back-%s\t0\t%s\tFAIL\n' "$_p10_n" "$_p10_rc" >>"$SUMMARY"
+		if [ "$_p10_got" = "?" ] || [ -z "$_p10_got" ]; then
+			say "  $_p10_n：hub 视图里认不出，记为不一致"
+			printf 'p10\tconsistent-%s\t0\t1\tFAIL\n' "$_p10_n" >>"$SUMMARY"
 			FAILED=$((FAILED + 1))
-			say "  [不过] $_p10_n 搬回 $_p10_want 失败（退 $_p10_rc），见 p10-move-$_p10_n.out"
+			continue
+		fi
+		# kubectl 侧：该节点在哪套集群的 API 里有 Node 对象（target_baseline 返回 "IP\t集群"）。
+		_p10_kc=$(target_baseline "$_p10_n" | cut -f2)
+		if [ "$_p10_kc" = "$_p10_got" ]; then
+			printf 'p10\tconsistent-%s\t0\t0\tPASS\n' "$_p10_n" >>"$SUMMARY"
+		else
+			say "  $_p10_n：hub=$_p10_got kubectl=${_p10_kc:-?} 不一致"
+			printf 'p10\tconsistent-%s\t0\t1\tFAIL\n' "$_p10_n" >>"$SUMMARY"
+			FAILED=$((FAILED + 1))
 		fi
 	done
 

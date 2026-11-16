@@ -404,6 +404,49 @@ candidate_is_target() {
 	return 1
 }
 
+# rewrite_candidates_to_node_names <清单文件>：把候选里的地址换成**集群里的 node 名**。
+#
+# 为什么要换（真机 2026-11-16，验收记录 F-1）：hub 找集群侧 Node 对象用的是**注册名**（视图名）。
+# 按 IP 注册时，集群里的对象叫 `cn-…`，两边对不上——同名清理查不到对象就静默跳过：源集群留墓碑
+# （下次搬回来时 kubeadm 以 `already exists` 拒 join），目标集群里的旧登记也照样挡 join。
+# 注册名与集群 node 名一致时，两条清理都会当场生效（hub 日志有"删掉源集群里的旧登记"原话）。
+rewrite_candidates_to_node_names() {
+	_rc_file=$1
+	_rc_tmp=$_rc_file.names
+	: >"$_rc_tmp"
+	while IFS= read -r _rc_line; do
+		[ -n "$_rc_line" ] || continue
+		_rc_name=$(cluster_nodes_table | awk -F'\t' -v t="$_rc_line" '$1 == t || $2 == t { print $1; exit }')
+		if [ -n "$_rc_name" ]; then
+			printf '%s\n' "$_rc_name" >>"$_rc_tmp"
+		else
+			printf '%s\n' "$_rc_line" >>"$_rc_tmp"
+		fi
+	done <"$_rc_file"
+	mv "$_rc_tmp" "$_rc_file"
+	cat "$_rc_file"
+}
+
+# assert_candidates_resolvable <清单文件>：执行机要能把这些名字解析成地址。
+#
+# 装机清单里写的是集群 node 名（上面刚换过），执行机得能解析它们——SSH 过去推二进制靠的就是这个。
+# 解析不了就早停：不然注册名会退回成地址，同名清理又是静默跳过（F-1）。
+assert_candidates_resolvable() {
+	_acr_bad=0
+	while IFS= read -r _acr_n; do
+		[ -n "$_acr_n" ] || continue
+		if ! getent hosts "$_acr_n" >/dev/null 2>&1; then
+			echo "执行机解析不了 $_acr_n"
+			_acr_bad=1
+		fi
+	done <"$1"
+	if [ "$_acr_bad" != 0 ]; then
+		echo "执行机要把集群里的 node 名解析成地址（/etc/hosts 或 DNS）：解析不了就装不了，注册名也会退回成地址而与集群对象对不上（见验收记录 F-1）"
+		return 1
+	fi
+	return 0
+}
+
 # filter_candidates <原始清单> <输出清单>：只留目标机器。
 #
 # 真机踩到：`nodes --discover` 读的是**整套集群**的 Node 列表，里面还有控制面节点，甚至执行机自己。
@@ -625,6 +668,39 @@ current_in_cluster_list() {
 	done
 }
 
+# assert_source_registrations_gone <源集群> <机器...>：这几台在源集群里的 Node 登记都没了。
+#
+# 判据只有一份：**集群 API 里查不到它**。产品日志写没写"删掉…"不算数，hub 视图说什么也不算数。
+# 查的时候要用**集群里的 node 名**（注册名可能是 IP，与它不一致——见验收记录 F-1）。
+# 名字对不齐时这条必然红：产品的同名清理按视图名找对象、找不到就静默跳过，源集群就留下墓碑，
+# 下次把机器搬回来时 kubeadm 会以 `a Node with name … already exists` 拒掉 join。
+assert_source_registrations_gone() {
+	_asg_cl=$1
+	shift
+	if [ "$DRY_RUN" = 1 ]; then
+		say "[dry] assert_source_registrations_gone $_asg_cl $*"
+		return 0
+	fi
+	_asg_bad=0
+	_asg_n=0
+	for _asg_t in "$@"; do
+		[ -n "$_asg_t" ] || continue
+		_asg_k=$(target_baseline "$_asg_t" | cut -f1)
+		[ -n "$_asg_k" ] || _asg_k=$_asg_t
+		_asg_n=$((_asg_n + 1))
+		if kc "$_asg_cl" get node "$_asg_k" -o name >/dev/null 2>&1; then
+			echo "$_asg_k 还留在 $_asg_cl 里（源集群登记没被清）"
+			_asg_bad=1
+		fi
+	done
+	if [ "$_asg_bad" = 0 ]; then
+		echo "$_asg_n 台机器在 $_asg_cl 里的 Node 登记都已清掉"
+		return 0
+	fi
+	echo "有机器在源集群 $_asg_cl 里还留着 Node 登记（墓碑）：搬回来时 kubeadm 会撞名而拒 join（验收记录 F-1）"
+	return 1
+}
+
 # enroll_vs_node_name：注册名（hub 视图名）与集群里的 Node 名一致吗。
 #
 # 两者不一致时，产品"清掉源/目标集群里同名 Node 对象"的判据（用视图名去找对象）会**静默跳过**：
@@ -632,12 +708,16 @@ current_in_cluster_list() {
 #（真机 2026-11-16：本轮注册名是 IP、集群 Node 名是主机名 → 见验收记录 F-1）。
 # 这一步只把差异摆到人眼前，不替产品判。
 enroll_vs_node_name() {
+	# 注册名 = `nodes` 第一列（hub 用它去找集群侧对象）。**不要**读 status 的 JSON：
+	# 那个结构里 name/nodeName 都是空的，读出来只会拿到地址（真机踩过，白报一条不一致）。
+	_evn_names=$RUN_DIR/p3-registered-names.txt
+	run_nf nodes --plain >"$_evn_names" 2>/dev/null
 	_evn_bad=0
 	for _evn_t in $NODES; do
 		_evn_k=$(target_baseline "$_evn_t" | cut -f1)
-		_evn_v=$(hub_node_name "$_evn_t")
-		if [ -n "$_evn_k" ] && [ -n "$_evn_v" ] && [ "$_evn_v" != "$_evn_k" ]; then
-			echo "注册名 $_evn_v ≠ 集群 Node 名 $_evn_k（$_evn_t）"
+		[ -n "$_evn_k" ] || continue
+		if ! grep -qx "$_evn_k" "$_evn_names" 2>/dev/null; then
+			echo "注册名里没有 $_evn_k（$_evn_t）：hub 现在叫它 $(grep -i "$_evn_t" "$_evn_names" 2>/dev/null | head -1)"
 			_evn_bad=1
 		fi
 	done
@@ -909,6 +989,9 @@ install_and_enroll() {
 	run_step "$_ie_phase" candidates-nonempty 0 -- test -s "$_ie_cand"
 	# 候选只能落在目标机器里：多出来的（控制面、执行机自己）会让 agent 装到不该碰的机器上。
 	run_step "$_ie_phase" candidates-within-targets 0 -- sh -c "test \$(wc -l < '$_ie_cand') -le $NODE_COUNT"
+	# 注册名 = hub 找集群对象的钥匙：装机前统一换成集群里的 node 名，并确认执行机解析得了（F-1）。
+	run_step "$_ie_phase" candidates-as-node-names 0 -- rewrite_candidates_to_node_names "$_ie_cand"
+	run_step "$_ie_phase" candidates-resolvable 0 -- assert_candidates_resolvable "$_ie_cand"
 	# 装机要**收敛重跑**：上一发布版可能带"新签一枚入网凭据就崩"的缺陷（0.7.6 现场：进程内 hub
 	# 没有日志口，签完那行日志 SIGSEGV，退出码 2）。它每跑一次至少往前推一台——那枚凭据已经落盘，
 	# 重跑就沿用、于是继续装下一台——所以按台数收敛；每次都留证据，收敛不了才算失败。
@@ -1009,7 +1092,7 @@ phase_p3_views() {
 	run_step p3 nodes-plain 0 -- run_nf nodes --plain
 	run_step p3 nodes-one 0 -- run_nf nodes "$(first_node)"
 	run_step p3 attribution-readable 0 -- check_attribution
-	manual_step p3 enroll-name-vs-node-name "$(enroll_vs_node_name)；人工确认：不一致时源集群的墓碑不会被自动清（产品按视图名找对象），反方向搬运会被 kubeadm 的同名检查拒——要不要按机器身份兜底由人决定（见验收记录 F-1）"
+		manual_step p3 enroll-name-vs-node-name "$(enroll_vs_node_name)（这条只判一致性；不一致时的后果与修法见验收记录 F-1）"
 	run_step p3 nodes-unknown-name 1 -- run_nf nodes cn-not-exist
 	run_step p3 nodes-discover-a 0 -- run_nf nodes --discover --in "$_p3_a"
 	run_step p3 config-check-hub 0 -- run_nf config check --role hub
@@ -1050,6 +1133,9 @@ phase_p5_move() {
 	_p5_a=$(cluster_a)
 	_p5_b=$(cluster_b)
 	# 逐台/成批都在**起始归属在源集群**的机器里挑（现场可能不是 5 台全在一边）。
+	# 搬运一律带 --force-cooling：验收隔天连着跑时，"上一轮刚把这些机器搬回源集群"必然落在
+	# 2h 冷却期内，不带就会被整批拒（看着像搬运坏了，其实只是判据在正常工作）。
+	# 冷却"该拦就拦"这条判据归 P6：那里用刚搬进新集群的机器验，判据有证据、也不拦搬运本身。
 	_p5_n1=$(target_node_in "$_p5_a" 1)
 	_p5_n2=$(target_node_in "$_p5_a" 2)
 	_p5_list=$RUN_DIR/p5-batch-nodes.txt
@@ -1058,12 +1144,12 @@ phase_p5_move() {
 		baseline_nodes_in "$_p5_a" | sed -n '3,$p' >"$_p5_list"
 	fi
 	if [ -n "$_p5_n1" ]; then
-		run_step p5 move-one 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n1" --report "$RUN_DIR/p5-move-one.json"
+		run_step p5 move-one 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n1" --force-cooling --report "$RUN_DIR/p5-move-one.json"
 	else
 		manual_step p5 move-one "P0 基线里没有起始归属在 $(cluster_a) 的机器，逐台搬运这一条没得跑"
 	fi
 	if [ -n "$_p5_n2" ]; then
-		run_step p5 move-detach 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n2" --detach --report "$RUN_DIR/p5-move-detach.json"
+		run_step p5 move-detach 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n2" --force-cooling --detach --report "$RUN_DIR/p5-move-detach.json"
 	else
 		manual_step p5 move-detach "P0 基线里源集群只有一台，--detach 这一条没得跑（它要求至少两台）"
 	fi
@@ -1075,7 +1161,7 @@ phase_p5_move() {
 	if [ "$DRY_RUN" = 1 ]; then
 		say "[dry] p5/move-batch-concurrency: $NF move --from $_p5_a --to $_p5_b --nodes $_p5_list --concurrency 2"
 	elif [ -s "$_p5_list" ]; then
-		run_step p5 move-batch-concurrency 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --nodes "$_p5_list" --concurrency 2 --report "$RUN_DIR/p5-move-batch.json"
+		run_step p5 move-batch-concurrency 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --nodes "$_p5_list" --force-cooling --concurrency 2 --report "$RUN_DIR/p5-move-batch.json"
 	else
 		manual_step p5 move-batch-concurrency "源集群没有第三台可成批搬，成批路径这一轮没得跑"
 	fi
@@ -1120,6 +1206,11 @@ phase_p5_move() {
 	if [ -n "$_p5_grep" ]; then
 		run_step p5 kubectl-b-has-nodes 0 -- sh -c "'$KUBECTL' --kubeconfig '$(kcfg "$_p5_b")' get nodes -o wide | grep -E '$_p5_grep'"
 	fi
+	# 源集群的旧登记必须被清掉（正常搬运这一半；窗口内崩溃那一半见 P7，产品尚未实现 F-4）。
+	#
+	# 核的是"现在真在目标集群里的那些"：冷却期与就绪核对会把个别机器留在源集群
+	#（本轮 54 就因为刚被搬回来、源集群登记太新而整台被冷却跳过），拿"打算搬的清单"去核会误报。
+	run_step p5 source-registration-pruned 0 -- assert_source_registrations_gone "$_p5_a" $(current_in_cluster_list "$_p5_b")
 	run_step p5 nodes-movable-after-move 0 -- run_nf nodes --in "$_p5_b" --movable
 	run_step p5 report-parses 0 -- python3 -c "import json;json.load(open('$RUN_DIR/p5-move-one.json',encoding='utf-8'))"
 	run_step p5 batch-recorded 0 --want "batch" -- python3 -c "import json;print(json.load(open('$RUN_DIR/p5-move-one.json',encoding='utf-8')).get('batches',''))"
@@ -1273,6 +1364,11 @@ phase_p9_identity() {
 		printf 'p9\tmembership-immediate\t-\t-\tFAIL\n' >>"$SUMMARY"
 		FAILED=$((FAILED + 1))
 		say "  [不过] p9/搬完归属还是 $_p9_got（期望 $_p9_to）"
+	fi
+
+	# 1b) 反方向搬完，源集群（$_p9_from）里这台机器的登记也该没了。
+	if [ -n "$_p9_n3" ]; then
+		run_step p9 source-registration-pruned 0 -- assert_source_registrations_gone "$_p9_from" "$_p9_n3"
 	fi
 
 	# 2) 冷却随后必须成立，且资产视图与提交面说法一致。

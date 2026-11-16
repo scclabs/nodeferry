@@ -31,6 +31,12 @@
 前置：执行机能免密 root SSH 到目标节点；两份 kubeconfig 可用；执行机与节点上**没有**第二个
 动同一批机器的机制（旧的 crontab / 守护进程必须先停——两套机制同时动手，出的问题无法归因）。
 
+**注册名要用集群里的 node 名**：hub 找集群侧 Node 对象用的是**注册名**（`nodes` 里的名字）。
+`nodes --discover --plain` 给的是 IP，直接拿去 `agent install` 就会按 IP 注册——集群里的对象叫
+`cn-…`，两边对不上，同名清理查不到对象就**静默跳过**（真机 2026-11-16 撞过，见[验收记录](refactor/acceptance-record-2026-11-16.md) F-1）。
+所以装机清单统一换成集群里的 node 名（`run.sh` 的 `candidates-as-node-names` 做这件事），并且
+**执行机要能解析这些名字**（`getent hosts cn-…`，hosts 或 DNS），否则 SSH 都进不去。
+
 **目标机器还得"归属读得出来"**：kubelet 用的那份集群 CA，指纹必须等于它所在集群登记的那一枚
 （P3 的 `attribution-readable` 会逐台核）。对不上或读不到（kubelet 没跑、CA 文件被删掉）时，
 hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过**它、`move` 会说"这台不在源集群里"，
@@ -92,7 +98,7 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 | **P2 升级（默认路径）** | 待测版 + `install.sh update` → `hub init`（换二进制 + 重启 hub）→ 观察"最低支持版本"门禁 → `agent upgrade --in maas` / `--in mlops`（该集群里没机器就按"无机器"记，不算失败）→ `status` 全绿 → 收回 `minAgentVersion: ""` 再重启 hub | 升级期间不丢在线视图、不重发凭据、不重写 `agent.yaml`；节点二进制换新且内容一致时不动；旧版留 `.bak`；升级完 `status` 里 5 台都报新版本；`agent doctor` 每台 FAIL 0；门禁行为与[运行手册 §0.1](runbook.md) 写的一致 |
 | **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report`；逐台核**归属可读**（kubelet CA 指纹 == 集群登记的那一枚） | 目标机器一台不缺、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
 | **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错（`verify` 是"住进目标集群了吗"的验收动作，放在 P5 搬完之后跑） | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
-| **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清 |
+| **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清（`source-registration-pruned` 自动判） |
 | **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](refactor/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
 | **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次 | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；**窗口内崩溃**后的补删按契约应发生、但产品未实现（见验收记录 F-4，本轮人工清）；重连退避有上界 |
 | **P8 生命周期子命令** | `agent doctor --from-file f`；`service status\|logs --node`、`--in maas`；`agent upgrade --in maas`（已是最新）；`agent uninstall --node <一台>`（含 `--keep-registry`）；重新 `agent install` | doctor 只读且"没装"退 1；`restart` 轮询到 active 才算成功；升级/重装幂等；uninstall 清干净并（默认）撤预登记；重装后回到在线 |
@@ -128,14 +134,15 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 | 4 | 单元回归（判据在仓库里） | `go test ./internal/lifecycle/ -run TestLocalHubEnsureToken` 通过；回退修复即 SIGSEGV |
 ### 5.3 同名 Node 对象的清理（0.7.7 起每轮都要看）
 
-产品的同名清理按**视图名**去目标/源集群找对象；注册名与集群里的 Node 名不一致时它会静默跳过
-（源集群留下墓碑，把机器搬回去时 `kubeadm join` 以 `a Node with name … already exists` 失败）。
-判据：
+产品的同名清理按**注册名**去目标/源集群找对象。注册名与集群里的 Node 名不一致时它查不到对象、
+**静默跳过**（源集群留墓碑，把机器搬回去时 `kubeadm join` 以 `a Node with name … already exists` 失败）。
+反向证据（2026-11-16 真机）：注册名 = IP 时整轮搬运动作在 hub 日志里**一条清理记录都没有**；
+把环境改成按 `cn-…` 注册之后，同一条路径当场删掉两侧的旧登记（日志原话"删掉源集群里的旧登记"）。判据：
 
 | # | 动作 | 判据 |
 | --- | --- | --- |
-| 1 | `nodes --discover --plain` 产出的候选，与集群里 `kubectl get no` 的名字逐台对照 | 一致（如 4 台都是 `cn-…`）：清理这条路走得通 |
-| 2 | 不一致时（例如注册名是 IP） | 如实记「清理会跳过」——**不得**当成偶发：搬回来之前先按运行手册手工清同名登记（或产品补 machineID 兜底） |
+| 1 | 装机清单（`candidates-as-node-names` 之后） | 条目就是集群里的 node 名，且执行机解析得了（`candidates-resolvable`）；否则注册名会退回成地址 |
+| 2 | 搬运之后（P5/P9 尾部的 `source-registration-pruned`，自动判） | 集群 API 里查不到那台机器在**源**集群里的 Node 对象；有残留即红（把 F-1 的现场表现变成可见判据，不再靠人） |
 | 3 | 反方向演练（`--force-cooling` 搬回来） | 目标集群里同名登记先退 `Ready`（搬走后 ~40 秒内它还是 `Ready`）；否则 join 必被 kubeadm 拒 |
 
 ## 6. 升级路径的两条纪律

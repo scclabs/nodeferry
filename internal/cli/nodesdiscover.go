@@ -30,11 +30,28 @@ import (
 )
 
 // 一台候选机器在 `--discover` 里的三种结局。
+//
+// 这些是**内部状态值**：判断只比较它们，与显示无关。人读的词由 discoverStateText 给出，
+// 所以改显示文字不会让"要不要进清单"的判断静默失效。
 const (
-	discoverEnrolled  = "已接入"
-	discoverCandidate = "未接入"
-	discoverConflict  = "归属别的集群"
+	discoverEnrolled  = "enrolled"
+	discoverCandidate = "candidate"
+	discoverConflict  = "conflict"
 )
+
+// discoverStateText 把内部状态渲染成人读的词（只用于表格与汇总，不参与任何判断）。
+func discoverStateText(s string) string {
+	switch s {
+	case discoverEnrolled:
+		return "enrolled"
+	case discoverCandidate:
+		return "candidate"
+	case discoverConflict:
+		return "conflict"
+	default:
+		return s
+	}
+}
 
 type discoverRow struct {
 	// Name 是集群 API 里的 node 名（就是 `kubectl get node` 那一列）。
@@ -143,19 +160,19 @@ func discoverRows(nodes []corev1.Node, online []nodeRow, inCluster string) []dis
 		}
 		switch {
 		case !hit:
-			row.Note = "在线视图里没有它：这是待安装的候选"
+			row.Note = "not in the online view: a candidate to install"
 		default:
 			row.Match = m
 			if m.ClusterKey != "" && m.ClusterKey != inCluster {
 				row.State = discoverConflict
-				row.Note = fmt.Sprintf("agent 在线，但它上报的归属是 %s", m.Cluster)
+				row.Note = fmt.Sprintf("agent online, but it reports cluster %s", m.Cluster)
 				break
 			}
 			row.State = discoverEnrolled
 			if m.MachineID != "" {
 				row.Note = "machine-id " + shortID(m.MachineID)
 			} else {
-				row.Note = "在线但没上报身份：可能要升级 agent"
+				row.Note = "online but no identity reported: the agent may need an upgrade"
 			}
 		}
 		rows = append(rows, row)
@@ -180,8 +197,8 @@ func printDiscoverPlain(errOut, out io.Writer, rows []discoverRow, inCluster str
 		fmt.Fprintln(out, target)
 		printed++
 	}
-	fmt.Fprintf(errOut, "集群 %s：API 里 %d 台，候选（未接入）%d 台；已接入的不打进 stdout"+
-		"（这份清单直接喂 agent install --from-file）\n", inCluster, len(rows), printed)
+	fmt.Fprintf(errOut, "cluster %s: %d in API, %d candidate(s); enrolled ones are not printed to stdout "+
+		"(this list feeds straight into agent install --from-file)\n", inCluster, len(rows), printed)
 	return nil
 }
 
@@ -198,22 +215,22 @@ func (a *App) printDiscover(out io.Writer, rows []discoverRow, inCluster string)
 			candidates++
 		}
 	}
-	fmt.Fprintf(out, "集群 %s 的 Node（来自集群 API）\n", inCluster)
-	fmt.Fprintf(out, "%-32s %-16s %-12s %s\n", "节点", "地址", "状态", "说明")
+	fmt.Fprintf(out, "Nodes of cluster %s (from the cluster API)\n", inCluster)
+	fmt.Fprintf(out, "%-32s %-16s %-12s %s\n", "node", "address", "state", "reason")
 	for _, r := range rows {
 		addr := r.Address
 		if addr == "" {
 			addr = "—"
 		}
-		fmt.Fprintf(out, "%-32s %-16s %-12s %s\n", r.Name, addr, r.State, r.Note)
+		fmt.Fprintf(out, "%-32s %-16s %-12s %s\n", r.Name, addr, discoverStateText(r.State), r.Note)
 	}
-	fmt.Fprintf(out, "汇总：已接入 %d，未接入 %d，归属别的集群 %d（共 %d）\n", enrolled, candidates, conflicts, len(rows))
+	fmt.Fprintf(out, "summary: enrolled %d, candidate %d, conflict %d (total %d)\n", enrolled, candidates, conflicts, len(rows))
 	if candidates > 0 {
-		fmt.Fprintf(out, "候选清单：nodeferry nodes --discover --in %s --plain > nodes.txt\n"+
+		fmt.Fprintf(out, "candidate list: nodeferry nodes --discover --in %s --plain > nodes.txt\n"+
 			"            nodeferry agent install --from-file nodes.txt\n", inCluster)
 	}
 	if conflicts > 0 {
-		fmt.Fprintln(out, "注意：归属别的集群的机器**不要**装——先弄清它为什么在这套集群的 API 里"+
-			"（多半是搬迁未完成或曾经加入过）")
+		fmt.Fprintln(out, "note: do NOT install machines that belong to another cluster — first find out why they appear in this cluster's API "+
+			"(usually an unfinished migration or a former member)")
 	}
 }

@@ -35,11 +35,14 @@ import (
 // 所以取值只在这里做一次。
 type nodeRow struct {
 	Name string
+	// Membership 是归属的结构化状态（判断用；显示只看 Cluster）。
+	Membership contract.MembershipState
 	// Cluster 是归属的展示词：集群名 / 搬家中 A→B / 未接入 / 待人工确认 / 未知。
 	Cluster string
 	// ClusterKey 是归属的集群名（可比较的键；空 = 没有归属）。给 --in 过滤用。
 	ClusterKey string
-	// Movable 是 是 / 否 / 未知 / —（本次查询没有要求判定）。
+	// Movable 是 hub 的英文结论：yes / no / unknown；空 = 本次查询没有要求判定。
+	// 判断只比较它（见 hub.MovableYes 等）；显示词由 movableText 在渲染时给出。
 	Movable string
 	// Reason 是可迁移与否的一行短原因（Movable 为 是 时是"为什么能"）。
 	Reason string
@@ -87,7 +90,7 @@ func nodeRowOf(n *wire.NodeStatus) nodeRow {
 		Name:       dashIfEmpty(n.GetName()),
 		Cluster:    clusterText(n),
 		ClusterKey: n.GetCluster(),
-		Movable:    movableText(n.GetMovable()),
+		Movable:    n.GetMovable(),
 		Reason:     n.GetMovableReason(),
 		Online:     onlineText(n),
 		Heartbeat:  heartbeatText(n),
@@ -98,6 +101,7 @@ func nodeRowOf(n *wire.NodeStatus) nodeRow {
 	}
 	row.Why = whyLines(n, m)
 	row.Reason, row.Cooldown = reasonText(n, row.Movable)
+	row.Membership = m
 	return row
 }
 
@@ -110,12 +114,12 @@ func nodeRowOf(n *wire.NodeStatus) nodeRow {
 //
 // 第二个返回值是冷却那一段文字（只给 nodeRow.Cooldown，给 --why 之类的地方用），非冷却时为空。
 func reasonText(n *wire.NodeStatus, movable string) (string, string) {
-	if movable == "是" {
-		return "可搬", ""
+	if movable == hub.MovableYes {
+		return "movable", ""
 	}
 	if n.CooldownRemainingSeconds != nil {
 		c := cooldownLeftText(n.GetCooldownRemainingSeconds())
-		return "冷却中，还剩 " + c + "（--force-cooling 可放行）", c
+		return "cooling down, " + c + " left (--force-cooling lets it through)", c
 	}
 	return n.GetMovableReason(), ""
 }
@@ -142,16 +146,16 @@ func clusterText(n *wire.NodeStatus) string {
 	case contract.MembershipAssigned:
 		return clusterOrUnknown(n.GetCluster())
 	case contract.MembershipIncomplete:
-		return clusterOrUnknown(n.GetCluster()) + "（身份不齐）"
+		return clusterOrUnknown(n.GetCluster()) + " (incomplete identity)"
 	case contract.MembershipMigrating:
-		return "搬家中 " + clusterOrUnknown(n.GetMigratingFrom()) + "→" + clusterOrUnknown(n.GetMigratingTo())
+		return "migrating " + clusterOrUnknown(n.GetMigratingFrom()) + "→" + clusterOrUnknown(n.GetMigratingTo())
 	case contract.MembershipUnassigned:
-		return "未接入"
+		return "unassigned"
 	case contract.MembershipUnconfirmed:
-		return "待人工确认"
+		return "pending confirmation"
 	default:
 		// 空 membership = 这台没上报身份摘要（agent 太老，或连接刚建立还没上报）。
-		return "未知"
+		return "unknown"
 	}
 }
 
@@ -159,6 +163,9 @@ func clusterText(n *wire.NodeStatus) string {
 //
 // 为什么不用 —：`搬家中 ?→maas` 里那一头是**真的不知道**（旧身份已被 cutover 清掉），
 // 而不是"没有值"；问号比破折号更接近事实。
+// clusterMigratingKey 是 `nodes`/`status` 汇总里"搬家中"这一类的分组键（与 Membership 同源）。
+const clusterMigratingKey = "migrating"
+
 func clusterOrUnknown(name string) string {
 	if strings.TrimSpace(name) == "" {
 		return "?"
@@ -170,11 +177,11 @@ func clusterOrUnknown(name string) string {
 func movableText(v string) string {
 	switch v {
 	case hub.MovableYes:
-		return "是"
+		return "yes"
 	case hub.MovableNo:
-		return "否"
+		return "no"
 	case hub.MovableUnknown:
-		return "未知"
+		return "unknown"
 	default:
 		return "—"
 	}
@@ -188,7 +195,7 @@ func identityAtText(n *wire.NodeStatus) string {
 		return "—"
 	}
 	at := time.Unix(n.GetIdentityAtUnix(), 0).Local()
-	return at.Format("15:04:05") + "（" + shortDuration(time.Since(at)) + " 前）"
+	return at.Format("15:04:05") + " (" + shortDuration(time.Since(at)) + " ago)"
 }
 
 // movableRank 给可迁移排序用：是 < 未知 < 否 < 未判定（把"能搬的"顶到最前面）。
@@ -211,27 +218,27 @@ func movableRank(v string) int {
 // 需要核对时才有这一层。这两层用的是同一份字段，所以展开项不会和结论打架。
 func whyLines(n *wire.NodeStatus, m contract.MembershipState) []string {
 	if n.GetIdentityAtUnix() == 0 {
-		return []string{"身份：这台没有上报身份摘要（agent 版本过老，或本次连接还没上报）"}
+		return []string{"identity: this machine reported no identity summary (agent version too old, or not reported on this connection yet)"}
 	}
 	at := time.Unix(n.GetIdentityAtUnix(), 0).Local()
-	stream := "在线，动作流=已建立"
+	stream := "online, action stream=established"
 	if !n.GetOnline() {
-		stream = "不在线"
+		stream = "offline"
 	} else if !n.GetHasChannel() {
-		stream = "在线，但还没有动作流（现在发不下去动作）"
+		stream = "online, but no action stream yet (actions cannot be delivered now)"
 	}
 	lines := []string{
-		fmt.Sprintf("身份=%s｜指向=%s｜%s｜摘要采集于 %s",
+		fmt.Sprintf("identity=%s｜points-to=%s｜%s｜summary collected at %s",
 			identityText(n, m), pointsToText(n), stream, at.Format("15:04:05")),
 	}
 	switch {
 	case n.GetMovable() == "":
 		// 本次没要求判定（`status` 就不要求：它不该被某套集群的 API 拖住）。
-		lines = append(lines, "可迁移：本次没有判定（要看候选清单请用 `nodeferry nodes --movable`）")
+		lines = append(lines, "movable: not judged this time (for the candidate list use `nodeferry nodes --movable`)")
 	case n.GetMovableReason() != "":
-		lines = append(lines, "可迁移="+movableText(n.GetMovable())+"："+n.GetMovableReason())
+		lines = append(lines, "movable="+movableText(n.GetMovable())+": "+n.GetMovableReason())
 	}
-	lines = append(lines, "未核对：节点上的负载（nodeferry 不判断 workload，要人工确认）")
+	lines = append(lines, "not checked: workload on the node (nodeferry does not judge workloads; confirm manually)")
 	return lines
 }
 
@@ -239,15 +246,15 @@ func whyLines(n *wire.NodeStatus, m contract.MembershipState) []string {
 func identityText(n *wire.NodeStatus, m contract.MembershipState) string {
 	switch m {
 	case contract.MembershipAssigned:
-		return n.GetCluster() + "（CA 指纹命中注册表）"
+		return n.GetCluster() + " (CA fingerprint matches registry)"
 	case contract.MembershipIncomplete:
-		return n.GetCluster() + "（CA 命中注册表，但身份不齐）"
+		return n.GetCluster() + " (CA matches registry, but identity incomplete)"
 	case contract.MembershipMigrating:
-		return "搬家中（" + clusterOrUnknown(n.GetMigratingFrom()) + "→" + clusterOrUnknown(n.GetMigratingTo()) + "）"
+		return "migrating (" + clusterOrUnknown(n.GetMigratingFrom()) + "→" + clusterOrUnknown(n.GetMigratingTo()) + ")"
 	case contract.MembershipUnconfirmed:
-		return "不在注册表（带着完整集群身份，但该 CA 不认识）"
+		return "not in registry (carries a full cluster identity, but this CA is not recognised)"
 	case contract.MembershipUnassigned:
-		return "无（没有集群身份）"
+		return "none (no cluster identity)"
 	default:
 		return "未知"
 	}
@@ -255,7 +262,7 @@ func identityText(n *wire.NodeStatus, m contract.MembershipState) string {
 
 func pointsToText(n *wire.NodeStatus) string {
 	if strings.TrimSpace(n.GetPointsTo()) == "" {
-		return "不对齐任何已登记集群（或没读到代理 upstream）"
+		return "points at no registered cluster (or the proxy upstream was not read)"
 	}
 	return n.GetPointsTo()
 }
@@ -281,25 +288,25 @@ func nodeSummary(rows []nodeRow, movableKnown bool, label string) string {
 		switch {
 		case r.ClusterKey != "":
 			add(r.ClusterKey)
-		case strings.HasPrefix(r.Cluster, "搬家中"):
-			add("搬家中")
+		case r.Membership == contract.MembershipMigrating:
+			add(clusterMigratingKey)
 		default:
 			add(r.Cluster)
 		}
-		if r.Movable == "是" {
+		if r.Movable == hub.MovableYes {
 			movable++
 		}
 	}
 	if len(order) == 0 {
-		return fmt.Sprintf("%s 0 台", label)
+		return fmt.Sprintf("%s 0", label)
 	}
 	parts := make([]string, 0, len(order))
 	for _, k := range order {
 		parts = append(parts, fmt.Sprintf("%s %d", k, counts[k]))
 	}
-	out := fmt.Sprintf("%s %d 台（%s）", label, len(rows), strings.Join(parts, " / "))
+	out := fmt.Sprintf("%s %d (%s)", label, len(rows), strings.Join(parts, " / "))
 	if movableKnown {
-		out += fmt.Sprintf("；可迁移 %d 台", movable)
+		out += fmt.Sprintf("; movable %d", movable)
 	}
 	return out
 }
@@ -406,12 +413,12 @@ func (a *App) newNodesCmd() *cobra.Command {
 			return a.runNodes(cmd.Context(), args, inCluster, movable, why, plain)
 		},
 	}
-	cmd.Flags().StringVar(&inCluster, "in", "", "只看归属该集群的节点（集群名见执行机配置的 clusters）")
-	cmd.Flags().BoolVar(&movable, "movable", false, "只看可迁移的节点")
-	cmd.Flags().BoolVar(&why, "why", false, "每个结论附一行依据（身份/指向/动作流/判据来源与时间）")
-	cmd.Flags().BoolVar(&plain, "plain", false, "只输出名字，一行一台（便于重定向成 move 的清单文件）")
+	cmd.Flags().StringVar(&inCluster, "in", "", "only nodes belonging to this cluster (cluster names: see clusters in the exec-host config)")
+	cmd.Flags().BoolVar(&movable, "movable", false, "only movable nodes")
+	cmd.Flags().BoolVar(&why, "why", false, "add one line of evidence to each conclusion (identity / points-to / action stream / source and time of the check)")
+	cmd.Flags().BoolVar(&plain, "plain", false, "print names only, one per line (for redirecting into a move list file)")
 	cmd.Flags().BoolVar(&discover, "discover", false,
-		"改从归属集群的 API Node 列表取候选（含还没装 agent 的机器）：需 --in <集群>")
+		"take candidates from the owning cluster's API Node list (includes machines without an agent yet): requires --in <cluster>")
 	return cmd
 }
 
@@ -425,7 +432,7 @@ func (a *App) runNodes(ctx context.Context, args []string, inCluster string, mov
 	if inCluster != "" {
 		if names, ok := clusterNames(); ok {
 			if _, known := namesMap(names)[inCluster]; !known {
-				return exitcode.Wrap(exitcode.Usage, fmt.Errorf("未知集群 %q（可用: %s）", inCluster, strings.Join(names, ", ")))
+				return exitcode.Wrap(exitcode.Usage, fmt.Errorf("unknown cluster %q (available: %s)", inCluster, strings.Join(names, ", ")))
 			}
 		}
 	}
@@ -460,12 +467,12 @@ func (a *App) runNodes(ctx context.Context, args []string, inCluster string, mov
 		a.printNearMiss(nearMiss)
 	}
 	for _, entry := range missing {
-		fmt.Fprintf(a.ErrOut, "没找到 %s：在线视图里没有这台机器（名字、IP、machine-id 都对不上）\n", entry)
+		fmt.Fprintf(a.ErrOut, "not found %s: no such machine in the online view (name, IP and machine-id all unmatched)\n", entry)
 	}
 	if len(missing) > 0 {
 		// 点查未命中是**失败**而不是"筛出空"：脚本里 `nodes cn01 --plain` 拿到空输出却退 0，
 		// 会把打错的名字伪装成"这台不在集群里"。
-		return exitcode.Wrap(exitcode.Failure, fmt.Errorf("有 %d 个点查条目在在线视图里找不到", len(missing)))
+		return exitcode.Wrap(exitcode.Failure, fmt.Errorf("%d lookup entries not found in the online view", len(missing)))
 	}
 	return nil
 }
@@ -496,7 +503,7 @@ func selectRows(rows []nodeRow, args []string, inCluster string, movable bool) (
 		if inCluster != "" && r.ClusterKey != inCluster {
 			continue
 		}
-		if movable && r.Movable != "是" {
+		if movable && r.Movable != hub.MovableYes {
 			// 未知**不算**可迁移：判据读不到时不能当通过（hub 侧同一纪律）。
 			continue
 		}
@@ -571,10 +578,10 @@ func (a *App) printNearMiss(pool []nodeRow) {
 	if len(pool) == 0 {
 		return
 	}
-	fmt.Fprintf(a.Out, "\n这一批候选 %d 台都没有通过可迁移判据：\n", len(pool))
+	fmt.Fprintf(a.Out, "\nnone of these %d candidates passed the movable check:\n", len(pool))
 	for i, r := range pool {
 		if i == nearMissMax {
-			fmt.Fprintf(a.Out, "  …还有 %d 台（要看全部：`nodeferry nodes --why`）\n", len(pool)-nearMissMax)
+			fmt.Fprintf(a.Out, "  …%d more (to see all: `nodeferry nodes --why`)\n", len(pool)-nearMissMax)
 			break
 		}
 		fmt.Fprintf(a.Out, "  %s  %s\n", r.Name, dashIfEmpty(r.Reason))
@@ -586,10 +593,10 @@ func (a *App) printNearMissPlain(pool []nodeRow) {
 	if len(pool) == 0 {
 		return
 	}
-	fmt.Fprintf(a.ErrOut, "# 这一批候选 %d 台都没有通过可迁移判据：\n", len(pool))
+	fmt.Fprintf(a.ErrOut, "# none of these %d candidates passed the movable check:\n", len(pool))
 	for i, r := range pool {
 		if i == nearMissMax {
-			fmt.Fprintf(a.ErrOut, "# …还有 %d 台\n", len(pool)-nearMissMax)
+			fmt.Fprintf(a.ErrOut, "# …%d more\n", len(pool)-nearMissMax)
 			break
 		}
 		fmt.Fprintf(a.ErrOut, "#   %s  %s\n", r.Name, dashIfEmpty(r.Reason))
@@ -602,27 +609,27 @@ func (a *App) printNearMissPlain(pool []nodeRow) {
 // 否则"筛出 2 台"会让人以为总共就只有 2 台。
 func (a *App) printNodeRows(rows, all []nodeRow, movable, why bool) {
 	filtered := len(all) != len(rows)
-	label := "节点"
+	label := "nodes"
 	if filtered {
-		label = "筛出"
+		label = "filtered"
 	}
 	fmt.Fprintln(a.Out, nodeSummary(rows, movable, label))
 	if filtered {
-		fmt.Fprintln(a.Out, nodeSummary(all, false, "全体"))
+		fmt.Fprintln(a.Out, nodeSummary(all, false, "all"))
 	}
 	if len(rows) == 0 {
-		fmt.Fprintln(a.Out, "（没有符合条件的节点）")
+		fmt.Fprintln(a.Out, "(no nodes match)")
 		return
 	}
-	header := []string{"名字", "集群", "可迁移", "说明"}
+	header := []string{"name", "cluster", "movable", "reason"}
 	if !movable {
-		header = []string{"名字", "集群", "说明"}
+		header = []string{"name", "cluster", "reason"}
 	}
 	table := make([][]string, 0, len(rows))
 	for _, r := range rows {
 		cells := []string{r.Name, r.Cluster}
 		if movable {
-			cells = append(cells, r.Movable)
+			cells = append(cells, movableText(r.Movable))
 		}
 		cells = append(cells, dashIfEmpty(r.Reason))
 		table = append(table, cells)
@@ -650,10 +657,10 @@ func (a *App) printPlainRows(rows []nodeRow, filtered bool) {
 		fmt.Fprintln(a.Out, name)
 	}
 	if filtered {
-		fmt.Fprintf(a.ErrOut, "# %d 台（可迁移只看静态条件；判据读不到的不算。细看：nodeferry nodes --why）\n", len(rows))
+		fmt.Fprintf(a.ErrOut, "# %d nodes (movable reflects static conditions only; unreadable checks do not count. Details: nodeferry nodes --why)\n", len(rows))
 		return
 	}
-	fmt.Fprintf(a.ErrOut, "# %d 台（全体；细看：nodeferry nodes --why）\n", len(rows))
+	fmt.Fprintf(a.ErrOut, "# %d nodes (all; details: nodeferry nodes --why)\n", len(rows))
 }
 
 // clusterNames 读本机注册表里的集群名（读不到返回 false，调用方据此跳过校验）。

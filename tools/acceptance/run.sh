@@ -1075,7 +1075,7 @@ install_and_enroll() {
 	run_step "$_ie_phase" hub-init 0 -- hub_init
 	run_step "$_ie_phase" config-check-hub 0 -- run_nf config check --role hub
 	# 幂等复跑：内容一致时逐项回"已是最新（未改动）"，不重启在跑的 hub。
-	run_step "$_ie_phase" hub-init-idempotent 0 --want "已是最新" -- hub_init
+	run_step "$_ie_phase" hub-init-idempotent 0 --want "already latest" -- hub_init
 	# 装机候选来自**两台集群的 API Node 列表**（每个集群各发现一次，合并去重）：
 	# 只看一台会把起始归属在另一台的机器漏在门外——那台机器 hub 就永远看不见。
 	_ie_cand=$RUN_DIR/$_ie_phase-candidates.txt
@@ -1332,7 +1332,7 @@ phase_p6_guards() {
 
 	# 刚搬进 b 的机器：b 里那个 Node 是新的 → 冷却应当拦下再搬。
 	if [ -n "$_p6_n1" ] && [ "$(hub_cluster_of "$_p6_n1")" = "$_p6_b" ]; then
-		run_step p6 cooldown-blocks 3 --want "冷却" -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1"
+		run_step p6 cooldown-blocks 3 --want "cooldown" -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1"
 		run_step p6 nodes-says-not-movable 0 -- run_nf nodes --in "$_p6_b" --movable "$_p6_n1"
 		run_step p6 force-cooling-passes 0 -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1" --force-cooling
 		run_step p6 back-in-a 0 -- run_nf nodes --in "$_p6_a" "$_p6_n1"
@@ -1489,7 +1489,7 @@ phase_p9_identity() {
 		if [ "$DRY_RUN" = 1 ]; then
 			say "[dry] p9/cooldown-blocks-move（源集群那条登记够新时才验）"
 		elif cooldown_blocks_now "$_p9_n3"; then
-			run_step p9 cooldown-blocks-move 3 --want "冷却" -- run_nf move --from "$_p9_to" --to "$_p9_from" --node "$_p9_n3"
+			run_step p9 cooldown-blocks-move 3 --want "cooldown" -- run_nf move --from "$_p9_to" --to "$_p9_from" --node "$_p9_n3"
 		else
 			# 反方向演练刚把它搬回 $_p9_to，而那条旧登记的创建时间是老的（产品没删掉它——见 F-1），
 			# 所以冷却判据在这里**不存在**：如实记"没得验"，冷却判据由 P6 用"新登记"的机器验。
@@ -1571,7 +1571,7 @@ phase_selftest() {
 	# 下面三条**故意**不过：期望码不对 / 缺关键串 / 出现禁止串。它们必须记 FAIL，而且不能让脚本退出。
 	# 自检专用：结果写 SELFTEST-EXPECTED（不进 FAIL 计数）。下面的 run_step 只为了证明判定会报不过。
 	SELFTEST_MODE=1 run_step selftest intentional-wrong-rc 0 -- false
-	SELFTEST_MODE=1 run_step selftest intentional-missing-want 0 --want "绝不会出现的串" -- true
+	SELFTEST_MODE=1 run_step selftest intentional-missing-want 0 --want "never-appears-string" -- true
 	SELFTEST_MODE=1 run_step selftest intentional-reject-hit 0 --reject "bad" -- sh -c "echo bad"
 	say "自检说明：前 5 条应为 [过]、后 3 条应为 [不过]；结论都进了 $SUMMARY。"
 	say "自检结束（故意制造的 3 条以 SELFTEST-EXPECTED 记录，不计入退出码）。"

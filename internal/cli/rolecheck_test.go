@@ -259,7 +259,7 @@ func TestStatusUnreachableIsExitCodeFour(t *testing.T) {
 	if !ok || code != 4 {
 		t.Fatalf("连不上 hub 必须退 4（与节点执行失败分开），实际 (%d, %v): %v", code, ok, err)
 	}
-	if !strings.Contains(err.Error(), "没有提交任何任务") {
+	if !strings.Contains(err.Error(), "no task was submitted") {
 		t.Errorf("错误信息要说清「什么都没做」：%v", err)
 	}
 }
@@ -280,7 +280,7 @@ func TestStatusReachable(t *testing.T) {
 	if err := root.ExecuteContext(context.Background()); err != nil {
 		t.Fatalf("hub 在监听时应当通过: %v", err)
 	}
-	if !strings.Contains(out.String(), "可达") {
+	if !strings.Contains(out.String(), "reachable") {
 		t.Errorf("应当报告可达：\n%s", out.String())
 	}
 }

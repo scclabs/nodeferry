@@ -146,7 +146,7 @@ func TestCoolingTreatsAbsentSourceRegistrationAsNotApplicable(t *testing.T) {
 	if len(res.ready) != 1 || len(res.skip) != 0 || len(res.reject) != 0 {
 		t.Fatalf("源集群里没有这台机器的登记时应当继续（冷却不适用）：%+v", res)
 	}
-	if len(res.notes) != 1 || !contains(res.notes[0], "冷却不适用") {
+	if len(res.notes) != 1 || !contains(res.notes[0], "cooldown does not apply") {
 		t.Fatalf("冷却不适用这件事要留痕（审计里要能看出为什么没判冷却）：%+v", res.notes)
 	}
 }
@@ -210,7 +210,7 @@ func TestCoolingJudgement(t *testing.T) {
 	if len(res.skip) != 1 || len(res.reject) != 0 || len(res.ready) != 0 {
 		t.Fatalf("冷却拦截应当是「按台跳过」：%+v", res)
 	}
-	if got := res.skip[0].GetReason(); got == "" || !contains(got, "冷却") {
+	if got := res.skip[0].GetReason(); got == "" || !contains(got, "cooldown") {
 		t.Fatalf("冷却原因要说清判据：%q", got)
 	}
 
@@ -243,7 +243,7 @@ func TestCoolingJudgement(t *testing.T) {
 	if len(res.skip) != 1 || len(res.ready) != 0 {
 		t.Fatalf("判据读不到应当按台跳过：%+v", res)
 	}
-	if !contains(res.skip[0].GetReason(), "冷却判据读不到") {
+	if !contains(res.skip[0].GetReason(), "cooling check unreadable") {
 		t.Fatalf("原因要说明是判据读不到：%q", res.skip[0].GetReason())
 	}
 

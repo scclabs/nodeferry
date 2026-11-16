@@ -331,24 +331,24 @@ func (a *App) emitReport(spec string, rep *Report) {
 	}
 	if spec == reportStdout {
 		if err := rep.WriteJSONTo(a.Out); err != nil {
-			fmt.Fprintf(a.ErrOut, "写报告到 stdout 失败: %v\n", err)
+			fmt.Fprintf(a.ErrOut, "failed to write report to stdout: %v\n", err)
 		}
 		return
 	}
 	if dir := filepath.Dir(spec); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			fmt.Fprintf(a.ErrOut, "创建报告目录 %s 失败: %v\n", dir, err)
+			fmt.Fprintf(a.ErrOut, "failed to create report directory %s: %v\n", dir, err)
 			return
 		}
 	}
 	f, err := os.Create(spec)
 	if err != nil {
-		fmt.Fprintf(a.ErrOut, "写报告 %s 失败: %v\n", spec, err)
+		fmt.Fprintf(a.ErrOut, "failed to write report %s: %v\n", spec, err)
 		return
 	}
 	defer func() { _ = f.Close() }()
 	if err := rep.WriteJSONTo(f); err != nil {
-		fmt.Fprintf(a.ErrOut, "写报告 %s 失败: %v\n", spec, err)
+		fmt.Fprintf(a.ErrOut, "failed to write report %s: %v\n", spec, err)
 	}
 }
 

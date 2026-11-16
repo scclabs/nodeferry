@@ -534,27 +534,27 @@ func (s *Server) checkCoolingNode(entry string, view NodeView, node *corev1.Node
 		// 登记删掉（nodeprune.go）。若这里仍按"判据读不到 ≠ 通过"跳过，那么窗口内中断的机器
 		// 就再也重跑不了了（源登记已被删 → 每次都被整批拒绝），而"重跑同一条命令是安全的"
 		// 正是本工具的核心承诺。真正的守门人是决策拍：完整成员只做验收、半途的向前做完 join。
-		return nil, fmt.Sprintf("%s 在源集群里没有 Node 登记（上一次搬离已经把它清掉了）：冷却不适用，按节点现状继续", entry)
+		return nil, fmt.Sprintf("%s has no Node record in the source cluster (the previous move already removed it): cooldown does not apply, continuing from the node's current state", entry)
 	}
 	if err != nil {
 		// 判据读不到 ≠ 通过：不知道它什么时候来到源集群，就不能说"够久了"。
 		// 但这是**这一台**的事，别的台照跑（契约 §3.2 表尾的口径）。
 		return &wire.NodeSkip{Node: entry, MachineId: view.MachineID,
-			Reason: fmt.Sprintf("冷却判据读不到（需要源集群的 Node 年龄）：%v。这一台按跳过处理——判据读不到时不能当通过；"+
-				"确认它确实已稳定在源集群后，可以带 force_cooling 一次性放行", err)}, ""
+			Reason: fmt.Sprintf("cooling check unreadable (needs the Node age in the source cluster): %v. This node is skipped — an unreadable check cannot count as a pass; "+
+				"once it is confirmed stable in the source cluster, force_cooling can let it through once", err)}, ""
 	}
 	age := s.now().Sub(node.CreationTimestamp.Time)
 	if age >= cooldown {
 		return nil, ""
 	}
-	measured := fmt.Sprintf("%s 在源集群的 Node 年龄 %s < 冷却期 %s", entry, roundDuration(age), roundDuration(cooldown))
+	measured := fmt.Sprintf("%s Node age in source cluster %s < cooldown %s", entry, roundDuration(age), roundDuration(cooldown))
 	if force {
 		// force_cooling 只放宽冷却，且**实测值必须留痕**（契约 §3.3）：
 		// 否则事后没人说得清"当时到底有多新"。
-		return nil, "force_cooling 放行：" + measured
+		return nil, "force_cooling let through: " + measured
 	}
 	return &wire.NodeSkip{Node: entry, MachineId: view.MachineID,
-		Reason: fmt.Sprintf("%s：刚搬来的节点不马上再搬走（可用 force_cooling 一次性放行，但请先确认它确实已稳定）", measured)}, ""
+		Reason: fmt.Sprintf("%s: a freshly moved node is not moved again straight away (force_cooling can let it through once, but first confirm it is really stable)", measured)}, ""
 }
 
 // errSourceNodeAbsent 表示"源集群里确实没有这台机器的登记"——一次成功的读，结论是没有。

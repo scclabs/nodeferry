@@ -221,7 +221,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 	if resp.GetAccepted() == 0 {
 		// 整批拒绝 = 本次未执行（退 3）：逐条原因就是运维照着处理的那句话。
 		for _, sk := range resp.GetSkipped() {
-			fmt.Fprintf(a.ErrOut, "未执行：%s %s\n", entryLabel(sk), sk.GetReason())
+			fmt.Fprintf(a.ErrOut, "not executed: %s %s\n", entryLabel(sk), sk.GetReason())
 		}
 		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**（照上面的逐条原因处理后重跑）"))
 	}
@@ -241,7 +241,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		batchID, resp.GetAccepted(), actionsTextOf(nil))
 	// 被按台跳过的（冷却）打在 stderr：受理了但没跑的那几台，正是事后最容易被误读的地方。
 	for _, sk := range resp.GetSkipped() {
-		fmt.Fprintf(a.ErrOut, "本批跳过：%s %s\n", entryLabel(sk), sk.GetReason())
+		fmt.Fprintf(a.ErrOut, "skipped in this batch: %s %s\n", entryLabel(sk), sk.GetReason())
 	}
 	if req.detach {
 		fmt.Fprintf(out, "已提交（未跟随）：nodeferry status --batch %s\n", batchID)
@@ -405,7 +405,7 @@ func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus, out io.Write
 			"%d 台没搬成（%d 台成功）：逐台原因见上。重跑同一条命令只会处理还没成的那些"+
 				"（hub 按节点现状接着走，已完成的机器只做验收）", failed, done))
 	case done == 0:
-		return skipf(fmt.Errorf("本批 %d 台全部被跳过：没有任何节点被改动（原因见上）", skipped))
+		return skipf(fmt.Errorf("all %d node(s) in this batch were skipped: no node was changed (reasons above)", skipped))
 	default:
 		return nil
 	}

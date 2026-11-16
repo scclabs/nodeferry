@@ -51,8 +51,8 @@ func (a *App) newStatusCmd() *cobra.Command {
 			return a.runStatus(cmd.Context(), batchID, reportFile)
 		},
 	}
-	cmd.Flags().StringVar(&batchID, "batch", "", "只看某个批次（默认全部）")
-	cmd.Flags().StringVar(&reportFile, "report", "", "机器可读快照写成 JSON 到该文件；给 - 则写 stdout（此时抑制人读表格）")
+	cmd.Flags().StringVar(&batchID, "batch", "", "show only this batch (default all)")
+	cmd.Flags().StringVar(&reportFile, "report", "", "write the machine-readable snapshot as JSON to this file; - writes to stdout (suppressing the human table)")
 	return cmd
 }
 
@@ -66,8 +66,8 @@ func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 	if err != nil {
 		// 与 move / hub dispatch 同一句话：连不上提交面是同一件事，四个命令不该各说各的。
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份"+
-				"（hub 监听、本机连接，同一个值），本机读的是 %s", err, loaded.Path))
+			"%w\nno task was submitted. First confirm the hub is running (`nodeferry hub serve`); there is only one submit-surface socket "+
+				"(the hub listens and the local side connects; same value), the local one read is %s", err, loaded.Path))
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -82,7 +82,7 @@ func (a *App) runStatus(ctx context.Context, batchID, reportFile string) error {
 	if quietForReport(reportFile) {
 		return nil
 	}
-	fmt.Fprintf(a.Out, "hub 可达（%s%s）\n", resp.GetHubVersion(), hubUptimeText(resp))
+	fmt.Fprintf(a.Out, "hub reachable (%s%s)\n", resp.GetHubVersion(), hubUptimeText(resp))
 	names, known := clusterNames()
 	a.printNodes(resp.GetNodes(), names, known)
 	a.printBatches(resp.GetBatches())
@@ -101,7 +101,7 @@ func (a *App) printNodes(nodes []*wire.NodeStatus, clusters []string, known bool
 	rows := nodeRows(nodes)
 	fmt.Fprintln(a.Out)
 	if len(rows) == 0 && !known {
-		fmt.Fprintln(a.Out, "节点：（还没有任何 agent 连上来）")
+		fmt.Fprintln(a.Out, "nodes: (no agent has connected yet)")
 		return
 	}
 	byMachine := make(map[string]*wire.NodeStatus, len(nodes))
@@ -127,37 +127,37 @@ func (a *App) printNodes(nodes []*wire.NodeStatus, clusters []string, known bool
 		}
 	}
 	if len(rest) > 0 {
-		fmt.Fprintln(a.Out, nodeSummary(rest, false, "其它"))
+		fmt.Fprintln(a.Out, nodeSummary(rest, false, "other"))
 	}
 	if !known {
-		fmt.Fprintln(a.Out, "（集群注册表读不到，未列出 0 台的集群）")
+		fmt.Fprintln(a.Out, "(cluster registry unreadable; clusters with 0 nodes not listed)")
 	}
 }
 
 // clusterLine 渲染一个集群的摘要行。全部在线时只写一句；有离线时列出离线节点名与离线多久。
 func clusterLine(name string, rows []nodeRow, byMachine map[string]*wire.NodeStatus) string {
 	if len(rows) == 0 {
-		return fmt.Sprintf("节点 %s 0 台", name)
+		return fmt.Sprintf("nodes %s 0", name)
 	}
 	var offline []string
 	for _, r := range rows {
 		if n := byMachine[r.MachineID]; n != nil && !n.GetOnline() {
-			offline = append(offline, r.Name+"（"+lastSeenText(n)+"）")
+			offline = append(offline, r.Name+" ("+lastSeenText(n)+")")
 		}
 	}
 	if len(offline) == 0 {
-		return fmt.Sprintf("节点 %s %d 台，全部在线", name, len(rows))
+		return fmt.Sprintf("nodes %s %d, all online", name, len(rows))
 	}
-	return fmt.Sprintf("节点 %s %d 台，%d 在线，%d 离线：%s",
-		name, len(rows), len(rows)-len(offline), len(offline), strings.Join(offline, "、"))
+	return fmt.Sprintf("nodes %s %d, %d online, %d offline: %s",
+		name, len(rows), len(rows)-len(offline), len(offline), strings.Join(offline, ", "))
 }
 
 // lastSeenText 说清"上次心跳是多久以前"；从没心跳过就直说，不写成"心跳 — 前"。
 func lastSeenText(n *wire.NodeStatus) string {
 	if n.GetLastHeartbeatUnix() == 0 {
-		return "从未心跳"
+		return "never heartbeat"
 	}
-	return "心跳 " + shortDuration(time.Since(time.Unix(n.GetLastHeartbeatUnix(), 0))) + " 前"
+	return "heartbeat " + shortDuration(time.Since(time.Unix(n.GetLastHeartbeatUnix(), 0))) + " ago"
 }
 
 // hubUptimeText 说清 hub 跑了多久（空 = 老 hub 没这一项）。
@@ -173,9 +173,9 @@ func hubUptimeText(resp *wire.StatusResponse) string {
 // onlineText 把在线与否渲染成人读的字。
 func onlineText(n *wire.NodeStatus) string {
 	if n.GetOnline() {
-		return "是"
+		return "yes"
 	}
-	return "否（判离线）"
+	return "no (judged offline)"
 }
 
 func heartbeatText(n *wire.NodeStatus) string {
@@ -190,7 +190,7 @@ func heartbeatText(n *wire.NodeStatus) string {
 func (a *App) printBatches(batches []*wire.BatchStatus) {
 	fmt.Fprintln(a.Out)
 	if len(batches) == 0 {
-		fmt.Fprintln(a.Out, "批次：没有在跑的批次（hub 内存里没有；批次运行态不落盘，hub 重启即丢）")
+		fmt.Fprintln(a.Out, "batches: no batch running (none in hub memory; batch runtime state is not persisted and is lost on hub restart)")
 		a.printStatusHints()
 		return
 	}
@@ -233,22 +233,22 @@ func actionsText(states []*wire.ActionState) string {
 // 只给命令、不给解释：`status` 是用来一眼看清现状的，把"下一步怎么做"写成两行可粘贴的命令，
 // 比写一段说明有用。
 func (a *App) printStatusHints() {
-	fmt.Fprintln(a.Out, "      看某台细节：nodeferry nodes <名字> --why")
-	fmt.Fprintln(a.Out, "      看候选清单：nodeferry nodes --in <集群> --movable --plain")
+	fmt.Fprintln(a.Out, "      details for one node: nodeferry nodes <name> --why")
+	fmt.Fprintln(a.Out, "      candidate list: nodeferry nodes --in <cluster> --movable --plain")
 }
 
 func stateText(s string) string {
 	switch s {
 	case "pending":
-		return "待执行"
+		return "pending"
 	case "running":
-		return "执行中"
+		return "running"
 	case "succeeded":
-		return "成功"
+		return "succeeded"
 	case "failed":
-		return "失败"
+		return "failed"
 	case "unknown":
-		return "未知"
+		return "unknown"
 	default:
 		return s
 	}
@@ -257,13 +257,13 @@ func stateText(s string) string {
 func nodeStateText(s string) string {
 	switch s {
 	case "pending":
-		return "待执行"
+		return "pending"
 	case "running":
-		return "执行中"
+		return "running"
 	case "done":
-		return "完成"
+		return "done"
 	case "skipped":
-		return "跳过"
+		return "skipped"
 	default:
 		return stateText(s)
 	}
@@ -272,13 +272,13 @@ func nodeStateText(s string) string {
 func batchStateText(s string) string {
 	switch s {
 	case "running":
-		return "运行中"
+		return "running"
 	case "succeeded":
-		return "全部成功"
+		return "all succeeded"
 	case "failed":
-		return "有失败"
+		return "some failed"
 	case "skipped":
-		return "已跳过"
+		return "skipped"
 	default:
 		return s
 	}

@@ -43,17 +43,17 @@ func TestClusterTextVocabulary(t *testing.T) {
 		{
 			"身份不齐",
 			node("cn02", "m2", "maas", string(contract.MembershipIncomplete)),
-			"maas（身份不齐）",
+			"maas (incomplete identity)",
 		},
 		{
 			"未接入",
 			node("cn03", "m3", "", string(contract.MembershipUnassigned)),
-			"未接入",
+			"unassigned",
 		},
 		{
 			"待人工确认",
 			node("cn04", "m4", "", string(contract.MembershipUnconfirmed)),
-			"待人工确认",
+			"pending confirmation",
 		},
 		{
 			"搬家中（两头都知道）",
@@ -61,7 +61,7 @@ func TestClusterTextVocabulary(t *testing.T) {
 				Name: "cn05", MachineId: "m5", Membership: string(contract.MembershipMigrating),
 				MigratingFrom: "maas", MigratingTo: "mlops",
 			},
-			"搬家中 maas→mlops",
+			"migrating maas→mlops",
 		},
 		{
 			"搬家中（旧身份已被清掉，那一头只能是 ?）",
@@ -69,12 +69,12 @@ func TestClusterTextVocabulary(t *testing.T) {
 				Name: "cn06", MachineId: "m6", Membership: string(contract.MembershipMigrating),
 				MigratingTo: "mlops",
 			},
-			"搬家中 ?→mlops",
+			"migrating ?→mlops",
 		},
 		{
 			"没上报身份摘要（老 agent / 刚连上）",
 			node("cn07", "m7", "", ""),
-			"未知",
+			"unknown",
 		},
 	}
 	for _, tc := range cases {
@@ -102,7 +102,7 @@ func TestStatusAndNodesAgreeOnTheSameNode(t *testing.T) {
 	nodesOut := out.String()
 
 	// status 只给集群摘要（不逐台列），但它的计数必须与 nodes 的归属同源。
-	if !strings.Contains(statusOut, "节点 maas 1 台，全部在线") {
+	if !strings.Contains(statusOut, "nodes maas 1, all online") {
 		t.Fatalf("status 应当给出集群摘要：\n%s", statusOut)
 	}
 	if !strings.Contains(nodesOut, "maas") {
@@ -113,10 +113,10 @@ func TestStatusAndNodesAgreeOnTheSameNode(t *testing.T) {
 	}
 	// 汇总口径同源：都按同一个 row.ClusterKey 归类。
 	rows := nodeRows([]*wire.NodeStatus{entry})
-	if got, want := nodeSummary(rows, true, "节点"), "节点 1 台（maas 1）；可迁移 1 台"; got != want {
+	if got, want := nodeSummary(rows, true, "nodes"), "nodes 1 (maas 1); movable 1"; got != want {
 		t.Errorf("nodes 汇总 = %q，期望 %q", got, want)
 	}
-	if got, want := nodeSummary(rows, false, "节点"), "节点 1 台（maas 1）"; got != want {
+	if got, want := nodeSummary(rows, false, "nodes"), "nodes 1 (maas 1)"; got != want {
 		t.Errorf("status 汇总 = %q，期望 %q", got, want)
 	}
 }
@@ -132,8 +132,8 @@ func TestNodeSummaryGroupsUnassignedAndMigrating(t *testing.T) {
 		&wire.NodeStatus{Name: "cn06", MachineId: "m6", Membership: string(contract.MembershipMigrating),
 			MigratingFrom: "maas", MigratingTo: "mlops"},
 	}
-	got := nodeSummary(nodeRows(nodes), false, "节点")
-	want := "节点 6 台（maas 2 / mlops 1 / 未接入 1 / 待人工确认 1 / 搬家中 1）"
+	got := nodeSummary(nodeRows(nodes), false, "nodes")
+	want := "nodes 6 (maas 2 / mlops 1 / unassigned 1 / pending confirmation 1 / migrating 1)"
 	if got != want {
 		t.Fatalf("汇总 = %q，期望 %q", got, want)
 	}
@@ -248,7 +248,7 @@ func TestWhyLinesShowEvidenceAndUncheckedPart(t *testing.T) {
 	app, out, _ := moveApp()
 	app.printNodeRows(nodeRows([]*wire.NodeStatus{entry}), nodeRows([]*wire.NodeStatus{entry}), true, true)
 	got := out.String()
-	for _, want := range []string{"身份=", "指向=maas", "动作流", "可迁移=是", "未核对", "负载"} {
+	for _, want := range []string{"identity=", "points-to=maas", "action stream", "movable=yes", "not checked", "workload"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("--why 的输出里应含 %q，实际:\n%s", want, got)
 		}
@@ -257,16 +257,16 @@ func TestWhyLinesShowEvidenceAndUncheckedPart(t *testing.T) {
 	plain := clusterMembershipOf("cn01", "m1", "maas")
 	out.Reset()
 	app.printNodeRows(nodeRows([]*wire.NodeStatus{plain}), nodeRows([]*wire.NodeStatus{plain}), false, true)
-	if !strings.Contains(out.String(), "本次没有判定") {
-		t.Errorf("没有判定时必须说明\"本次没有判定\"，实际:\n%s", out.String())
+	if !strings.Contains(out.String(), "not judged this time") {
+		t.Errorf("没有判定时必须说明 \"not judged this time\"，实际:\n%s", out.String())
 	}
 }
 
 func TestMovableTextThreeStates(t *testing.T) {
 	cases := map[string]string{
-		hub.MovableYes:     "是",
-		hub.MovableNo:      "否",
-		hub.MovableUnknown: "未知",
+		hub.MovableYes:     "yes",
+		hub.MovableNo:      "no",
+		hub.MovableUnknown: "unknown",
 		"":                 "—",
 	}
 	for in, want := range cases {
@@ -348,7 +348,7 @@ func TestDefaultTablesHideSnapshotTime(t *testing.T) {
 	if got := identityAtText(none); got != "—" {
 		t.Errorf("没上报过身份摘要时应当显示 —，实际 %q", got)
 	}
-	if got := identityAtText(entry); !strings.Contains(got, "前）") {
+	if got := identityAtText(entry); !strings.Contains(got, "ago)") {
 		t.Errorf("有采集时刻时应当连「多久以前」一起显示，实际 %q", got)
 	}
 }

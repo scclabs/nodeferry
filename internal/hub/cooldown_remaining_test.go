@@ -63,7 +63,7 @@ func TestMovableAndRemainingAgreeOnCooldown(t *testing.T) {
 		}}, nil
 	}
 	n, movable, reason := f.movable(t, true)
-	if movable != MovableNo || !strings.Contains(reason, "冷却") {
+	if movable != MovableNo || !strings.Contains(reason, "cooldown") {
 		t.Fatalf("冷却中应为 no 且原因点明冷却：movable=%q reason=%q", movable, reason)
 	}
 	if n.CooldownRemainingSeconds == nil {

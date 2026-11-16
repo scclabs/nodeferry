@@ -60,7 +60,7 @@
 **生命周期命令族（2026-11，P0 增补；规格见[设计稿](design-lifecycle-ssh.md)）**——`hub init` / `agent …` / `service …` 是本次新增的安装与运维面，四条纪律：
 
 - **只有一条路径**：`hub init` 是组合命令，调用 `config init` / `ca init` 的**同一份实现**（不是第二份落盘代码）；低层命令保留，用于"配置还在、只是要重来一步"的现场。
-- **幂等是硬要求**：内容一致时打"已是最新（未改动）"并退 0；`hub init` 重跑**永不重建 CA**（换 CA 会让所有已签发证书立刻失效）。
+- **幂等是硬要求**：内容一致时打 "already latest (unchanged)" 并退 0（2026-11-18 起 CLI 文案为英文）；`hub init` 重跑**永不重建 CA**（换 CA 会让所有已签发证书立刻失效）。
 - **SSH 只由白名单子命令拼成**（`nodeferry agent …` 的固定形态 + 已校验参数），不接受任意远程命令；走系统 `ssh` / `scp`（`BatchMode=yes` + `StrictHostKeyChecking=accept-new`），沿用运维现有 key，不新建信任体系。
 - **5 = 连不上节点**：SSH 不可达时这台机器**没有被碰过**（重跑即可），与“节点上执行失败”（1）的处置不同。
 - **节点本机形态只有五条**：`agent install --local`（凭据走 stdin，stdout 出四行现状 kv；真装时

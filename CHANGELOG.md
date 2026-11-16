@@ -20,6 +20,17 @@
 
 ## [Unreleased]
 
+### Changed (BREAKING)
+
+- **命令行所有用户可见输出改为英文**：子命令的 `Use` / `Short` / `Long` / `Example`、flag 说明、帮助模板（`Usage:` / `Flags:` 等）、报错、进度行与汇总行一律英文。帮助模板与 `localizeCmdTree` 由中文改回英文。
+- **报告（`--report`）里的展示值改为英文**：`cluster` 字段由中文（`搬家中 A→B` / `未接入` / `待人工确认` / `未知`）改为 `migrating A→B` / `unassigned` / `pending confirmation` / `unknown`；`reason` 等随之改为英文。**脚本请改用 `membership`（机器值，始终英文）分类**，不要解析 `cluster` 的文字。
+- `movable` 字段本来就是机器值（`yes` / `no` / `unknown`），不变。JSON 的键名与退出码均不变。
+- 判据用的关键串随之改为英文：验收脚本 `tools/acceptance/run.sh` 的 `cooldown` 与 `already latest` 判据；hub 的冷却拦截原因改为英文（`cooldown` / `cooling check unreadable`）。
+
+### Fixed
+
+- `nodes` / `status` 的判断不再比较中文显示词：可迁移判断比较 hub 的英文结论，归属分组比较结构化的 `membership`；`nodes --discover` 的内部状态改为英文稳定值（`enrolled` / `candidate` / `conflict`），显示词单独渲染。这样改显示文字不会让"要不要进清单"的判断静默失效。
+
 ## [0.7.10] - 2026-11-18
 
 ### Changed

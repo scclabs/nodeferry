@@ -226,7 +226,7 @@ func TestMovableNoDuringCooldown(t *testing.T) {
 	if movable != MovableNo {
 		t.Fatalf("冷却期内可迁移 = %q（%s），期望 no", movable, reason)
 	}
-	if !strings.Contains(reason, "冷却") {
+	if !strings.Contains(reason, "cooldown") {
 		t.Errorf("冷却的原因里应当点明冷却，实际 %q", reason)
 	}
 }

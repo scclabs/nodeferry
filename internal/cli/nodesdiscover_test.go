@@ -80,7 +80,7 @@ func TestDiscoverRowsMachineIDNote(t *testing.T) {
 		[]nodeRow{onlineNode("cn-1", "192.0.2.11", "maas", "")},
 		"maas",
 	)
-	if !strings.Contains(rows[0].Note, "身份") {
+	if !strings.Contains(rows[0].Note, "identity") {
 		t.Errorf("身份读不到要说出来：%q", rows[0].Note)
 	}
 }
@@ -136,7 +136,7 @@ func TestPrintDiscoverPlainOnlyPrintsCandidates(t *testing.T) {
 	if strings.Contains(stdout.String(), "192.0.2.11") || strings.Contains(stdout.String(), "192.0.2.20") {
 		t.Errorf("已接入与归属别的集群都不该进清单：%q", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "候选（未接入）2 台") {
+	if !strings.Contains(stderr.String(), "2 candidate(s)") {
 		t.Errorf("汇总要走 stderr（否则 stdout 不是干净的清单）：%q", stderr.String())
 	}
 }

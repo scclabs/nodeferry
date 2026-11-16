@@ -17,8 +17,8 @@ func TestReasonTextMovableYesIsJustCanMove(t *testing.T) {
 	n := clusterMembershipOf("cn01", "m1", "maas")
 	n.Movable = hub.MovableYes
 	n.MovableReason = "maas 的完整成员；冷却通过"
-	if got := nodeRowOf(n).Reason; got != "可搬" {
-		t.Fatalf("说明 = %q，期望 可搬", got)
+	if got := nodeRowOf(n).Reason; got != "movable" {
+		t.Fatalf("说明 = %q，期望 movable", got)
 	}
 }
 
@@ -29,7 +29,7 @@ func TestReasonTextCoolingShowsRemaining(t *testing.T) {
 	secs := int64(12*60 + 30) // 12m30s → 向上取整为 13m
 	n.CooldownRemainingSeconds = &secs
 	row := nodeRowOf(n)
-	if want := "冷却中，还剩 13m（--force-cooling 可放行）"; row.Reason != want {
+	if want := "cooling down, 13m left (--force-cooling lets it through)"; row.Reason != want {
 		t.Fatalf("说明 = %q，期望 %q", row.Reason, want)
 	}
 	if row.Cooldown != "13m" {
@@ -86,10 +86,10 @@ func TestStatusShowsZeroRegisteredClusters(t *testing.T) {
 	app, out, _ := moveApp()
 	app.printNodes([]*wire.NodeStatus{clusterMembershipOf("cn01", "m1", "maas")}, []string{"maas", "mlops"}, true)
 	got := out.String()
-	if !strings.Contains(got, "节点 mlops 0 台") {
+	if !strings.Contains(got, "nodes mlops 0") {
 		t.Fatalf("没有节点的已登记集群必须显示 0 台：\n%s", got)
 	}
-	if !strings.Contains(got, "节点 maas 1 台，全部在线") {
+	if !strings.Contains(got, "nodes maas 1, all online") {
 		t.Fatalf("maas 摘要不对：\n%s", got)
 	}
 }
@@ -102,7 +102,7 @@ func TestStatusListsOnlyOfflineNodeNames(t *testing.T) {
 	app, out, _ := moveApp()
 	app.printNodes([]*wire.NodeStatus{on, off}, []string{"maas"}, true)
 	got := out.String()
-	if !strings.Contains(got, "节点 maas 2 台，1 在线，1 离线：cn02（从未心跳）") {
+	if !strings.Contains(got, "nodes maas 2, 1 online, 1 offline: cn02 (never heartbeat)") {
 		t.Fatalf("离线摘要不对：\n%s", got)
 	}
 	if strings.Contains(got, "cn01") {
@@ -114,7 +114,7 @@ func TestStatusSaysSoWhenRegistryUnreadable(t *testing.T) {
 	// 注册表读不出来：无法补出 0 台的集群，必须明说，而不是静默漏掉。
 	app, out, _ := moveApp()
 	app.printNodes([]*wire.NodeStatus{clusterMembershipOf("cn01", "m1", "maas")}, nil, false)
-	if !strings.Contains(out.String(), "集群注册表读不到") {
+	if !strings.Contains(out.String(), "cluster registry unreadable") {
 		t.Fatalf("注册表读不到时必须说明：\n%s", out.String())
 	}
 }

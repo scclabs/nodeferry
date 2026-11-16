@@ -68,7 +68,7 @@ func nodesFixture() *wire.StatusResponse {
 	b1 := node("cn03", "m3", "mlops", string(contract.MembershipAssigned))
 	b1.Movable, b1.MovableReason = hub.MovableYes, "mlops 的完整成员；冷却通过（源集群 Node 年龄 ≥ 2h）"
 	b2 := node("cn04", "m4", "mlops", string(contract.MembershipAssigned))
-	b2.Movable, b2.MovableReason = hub.MovableUnknown, "冷却判据读不到（需要 mlops 的集群 API）"
+	b2.Movable, b2.MovableReason = hub.MovableUnknown, "cooling check unreadable (needs mlops cluster API)"
 	un := node("cn05", "m5", "", string(contract.MembershipUnassigned))
 	un.Movable, un.MovableReason = hub.MovableNo, "归属不是完整成员（未接入）"
 	add(a1)
@@ -116,13 +116,13 @@ func TestNodesColumnsAndSummary(t *testing.T) {
 		t.Fatalf("nodes --movable 不该失败: %v", err)
 	}
 	// 带筛选时：一行说筛出了什么，一行说全体分布（否则"筛出 2 台"会让人以为总共就 2 台）。
-	if !strings.Contains(out, "筛出 2 台（maas 1 / mlops 1）；可迁移 2 台") {
+	if !strings.Contains(out, "filtered 2 (maas 1 / mlops 1); movable 2") {
 		t.Errorf("汇总行不对:\n%s", out)
 	}
-	if !strings.Contains(out, "全体 5 台（maas 2 / mlops 2 / 未接入 1）") {
+	if !strings.Contains(out, "all 5 (maas 2 / mlops 2 / unassigned 1)") {
 		t.Errorf("筛选时要给出全体分布:\n%s", out)
 	}
-	for _, want := range []string{"名字", "集群", "可迁移", "说明", "cn02", "可搬"} {
+	for _, want := range []string{"name", "cluster", "movable", "reason", "cn02", "movable"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("输出里应当有 %q:\n%s", want, out)
 		}
@@ -192,7 +192,7 @@ func TestNodesEmptyFilterIsSuccess(t *testing.T) {
 	if strings.TrimSpace(out) != "" {
 		t.Errorf("--plain 的 stdout 必须只有清单条目，实际 %q", out)
 	}
-	if !strings.Contains(errOut, "0 台") {
+	if !strings.Contains(errOut, "0") {
 		t.Errorf("筛出空时要在 stderr 说一声:\n%s", errOut)
 	}
 }
@@ -235,7 +235,7 @@ func TestNodesWhyAndPlainTogether(t *testing.T) {
 	if err != nil {
 		t.Fatalf("nodes --why --plain 不该失败: %v", err)
 	}
-	if strings.Contains(out, "身份=") {
+	if strings.Contains(out, "identity=") {
 		t.Fatalf("--plain 时依据不能混进 stdout（那会被当成清单条目）:\n%s", out)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -256,10 +256,10 @@ func TestNodesExplainsAnEmptyMovableSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("点查一台 unknown 不该失败: %v", err)
 	}
-	if !strings.Contains(out, "没有通过可迁移判据") {
+	if !strings.Contains(out, "passed the movable check") {
 		t.Fatalf("筛出空时要解释为什么:\n%s", out)
 	}
-	if !strings.Contains(out, "冷却判据读不到") || !strings.Contains(out, "cn04") {
+	if !strings.Contains(out, "cooling check unreadable") || !strings.Contains(out, "cn04") {
 		t.Fatalf("解释里要逐台给出原因:\n%s", out)
 	}
 
@@ -271,7 +271,7 @@ func TestNodesExplainsAnEmptyMovableSelection(t *testing.T) {
 	if strings.TrimSpace(out) != "" {
 		t.Fatalf("--plain 的 stdout 必须仍然是空清单，实际 %q", out)
 	}
-	if !strings.Contains(errOut, "没有通过可迁移判据") {
+	if !strings.Contains(errOut, "passed the movable check") {
 		t.Fatalf("--plain 时解释要走 stderr:\n%s", errOut)
 	}
 

@@ -26,13 +26,13 @@ func (a *App) newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agent",
 		Short: "node-side agent (resident, dials out to the hub)",
-		Long: `节点侧执行者：只出站拨号到 hub，不开任何入站监听。
+		Long: `Node-side executor: it only dials out to the hub and opens no inbound listener.
 
-身份与信任锚：未入网时读 token 文件（cloud-init / 平台 metadata 投放）里的 hub 地址与 CA，
-凭一次性 token 换正式证书；入网后走 mTLS，信任锚取 agent.yaml 的 trustAnchor.caCert。
-两者都没有时拒绝连接——没有“连上了就信”这条路径。
+Identity and trust anchor: when not yet enrolled, it reads the hub address and CA from the token file (delivered by cloud-init / platform metadata),
+exchanges the one-time token for a formal certificate; after enrollment it uses mTLS, with the trust anchor taken from trustAnchor.caCert in agent.yaml.
+If neither is present it refuses to connect — there is no "trust whatever connects" path.
 
-动作只经 ActionChannel 一条双向流下发，agent 串行执行，结果先落本地进度、后回执。`,
+Actions arrive only over one bidirectional ActionChannel stream; the agent executes them serially and records results in local progress before acknowledging.`,
 		// 与 version/status/ca 同理：agent 的配置读哪一份由 rolecfg 决定。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
@@ -51,17 +51,17 @@ func (a *App) newAgentRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run",
 		Short: "start the agent (resident, until interrupted)",
-		Long: `加载 ~/.nodeferry/agent.yaml → 确认身份（入网或 mTLS）→ Hello → 心跳 + 动作流。
+		Long: `Load ~/.nodeferry/agent.yaml → confirm identity (enrollment or mTLS) → Hello → heartbeat + action stream.
 
-用 --once 做一次“能不能接入”的自检：建连、Hello、建立动作流后退出，
-部署时用它确认 token / 证书 / hub 地址是否对得上。
-中断（Ctrl-C / SIGTERM）会让它停止：正在执行的动作跑到收尾，但不再接新动作。`,
+With --once, do a single "can it connect" self-check: connect, Hello, establish the action stream, then exit;
+used during deployment to confirm the token / certificate / hub address match.
+An interrupt (Ctrl-C / SIGTERM) stops it: the action in progress runs to completion, but no new actions are accepted.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runAgent(cmd.Context(), once)
 		},
 	}
-	cmd.Flags().BoolVar(&once, "once", false, "只做一次接入自检（Hello + 建立动作流）后退出")
+	cmd.Flags().BoolVar(&once, "once", false, "do a single enrollment self-check (Hello + establish action stream), then exit")
 	return cmd
 }
 
@@ -76,8 +76,8 @@ func (a *App) runAgent(ctx context.Context, once bool) error {
 			// 文件不存在时 LoadAgent 同样会校验失败（默认配置里 hub 本来就是空的）。
 			// 这种错误的真实含义是「还没投放配置、也还没入网」，所以先把这两件事说清楚：
 			// 否则运维看到的第一句话永远是「hub 不是 host:port 形态」，得自己去猜是缺配置。
-			fmt.Fprintf(a.ErrOut, "提示：%s 还不存在（当前使用默认配置，因此 hub 为空）。"+
-				"首次入网要先投放 token 文件 %s，或在 agent.yaml 里填好 hub（必要时含 trustAnchor.caCert）\n",
+			fmt.Fprintf(a.ErrOut, "hint: %s does not exist (using the default config, so the hub is empty). "+
+				"for first enrollment, deliver the token file %s first, or fill in the hub in agent.yaml (including trustAnchor.caCert if needed)\n",
 				loaded.Path, loaded.Config.TokenFile)
 		}
 		return err
@@ -86,7 +86,7 @@ func (a *App) runAgent(ctx context.Context, once bool) error {
 	if !loaded.Exists {
 		// 走到这里说明"文件不存在但默认配置刚好可用"（例如 hub 由 token 文件提供）：
 		// 仍旧要说清在读哪一份——「agent 连不上 hub」的第一个问题永远是「你读的是哪个配置」。
-		fmt.Fprintf(a.ErrOut, "提示：%s 还不存在，当前使用默认配置；hub 地址必须能显式取到\n", loaded.Path)
+		fmt.Fprintf(a.ErrOut, "hint: %s does not exist; using the default config; the hub address must be obtainable explicitly\n", loaded.Path)
 	}
 
 	// 六个动作全部接上：少接一个只会在 hub 下发的**那一刻**才暴露，

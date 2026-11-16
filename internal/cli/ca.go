@@ -22,10 +22,10 @@ func (a *App) newCACmd() *cobra.Command {
 		Use:   "ca",
 		Short: "certificate and trust-anchor tools",
 		Args:  noArgs,
-		Long: `生成并管理 hub 侧的证书。
+		Long: `Generate and manage the hub-side certificates.
 
-CA 必须由人显式创建，不能在 hub 启动时自动建：CA 私钥一换，所有已签发证书立刻失效、
-在跑的 agent 集体断连。做成一条明确的命令，就不会有“重启一下 hub 结果把 CA 换了”。`,
+The CA must be created explicitly by a person and cannot be auto-created at hub start: changing the CA private key invalidates every issued certificate at once,
+and all running agents disconnect together. Making it an explicit command means "restart the hub and the CA got replaced" cannot happen.`,
 		// 与 version 同理：证书工具用在"配置可能还不完整"的时候；只校验全局标志。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
@@ -38,14 +38,14 @@ func (a *App) newCAInitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "create the hub CA and server certificate",
-		Long: `生成四个文件（路径取自 nodeferry.yaml 的 pki 段，默认 ~/.nodeferry/pki/）：
-  ca.crt / ca.key      hub 的 CA：证书分发给节点作信任锚，私钥必须留在 hub 机器上
-  hub.crt / hub.key    hub 的服务端证书：SAN 取 listen.address 与本机主机名
+		Long: `Generate four files (paths come from the pki section of nodeferry.yaml; default ~/.nodeferry/pki/):
+  ca.crt / ca.key      hub CA: the certificate is distributed to nodes as the trust anchor; the private key must stay on the hub machine
+  hub.crt / hub.key    hub server certificate: SAN taken from listen.address and the local hostname
 
-SAN 必须是 listen.address（写 0.0.0.0 或域名会让 agent 的校验失去确定对象，直接拒绝）。
-已存在即整体拒绝，不覆盖、不留半套：换 CA 要重新给所有节点入网，必须是人的决定。
+The SAN must be listen.address (0.0.0.0 or a domain name would leave the agent's verification without a definite target, so it is refused outright).
+If they already exist, the whole command is refused: nothing is overwritten and no half set is left; changing the CA requires re-enrolling all nodes, which must be a human decision.
 
-示例：nodeferry ca init --cn nodeferry-hub-ca`,
+Example: nodeferry ca init --cn nodeferry-hub-ca`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// 首次生成时 nodeferry.yaml 可能还不完整（还没有 listen.address），
@@ -58,8 +58,8 @@ SAN 必须是 listen.address（写 0.0.0.0 或域名会让 agent 的校验失去
 
 			addr := strings.TrimSpace(h.Listen.Address)
 			if addr == "" {
-				return fmt.Errorf("nodeferry.yaml（%s）里没有 listen.address：服务端证书的 SAN 就是它，"+
-					"写不出来就没法签发。请先填上**节点能连到的那个 IP**（不是 0.0.0.0、不是域名）", loaded.Path)
+				return fmt.Errorf("nodeferry.yaml (%s) has no listen.address: it is the server certificate SAN, "+
+					"the certificate cannot be issued without it. First set **the IP nodes can reach** (not 0.0.0.0, not a domain name)", loaded.Path)
 			}
 
 			// 生成规则全在 identity.InitHubCA 里（与 `hub init` 共用同一份实现）：
@@ -77,22 +77,22 @@ SAN 必须是 listen.address（写 0.0.0.0 或域名会让 agent 的校验失去
 			}
 			fp, err := identity.InitHubCA(files, cn, hosts)
 			if errors.Is(err, identity.ErrCAExists) {
-				return fmt.Errorf("证书四件套已存在（%v）：`ca init` 不覆盖已有证书，也不补半套——"+
-					"换 CA 会让所有已签发证书立即失效、所有节点都要重新入网，必须是人的决定。"+
-					"要重来请先人工备份并删掉这四个文件", files.Paths())
+				return fmt.Errorf("the four certificate files already exist (%v): `ca init` does not overwrite existing certificates and does not fill in half a set — "+
+					"changing the CA invalidates all issued certificates immediately and every node must re-enroll; this must be a human decision. "+
+					"to start over, first back up and delete these four files manually", files.Paths())
 			}
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(a.Out, "已生成 CA 与 hub 服务端证书：\n  %s\n  %s\n  %s\n  %s\n",
+			fmt.Fprintf(a.Out, "generated the CA and hub server certificate:\n  %s\n  %s\n  %s\n  %s\n",
 				h.PKI.CACert, h.PKI.CAKey, h.PKI.ServerCert, h.PKI.ServerKey)
-			fmt.Fprintf(a.Out, "服务端证书 SAN: %s\n", strings.Join(hosts, ", "))
-			fmt.Fprintf(a.Out, "CA 指纹（agent 的信任锚）：%s\n", fp)
-			fmt.Fprintf(a.Out, "私钥留在本机：%s 与 %s 不要分发（权限 0600）\n", h.PKI.CAKey, h.PKI.ServerKey)
-			fmt.Fprintln(a.Out, "下一步：把 ca.crt 与一次性入网凭据一起投放到节点（契约 §2.2）")
+			fmt.Fprintf(a.Out, "server certificate SAN: %s\n", strings.Join(hosts, ", "))
+			fmt.Fprintf(a.Out, "CA fingerprint (the agent's trust anchor): %s\n", fp)
+			fmt.Fprintf(a.Out, "private keys stay on this machine: do not distribute %s and %s (mode 0600)\n", h.PKI.CAKey, h.PKI.ServerKey)
+			fmt.Fprintln(a.Out, "next: deliver ca.crt together with a one-time enrollment credential to the node (contract §2.2)")
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&cn, "cn", "nodeferry-hub-ca", "CA 的 CommonName（只影响证书里的名字，不影响校验）")
+	cmd.Flags().StringVar(&cn, "cn", "nodeferry-hub-ca", "CA CommonName (affects only the name in the certificate, not verification)")
 	return cmd
 }

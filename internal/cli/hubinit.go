@@ -30,32 +30,32 @@ func (a *App) newHubInitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init --kubeconfig <kubeconfig>...",
 		Short: "initialize the exec host to a usable state (one command)",
-		Long: `把执行机从“刚拿到 kubeconfig”推到“hub 在跑”，过程中不需要人手工填任何配置。
+		Long: `Take the exec host from "just received a kubeconfig" to "hub running"; no manual configuration is needed along the way.
 
-它按顺序做这几件事（每一步都调与低层命令相同的那份实现）：
-  1. 读 kubeconfig，推导集群注册表与控制面列表（不问集群要任何写权限）
-  2. 推出 listen.address：本机到集群 apiserver 的路由源地址（= 节点能连到的那个 IP）
-  3. 写 ~/.nodeferry/nodeferry.yaml（clusters + listen.address）与登记凭据
-  4. 生成 CA 与 hub 服务端证书（四件套；已存在即复用，绝不重建）
-  5. 把**当前这一份二进制**装到 ~/.nodeferry/bin/nodeferry（旧版备份为 .bak）
-  6. 安装系统单元 /etc/systemd/system/nodeferry-hub.service 并启动
-  7. 自检：配置能过运行期校验，且提交面 socket 真的连得上
+It does these steps in order (each step calls the same implementation as the low-level command):
+  1. Read kubeconfig, derive the cluster registry and control-plane list (asks the cluster for no write permission)
+  2. Derive listen.address: the local source address of the route to the cluster apiserver (= the IP nodes can reach)
+  3. Write ~/.nodeferry/nodeferry.yaml (clusters + listen.address) and the registered credentials
+  4. Generate the CA and hub server certificate (four files; reused if present, never rebuilt)
+  5. Install **this binary** to ~/.nodeferry/bin/nodeferry (old version backed up as .bak)
+  6. Install the system unit /etc/systemd/system/nodeferry-hub.service and start it
+  7. Self-check: the config passes runtime validation and the submit-surface socket really accepts connections
 
-幂等：重跑等于逐项确认“已是最新”。内容一致的文件不重写、不重启服务——重跑不会打断在跑的 hub。
+Idempotent: rerunning confirms each item as "already latest". Files with identical content are not rewritten and services are not restarted — rerunning will not interrupt the running hub.
 
-与低层命令的关系：config init / ca init 仍然可用，且与本命令**行为一致**（同一份实现）；
-需要精细控制（例如只要证书、先不装服务）时用它们。
+Relation to the low-level commands: config init / ca init remain available and **behave identically** to this command (same implementation);
+use them when you need fine control (e.g. only the certificate, without installing the service yet).
 
-退出码：0 成功；1 失败；2 用法错误；4 hub 起了但提交面连不上（见契约 §1）。
+Exit codes: 0 success; 1 failure; 2 usage error; 4 hub started but the submit surface is unreachable (see contract §1).
 
-示例：
+Examples:
   nodeferry hub init --kubeconfig ~/.kube/a.conf
   nodeferry hub init --kubeconfig ~/.kube/a.conf --listen 10.0.0.12
   nodeferry hub init --kubeconfig ~/.kube/a.conf --dry-run`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if len(kubeconfigs) == 0 {
-				return usagef("%s 需要至少一份 kubeconfig（用法：%s --kubeconfig <文件>...）",
+				return usagef("%s needs at least one kubeconfig (usage: %s --kubeconfig <file>...)",
 					cmd.CommandPath(), cmd.CommandPath())
 			}
 			started := time.Now()
@@ -72,12 +72,12 @@ func (a *App) newHubInitCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&kubeconfigs, "kubeconfig", nil,
-		"集群身份的来源（可给多个；必填。合并过的 ~/.kube/config 直接给它也行）")
+		"source of cluster identity (repeatable; required. A merged ~/.kube/config can be given directly)")
 	cmd.Flags().StringVar(&listen, "listen", "",
-		"本机对节点公布的地址；默认从到 apiserver 的路由推导（多张网卡推出不同结果时必须显式给）")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只推导并打印计划，不写任何文件、不动任何服务")
+		"address this machine advertises to nodes; derived from the route to the apiserver by default (must be given explicitly when multiple NICs yield different results)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "derive and print the plan only; write no file, touch no service")
 	cmd.Flags().StringVar(&reportFile, "report", "",
-		"机器可读报告写成 JSON 到该文件；给 - 则写 stdout（此时人读输出改走 stderr）")
+		"write the machine-readable report as JSON to this file; - writes to stdout (human output then goes to stderr)")
 	return cmd
 }
 
@@ -88,9 +88,9 @@ func (a *App) newHubInitCmd() *cobra.Command {
 func (a *App) printHubInit(out io.Writer, res *lifecycle.HubResult, err error) {
 	if res != nil {
 		if res.DryRun {
-			fmt.Fprintf(out, "执行机 %s（dry-run：只推导，未写任何文件）\n", res.Host)
+			fmt.Fprintf(out, "exec host %s (dry-run: derive only, no files written)\n", res.Host)
 		} else {
-			fmt.Fprintf(out, "执行机 %s\n", res.Host)
+			fmt.Fprintf(out, "exec host %s\n", res.Host)
 		}
 		for _, s := range res.Steps {
 			mark := map[string]string{
@@ -102,37 +102,37 @@ func (a *App) printHubInit(out io.Writer, res *lifecycle.HubResult, err error) {
 		}
 	}
 	if err != nil {
-		fmt.Fprintf(out, "初始化未完成：%v\n", err)
+		fmt.Fprintf(out, "initialization incomplete: %v\n", err)
 		return
 	}
 	if res == nil {
 		return
 	}
 	if res.DryRun {
-		fmt.Fprintf(out, "计划如上；去掉 --dry-run 即可执行。\n")
+		fmt.Fprintf(out, "plan above; remove --dry-run to execute.\n")
 		return
 	}
-	fmt.Fprintf(out, "执行机 %s 初始化%s\n", res.Host, changedWord(res.Changed()))
+	fmt.Fprintf(out, "exec host %s initialized%s\n", res.Host, changedWord(res.Changed()))
 	fmt.Fprintf(out, "  listen.address : %s\n", res.Listen)
-	fmt.Fprintf(out, "  集群           : %s\n", joinOr(res.Clusters, "（无）"))
-	fmt.Fprintf(out, "  配置           : %s\n", res.ConfigPath)
-	fmt.Fprintf(out, "  二进制         : %s%s\n", res.BinaryPath, changedWord(res.BinaryChanged))
-	fmt.Fprintf(out, "  systemd 单元   : %s%s\n", res.UnitPath, changedWord(res.UnitChanged))
-	fmt.Fprintf(out, "  服务           : %s（%s）\n", res.Service, res.ServiceReason)
+	fmt.Fprintf(out, "  clusters       : %s\n", joinOr(res.Clusters, "(none)"))
+	fmt.Fprintf(out, "  config         : %s\n", res.ConfigPath)
+	fmt.Fprintf(out, "  binary         : %s%s\n", res.BinaryPath, changedWord(res.BinaryChanged))
+	fmt.Fprintf(out, "  systemd unit   : %s%s\n", res.UnitPath, changedWord(res.UnitChanged))
+	fmt.Fprintf(out, "  service        : %s (%s)\n", res.Service, res.ServiceReason)
 	if res.CAReused {
-		fmt.Fprintf(out, "  CA 指纹        : %s（沿用既有 CA，未重新生成）\n", res.CAFingerprint)
+		fmt.Fprintf(out, "  CA fingerprint : %s (existing CA reused, not regenerated)\n", res.CAFingerprint)
 	} else {
-		fmt.Fprintf(out, "  CA 指纹        : %s（新生成；agent 的信任锚）\n", res.CAFingerprint)
+		fmt.Fprintf(out, "  CA fingerprint : %s (newly generated; the agent's trust anchor)\n", res.CAFingerprint)
 	}
-	fmt.Fprintf(out, "下一步：把 ca.crt 与一次性入网凭据投放到节点（契约 §2.2），再让节点上的 agent 入网\n")
+	fmt.Fprintf(out, "next: deliver ca.crt and the one-time enrollment credential to the node (contract §2.2), then let the agent on the node enroll\n")
 }
 
 // changedWord 把"有没有改动"说成一句人话；两个位置（整体与单项）共用。
 func changedWord(changed bool) string {
 	if changed {
-		return "（本次有改动）"
+		return "(changed in this run)"
 	}
-	return "（已是最新，未改动）"
+	return "(already latest, unchanged)"
 }
 
 func joinOr(items []string, fallback string) string {
@@ -203,5 +203,5 @@ func hostnameOrFallback() string {
 	if h, err := os.Hostname(); err == nil && h != "" {
 		return h
 	}
-	return "(未知主机)"
+	return "(unknown host)"
 }

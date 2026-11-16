@@ -118,7 +118,7 @@ func TestConfigCheckBothMachinesUsable(t *testing.T) {
 	if err := root.ExecuteContext(context.Background()); err != nil {
 		t.Fatalf("两台机器的配置都可用时不该报错: %v\n%s", err, out.String())
 	}
-	for _, want := range []string{"hub:", "agent:", "可用"} {
+	for _, want := range []string{"hub:", "agent:", "→ usable"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("输出里应当有 %q：\n%s", want, out.String())
 		}
@@ -145,10 +145,10 @@ func TestConfigCheckMissingFileSaysDefaults(t *testing.T) {
 		t.Fatal("agent.yaml 缺失时默认值不可用，应当报错")
 	}
 	got := out.String()
-	if !strings.Contains(got, "nodeferry.yaml（文件存在）") {
+	if !strings.Contains(got, "nodeferry.yaml (file present)") {
 		t.Errorf("执行机那一行应当说明文件存在：\n%s", got)
 	}
-	if !strings.Contains(got, "agent.yaml（文件不存在，用默认值）") {
+	if !strings.Contains(got, "agent.yaml (file missing, using defaults)") {
 		t.Errorf("节点那一行应当说明用的是默认值：\n%s", got)
 	}
 	if !strings.Contains(got, "还不存在：可以手写") {
@@ -177,7 +177,7 @@ func TestConfigCheckReportsProblemsAndFails(t *testing.T) {
 			t.Errorf("输出里应当指出 %q：\n%s", want, got)
 		}
 	}
-	if !strings.Contains(got, "不可用") {
+	if !strings.Contains(got, "not usable") {
 		t.Errorf("应当明确说不可用：\n%s", got)
 	}
 }

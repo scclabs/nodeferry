@@ -23,19 +23,19 @@ func (a *App) newAgentRecoverCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "recover",
 		Short: "out-of-band cleanup (runs locally on the node when the hub is unreachable)",
-		Long: `把节点从“半路状态”推到稳定态，不联网、不碰 hub。
+		Long: `Push a node from a "halfway state" to a stable state, without networking or touching the hub.
 
-只做一件会改节点的事：本地有窗口内的 join 凭据时，把 join 做完（判断与幂等调与常驻 agent
-同一个动作实现）。改代理指向、清身份这类动作需要 hub 给出的目标与来源，带外通道拿不到，
-因此只报告不执行——凭空决定方向是不可逆的，等于替 hub 做一个它还没做的决定。
+It does only one thing that changes the node: if join credentials are present locally within the window, it finishes the join (the decision and idempotency are shared with the resident agent
+action implementation). Actions such as changing the proxy target or clearing identity need the target and source supplied by the hub, which the out-of-band channel cannot obtain,
+so they are only reported, not executed — choosing a direction out of thin air is irreversible and would amount to making a decision on the hub's behalf.
 
-先跑一次 --dry-run（只读打开进度账、只打印打算做什么）。`,
+First run --dry-run (opens the progress journal read-only and only prints what it intends to do).`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runAgentRecover(cmd.Context(), dryRun)
 		},
 	}
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只打印当前进度与打算做什么，不执行动作、不写进度账")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print current progress and what would be done; do not execute actions or write the progress journal")
 	return cmd
 }
 
@@ -46,8 +46,8 @@ func (a *App) runAgentRecover(ctx context.Context, dryRun bool) error {
 	loaded, err := rolecfg.LoadAgent(rolecfg.Options{})
 	if err != nil {
 		if !loaded.Exists {
-			fmt.Fprintf(a.ErrOut, "提示：%s 还不存在（当前使用默认配置）。\n带外收尾要读它的 stateDir，"+
-				"默认落在 ~/.nodeferry/state；如果这台节点从没入过网，本来就没有可收尾的东西\n", loaded.Path)
+			fmt.Fprintf(a.ErrOut, "hint: %s does not exist (using the default config).\nOut-of-band cleanup reads its stateDir, "+
+				"which defaults to ~/.nodeferry/state; if this node was never enrolled, there is nothing to clean up\n", loaded.Path)
 		}
 		return err
 	}
@@ -70,7 +70,7 @@ func (a *App) runAgentRecover(ctx context.Context, dryRun bool) error {
 	if err != nil {
 		// 报告里已经有的信息仍然打出来：失败现场最需要的恰恰是"走到哪了"。
 		a.printRecoverReport(report, dryRun)
-		fmt.Fprintf(a.ErrOut, "带外收尾失败：%v\n", err)
+		fmt.Fprintf(a.ErrOut, "out-of-band cleanup failed: %v\n", err)
 		return exitcode.Wrap(exitcode.Failure, err)
 	}
 	a.printRecoverReport(report, dryRun)
@@ -83,26 +83,26 @@ func (a *App) runAgentRecover(ctx context.Context, dryRun bool) error {
 func (a *App) printRecoverReport(r recover.Report, dryRun bool) {
 	switch {
 	case r.Noop:
-		fmt.Fprintf(a.Out, "没有可收尾的东西：%s\n", r.NoopReason)
+		fmt.Fprintf(a.Out, "nothing to clean up: %s\n", r.NoopReason)
 	default:
-		fmt.Fprintln(a.Out, "带外收尾完成。")
+		fmt.Fprintln(a.Out, "out-of-band cleanup complete.")
 	}
 
-	fmt.Fprintf(a.Out, "进度账：%s\n", r.JournalPath)
-	fmt.Fprintf(a.Out, "剩余未完成动作：%d\n", len(r.Pending))
+	fmt.Fprintf(a.Out, "progress journal: %s\n", r.JournalPath)
+	fmt.Fprintf(a.Out, "remaining incomplete actions: %d\n", len(r.Pending))
 
 	if len(r.Plan) > 0 {
-		fmt.Fprintln(a.Out, "打算做：")
+		fmt.Fprintln(a.Out, "planned:")
 		for _, p := range r.Plan {
 			fmt.Fprintf(a.Out, "  - %s\n", p)
 		}
 	}
 	if len(r.Steps) > 0 {
-		fmt.Fprintln(a.Out, "已执行：")
+		fmt.Fprintln(a.Out, "executed:")
 		for _, s := range r.Steps {
-			mark := "失败"
+			mark := "failed"
 			if s.OK {
-				mark = "成功"
+				mark = "succeeded"
 			}
 			fmt.Fprintf(a.Out, "  - [%s] %s（%s）%s\n", mark, s.Action, s.ActionID, s.Detail)
 		}
@@ -110,12 +110,12 @@ func (a *App) printRecoverReport(r recover.Report, dryRun bool) {
 	if len(r.NeedsHub) > 0 {
 		// 这一段是命令存在的另一半价值：说清"哪些事我故意没做、为什么"，
 		// 免得运维以为收尾跑完就等于全好了。
-		fmt.Fprintln(a.Out, "需要 hub 才能做（本命令不执行）：")
+		fmt.Fprintln(a.Out, "requires the hub (this command does not execute it):")
 		for _, n := range r.NeedsHub {
 			fmt.Fprintf(a.Out, "  - %s\n", n)
 		}
 	}
 	if dryRun {
-		fmt.Fprintln(a.Out, "（--dry-run：以上计划尚未执行，进度账未被写入）")
+		fmt.Fprintln(a.Out, "(--dry-run: the plan above has not been executed; the progress journal was not written)")
 	}
 }

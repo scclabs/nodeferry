@@ -37,15 +37,15 @@ func (a *App) newConfigCheckCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
 		Short: "check whether the configuration of two machines is usable",
-		Long: `按机器读取各自的配置文件并整体校验，一次报出所有问题。
+		Long: `Read each machine's config file and validate it as a whole, reporting all problems at once.
 
-  nodeferry.yaml   执行机：hub 监听、CA、名单、集群注册表、护栏 + move/status 的提交 socket 与超时
-  agent.yaml       节点：hub 地址、信任锚、状态目录、心跳
+  nodeferry.yaml   exec host: hub listener, CA, roster, cluster registry, guardrails + move/status submit socket and timeouts
+  agent.yaml       node: hub address, trust anchor, state directory, heartbeat
 
-文件不存在不算错（用默认值继续）：nodeferry.yaml 的默认值凑不出能跑的 hub，因此会失败；
-agent.yaml 的默认值可用，因此能通过。配置是严格解析的：写错的键会被拒绝，不会静默忽略。
+A missing file is not an error (defaults are used): nodeferry.yaml defaults cannot form a runnable hub, so it fails;
+agent.yaml defaults are usable, so it passes. Config is parsed strictly: misspelled keys are rejected, not silently ignored.
 
-退出码：0 可用；1 有角色不可用；2 用法错`,
+Exit codes: 0 usable; 1 a role is unusable; 2 usage error`,
 		Args: noArgs,
 		// 这条命令必须能在"配置还没生成/已损坏"时使用：它就是用来回答这个问题的；只校验全局标志。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
@@ -53,7 +53,7 @@ agent.yaml 的默认值可用，因此能通过。配置是严格解析的：写
 			roles := roleNames
 			if role != "" {
 				if !slices.Contains(roleNames, role) {
-					return usagef("--role 只认 %v，实际 %q", roleNames, role)
+					return usagef("--role accepts only %v, got %q", roleNames, role)
 				}
 				roles = []string{role}
 			}
@@ -61,16 +61,16 @@ agent.yaml 的默认值可用，因此能通过。配置是严格解析的：写
 			var bad int
 			for _, r := range roles {
 				got := a.checkRole(r)
-				state := "文件存在"
+				state := "file present"
 				if !got.Exists {
-					state = "文件不存在，用默认值"
+					state = "file missing, using defaults"
 				}
 				if got.Err == nil {
-					fmt.Fprintf(a.Out, "%s: %s（%s）→ 可用\n", got.Role, got.Path, state)
+					fmt.Fprintf(a.Out, "%s: %s (%s) → usable\n", got.Role, got.Path, state)
 					continue
 				}
 				bad++
-				fmt.Fprintf(a.Out, "%s: %s（%s）→ 不可用\n", got.Role, got.Path, state)
+				fmt.Fprintf(a.Out, "%s: %s (%s) → not usable\n", got.Role, got.Path, state)
 				// 缩进明细：具体原因是多行文本（可能一次列好几个错），不缩进就分不清它属于哪个角色。
 				for _, line := range strings.Split(strings.TrimRight(got.Err.Error(), "\n"), "\n") {
 					fmt.Fprintf(a.Out, "  %s\n", line)
@@ -81,12 +81,12 @@ agent.yaml 的默认值可用，因此能通过。配置是严格解析的：写
 			}
 			if bad > 0 {
 				// 明细已经按角色打在下面了，这里只给一句总账（避免同一段文本出现两遍）。
-				return fmt.Errorf("%d 个角色的配置不可用（明细见上）", bad)
+				return fmt.Errorf("%d role(s) have unusable config (details above)", bad)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&role, "role", "", "只检查一台机器：hub|agent")
+	cmd.Flags().StringVar(&role, "role", "", "check only one machine: hub|agent")
 	return cmd
 }
 
@@ -101,7 +101,7 @@ func (a *App) checkRole(role string) roleCheck {
 		return roleCheck{Role: "agent", Path: l.Path, Exists: l.Exists, Err: err}
 	default:
 		// roleNames 是唯一入口，上面的编译期断言保证两者同步；走到这里说明断言被绕过了。
-		panic(errors.New("checkRole 不认识角色 " + role))
+		panic(errors.New("checkRole does not recognise role " + role))
 	}
 }
 
@@ -111,7 +111,7 @@ var _ = func() bool {
 		switch r {
 		case "hub", "agent":
 		default:
-			panic(errors.New("roleNames 与 checkRole 不同步: " + r))
+			panic(errors.New("roleNames and checkRole are out of sync: " + r))
 		}
 	}
 	return true

@@ -47,17 +47,17 @@ func (a *App) newServiceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "service",
 		Short: "service and logs: manages the local hub by default; with --node / --in, manages the agents on nodes",
-		Long: `服务与日志。管哪台机器由参数决定（不猜）：
+		Long: `Service and logs. Which machine is managed is decided by the arguments (never guessed):
 
-  nodeferry service status                     # 本机 hub：systemctl status（不经 SSH）
-  nodeferry service restart                    # 本机 hub：重启并等它真的起来
-  nodeferry service logs --lines 200           # 本机 hub：journalctl
-  nodeferry service status --node 192.0.2.54   # 节点上的 agent（经 SSH）
-  nodeferry service logs --in cluster-a --lines 100   # 该集群的全部节点
+  nodeferry service status                     # local hub: systemctl status (no SSH)
+  nodeferry service restart                    # local hub: restart and wait until it is really up
+  nodeferry service logs --lines 200           # local hub: journalctl
+  nodeferry service status --node 192.0.2.54   # agent on a node (via SSH)
+  nodeferry service logs --in cluster-a --lines 100   # all nodes in this cluster
 
---node 与 --in 二选一。都不给 = 本机 hub（它就在这台机器上，没必要绕 SSH）。
+--node and --in are mutually exclusive. Neither given = local hub (it is on this machine, no need to go via SSH).
 
-退出码：0 成功；1 有机器失败；2 用法错；4 连不上 hub（--in 要问 hub 要名单）；5 连不上节点。`,
+Exit codes: 0 success; 1 some machine failed; 2 usage error; 4 cannot reach hub (--in asks the hub for the roster); 5 cannot reach a node.`,
 		Args: noArgs,
 	}
 	for _, spec := range []struct {
@@ -65,12 +65,12 @@ func (a *App) newServiceCmd() *cobra.Command {
 		short string
 		long  string
 	}{
-		{lifecycle.ServiceStatus, "看服务状态（本机 hub 或节点上的 agent）",
-			"看现状。**现状不好也是成功回答**：单元没在跑时照样把它的状态原文打出来（那正是要看的），\n只有“查不出来”才算失败。"},
-		{lifecycle.ServiceRestart, "重启服务并等它真的起来",
-			"重启并等它变成 active。只报“命令返回 0”是不够的：单元起不来时 systemctl 也会返回 0，\n因此这里会轮询到超时，并把最近的日志一起打出来。"},
-		{lifecycle.ServiceLogs, "看服务日志（journalctl）",
-			"看最近 N 行日志（默认 50；--lines 0 也取默认）。"},
+		{lifecycle.ServiceStatus, "show service status (local hub or agent on a node)",
+			"Show the current state. **A bad state is still a successful answer**: when the unit is not running its raw status is printed anyway (that is exactly what to look at),\nonly \"cannot be determined\" counts as a failure."},
+		{lifecycle.ServiceRestart, "restart the service and wait until it is really up",
+			"Restart and wait for it to become active. Reporting only \"command returned 0\" is not enough: systemctl also returns 0 when the unit fails to start,\nso this polls until timeout and prints the recent logs together."},
+		{lifecycle.ServiceLogs, "show service logs (journalctl)",
+			"Show the last N log lines (default 50; --lines 0 also uses the default)."},
 	} {
 		cmd.AddCommand(a.newServiceActionCmd(spec.name, spec.short, spec.long))
 	}
@@ -80,14 +80,14 @@ func (a *App) newServiceCmd() *cobra.Command {
 func (a *App) newServiceActionCmd(action, short, long string) *cobra.Command {
 	var f serviceFlags
 	cmd := &cobra.Command{
-		Use:   action + " [--node <机器> | --in <集群>]",
+		Use:   action + " [--node <machine> | --in <cluster>]",
 		Short: short,
 		Long:  long,
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// 给了却没用的参数必须报错：静默忽略会让人以为"我按 200 行取的"，而日志是别处的。
 			if action != lifecycle.ServiceLogs && cmd.Flags().Changed("lines") {
-				return usagef("--lines 只对 logs 有意义（%s 不取日志）", action)
+				return usagef("--lines only applies to logs (%s does not fetch logs)", action)
 			}
 			started := time.Now()
 			targets, local, err := a.serviceTargets(cmd.Context(), f)
@@ -111,15 +111,15 @@ func (a *App) newServiceActionCmd(action, short, long string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&f.nodes, "node", nil,
-		"目标节点：主机名或 IP（可重复；不给就是本机 hub）")
+		"target node: hostname or IP (repeatable; omit for the local hub)")
 	cmd.Flags().StringVar(&f.inCluster, "in", "",
-		"该集群的全部节点（经 hub 的在线视图取名单，逐个经 SSH）")
-	cmd.Flags().IntVar(&f.lines, "lines", 0, "只对 logs 有意义：取最近多少行（默认 50）")
+		"all nodes in this cluster (roster from the hub online view, reached one by one via SSH)")
+	cmd.Flags().IntVar(&f.lines, "lines", 0, "only meaningful for logs: how many recent lines (default 50)")
 	cmd.Flags().StringVar(&f.reportFile, "report", "",
-		"机器可读报告写成 JSON 到该文件；给 - 则写 stdout（此时人读输出改走 stderr）")
-	cmd.Flags().StringVar(&f.sshUser, "ssh-user", "", "SSH 用户（默认 root）")
-	cmd.Flags().IntVar(&f.sshPort, "ssh-port", 0, "SSH 端口（默认交给 ssh 自己决定，即 22 或 ~/.ssh/config）")
-	cmd.Flags().StringVar(&f.sshKey, "ssh-key", "", "SSH 私钥路径（默认交给 ssh agent 与 ~/.ssh/config）")
+		"write the machine-readable report as JSON to this file; - writes to stdout (human output then goes to stderr)")
+	cmd.Flags().StringVar(&f.sshUser, "ssh-user", "", "SSH user (default root)")
+	cmd.Flags().IntVar(&f.sshPort, "ssh-port", 0, "SSH port (default left to ssh itself: 22 or ~/.ssh/config)")
+	cmd.Flags().StringVar(&f.sshKey, "ssh-key", "", "SSH private key path (default left to the ssh agent and ~/.ssh/config)")
 	return cmd
 }
 
@@ -128,7 +128,7 @@ func (a *App) newServiceActionCmd(action, short, long string) *cobra.Command {
 // 返回 local=true 表示本机 hub（不经 SSH）：这是**默认**，因为 hub 就在这台机器上。
 func (a *App) serviceTargets(ctx context.Context, f serviceFlags) (targets []string, local bool, err error) {
 	if len(f.nodes) > 0 && f.inCluster != "" {
-		return nil, false, usagef("--node 与 --in 只能二选一：少量机器用 --node（可重复），整群用 --in <集群>")
+		return nil, false, usagef("--node and --in are mutually exclusive: use --node (repeatable) for a few machines, --in <cluster> for a whole cluster")
 	}
 	if len(f.nodes) == 0 && f.inCluster == "" {
 		return nil, true, nil
@@ -139,7 +139,7 @@ func (a *App) serviceTargets(ctx context.Context, f serviceFlags) (targets []str
 			return nil, false, err
 		}
 		if len(hosts) == 0 {
-			return nil, false, fmt.Errorf("集群 %s 里没有任何在线节点：hub 的在线视图是空的（先确认节点在跑 `agent run`）", f.inCluster)
+			return nil, false, fmt.Errorf("no online node in cluster %s: the hub online view is empty (first confirm the nodes are running `agent run`)", f.inCluster)
 		}
 		return hosts, false, nil
 	}
@@ -159,8 +159,8 @@ func (a *App) clusterHosts(ctx context.Context, cluster string) ([]string, error
 	conn, err := hub.DialSubmit(ctx, loaded.Config.Socket)
 	if err != nil {
 		return nil, exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有对任何机器执行服务动作。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份"+
-				"（hub 监听、本机连接，同一个值），本机读的是 %s", err, loaded.Path))
+			"%w\nno service action was run on any machine. First confirm the hub is running (`nodeferry hub serve`); there is only one submit-surface socket "+
+				"(the hub listens and the local side connects; same value), the local one read is %s", err, loaded.Path))
 	}
 	defer func() { _ = conn.Close() }()
 	resp, err := wire.NewHubSubmitClient(conn).Status(ctx, &wire.StatusRequest{})
@@ -219,14 +219,14 @@ func (a *App) runServiceLocal(ctx context.Context, action string, f serviceFlags
 		}
 		return err
 	}
-	return usagef("不认识的服务动作 %q", action)
+	return usagef("unrecognised service action %q", action)
 }
 
 // printService 打印逐台结果。
 func (a *App) printService(out io.Writer, res *lifecycle.ServiceResult, err error) {
 	if res == nil {
 		if err != nil {
-			fmt.Fprintf(out, "服务操作未开始：%v\n", err)
+			fmt.Fprintf(out, "service operation did not start: %v\n", err)
 		}
 		return
 	}
@@ -240,7 +240,7 @@ func (a *App) printService(out io.Writer, res *lifecycle.ServiceResult, err erro
 			failed++
 		}
 	}
-	fmt.Fprintf(out, "服务 %s（执行机 %s，%d 台）\n", res.Action, res.Target, len(res.Nodes))
+	fmt.Fprintf(out, "service %s (exec host %s, %d node(s))\n", res.Action, res.Target, len(res.Nodes))
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		fmt.Fprintf(out, "== %s ==\n", n.Host)
@@ -249,17 +249,17 @@ func (a *App) printService(out io.Writer, res *lifecycle.ServiceResult, err erro
 		}
 		switch {
 		case n.Err != nil && n.Unreachable:
-			fmt.Fprintf(out, "  [skip] 连不上（这台没有被碰过）：%v\n", n.Err)
+			fmt.Fprintf(out, "  [skip] unreachable (this machine was not touched): %v\n", n.Err)
 		case n.Err != nil:
 			fmt.Fprintf(out, "  [fail] %v\n", n.Err)
 		}
 	}
 	if failed+unreachable > 0 {
-		fmt.Fprintf(out, "汇总：成功 %d，失败 %d，连不上 %d（共 %d）\n",
+		fmt.Fprintf(out, "summary: succeeded %d, failed %d, unreachable %d (total %d)\n",
 			len(res.Nodes)-failed-unreachable, failed, unreachable, len(res.Nodes))
 	}
 	if err != nil {
-		fmt.Fprintf(out, "服务操作未完成：%v\n", err)
+		fmt.Fprintf(out, "service operation incomplete: %v\n", err)
 	}
 }
 
@@ -272,7 +272,7 @@ func serviceErr(res *lifecycle.ServiceResult, err error) error {
 		return nil
 	}
 	if res.Failed() && !res.Unreachable() {
-		return fmt.Errorf("有机器上的服务操作失败（明细见上面的逐台输出与 --report）")
+		return fmt.Errorf("service operation failed on some machines (see the per-machine output above and --report)")
 	}
 	if res.Failed() {
 		real := false
@@ -283,10 +283,10 @@ func serviceErr(res *lifecycle.ServiceResult, err error) error {
 			}
 		}
 		if real {
-			return fmt.Errorf("有机器上的服务操作失败（含连不上的那几台，明细见上面的输出）")
+			return fmt.Errorf("service operation failed on some machines (including unreachable ones; see the output above)")
 		}
 		return exitcode.Wrap(exitcode.NodeUnreachable,
-			fmt.Errorf("有节点连不上（SSH 不可达）：那些机器没有被碰过，修好网络或凭据后重跑同一条命令即可"))
+			fmt.Errorf("some nodes are unreachable (SSH failed): those machines were not touched; fix the network or credentials and rerun the same command"))
 	}
 	return nil
 }

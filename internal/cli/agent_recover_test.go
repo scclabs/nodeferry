@@ -47,7 +47,7 @@ func TestAgentRecoverIsReachable(t *testing.T) {
 		t.Fatalf("agent recover --help 应当可用: %v", err)
 	}
 	help := out.String()
-	for _, want := range []string{"--dry-run", "不联网"} {
+	for _, want := range []string{"--dry-run", "without networking"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("帮助里应含 %q，实际:\n%s", want, help)
 		}

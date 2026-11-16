@@ -41,10 +41,10 @@ type UnitOptions struct {
 
 func (o UnitOptions) validate(unit string) error {
 	if !filepath.IsAbs(o.Home) {
-		return fmt.Errorf("%s 单元里的 HOME 必须是绝对路径（当前 %q）：systemd 的工作目录与交互终端不同，相对路径没有确定含义", unit, o.Home)
+		return fmt.Errorf("HOME in the %s unit must be an absolute path (currently %q): systemd's working directory differs from an interactive terminal, so a relative path has no defined meaning", unit, o.Home)
 	}
 	if !filepath.IsAbs(o.Binary) {
-		return fmt.Errorf("%s 单元里的二进制路径必须是绝对路径（当前 %q）", unit, o.Binary)
+		return fmt.Errorf("the binary path in the %s unit must be an absolute path (currently %q)", unit, o.Binary)
 	}
 	return nil
 }

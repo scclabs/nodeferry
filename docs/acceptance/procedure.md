@@ -21,7 +21,7 @@
 
 | 角色 | 占位 | 本轮（测试环境） | 说明 |
 | --- | --- | --- | --- |
-| 执行机 | `exec-01` | 本轮记录里写明 | hub + 提交面；`~/.kube/{maas,mlops}.yaml` |
+| 执行机 | `exec-01` | **`192.168.3.21`，主机名 `mn-192-168-3-21`**（别名 `maas-mc01`） | hub + 提交面；`/root/.kube/{maas,mlops}.yaml`。**每次执行前必须校验 IP 与主机名**（见下），不符即停 |
 | 节点 | `cn-a1`…`cn-a5` | `cn-192-168-3-50`…`-54`（节点清单以 `run.sh` 的 `--nodes` 为准，默认 5 台） | 执行机经 root SSH 逐台推二进制；`--nodes` 写 SSH 能连到的地址（IP） |
 | 集群 A | `maas` | `~/.kube/maas.yaml` | 归属与 Node 登记以 `kubectl get no` 为准 |
 | 集群 B | `mlops` | `~/.kube/mlops.yaml` | 搬运的目标/源，两个方向都要跑 |
@@ -30,6 +30,27 @@
 
 前置：执行机能免密 root SSH 到目标节点；两份 kubeconfig 可用；执行机与节点上**没有**第二个
 动同一批机器的机制（旧的 crontab / 守护进程必须先停——两套机制同时动手，出的问题无法归因）。
+
+**前置检查（每轮开始前逐台跑一遍，只读）**：
+
+```sh
+# 执行机与每台节点各跑一次；输出为空即"没有"
+crontab -l 2>/dev/null
+systemctl list-timers --all --no-pager | grep -i nodeferry
+pgrep -af 'nodeferry (hub|agent)'
+ls /etc/systemd/system | grep -i nodeferry    # 期望：hub 单元 nodeferry-hub.service；节点 nodeferry-agent.service
+```
+
+**执行机身份校验（每次执行任何阶段前必做，不通过即停止，不得继续）**：
+
+```sh
+# 必须同时满足：IP 为 192.168.3.21 且主机名为 mn-192-168-3-21；验收全部经此执行机发起
+[ "$(hostname)" = "mn-192-168-3-21" ] && ip -4 -o addr show | grep -q 'inet 192\.168\.3\.21/' || { echo "执行机身份不符，停止"; exit 1; }
+```
+
+**执行机可能已经在跑 hub**（真机 2026-11-16 的 `maas-mc01` 就是：`nodeferry-hub` active、
+二进制 0.7.7）。这不是错误，但 P0 会**停掉并删除它**——开始前要确认这台执行机确实可以被清零，
+不是别人在用的生产 hub。
 
 **注册名要用集群里的 node 名**：hub 找集群侧 Node 对象用的是**注册名**（`nodes` 里的名字）。
 `nodes --discover --plain` 给的是 IP，直接拿去 `agent install` 就会按 IP 注册——集群里的对象叫
@@ -92,18 +113,33 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 
 | 阶段 | 做什么（命令） | 通过判据 |
 | --- | --- | --- |
-| **P0 清零与基线** | 停 hub、卸 hub 单元；删除执行机 `~/.nodeferry`（不备份）；逐台停 agent 单元、删 `/etc/systemd/system/nodeferry-agent.service`、删除节点 `~/.nodeferry`（测试环境不做备份）；`kubectl get no` 记两个集群的 Node 现状 | 两台机器上不再有 nodeferry 进程/单元/目录；`baseline.tsv` 记下 5 台各自的**起始归属**与 Node 登记；旧机制确认已停 |
-| **P1a 从零部署** | `sh install.sh install` → `hub init --kubeconfig ~/.kube/maas.yaml --kubeconfig ~/.kube/mlops.yaml` → `nodes --discover --in <集群> --plain`（两台集群各发现一次、合并去重）→ `agent install --from-file f` | 退 0；`listen.address` 是节点可达的真实 IP；5 台四个键值行齐全（`machineId/installed/enrolled/unit`）；名单一次性登记、hub 只重启一次 |
+| **P0 清零与基线** | ①（生成基线，**先于**清零）`kubectl get no` 记两个集群的 Node 现状，逐台写进 `baseline.tsv`（`run.sh` 的 P0 自动做）；②停执行机 hub：`systemctl stop/disable nodeferry-hub`，`rm -f /etc/systemd/system/nodeferry-hub.service`，`systemctl daemon-reload`；③执行机 agent：`systemctl stop/disable nodeferry-agent`，`rm -f /etc/systemd/system/nodeferry-agent.service`；④`rm -rf /root/.nodeferry`（不备份）；⑤逐台节点：`systemctl stop/disable nodeferry-agent`、删 `/etc/systemd/system/nodeferry-agent.service`、`rm -rf /root/.nodeferry`（测试环境不做备份） | 执行机与节点上 `pgrep -af nodeferry` 无输出、`/root/.nodeferry` 不存在、单元文件不存在；`baseline.tsv` 记下 5 台各自的**起始归属**与 Node 登记（基线先于清零生成，清零后无法再读）；前置检查的 crontab/timer 为空 |
+| **P1a 从零部署** | `sh install.sh install` → `hub init --kubeconfig ~/.kube/maas.yaml --kubeconfig ~/.kube/mlops.yaml` → `nodes --discover --in <集群> --plain`（两台集群各发现一次、合并去重）→ `agent install --from-file f` | 退 0；`listen.address` 是节点可达的真实 IP；5 台四个键值行齐全（`machineId/installed/enrolled/unit`）；**5 台心跳在线**（"全在线"的定义见 §3，轮询等待，不是读一次）；名单一次性登记、hub 只重启一次 |
 | **P1b 装上一发布版** | 上一版二进制 + `install.sh install` → `hub init` → 装机候选同上（两台集群各发现一次）→ `agent install --from-file f` | 同上；另记 `version`（确认起点确实是上一版） |
 | **P2 升级（默认路径）** | 待测版 + `install.sh update` → `hub init`（换二进制 + 重启 hub）→ 观察"最低支持版本"门禁 → `agent upgrade --in maas` / `--in mlops`（该集群里没机器就按"无机器"记，不算失败）→ `status` 全绿 → 收回 `minAgentVersion: ""` 再重启 hub | 升级期间不丢在线视图、不重发凭据、不重写 `agent.yaml`；节点二进制换新且内容一致时不动；旧版留 `.bak`；升级完 `status` 里 5 台都报新版本；`agent doctor` 每台 FAIL 0；门禁行为与[运行手册 §0.1](../runbook.md) 写的一致 |
-| **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report`；逐台核**归属可读**（kubelet CA 指纹 == 集群登记的那一枚） | 目标机器一台不缺、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
+| **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report`；逐台核**归属可读**（kubelet CA 指纹 == 集群登记的那一枚，命令见下） | 目标机器一台不缺、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
 | **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错（`verify` 是"住进目标集群了吗"的验收动作，放在 P5 搬完之后跑） | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
 | **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清（`source-registration-pruned` 自动判） |
 | **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](../refactor/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
-| **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次 | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；**窗口内崩溃**后的补删按契约应发生、但产品未实现（见验收记录 F-4，本轮人工清）；重连退避有上界 |
+| **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次；**窗口内中断 cutover（人工项，见下）** | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；重连退避有上界。**窗口内中断的补删不计入通过**：它是已知产品缺口（[验收记录 F-4](records/2026-11-16-0.7.7.md)），本轮按人工清理，记为"已知缺口"，不作为判据 |
+
+**窗口内中断 cutover（人工步骤，不自动判）**：在 `move` 的 cutover 阶段中途（`move` 进度里出现 `cutover` 且未到 `verify` 之前）对执行机 hub 发 `systemctl kill -s KILL nodeferry-hub`，随后 `systemctl start nodeferry-hub`。然后：`nodes --why` 该台归属应显示 `搬家中`/未知，**不得是旧集群**；再由 agent 重连重新声明身份。记录里原话抄写观察结果。
 | **P8 生命周期子命令** | `agent doctor --from-file f`；`service status\|logs --node`、`--in maas`；`agent upgrade --in maas`（已是最新）；`agent uninstall --node <一台>`（含 `--keep-registry`）；重新 `agent install` | doctor 只读且"没装"退 1；`restart` 轮询到 active 才算成功；升级/重装幂等；uninstall 清干净并（默认）撤预登记；重装后回到在线 |
 | **P9 本轮专项** | 见 §5（0.7.6 的身份刷新与同判），每轮把当轮修复的判据补进来 | 逐条见 §5 |
-| **P10 复位与结论** | 把与 `baseline.tsv` 不一致的机器 `move --force-cooling` 搬回起始归属；`nodes`/`status`/`kubectl` 三方复核；写记录 | 5 台归属与 P0 基线逐行对齐；记录只写跑过的段落 |
+| **P10 复位与结论** | **不再搬回起始归属**（决定：本轮验收结束时节点停在最后一次搬运之后的集群，不做复位搬运）；`nodes`/`status`/`kubectl` 三方复核当前归属一致；写记录 | 三方（hub 视图、kubectl、`nodes --why` 的归属）逐台一致；记录只写跑过的段落；`baseline.tsv` 仅作留痕，不作为验收判据 |
+
+**归属可读的人工核对命令**（与 `run.sh` 的 `ca_fingerprint_want` / 归属核对同一口径）：
+
+```sh
+# 节点侧：kubelet 用的集群 CA 公钥指纹（clientCAFile 缺省时回落 ca.crt）
+p=$(grep -m1 clientCAFile /etc/kubernetes/kubelet-config.yaml | sed 's/.*clientCAFile:[[:space:]]*//' | tr -d '"')
+[ -n "$p" ] || p=/etc/kubernetes/ssl/ca.crt
+openssl x509 -in "$p" -noout -pubkey | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1
+# 执行机侧：hub 配置里这套集群登记的 caFingerprint（同一口径）
+grep -n caFingerprint /root/.nodeferry/nodeferry.yaml
+```
+
+两个数必须一致。两边对不上或节点读不到 CA 文件，该台记为"归属不可读"——它不得计入"全在线/可搬"。
 
 ## 5. 版本专项（按版本累加，长期重跑）
 
@@ -151,7 +187,7 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
   `minAgentVersion` 压到旧 agent 版本（否则节点一上线就被拒，视图里会"全空"），升完再收回成
   "跟随 hub"——收回是**人的决定**，不是升级的副作用（[运行手册 §0.1](../runbook.md)）。
 - **回滚靠 `.bak`，不靠重装**：`install.sh update` 会把旧二进制留在 `.bak`（产品行为）；回滚 = 换回旧二进制 + 重启对应
-  服务，凭据与名单不动。注意：P0 清零会删掉整个 `.nodeferry`，所以回滚只能在同一轮 P2 之内做。回滚演练每轮至少做一次（P2 末尾或 P8 里），因为"升不回去"比"升不上去"更贵。
+  服务，凭据与名单不动。注意：P0 清零会删掉整个 `.nodeferry`，所以回滚只能在同一轮 P2 之内做。**回滚演练本轮不做（决定）**。注意：演练的真机结果（2026-11-16）表明，回滚 hub 时必须**同时**把已升级的 agent 降回旧版，否则旧 hub 会按"agent 高于 hub"拒绝全部连接（hub 日志原文：`先升 hub 再升 agent`）。手册目前没有 agent 降级命令，因此回滚不是可执行的判据，待补命令后再列入。
 
 ## 附：脚本
 

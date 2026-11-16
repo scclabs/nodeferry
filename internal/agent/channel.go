@@ -45,15 +45,15 @@ type Dispatcher struct {
 // 那是编程错误（写了也永远不会被下发），早报比留着一个死代码分支好。
 func NewDispatcher(j Journal, handlers map[contract.Action]ActionFunc) (*Dispatcher, error) {
 	if j == nil {
-		return nil, errors.New("动作分发器需要进度账（Journal）：没有它就无法保证「先落盘、后回执」，也无法幂等")
+		return nil, errors.New("the action dispatcher needs the progress journal (Journal): without it, write-before-receipt cannot be guaranteed, nor idempotence")
 	}
 	reg := make(registry, len(handlers))
 	for a, fn := range handlers {
 		if !a.Valid() {
-			return nil, fmt.Errorf("注册了不在白名单内的动作 %q：hub 永远不会下发它，这是编程错误", a)
+			return nil, fmt.Errorf("registered action %q is not in the allowlist: the hub will never dispatch it, so this is a programming error", a)
 		}
 		if fn == nil {
-			return nil, fmt.Errorf("动作 %s 的实现是 nil：要么给出实现，要么不要注册", a)
+			return nil, fmt.Errorf("the implementation of action %s is nil: either provide an implementation or do not register it", a)
 		}
 		reg[a] = fn
 	}
@@ -71,8 +71,8 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 		// 没有实现的动作：回明确的错误，**不断流**。
 		// 为什么不是"跳过"：hub 在等这个 actionId 的回执，静默跳过会让它一直等到超时，
 		// 最后记一个"结果未知"——而我们明明知道原因（这台 agent 还没实现这个动作）。
-		return nil, fmt.Errorf("本机没有实现动作 %s：拒绝执行（已注册的动作有 %s）。"+
-			"这不是失败流，后续动作仍会正常执行", req.Action, d.registered())
+		return nil, fmt.Errorf("this machine does not implement action %s: refusing to run it (registered actions: %s). "+
+			"this is not a failure flow; later actions still run normally", req.Action, d.registered())
 	}
 	// 身份可能刚被改写：交给会话外的那一层重新声明一次（见 Agent.declareIdentity）。
 	//
@@ -89,7 +89,7 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 
 	// 幂等：重复下发的 actionId 只回上次结果（契约 §3.3 Z7x 行）。
 	if stated, found, err := d.journal.Lookup(ctx, req.ActionID); err != nil {
-		return nil, fmt.Errorf("查本地进度失败（actionId %s）: %w", req.ActionID, err)
+		return nil, fmt.Errorf("look up local progress failed (actionId %s): %w", req.ActionID, err)
 	} else if found && stated.State.Terminal() {
 		switch stated.State {
 		case contract.StateSucceeded:
@@ -100,8 +100,8 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 		default:
 			// unknown：结果未知且不重做（契约 §3.5）。回一个明确的错误文本，
 			// 让 hub 记"未知"而不是"又跑了一遍"。
-			return nil, fmt.Errorf("动作 %s（actionId %s）上次结果是 unknown：%s。"+
-				"按契约不重做也不当失败，请由 hub 对账收口", req.Action, req.ActionID, stated.FailureReason())
+			return nil, fmt.Errorf("the last result of action %s (actionId %s) is unknown: %s. "+
+				"per the contract, do not redo it and do not treat it as a failure; let the hub reconcile and close it", req.Action, req.ActionID, stated.FailureReason())
 		}
 	}
 
@@ -130,7 +130,7 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 			if err := d.record(ctx, state.Unknown(runErr.Error(), d.now())); err != nil {
 				return nil, err
 			}
-			return nil, fmt.Errorf("动作 %s 被中断，结果未知（已按 unknown 落盘）: %w", req.Action, runErr)
+			return nil, fmt.Errorf("action %s was interrupted, result unknown (recorded as unknown): %w", req.Action, runErr)
 		}
 		if err := d.record(ctx, state.Failed(runErr.Error(), d.now())); err != nil {
 			return nil, err
@@ -162,7 +162,7 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 // record 写一条进度；失败时包一句能照抄的话。
 func (d *Dispatcher) record(ctx context.Context, st contract.ActionState) error {
 	if err := d.journal.Record(ctx, st); err != nil {
-		return fmt.Errorf("动作进度落盘失败（actionId %s，状态 %s）：按契约不回执成功，本动作按未完成处理: %w",
+		return fmt.Errorf("writing action progress to disk failed (actionId %s, state %s): per the contract, no success receipt is sent, and this action is treated as incomplete: %w",
 			st.ActionID, st.State, err)
 	}
 	return nil
@@ -171,7 +171,7 @@ func (d *Dispatcher) record(ctx context.Context, st contract.ActionState) error 
 // registered 返回已注册动作的清单，供错误信息使用（"我到底会做什么"要能直接照抄）。
 func (d *Dispatcher) registered() string {
 	if len(d.handlers) == 0 {
-		return "还没有任何动作实现"
+		return "no action implementation has been registered yet"
 	}
 	out := ""
 	for _, a := range contract.AllActions {

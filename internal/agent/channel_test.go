@@ -164,7 +164,7 @@ func TestUnimplementedActionIsExplicitError(t *testing.T) {
 
 	env.hub.sendActionFrame(t, missingID, contract.ActionJoin, contract.JoinArgs{})
 	missing := env.hub.waitReceipt(t, missingID)
-	if !strings.Contains(missing.GetError(), "没有实现动作 join") {
+	if !strings.Contains(missing.GetError(), "does not implement action join") {
 		t.Fatalf("未实现的动作应当回一句明确的错误（含动作名），实际 %q", missing.GetError())
 	}
 

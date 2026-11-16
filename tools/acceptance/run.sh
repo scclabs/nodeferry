@@ -9,14 +9,13 @@
 # 跑完只产出一份简报 REPORT.md（每项一行，失败项附一句原因）。判据改动改在手册里，脚本跟着改。
 #
 # 目录约定（执行机；所有与本测试相关的临时文件都收在 <root> 下，/root 里只留产品自己的 .nodeferry）：
-#   <root>/inputs/    待测产物、install.sh、上一发布版（inputs/prev/nodeferry）——需要人先放好
+#   <root>/inputs/    待测产物、上一发布版（inputs/prev/nodeferry）——需要人先放好
 #   <root>/runs/<run-id>/  每轮证据（.out/.err/summary.tsv/baseline.tsv/...）
-#   <root>/staging/   install.sh 的暂存目录（每阶段一个子目录）
 #   <root>/tmp/       判定用的临时文件（用完即删）
 #   <root>/logs/      外层包装的整轮输出（acc-<run-id>.log，见 docs/acceptance/procedure.md 附录）
 # 测试环境不做备份：P0 清零直接删除旧的 .nodeferry（执行机与节点都是）。
 #
-# 为什么是 POSIX sh（与仓库根的 install.sh 同一种写法）：执行机是干净的服务器，能少一个依赖就少一个。
+# 为什么是 POSIX sh：执行机是干净的服务器，能少一个依赖就少一个。
 # 因此这里不用数组、不用进程替换、不依赖 bash。
 #
 # 用法：
@@ -29,9 +28,8 @@
 #   --path upgrade|zero   all 走哪条入口（默认 upgrade：先装上一发布版，再用待测版升级）
 #   --prev-binary <文件>  上一发布版二进制（--path upgrade 必需）
 #   --root <目录>         验收工作根目录（默认 /root/nodeferry-acceptance）：所有测试临时文件都收在这里，
-#                         不再散落在 /root 下。子目录：inputs/ runs/ staging/ tmp/ logs/
+#                         不再散落在 /root 下。子目录：inputs/ runs/ tmp/ logs/
 #   --new-binary <文件>   待测二进制（默认 <root>/inputs/nodeferry-linux-amd64，同名 .sha256 存在即校验）
-#   --install-sh <文件>   install.sh（默认 <root>/inputs/install.sh）
 #   --run-id <id>         证据目录名（默认 <UTC 时间戳>-<版本>）
 #   --nodes "a b c"       节点清单，写 **SSH 能连到的地址**（默认本环境的 192.168.3.50-54）
 #   --clusters "A B"      两套集群短名（默认 maas mlops；kubeconfig 取 <kube-dir>/<短名>.yaml）
@@ -58,7 +56,6 @@ PATH_MODE=upgrade
 PREV_BINARY=
 ACC_ROOT=/root/nodeferry-acceptance
 NEW_BINARY=
-INSTALL_SH=
 RUN_ID=
 EVIDENCE_ROOT=
 # --nodes 要写 **SSH 能连到的地址**（IP，或执行机上真能解析的名字）。
@@ -131,11 +128,6 @@ while [ $# -gt 0 ]; do
 	--new-binary)
 		need_value "$1" "${2:-}"
 		NEW_BINARY=$2
-		shift 2
-		;;
-	--install-sh)
-		need_value "$1" "${2:-}"
-		INSTALL_SH=$2
 		shift 2
 		;;
 	--run-id)
@@ -220,9 +212,7 @@ done
 # 验收临时文件统一收在 $ACC_ROOT 下（参数解析完才能推导，--root 可以出现在任何位置）。
 case $ACC_ROOT in /*) ;; *) die "--root must be an absolute path (got $ACC_ROOT)" ;; esac
 [ -n "$NEW_BINARY" ] || NEW_BINARY=$ACC_ROOT/inputs/nodeferry-linux-amd64
-[ -n "$INSTALL_SH" ] || INSTALL_SH=$ACC_ROOT/inputs/install.sh
 [ -n "$EVIDENCE_ROOT" ] || EVIDENCE_ROOT=$ACC_ROOT/runs
-STAGE_ROOT=$ACC_ROOT/staging
 TMP_DIR=$ACC_ROOT/tmp
 LOG_DIR=$ACC_ROOT/logs
 case $PATH_MODE in
@@ -233,7 +223,7 @@ esac
 # ---------------------------------------------------------------------------
 # 证据目录与摘要
 # ---------------------------------------------------------------------------
-[ "$DRY_RUN" = 1 ] || mkdir -p "$EVIDENCE_ROOT" "$STAGE_ROOT" "$TMP_DIR" "$LOG_DIR" || die "cannot create acceptance work directory $ACC_ROOT"
+[ "$DRY_RUN" = 1 ] || mkdir -p "$EVIDENCE_ROOT" "$TMP_DIR" "$LOG_DIR" || die "cannot create acceptance work directory $ACC_ROOT"
 if [ -z "$RUN_ID" ]; then
 	ver=$([ -x "$NF" ] && "$NF" version 2>/dev/null | head -1 | tr -dc '0-9.' || echo unknown)
 	RUN_ID=$(date -u +%Y%m%dT%H%M)-v${ver:-unknown}
@@ -611,19 +601,17 @@ hub_init() {
 	run_nf hub init --listen "$_hi_listen" --kubeconfig "$(kcfg "$(cluster_a)")" --kubeconfig "$(kcfg "$(cluster_b)")"
 }
 
-# stage_bin <源二进制> <暂存目录>：把产物与 install.sh 摆成 install.sh 认的形态。
-stage_bin() {
-	_sb_src=$1
-	_sb_dir=$2
-	[ -f "$_sb_src" ] || die "binary not found: $_sb_src"
-	mkdir -p "$_sb_dir"
-	cp -f "$_sb_src" "$_sb_dir/nodeferry-linux-amd64"
-	if [ -f "$_sb_src.sha256" ]; then
-		cp -f "$_sb_src.sha256" "$_sb_dir/nodeferry-linux-amd64.sha256"
-	else
-		(cd "$_sb_dir" && sha256sum nodeferry-linux-amd64 >nodeferry-linux-amd64.sha256 2>/dev/null) || true
+# deploy_bin <源二进制>：把产物直接落到 $NF（绝对路径、chmod +x）。
+# 与现行安装方式一致（见 docs/runbook.md §0.1）：不经过任何安装脚本。
+# 已存在的旧二进制先留为 .bak（升级的回滚依据，与 hub init / agent upgrade 同一约定）。
+deploy_bin() {
+	_db_src=$1
+	[ -f "$_db_src" ] || die "binary not found: $_db_src"
+	mkdir -p "$(dirname "$NF")"
+	if [ -f "$NF" ]; then
+		cp -f "$NF" "$NF.bak"
 	fi
-	cp -f "$INSTALL_SH" "$_sb_dir/install.sh"
+	cp -f "$_db_src" "$NF.tmp" && chmod +x "$NF.tmp" && mv -f "$NF.tmp" "$NF"
 }
 
 # 本机 hub 的当前在线视图（JSON），供解析用；解析走 python3（执行机上一定有）。
@@ -1068,9 +1056,7 @@ phase_p0() {
 install_and_enroll() {
 	_ie_phase=$1
 	_ie_src=$2
-	_ie_stage=$STAGE_ROOT/$_ie_phase
-	run_step "$_ie_phase" stage-binary 0 -- stage_bin "$_ie_src" "$_ie_stage"
-	run_step "$_ie_phase" install-binary 0 -- sh "$_ie_stage/install.sh" install
+	run_step "$_ie_phase" install-binary 0 -- deploy_bin "$_ie_src"
 	run_step "$_ie_phase" version 0 -- "$NF" version
 	run_step "$_ie_phase" hub-init 0 -- hub_init
 	run_step "$_ie_phase" config-check-hub 0 -- run_nf config check --role hub
@@ -1129,12 +1115,10 @@ phase_p1_prev() {
 # ---------------------------------------------------------------------------
 phase_p2_upgrade() {
 	hdr "P2 upgrade (candidate replaces previous release)"
-	_p2_stage=$STAGE_ROOT/p2
 	_p2_old=$("$NF" version 2>/dev/null | head -1 | awk '{print $2}')
 	_p2_new=
 
-	run_step p2 stage-binary 0 -- stage_bin "$NEW_BINARY" "$_p2_stage"
-	run_step p2 install-update 0 -- sh "$_p2_stage/install.sh" update
+	run_step p2 install-update 0 -- deploy_bin "$NEW_BINARY"
 	_p2_new=$("$NF" version 2>/dev/null | head -1 | awk '{print $2}')
 	run_step p2 binary-swapped 0 -- assert_hub_version "$(expected_version)"
 	run_step p2 bak-exists 0 -- test -x /root/.nodeferry/bin/nodeferry.bak

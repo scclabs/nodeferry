@@ -22,7 +22,7 @@
 
 | 子目录 | 内容 |
 | --- | --- |
-| `inputs/` | 人工放好的输入：`install.sh`、待测产物 `nodeferry-linux-amd64`（及 `.sha256`）、`prev/nodeferry`（上一发布版） |
+| `inputs/` | 人工放好的输入：待测产物 `nodeferry-linux-amd64`（及 `.sha256`）、`prev/nodeferry`（上一发布版） |
 | `runs/<run-id>/` | 每轮证据：各步 `.out`/`.err`/`.all`、`summary.tsv`、`baseline.tsv` |
 | `staging/` | 装机暂存（`p1-prev/`、`p1-zero/`、`p2/`） |
 | `tmp/` | 判定用的临时文件（每步用完即删） |

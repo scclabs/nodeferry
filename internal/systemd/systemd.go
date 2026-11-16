@@ -26,7 +26,7 @@ const (
 	UnitDir = "/etc/systemd/system"
 	// BinaryName 是项目约定：二进制固定叫 nodeferry，装在 <项目根>/bin/ 下。
 	BinaryName = "nodeferry"
-	// BackupSuffix 是升级时旧二进制的备份后缀（沿用 install.sh 的先例）。
+	// BackupSuffix 是升级时旧二进制的备份后缀。
 	BackupSuffix = ".bak"
 )
 

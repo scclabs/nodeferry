@@ -288,7 +288,7 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 
 另有三段验收**未跑**（记录 §10 自列，都是需要额外窗口的破坏性反例，不是能力缺口）：`registryMirror` 反例、备份回滚演练、多控制面部分不可用。原来记在 §10 的“§2.3 GPU 检查 = 不适用”已在第二轮补跑（[记录](../acceptance/records/0.6.1-live.md) §14）；那里剩下的 GPU 空白只有“目标集群没有 GPU 供给方”这一格。
 
-**末行：SSH 残留的三处核对（U5 的"无残留"判据）——只覆盖业务面**——源码（`internal/move` 与 `internal/sshx` 已删、`internal/hub` 与 `internal/agent` 无 `exec ssh/scp` 调用）、脚本（`install.sh` / `bin/rehearse.sh` 无 ssh/scp）、文档（`docs/ferry/`、`docs/how-it-works.svg` 已删，`docs/verification.md` 已移入 `docs/archive/`）。旧命令面的缺席有测试钉着：`ssh:` 配置段必须被拒、旧命令名不再注册。**2026-11 起**这条判据只针对业务面：生命周期管理按[设计稿](design-lifecycle-ssh.md)重新引入 SSH（见 §12），落点单独成包，业务面仍不得出现 SSH。
+**末行：SSH 残留的三处核对（U5 的"无残留"判据）——只覆盖业务面**——源码（`internal/move` 与 `internal/sshx` 已删、`internal/hub` 与 `internal/agent` 无 `exec ssh/scp` 调用）、脚本（`bin/rehearse.sh` 无 ssh/scp；`install.sh` 已移除）、文档（`docs/ferry/`、`docs/how-it-works.svg` 已删，`docs/verification.md` 已移入 `docs/archive/`）。旧命令面的缺席有测试钉着：`ssh:` 配置段必须被拒、旧命令名不再注册。**2026-11 起**这条判据只针对业务面：生命周期管理按[设计稿](design-lifecycle-ssh.md)重新引入 SSH（见 §12），落点单独成包，业务面仍不得出现 SSH。
 
 ## 12. U6 生命周期管理（SSH 通道，2026-11 起）
 
@@ -301,7 +301,7 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 | 拥有 | `hub init` · `agent install\|doctor\|upgrade\|uninstall` · `service status\|restart\|logs` · `nodes --discover` · SSH 生命周期通道 |
 | 完成态 | 一台全新执行机 + 一台全新节点**零手工**装完并接入（设计稿 §4）；同一条命令重跑不改动 |
 | 依赖 | U0（配置 / 退出码 / 证书）、U2（`hub serve` 与提交面）、U3（agent 与 `run --once` 自检） |
-| 不做 | 不碰业务面（搬运仍只走 agent 动作通道）；不建第二份安装实现（`deploy/` 脚本与模板已在本期 P6 整体删除，`install.sh` 只留作"机器上还没有 nodeferry"的一次性引导） |
+| 不做 | 不碰业务面（搬运仍只走 agent 动作通道）；不建第二份安装实现（`deploy/` 脚本与模板已在本期 P6 整体删除；`install.sh` 也已移除，安装只剩二进制直接落盘一条路径） |
 
 **交付顺序与出口条件**：
 
@@ -323,7 +323,7 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 | P3 | 完成（2026-11） | `agent doctor` 与 `service` 已落地：体检在节点本机跑七项（身份 / 配置 / 目录权限 0700、0755 / 关键文件 0600 / 单元与服务状态 / 接入自检），**只读**且服务在跑时把接入自检记 `skip`（不扰动、也不把没查的说成好的），“还没装”按 FAIL 退 1；`service status\|restart\|logs` 不给 `--node` / `--in` 就是本机 hub（直接 `systemctl` / `journalctl`，不经 SSH），给了则经 SSH 调 `agent service --local`（远程仍然只跑 nodeferry 自己的子命令）；`status` 报现状（没在跑也是成功回答），`restart` 轮询到 active 才算成功；报告 kind `agent-doctor` / `service`，action 走契约 §4 词表 |
 | P4 | 完成（2026-11） | `agent upgrade` 与 `agent uninstall` 已落地：升级推执行机上正在跑的那一份（sha256 → 同目录 tmp + rename 原子替换 → 旧版 `.bak` → 重启并等 active），执行者是**新**二进制，内容一致时不动不重启，不碰 hub，没装的机器拒绝；卸载停服务 → 删单元 → `daemon-reload` → 清 `~/.nodeferry` → 复核，再撤销 `identity.enrolled` 并重启一次 hub（`--keep-registry` 跳过），幂等且干净机器算成功；报告 kind `agent-upgrade` / `agent-uninstall`，回滚点落进 `backup` 字段 |
 | P5 | 完成（2026-11） | `nodes --discover --in <集群>` 已落地：候选来自归属集群的 API `Node` 列表（`internal/hub.ClusterClient` 与 hub 内部共用同一份构造），与在线视图先按 IP、再按 node 名对齐；`--plain` 只列未接入的（stdout 是干净清单、汇总走 stderr），归属别的集群单列一类；只读、hub 连不上退 4 |
-| P6 | 完成（2026-11） | `deploy/` 整套脚本与单元模板已删除（安装与生命周期只剩二进制一条路径）；README 安装段与 `docs/runbook.md` 的部署/升级/卸载指引改写为新命令面（`hub init` / `agent install` / `agent doctor` / `service` / `agent upgrade` / `agent uninstall` / `nodes --discover`）；systemd 单元文本由 `internal/systemd` 一处成文；`install.sh` 保留为"机器上还没有 nodeferry"时的一次性引导 |
+| P6 | 完成（2026-11） | `deploy/` 整套脚本与单元模板已删除（安装与生命周期只剩二进制一条路径）；README 安装段与 `docs/runbook.md` 的部署/升级/卸载指引改写为新命令面（`hub init` / `agent install` / `agent doctor` / `service` / `agent upgrade` / `agent uninstall` / `nodes --discover`）；systemd 单元文本由 `internal/systemd` 一处成文；`install.sh` 已移除（安装只剩二进制直接落盘） |
 
 **对 §11 的两条口径修订**：
 

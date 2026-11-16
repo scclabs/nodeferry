@@ -6,7 +6,7 @@
 //   - 保留最近 KeepDays 天的运行日志，更旧的按天删除（只删 <role>-*.log 这一种文件）；
 //   - join 日志 kubeadm-join-<unix秒>.log 与之同目录，**不自动删除**（它是排障的一手材料）。
 //
-// 为什么程序内切分而不是 logrotate：一条二进制、跨平台行为一致，不需要 install.sh 再写一份
+// 为什么程序内切分而不是 logrotate：一条二进制、跨平台行为一致，不需要再写一份
 // 外部配置；也不会出现 copytruncate 的丢行窗口。
 package logfile
 

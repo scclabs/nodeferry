@@ -161,7 +161,7 @@ P5 落地时定下的四条判据：
 推送的**永远是执行机上正在运行的那一份**（`os.Executable`）：
 
 1. `scp` 到节点临时路径；2. 节点侧算 sha256 与执行机比对；3. 一致才原子替换（`rename`）；
-4. 旧二进制备份成 `nodeferry.bak`（沿用仓库根 `install.sh` 的先例）；5. 重启服务并等它变成 active。
+4. 旧二进制备份成 `nodeferry.bak`（与 `hub init` / `agent upgrade` 同一约定）；5. 重启服务并等它变成 active。
 
 任一步失败都停在原地并退 1。**不自动回滚**：`nodeferry.bak` 是回滚点，回滚是人的决定，报告的留痕里要写清
 "备份在哪"。
@@ -268,4 +268,4 @@ CA 与证书、enrol 流程、业务面动作通道与批次护栏、`nodes` 的
 | 3 | `agent doctor`、`service status\|restart\|logs` | 每台 FAIL 0；状态 / 日志 / 重启从执行机一条命令拿到（本机 hub 不经 SSH，节点经 SSH）；`make ci` |
 | 4 | `agent upgrade`、`agent uninstall` | 升级后两侧同源同版本、服务重新 active 且留有 `.bak`（内容一致时不动不重启）；卸载后目录、单元与名单清理干净（`--keep-registry` 除外）；`make ci` |
 | 5 | `nodes --discover` + `--from-file` | 候选清单能直接喂 `agent install --from-file`；`make ci` |
-| 6 | 清理 `deploy/` 脚本与模板，更新 README 与契约 | 安装与生命周期只剩二进制一条路径（`deploy/` 已删，systemd 单元由 `internal/systemd` 成文；`install.sh` 只作为"机器上还没有 nodeferry"的一次性引导留下），README 与 `docs/runbook.md` 无过期指引；`make ci` |
+| 6 | 清理 `deploy/` 脚本与模板，更新 README 与契约 | 安装与生命周期只剩二进制一条路径（`deploy/` 已删，systemd 单元由 `internal/systemd` 成文；`install.sh` 已移除，安装只剩二进制直接落盘），README 与 `docs/runbook.md` 无过期指引；`make ci` |

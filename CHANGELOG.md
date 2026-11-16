@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.7.11] - 2026-11-16
+
 ### Changed (BREAKING)
 
 - **命令行所有用户可见输出改为英文**：子命令的 `Use` / `Short` / `Long` / `Example`、flag 说明、帮助模板（`Usage:` / `Flags:` 等）、报错、进度行与汇总行一律英文。帮助模板与 `localizeCmdTree` 由中文改回英文。

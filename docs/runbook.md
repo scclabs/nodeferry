@@ -10,42 +10,21 @@
 ### 0.1 部署二进制（执行机与全部节点）
 
 **只有执行机需要这一步**：节点上的二进制由执行机经 SSH 推过去（`agent install`），节点侧不需要任何人
-登录、也不需要 `install.sh`。执行机与节点都没有 Go 工具链，所以在开发机构建、把产物连同仓库根的
-[install.sh](../install.sh) 一起送过去，由脚本校验并落盘（带上同名 `.sha256` 脚本就自动校验，没有则只警告）：
+登录。执行机与节点都没有 Go 工具链，所以在开发机构建，手工送到目标机的绝对路径并设为可执行：
 
 ```bash
 make build-linux
-# 校验和要自己生成：make build-linux 只产出二进制（Release 页那份由发布工作流生成）
+# 校验和可选：make build-linux 只产出二进制（Release 页那份由发布工作流生成）
 (cd bin && { sha256sum nodeferry-linux-amd64 2>/dev/null || shasum -a 256 nodeferry-linux-amd64; } > nodeferry-linux-amd64.sha256)
-scp install.sh bin/nodeferry-linux-amd64 bin/nodeferry-linux-amd64.sha256 root@<主机>:/root/
-ssh root@<主机> 'cd /root && sh install.sh install'
+scp bin/nodeferry-linux-amd64 root@<主机>:/root/.nodeferry/bin/nodeferry
+ssh root@<主机> 'chmod +x /root/.nodeferry/bin/nodeferry && /root/.nodeferry/bin/nodeferry version'
 ```
 
-默认装到 `/root/.nodeferry/bin/nodeferry`，项目约定**所有相关内容都在 `/root/.nodeferry/` 下**
+默认位置是 `/root/.nodeferry/bin/nodeferry`，项目约定**所有相关内容都在 `/root/.nodeferry/` 下**
 （二进制、两份配置、PKI、状态、日志），所以它**不在 `PATH` 上**——命令、配置路径一律写绝对路径。
-`install.sh` 做的是"校验 → 写临时文件 → 原子改名 → 跑一次 `version` 自检"；手工 `scp` 到同一个绝对路径
-再 `chmod +x` 也等价。**落一次就够**：此后执行机自己的升级走 `nodeferry hub init`（重跑即换二进制、
-旧版备份为 `nodeferry.bak`），节点的升级走 `nodeferry agent upgrade`——两个都幂等，都不再需要手工
-`scp` 与 `install.sh`（设计见[SSH 化的安装与生命周期管理](refactor/design-lifecycle-ssh.md)）。
-
-**换版本必须 hub 先行、agent 随后**（[身份与协议契约](refactor/contract-identity-protocol.md) §3.1）：新版
-agent 会被旧 hub 拒绝，反过来也会——新 hub 的"最低支持版本"默认就是它自己。所以顺序是：
-
-```bash
-# 1) 执行机：先把"最低支持版本"临时压到当前在跑的 agent 版本，否则新 hub 一起来节点全掉线
-#    编辑 ~/.nodeferry/nodeferry.yaml：minAgentVersion: 0.7.1（写当前版本）
-nodeferry hub init --kubeconfig ~/.nodeferry/kubeconfig/maas.conf   # 重跑即换二进制 + 重启 hub
-
-# 2) 节点逐台升级（不必停机，agent.yaml 与凭据都不动）
-nodeferry agent upgrade --in maas --report upgrade.json
-
-# 3) 就绪核对全过之后，把最低支持版本收回到"跟随 hub"（留空）再重启 hub
-nodeferry status                                # 全部节点都报新版本
-nodeferry agent doctor --from-file nodes.txt --report doctor.json   # 每台 FAIL 0（清单一行一个地址/名字）
-#    编辑 nodeferry.yaml：minAgentVersion: ""  然后 systemctl restart nodeferry-hub
-```
-
-第 3 步不是升级的副作用：**提升最低支持版本是人的决定**，它意味着"比这更旧的 agent 一律拒绝"。
+**落一次就够**：此后执行机自己的升级走 `nodeferry hub init`（重跑即换二进制，旧版备份为 `nodeferry.bak`），
+节点的升级走 `nodeferry agent upgrade`——两个都幂等，都不再需要手工 `scp`
+（设计见[SSH 化的安装与生命周期管理](refactor/design-lifecycle-ssh.md)）。
 
 ### 0.2 登记集群（执行机，一次性）
 
@@ -124,7 +103,7 @@ systemd 交给进程的 `HOME` 未必是运行用户的家目录（真机 2026-1
 
 **hub 不需要以 root 运行**：配置校验阶段就会拒绝特权端口（< 1024），其余端口禁区（NodePort 段、Linux
 临时端口段、K8s 组件固定端口）也会被拦下并说明理由（见 `internal/rolecfg`）。上面那份单元示例与
-`install.sh` 的默认落点都按 root 写（`/root/.nodeferry/`）——那是目录约定，不是权限要求。
+默认落点都按 root 写（`/root/.nodeferry/`）——那是目录约定，不是权限要求。
 
 ### 0.5 给节点入网
 

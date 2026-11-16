@@ -119,7 +119,7 @@ jobs:
             echo "./nodeferry-linux-amd64 version"
             echo '```'
             echo
-            echo "For deploying to an execution host, see \`docs/runbook.md\` §0.1 (\`sh install.sh install\` installs to \`/root/.nodeferry/bin/nodeferry\`; that directory is not on PATH, so call it by absolute path)."
+            echo "For deploying to an execution host, see \`docs/runbook.md\` §0.1 (copy the binary to \`/root/.nodeferry/bin/nodeferry\` and \`chmod +x\` it; that directory is not on PATH, so call it by absolute path)."
           } > release-body.md
           # --verify-tag：标签在远端不存在就中止（不会顺手用默认分支造一个新标签）。
           # 同一标签重复发布时 gh 会报错退出，保持"一个标签一个 Release"。

@@ -19,7 +19,7 @@ import (
 const (
 	// Mode 是二进制的权限。
 	Mode os.FileMode = 0o755
-	// BackupSuffix 是旧二进制的备份后缀（沿用 install.sh 的先例）：升级不回滚，
+	// BackupSuffix 是旧二进制的备份后缀：升级不回滚，
 	// 但回滚点必须留在能被找到的地方。
 	BackupSuffix = ".bak"
 )

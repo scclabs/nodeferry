@@ -256,7 +256,7 @@ func identityText(n *wire.NodeStatus, m contract.MembershipState) string {
 	case contract.MembershipUnassigned:
 		return "none (no cluster identity)"
 	default:
-		return "未知"
+		return "unknown"
 	}
 }
 
@@ -380,28 +380,27 @@ func (a *App) newNodesCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "nodes [<name|IP|machine-id> ...]",
 		Short: "list which cluster each node belongs to and which can be moved",
-		Long: `把节点按“现在属于哪套集群”列出来，并标出哪些可以迁移。
+		Long: `List which cluster each node currently belongs to, and mark which ones can be moved.
 
-点查一台：nodeferry nodes cn01
-筛候选：  nodeferry nodes --in mlops --movable --plain    # 每行一台，可直接喂 move --nodes
+Look up one node: nodeferry nodes cn01
+Filter candidates:  nodeferry nodes --in mlops --movable --plain    # one machine per line, can be fed straight to move --nodes
 
-“集群”一列只有几个词：集群名 / 搬家中 A→B / 未接入 / 待人工确认 / 未知。
-可迁移只看静态条件（在线且有动作流、不在冷却期、在预登记名单内、是当前集群的完整成员）；
-节点上有没有在跑的活不在判据里，要人工核对。
-判据读不到时不当成“能搬”：归属读不到（老 agent 没上报身份摘要）时“集群”列显示“未知”、可迁移“否”
-并说明缺什么；冷却读不到（集群 API 连不上）时可迁移“未知”。
-筛出来是空的：会把候选里没通过判据的那几台和各自的原因一并列出（否则“0 台”看着像工具坏了）。
+The "cluster" column has only a few values: cluster name / migrating A→B / unassigned / pending confirmation / unknown.
+Movable is decided by static conditions only (online with an action stream, not in cooldown, in the pre-registered list, and a complete member of its current cluster);
+whether a node is running work is not part of the criteria, so check it manually.
+When a criterion cannot be read, it is never treated as "movable": if membership cannot be read (an old agent did not report its identity summary), the "cluster" column shows "unknown" and movable shows "no", with the missing item explained;
+if cooldown cannot be read (the cluster API is unreachable), movable shows "unknown".
+If the filter returns nothing, the candidates that failed the criteria are listed with their reasons (otherwise "0 nodes" looks like a broken tool).
 
-装机候选（--discover）：改成读**归属集群的 API Node 列表**——没装 agent 的机器在 hub 眼里不存在，
-而“哪些还没装”正是装机前要知道的。逐条与在线视图按 IP / node 名对齐，**对齐不上的就是候选**：
+Install candidates (--discover): this reads the **API Node list of the owning cluster** instead, because a machine without an agent does not exist in the hub's view, yet "which are not installed yet" is exactly what you need before installing. Each entry is matched against the online view by IP / node name, and **an entry that does not match is a candidate**:
   nodeferry nodes --discover --in maas
-  nodeferry nodes --discover --in maas --plain > nodes.txt   # 只打未接入的，直接喂下面这条
+  nodeferry nodes --discover --in maas --plain > nodes.txt   # prints only unassigned machines, ready to feed the line below
   nodeferry agent install --from-file nodes.txt
-它只读：不改名单、不装东西、不碰节点（候选进不进预登记名单由 agent install 决定）。
+It is read-only: it does not change the roster, install anything, or touch nodes (whether a candidate is admitted to the pre-registered list is decided by agent install).
 
-退出码：0 查询成功（筛出来是空的也算成功）；1 失败（点查的名字不存在、配置不可用、集群 API 读不到）；
-2 用法错；4 连不上 hub（--discover 要对齐在线视图，否则分不清“接没接入”）
-（本命令不碰节点、不提交任务，不会退 3）`,
+Exit codes: 0 query succeeded (an empty filter result also counts as success); 1 failure (the named node does not exist, the config is unusable, or the cluster API cannot be read);
+2 usage error; 4 cannot reach the hub (--discover needs the online view to tell "installed" from "not installed")
+(this command does not touch nodes or submit tasks, so it never returns 3)`,
 		Args: cobra.ArbitraryArgs,
 		PersistentPreRunE: func(*cobra.Command, []string) error {
 			return a.prepare()
@@ -441,8 +440,8 @@ func (a *App) runNodes(ctx context.Context, args []string, inCluster string, mov
 	if err != nil {
 		// 与 move / hub dispatch / status 同一句话（同一件事，四个命令不该各说各的）。
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份"+
-				"（hub 监听、本机连接，同一个值），本机读的是 %s", err, loaded.Path))
+			"%w\nno task was submitted. First confirm the hub is running (`nodeferry hub serve`); there is only one submit socket "+
+				"(the hub listens, the local client connects; same value), and this machine reads %s", err, loaded.Path))
 	}
 	defer func() { _ = conn.Close() }()
 

@@ -125,7 +125,7 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 				// 因此 hub 取客户端时必须**按注册表里的集群名选 context**，不能依赖 current-context。
 				SourcePath: path,
 			})
-			log.Info("集群身份已推导",
+			log.Info("cluster identity derived",
 				"cluster", name, "controlPlanes", strings.Join(planes, ","),
 				"caFingerprint", short(c.CAFingerprint()), "from", path, "nameFrom", how)
 		}
@@ -267,9 +267,9 @@ func (p *namePicker) take(clusterName, path string) (name, how string) {
 	// 把它写进循环条件会变成死循环。路径名本身带空格属于另一件事，交给运行期校验点名。
 	for i := 2; p.taken[candidate] || genericNames[strings.ToLower(candidate)]; i++ {
 		candidate = fmt.Sprintf("%s-%d", base, i)
-		from = "文件路径 + 序号"
+		from = "path+index"
 	}
-	p.log.Info("kubeconfig 里的集群名不能用，改用路径推导",
+	p.log.Info("kubeconfig cluster name unusable, deriving from path",
 		"cluster", clusterName, "why", why, "name", candidate, "how", from, "path", path)
 	p.taken[candidate] = true
 	return candidate, from

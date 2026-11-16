@@ -227,7 +227,7 @@ func (s *Server) IssueEnrollmentToken(machineID string, force bool) (identity.To
 	if err != nil {
 		return identity.TokenFile{}, path, err
 	}
-	s.log.Info("已签发入网凭据", "machineId", id, "name", node.Name, "path", path)
+	s.log.Info("enrollment credential issued", "machineId", id, "name", node.Name, "path", path)
 	return tf, path, nil
 }
 
@@ -296,7 +296,7 @@ func (s *Server) Enroll(ctx context.Context, req *wire.EnrollRequest) (*wire.Enr
 
 	// 重放：同一台机器、同一把公钥再来一次 → 回报**同一张**证书，不重新签发。
 	if rec, ok := s.issued.replay(machineID, pubFP); ok {
-		s.log.Info("入网重放：回报上次签发的证书", "machineId", machineID, "name", node.Name)
+		s.log.Info("enrollment replay: reporting previously issued certificate", "machineId", machineID, "name", node.Name)
 		return enrollResponse(rec, s.caPEM, true), nil
 	}
 	prior := s.issued.seen(machineID)
@@ -306,7 +306,7 @@ func (s *Server) Enroll(ctx context.Context, req *wire.EnrollRequest) (*wire.Enr
 		return nil, status.Errorf(codes.Internal, "签发客户端证书失败: %v", err)
 	}
 	s.issued.record(machineID, issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP})
-	s.log.Info("已签发 agent 客户端证书", "machineId", machineID, "name", node.Name,
+	s.log.Info("agent client certificate issued", "machineId", machineID, "name", node.Name,
 		"addr", peerAddr(ctx), "alreadyEnrolled", prior, "notAfter", notAfter.UTC().Format(time.RFC3339))
 	return enrollResponse(issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP}, s.caPEM, prior), nil
 }
@@ -349,7 +349,7 @@ func (s *Server) Renew(ctx context.Context, req *wire.RenewRequest) (*wire.Renew
 		return nil, status.Errorf(codes.PermissionDenied, "%v", err)
 	}
 	if rec, ok := s.issued.replay(certID, pubFP); ok {
-		s.log.Info("续期重放：回报上次签发的证书", "machineId", certID, "name", node.Name)
+		s.log.Info("renewal replay: reporting previously issued certificate", "machineId", certID, "name", node.Name)
 		return &wire.RenewResponse{ClientCertPem: rec.certPEM, CertNotAfterUnix: rec.notAfter.Unix()}, nil
 	}
 	certPEM, notAfter, err := s.signClientCSR(req.GetCsrPem())
@@ -357,7 +357,7 @@ func (s *Server) Renew(ctx context.Context, req *wire.RenewRequest) (*wire.Renew
 		return nil, status.Errorf(codes.Internal, "签发续期证书失败: %v", err)
 	}
 	s.issued.record(certID, issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP})
-	s.log.Info("已签发续期证书", "machineId", certID, "name", node.Name, "notAfter", notAfter.UTC().Format(time.RFC3339))
+	s.log.Info("renewal certificate issued", "machineId", certID, "name", node.Name, "notAfter", notAfter.UTC().Format(time.RFC3339))
 	return &wire.RenewResponse{ClientCertPem: certPEM, CertNotAfterUnix: notAfter.Unix()}, nil
 }
 

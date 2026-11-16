@@ -51,7 +51,7 @@ func (s *Server) cutoverArgs(ctx context.Context, b *batch) (contract.CutoverArg
 	if err != nil {
 		return contract.CutoverArgs{}, err
 	}
-	s.log.Info("窗口凭据已就绪", "batchId", b.spec.ID, "cluster", to.Name,
+	s.log.Info("window credentials ready", "batchId", b.spec.ID, "cluster", to.Name,
 		"tokenId", cred.TokenID, "spec", joinSpecSummary(cred.Spec))
 	return contract.CutoverArgs{
 		To:    targetRefFor(to),
@@ -99,7 +99,7 @@ func (s *Server) joinArgs(ctx context.Context, b *batch, d *decision) (contract.
 	if err != nil {
 		return contract.JoinArgs{}, err
 	}
-	s.log.Info("join 自带给凭据（本台不跑 cutover）：现场补发窗口凭据", "batchId", b.spec.ID, "cluster", to.Name,
+	s.log.Info("join carries its own credentials (no cutover on this node): issuing window credentials on site", "batchId", b.spec.ID, "cluster", to.Name,
 		"tokenId", cred.TokenID, "spec", joinSpecSummary(cred.Spec))
 	return contract.JoinArgs{Spec: cred.Spec}, nil
 }
@@ -119,7 +119,7 @@ func (s *Server) verifyArgs(b *batch) (contract.VerifyArgs, error) {
 // 执行机上的清单不应该、也没法决定这件事。因此这里只放行"全清"，并留一条 Warn——
 // reset 不在默认流水线里，能走到这里就说明调用方显式点名要它。
 func (s *Server) resetArgs(b *batch) contract.ResetArgs {
-	s.log.Warn("本批次含 reset：按节点本地事实清理全部身份（不可逆，且不在默认流水线内）",
+	s.log.Warn("batch contains reset: wiping all identity from node-local facts (irreversible, not in the default pipeline)",
 		"batchId", b.spec.ID, "nodes", len(b.spec.Nodes))
 	return contract.ResetArgs{}
 }
@@ -141,7 +141,7 @@ func (s *Server) issueWindowCred(ctx context.Context, b *batch, to registry.Clus
 		func() (issuedCred, error) { return s.issueJoinCred(ctx, b.spec.ID, to, cli) },
 		func(extra issuedCred) {
 			if err := cli.DeleteBootstrapToken(ctx, extra.TokenID); err != nil {
-				s.log.Warn("删除多签的那张引导 token 失败（它会活到 TTL 到期）",
+				s.log.Warn("failed to delete extra bootstrap token (it lives until TTL expiry)",
 					"cluster", extra.Cluster, "tokenId", extra.TokenID, "err", err)
 			}
 		},

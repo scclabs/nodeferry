@@ -200,7 +200,7 @@ func Prep(ctx context.Context, d Deps, args contract.PrepArgs) (contract.PrepRes
 
 	// 5. NTP：失败不算错（门禁不查它，旧实现也只 warn），但必须留下痕迹让人去确认时间同步。
 	if _, err := d.Node.RunOK(ctx, "timedatectl", "set-ntp", "true"); err != nil {
-		res.Skipped = append(res.Skipped, prepEntry("timedatectl set-ntp true", "执行失败："+err.Error()+"；时间同步需人工确认"))
+		res.Skipped = append(res.Skipped, prepEntry("timedatectl set-ntp true", "failed: "+err.Error()+"; time sync needs manual confirmation"))
 	} else {
 		res.Applied = append(res.Applied, prepEntry("timedatectl set-ntp true", "已开启 NTP 校时"))
 	}

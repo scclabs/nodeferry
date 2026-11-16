@@ -115,9 +115,9 @@ func (a *App) runAgent(ctx context.Context, once bool) error {
 	// 失败只提示、不阻断 agent 启动（迁移是运维便利，不是运行前提）。
 	if logsDir, lerr := rolecfg.LogsDir(); lerr == nil {
 		if n, merr := logfile.MigrateJoinLogs(filepath.Join(actionDeps.ToolsDir, "logs"), logsDir); merr != nil {
-			log.Warn("旧 join 日志归档失败（不影响运行）", "err", merr)
+			log.Warn("failed to archive old join logs (does not affect running)", "err", merr)
 		} else if n > 0 {
-			log.Info("已把旧 join 日志归档到 logs/archive", "count", n)
+			log.Info("archived old join logs to logs/archive", "count", n)
 		}
 	}
 

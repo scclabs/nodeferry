@@ -52,8 +52,8 @@ func LandArtifacts(resolved []Resolved, log *slog.Logger) (hubPath, kubeconfigDi
 			// 都含全部集群，因此 hub 取客户端时必须**按注册表里的集群名选 context**，
 			// 不能依赖文件里的 current-context（那会把动作打到另一个集群上）。
 			if log != nil {
-				log.Warn("一份 kubeconfig 里有多套集群：复制出的文件都含全部集群，"+
-					"hub 取客户端时必须按集群名选 context",
+				log.Warn("one kubeconfig holds several clusters: copies contain all of them, "+
+					"hub must select the context by cluster name",
 					"source", src, "clusters", n)
 			}
 		}

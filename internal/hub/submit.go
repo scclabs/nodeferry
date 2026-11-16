@@ -87,7 +87,7 @@ func (s *Server) ListenSubmit() (net.Listener, error) {
 		if err := os.Remove(path); err != nil {
 			return nil, fmt.Errorf("清理残留的 socket %s 失败: %w", path, err)
 		}
-		s.log.Info("清理了残留的提交面 socket", "path", path)
+		s.log.Info("removed stale submit-surface socket", "path", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("检查 %s 失败: %w", path, err)
 	}
@@ -99,7 +99,7 @@ func (s *Server) ListenSubmit() (net.Listener, error) {
 		_ = lis.Close()
 		return nil, fmt.Errorf("把 socket %s 权限设为 0600 失败: %w（权限一宽，同机别的用户就能提交任务）", path, err)
 	}
-	s.log.Info("提交面已监听", "path", path)
+	s.log.Info("submit surface listening", "path", path)
 	return lis, nil
 }
 
@@ -287,7 +287,7 @@ func (s *Server) resolveConcurrency(requested int32) int {
 		return limit
 	}
 	if want > limit {
-		s.log.Warn("请求的并发超过配置上限，按上限执行（调用方只能收窄，不能放宽）",
+		s.log.Warn("requested concurrency exceeds configured limit, capped to the limit (callers may only narrow, not widen)",
 			"requested", want, "limit", limit)
 		return limit
 	}
@@ -803,7 +803,7 @@ func (s *Server) auditSubmit(req *wire.SubmitRequest, uid, addr, fromCluster str
 	for _, sk := range skipped {
 		reasons = append(reasons, fmt.Sprintf("%s(%s): %s", sk.GetNode(), sk.GetMachineId(), sk.GetReason()))
 	}
-	s.log.Info("提交受理", "verdict", verdict, "callerUid", uid, "callerAddr", addr,
+	s.log.Info("submission accepted", "verdict", verdict, "callerUid", uid, "callerAddr", addr,
 		"from", fromCluster, "fromInferred", fromInferred, "to", req.GetToCluster(), "nodes", len(req.GetNodes()),
 		"accepted", accepted, "forceCooling", req.GetForceCooling(),
 		"clientVersion", req.GetClientVersion(), "protocol", req.GetProtocolVersion(),

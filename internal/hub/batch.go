@@ -88,12 +88,12 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
 		return res
 	}
 	ch.SetBatchID(t.BatchID)
-	s.log.Info("下发动作", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action)
+	s.log.Info("dispatching action", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action)
 
 	value, err := ch.Dispatch(ctx, contract.Node{Name: t.Name, MachineID: t.MachineID}, t.Action, t.Args)
 	if err != nil {
 		res.State, res.Reason = classifyDispatchError(err)
-		s.log.Warn("动作未成功", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action,
+		s.log.Warn("action did not succeed", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action,
 			"state", res.State, "err", err)
 		return res
 	}
@@ -116,7 +116,7 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
 			}
 		}
 	}
-	s.log.Info("动作完成", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action,
+	s.log.Info("action completed", "batchId", t.BatchID, "machineId", t.MachineID, "action", t.Action,
 		"state", res.State)
 	return res
 }
@@ -134,7 +134,7 @@ func (s *Server) absorbFactsIdentity(machineID string, value any) {
 	if !s.sessions.updateIdentity(machineID, facts.Identity()) {
 		return
 	}
-	s.log.Info("用 facts 回执刷新在线视图的身份", "machineId", machineID,
+	s.log.Info("refreshed online-view identity from facts receipt", "machineId", machineID,
 		"collectedAtUnix", facts.CollectedAt.Unix(), "ca", shortFingerprint(facts.CAFingerprint))
 }
 

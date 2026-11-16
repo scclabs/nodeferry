@@ -154,7 +154,7 @@ func (s *Server) fetchRuntimeConfig(ctx context.Context, clusterName string) (ru
 	// 删除失败（尽力而为的收尾）在**两条路径上**都要留痕：配置拿到没拿到与“Pod 删没删掉”是两件事，
 	// 而后者出问题时只会在集群里表现为“多了一个已退出的 Pod”——没有日志就等于没发生。
 	if res.Cleanup != nil {
-		s.log.Warn("现取运行时配置后没能删掉只读 Pod", "cluster", clusterName, "node", node.Name, "err", res.Cleanup)
+		s.log.Warn("failed to delete read-only pod after fetching runtime config", "cluster", clusterName, "node", node.Name, "err", res.Cleanup)
 	}
 	if err != nil {
 		return runtimeSnapshot{}, fmt.Errorf("从目标集群 %s 的控制面 %s（%s）现取运行时配置失败: %w", clusterName, node.Name, cu.APIServer, err)
@@ -171,14 +171,14 @@ func (s *Server) fetchRuntimeConfig(ctx context.Context, clusterName string) (ru
 		return runtimeSnapshot{}, err
 	}
 	if len(snap.Ignored) > 0 {
-		s.log.Warn("目标集群的 certs.d 里有不下发的条目（RuntimeConfig 只带 hosts.toml）",
+		s.log.Warn("target cluster certs.d has entries that are not distributed (RuntimeConfig only carries hosts.toml)",
 			"cluster", clusterName, "node", node.Name, "ignored", strings.Join(snap.Ignored, ", "))
 	}
 	cfgBytes, certsN := 0, 0
 	if snap.Runtime != nil {
 		cfgBytes, certsN = len(snap.Runtime.ConfigTOML), len(snap.Runtime.CertsD)
 	}
-	s.log.Info("已现取目标集群的运行时配置", "cluster", clusterName, "node", node.Name,
+	s.log.Info("fetched target cluster runtime config", "cluster", clusterName, "node", node.Name,
 		"configTomlBytes", cfgBytes, "certsD", certsN,
 		"nothingToTake", snap.Runtime == nil)
 	return snap, nil

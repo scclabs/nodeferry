@@ -392,7 +392,7 @@ func joinRunKubeadm(ctx context.Context, d Deps, spec contract.JoinSpec) error {
 	// 先说一声再动手：kubeadm 只在 stderr 上按相输出，重试时更是长时间一句话都没有。
 	// 带外通道上没人能区分"在跑"与"挂死"（2026-11-14 真机就是这么被误判的）。
 	if d.Logf != nil {
-		d.Logf("开始 kubeadm join（目标 %s）：这一步可能安静几分钟（kubeadm 在发现阶段自己重试，期间没有别的输出）",
+		d.Logf("starting kubeadm join (target %s): this step may stay silent for a few minutes (kubeadm retries discovery on its own)",
 			joinEndpoint(spec.URL))
 	}
 	out, runErr := d.Node.RunCapture(ctx, "kubeadm", joinKubeadmArgs(spec)...)

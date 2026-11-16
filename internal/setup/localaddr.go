@@ -32,7 +32,7 @@ func DeriveListen(ctx context.Context, apiServers []string, override string, opt
 		if err := validateListenIP(s, "--listen"); err != nil {
 			return "", err
 		}
-		opts.logf("listen.address 取 --listen 指定的 %s（跳过路由推导）", s)
+		opts.logf("listen.address set to %s from --listen (skipping route derivation)", s)
 		return s, nil
 	}
 
@@ -65,7 +65,7 @@ func DeriveListen(ctx context.Context, apiServers []string, override string, opt
 	if err := validateListenIP(ip, "路由推导出的地址"); err != nil {
 		return "", fmt.Errorf("%w；用 --listen <IP> 覆盖", err)
 	}
-	opts.logf("listen.address 推导为 %s（本机到 %s 的路由源地址）", ip, picks[0].apiServer)
+	opts.logf("listen.address derived as %s (local source address of the route to %s)", ip, picks[0].apiServer)
 	return ip, nil
 }
 

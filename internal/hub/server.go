@@ -295,10 +295,10 @@ func (s *Server) Serve(ctx context.Context) error {
 	if len(s.allowed) == 0 {
 		// 门禁没开这件事必须**可见**：留空是允许的（很多环境下节点网段本来就只靠证书信任），
 		// 但"我们以为它开着"才是安全事故的开始。
-		s.log.Warn("入网网段门禁未开启（identity.allowedCIDRs 为空）：任何网段的对端只要持有正确凭据就能入网；" +
+		s.log.Warn("enrollment CIDR gate is disabled (identity.allowedCIDRs is empty): any peer holding valid credentials can enroll from any network; " +
 			"若节点网段固定，建议配上它——身份仍由 machine-id 承担，这道门禁只防串台")
 	} else {
-		s.log.Info("入网网段门禁已开启", "allowedCIDRs", s.allowedText)
+		s.log.Info("enrollment CIDR gate enabled", "allowedCIDRs", s.allowedText)
 	}
 	addr := s.cfg.Listen.Addr()
 	lis, err := net.Listen("tcp", addr)
@@ -312,7 +312,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err != nil {
 		minAgent = "（配置不可用：" + err.Error() + "）"
 	}
-	s.log.Info("hub 已监听", "addr", addr, "minAgentVersion", minAgent)
+	s.log.Info("hub listening", "addr", addr, "minAgentVersion", minAgent)
 	return s.ServeListener(ctx, lis)
 }
 

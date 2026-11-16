@@ -58,7 +58,7 @@ func (s *Server) pruneTargetNodeBeforeJoin(ctx context.Context, b *batch, d *dec
 	}
 	name := pruneNodeName(d)
 	if name == "" {
-		s.log.Warn("目标集群同名对象没核对：这台机器没有可用的节点名", "batchId", b.spec.ID, "machineId", d.Node.MachineID)
+		s.log.Warn("target cluster same-name object not verified: this machine has no usable node name", "batchId", b.spec.ID, "machineId", d.Node.MachineID)
 		return nil
 	}
 	// 读不到判据时**不拦这台机器**（只 Warn）：这个动作在 cutover 之后跑，而 cutover 已经跨过
@@ -66,13 +66,13 @@ func (s *Server) pruneTargetNodeBeforeJoin(ctx context.Context, b *batch, d *dec
 	// 真的被挡住的 join 会带着 kubeadm 的原话失败，那时这条 Warn 就是因果链的第一环。
 	cli, err := s.nodePruner(b.spec.ToCluster)
 	if err != nil {
-		s.log.Warn("目标集群同名对象没核对：取集群客户端失败（不拦这台机器，被判据挡住的 join 会带着 kubeadm 的原话失败）",
+		s.log.Warn("target cluster same-name object not verified: failed to get cluster client (machine not blocked; a join blocked by the check would fail with kubeadm's own message)",
 			"batchId", b.spec.ID, "machineId", d.Node.MachineID, "cluster", b.spec.ToCluster, "node", name, "err", err)
 		return nil
 	}
 	obj, err := cli.Node(ctx, name)
 	if err != nil {
-		s.log.Warn("目标集群同名对象没核对：读对象失败（同上，不拦这台机器）",
+		s.log.Warn("target cluster same-name object not verified: failed to read object (same as above, machine not blocked)",
 			"batchId", b.spec.ID, "machineId", d.Node.MachineID, "cluster", b.spec.ToCluster, "node", name, "err", err)
 		return nil
 	}
@@ -92,11 +92,11 @@ func (s *Server) pruneTargetNodeBeforeJoin(ctx context.Context, b *batch, d *dec
 					"kubeadm 会以 `a Node with name … already exists` 拒绝这次 join，先处理掉这条对象再重跑: %w",
 					b.spec.ToCluster, name, objID, err)
 			}
-			s.log.Warn("目标集群里这台机器的旧登记没删掉（它不在 Ready，不会挡住 kubeadm）",
+			s.log.Warn("stale registration of this machine in target cluster not deleted (not Ready, will not block kubeadm)",
 				"batchId", b.spec.ID, "machineId", own, "cluster", b.spec.ToCluster, "node", name, "err", err)
 			return nil
 		}
-		s.log.Info("删掉目标集群里的同名旧登记（这台机器自己的，身份已被 cutover 抹掉）",
+		s.log.Info("deleted stale same-name registration in target cluster (this machine's own, identity already wiped by cutover)",
 			"batchId", b.spec.ID, "machineId", own, "cluster", b.spec.ToCluster, "node", name)
 		return nil
 	case nodeReady(obj):
@@ -107,7 +107,7 @@ func (s *Server) pruneTargetNodeBeforeJoin(ctx context.Context, b *batch, d *dec
 			b.spec.ToCluster, name, pruneOrUnknown(objID), pruneOrUnknown(own))
 	default:
 		// 别人的、已经不在跑的：kubeadm 不拦它（它只拦 Ready），别人的登记也轮不到我们删。
-		s.log.Info("目标集群里有同名 Node 对象，但不是这台机器且没在运行：不碰它（kubeadm 只拦 Ready，不会挡这次 join）",
+		s.log.Info("target cluster has a same-name Node object that is not this machine and not running: left untouched (kubeadm only blocks Ready nodes)",
 			"batchId", b.spec.ID, "machineId", own, "cluster", b.spec.ToCluster, "node", name, "objectMachineId", objID)
 		return nil
 	}
@@ -128,24 +128,24 @@ func (s *Server) pruneTargetNodeBeforeJoin(ctx context.Context, b *batch, d *dec
 // contract-actions.md §2.3 的收尾里：清理是尽力而为，失败在 hub 日志里可见。
 func (s *Server) pruneSourceNodeAfterCutover(ctx context.Context, b *batch, n batchNode) {
 	if b.spec.KeepSourceNode {
-		s.log.Info("按 --keep-source-node 留着源集群的登记（这台机器之后要搬回去时要先手工删，否则 join 会撞名）",
+		s.log.Info("keeping source cluster registration per --keep-source-node (must be deleted manually before moving this machine back, or join will collide)",
 			"batchId", b.spec.ID, "machineId", n.MachineID, "cluster", b.spec.FromCluster, "node", n.Name)
 		return
 	}
 	name := n.Name
 	if name == "" {
-		s.log.Warn("源集群登记没清理：这台机器没有可用的节点名", "batchId", b.spec.ID, "machineId", n.MachineID)
+		s.log.Warn("source cluster registration not cleaned: this machine has no usable node name", "batchId", b.spec.ID, "machineId", n.MachineID)
 		return
 	}
 	cli, err := s.nodePruner(b.spec.FromCluster)
 	if err != nil {
-		s.log.Warn("源集群登记没清理（判据读不到就说没清，不假装干净）",
+		s.log.Warn("source cluster registration not cleaned (if the check cannot read it, report not cleaned rather than pretend clean)",
 			"batchId", b.spec.ID, "machineId", n.MachineID, "cluster", b.spec.FromCluster, "node", name, "err", err)
 		return
 	}
 	obj, err := cli.Node(ctx, name)
 	if err != nil {
-		s.log.Warn("源集群登记没清理：读对象失败",
+		s.log.Warn("source cluster registration not cleaned: failed to read object",
 			"batchId", b.spec.ID, "machineId", n.MachineID, "cluster", b.spec.FromCluster, "node", name, "err", err)
 		return
 	}
@@ -153,17 +153,17 @@ func (s *Server) pruneSourceNodeAfterCutover(ctx context.Context, b *batch, n ba
 		return
 	}
 	if objID := nodeMachineID(obj); objID == "" || objID != n.MachineID {
-		s.log.Warn("源集群里的同名对象**不是这台机器**：不碰它（只清理本机自己的旧登记）",
+		s.log.Warn("same-name object in source cluster is NOT this machine: left untouched (only this machine's own stale registration is cleaned)",
 			"batchId", b.spec.ID, "machineId", n.MachineID, "cluster", b.spec.FromCluster,
 			"node", name, "objectMachineId", objID)
 		return
 	}
 	if err := cli.DeleteNode(ctx, name); err != nil {
-		s.log.Warn("删源集群的旧登记失败（墓碑会留着，需要人工 `kubectl delete node`）",
+		s.log.Warn("failed to delete stale source cluster registration (tombstone remains, manual `kubectl delete node` needed)",
 			"batchId", b.spec.ID, "machineId", n.MachineID, "cluster", b.spec.FromCluster, "node", name, "err", err)
 		return
 	}
-	s.log.Info("删掉源集群里的旧登记（这台机器已经跨过不可逆点，那条对象从此只是墓碑）",
+	s.log.Info("deleted stale source cluster registration (this machine has crossed the irreversible point; the object is now only a tombstone)",
 		"batchId", b.spec.ID, "machineId", n.MachineID, "cluster", b.spec.FromCluster, "node", name)
 	// Node 对象删成功 = 这个**名字**在源集群里确实属于这台机器，下面两样才敢跟着清。
 	// 反过来说：Node 对象读不到或不属于本机时，上面已经 return 了，这里不会去碰别人的东西。
@@ -182,21 +182,21 @@ func (s *Server) pruneSourceNodeAfterCutover(ctx context.Context, b *batch, n ba
 // 一样是尽力而为：单样失败只 Warn，不影响本台结论（不可逆点已过，向前做完 join 优先）。
 func (s *Server) pruneSourceExtras(ctx context.Context, b *batch, n batchNode, name string, cli nodePruneClient) {
 	if info, err := cli.CiliumNode(ctx, name); err != nil {
-		s.log.Warn("CiliumNode 没核对（读失败）", "batchId", b.spec.ID, "machineId", n.MachineID,
+		s.log.Warn("CiliumNode not verified (read failed)", "batchId", b.spec.ID, "machineId", n.MachineID,
 			"cluster", b.spec.FromCluster, "node", name, "err", err)
 	} else if info.Exists {
 		if err := cli.DeleteCiliumNode(ctx, name); err != nil {
-			s.log.Warn("CiliumNode 没删掉", "batchId", b.spec.ID, "machineId", n.MachineID,
+			s.log.Warn("CiliumNode not deleted", "batchId", b.spec.ID, "machineId", n.MachineID,
 				"cluster", b.spec.FromCluster, "node", name, "err", err)
 		} else {
-			s.log.Info("删掉源集群里的 CiliumNode", "batchId", b.spec.ID, "machineId", n.MachineID,
+			s.log.Info("deleted CiliumNode in source cluster", "batchId", b.spec.ID, "machineId", n.MachineID,
 				"cluster", b.spec.FromCluster, "node", name)
 		}
 	}
 
 	csrs, err := cli.CSRs(ctx)
 	if err != nil {
-		s.log.Warn("CSR 没核对（列取失败）", "batchId", b.spec.ID, "machineId", n.MachineID,
+		s.log.Warn("CSR not verified (list failed)", "batchId", b.spec.ID, "machineId", n.MachineID,
 			"cluster", b.spec.FromCluster, "node", name, "err", err)
 		return
 	}
@@ -206,14 +206,14 @@ func (s *Server) pruneSourceExtras(ctx context.Context, b *batch, n batchNode, n
 			continue
 		}
 		if err := cli.DeleteCSR(ctx, csr.Name); err != nil {
-			s.log.Warn("CSR 没删掉", "batchId", b.spec.ID, "machineId", n.MachineID,
+			s.log.Warn("CSR not deleted", "batchId", b.spec.ID, "machineId", n.MachineID,
 				"cluster", b.spec.FromCluster, "csr", csr.Name, "err", err)
 			continue
 		}
 		deleted++
 	}
 	if deleted > 0 {
-		s.log.Info("删掉源集群里这台机器的 CSR", "batchId", b.spec.ID, "machineId", n.MachineID,
+		s.log.Info("deleted this machine's CSR in source cluster", "batchId", b.spec.ID, "machineId", n.MachineID,
 			"cluster", b.spec.FromCluster, "node", name, "count", deleted)
 	}
 }

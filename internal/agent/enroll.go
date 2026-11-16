@@ -210,7 +210,7 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 	if err := saveIdentity(cfg, resp.GetClientCertPem(), req.KeyPEM, []byte(resp.GetCaCertPem())); err != nil {
 		return nil, err
 	}
-	log.Info("首次入网完成", "machineId", machineID, "hub", hub,
+	log.Info("first enrollment completed", "machineId", machineID, "hub", hub,
 		"alreadyEnrolled", resp.GetAlreadyEnrolled(), "notAfterUnix", resp.GetCertNotAfterUnix())
 
 	// 入网响应里的有效期只用来记一条日志：续期判据以**本地证书的实际 NotAfter** 为准，
@@ -395,7 +395,7 @@ func renewIdentity(ctx context.Context, pipe Pipe, cfg rolecfg.Agent, machineID 
 	if err := replaceCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, req.KeyPEM); err != nil {
 		return nil, err
 	}
-	log.Info("证书续期完成", "machineId", machineID, "notAfterUnix", resp.GetCertNotAfterUnix())
+	log.Info("certificate renewal completed", "machineId", machineID, "notAfterUnix", resp.GetCertNotAfterUnix())
 	fresh, err := loadIssuedIdentity(cfg.PKI.Cert, cfg.PKI.Key, machineID)
 	if err != nil {
 		return nil, err

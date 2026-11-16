@@ -159,7 +159,7 @@ func Execute(ctx context.Context) int {
 		case isSkipErr(err):
 			// 跳过不是失败：单独一个码，让脚本/告警能把它从失败里摘出来。
 			// 文案也刻意与"错误"区分，避免运维把它当成要排查的故障。
-			fmt.Fprintf(app.ErrOut, "跳过: %s\n", logging.StripANSI(err.Error()))
+			fmt.Fprintf(app.ErrOut, "skipped: %s\n", logging.StripANSI(err.Error()))
 			return 3
 		default:
 			// 带码的错误（例如 status 连不上 hub）由产生它的那层决定退哪个码；
@@ -170,7 +170,7 @@ func Execute(ctx context.Context) int {
 			}
 			// 错误文本里常嵌远端原文（kubeadm/kubelet 日志），先剥掉 ANSI 控制码：
 			// 这条路径直接写终端、不走 slog，因此不经过 logging.New 的兜底。
-			fmt.Fprintf(app.ErrOut, "错误: %s\n", logging.StripANSI(err.Error()))
+			fmt.Fprintf(app.ErrOut, "error: %s\n", logging.StripANSI(err.Error()))
 			return code
 		}
 	}

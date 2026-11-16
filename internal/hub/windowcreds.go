@@ -100,7 +100,7 @@ func (s *Server) issueJoinCred(ctx context.Context, batchID string, to registry.
 		// 拼不出完整的 JoinSpec 就把刚签的 token 删掉：留着它没有任何用处，
 		// 只会在目标集群里多一条活着的准入凭据。
 		if delErr := cli.DeleteBootstrapToken(ctx, tok.ID); delErr != nil {
-			s.log.Warn("回收半份凭据时删除 token 失败", "cluster", to.Name, "token_id", tok.ID, "err", delErr)
+			s.log.Warn("failed to delete token while reclaiming a half-written credential", "cluster", to.Name, "token_id", tok.ID, "err", delErr)
 		}
 		return issuedCred{}, err
 	}
@@ -120,12 +120,12 @@ func (s *Server) releaseJoinCred(ctx context.Context, c issuedCred) {
 	// 而残留的 token 是一条活着的准入凭据。
 	cli, err := s.tokenWriter(c.Cluster)
 	if err != nil {
-		s.log.Warn("批次结束后回收引导 token：拿不到集群客户端（它会活到 TTL 到期）",
+		s.log.Warn("after batch end, reclaiming bootstrap token: no cluster client available (it lives until TTL expiry)",
 			"cluster", c.Cluster, "token_id", c.TokenID, "err", err)
 		return
 	}
 	if err := cli.DeleteBootstrapToken(ctx, c.TokenID); err != nil {
-		s.log.Warn("批次结束后回收引导 token 失败（它会活到 TTL 到期）", "cluster", c.Cluster, "token_id", c.TokenID, "err", err)
+		s.log.Warn("after batch end, failed to reclaim bootstrap token (it lives until TTL expiry)", "cluster", c.Cluster, "token_id", c.TokenID, "err", err)
 	}
 }
 

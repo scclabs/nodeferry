@@ -234,7 +234,7 @@ func (s *Server) auditDecision(b *batch, n batchNode, d *decision, actions []con
 	}
 	_, dropped := d.dropped(contract.ActionCutover)
 	_, droppedJoin := d.dropped(contract.ActionJoin)
-	s.log.Info("决策拍",
+	s.log.Info("decision",
 		"batchId", b.spec.ID,
 		"machineId", n.MachineID,
 		"name", n.Name,

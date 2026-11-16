@@ -137,6 +137,6 @@ func (s *Server) admit(ctx context.Context, fullMethod string) error {
 			"%s：machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）。"+
 				"名单在 nodeferry.yaml 里：先登记这台机器，或在拒绝名单里核对是否是退役节点", fullMethod, machineID)
 	}
-	s.log.Debug("准入通过", "method", fullMethod, "machineId", machineID, "name", node.Name)
+	s.log.Debug("admission passed", "method", fullMethod, "machineId", machineID, "name", node.Name)
 	return nil
 }

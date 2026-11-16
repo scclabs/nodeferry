@@ -115,7 +115,7 @@ func (s *Server) runBatch(b *batch, actions []contract.Action) {
 	if tripped {
 		fields = append(fields, "breakerConsecutiveFailures", consecutive)
 	}
-	s.log.Info("批次结束", fields...)
+	s.log.Info("batch finished", fields...)
 }
 
 // runNodePipeline 跑一台机器的动作序列，返回它是否失败。
@@ -166,7 +166,7 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 		}
 		if reason, dropped := d.dropped(a); dropped {
 			// 裁掉的动作**不进进度**：它压根没被派发。留一条日志说明为什么没派发。
-			s.log.Info("决策裁掉动作", "batchId", b.spec.ID, "machineId", n.MachineID,
+			s.log.Info("decision dropped action", "batchId", b.spec.ID, "machineId", n.MachineID,
 				"action", a, "reason", reason)
 			continue
 		}
@@ -435,7 +435,7 @@ func (s *Server) Run(ctx context.Context) error {
 	errs := make(chan error, 2)
 	go func() { errs <- wrapServe("节点面", srv.Serve(nodeLis)) }()
 	go func() { errs <- wrapServe("提交面", submitSrv.Serve(submitLis)) }()
-	s.log.Info("hub 已就绪", "listen", s.cfg.Listen.Addr(), "socket", mustPath(s))
+	s.log.Info("hub ready", "listen", s.cfg.Listen.Addr(), "socket", mustPath(s))
 
 	select {
 	case <-ctx.Done():
@@ -456,10 +456,10 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) listenNode() (net.Listener, error) {
 	addr := s.cfg.Listen.Addr()
 	if len(s.allowed) == 0 {
-		s.log.Warn("入网网段门禁未开启（identity.allowedCIDRs 为空）：任何网段的对端只要持有正确凭据就能入网；" +
+		s.log.Warn("enrollment CIDR gate is disabled (identity.allowedCIDRs is empty): any peer holding valid credentials can enroll from any network; " +
 			"若节点网段固定，建议配上它——身份仍由 machine-id 承担，这道门禁只防串台")
 	} else {
-		s.log.Info("入网网段门禁已开启", "allowedCIDRs", s.allowedText)
+		s.log.Info("enrollment CIDR gate enabled", "allowedCIDRs", s.allowedText)
 	}
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {

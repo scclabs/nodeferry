@@ -210,7 +210,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// 记下来：会话中途的"重新声明身份"（declareIdentity）要用同一个值，
 	// 不能各自再读一次 /etc/machine-id（两处解析就可能出现"证书里的"与"请求体里的"不一致）。
 	a.setMachineID(machineID)
-	a.log().Info("agent 启动", "machineId", machineID, "hub", a.opts.Config.Hub,
+	a.log().Info("agent starting", "machineId", machineID, "hub", a.opts.Config.Hub,
 		"binaryVersion", version.Version, "protocolVersion", version.Protocol,
 		"stateDir", a.opts.StateDir, "heartbeat", a.opts.Config.Heartbeat.String())
 
@@ -232,7 +232,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		switch {
 		case err == nil:
 			// 会话正常收尾：hub 关了流（或 ctx 被取消）。重启一次会话即可。
-			a.log().Warn("与 hub 的会话已结束，准备重连")
+			a.log().Warn("session with hub ended, reconnecting")
 		case ctx.Err() != nil:
 			// 父 ctx 被取消（Ctrl-C / SIGTERM / `--once` 的自检完成）：安静收尾，
 			// 退出码 0 是**这一刻**的正确结论，不是"连不上就当没事"。
@@ -245,13 +245,13 @@ func (a *Agent) Run(ctx context.Context) error {
 			// 父 ctx 还活着，于是 Run 返回 **nil**，`agent run` 把它当成正常结束、退出码 0——
 			// 现网表现是"hub 停掉十几秒后 agent 自己静默退了"，而日志里最后一句还写着
 			// "将退避重连"（2026-11-14 真机验收，见 docs/acceptance/records/0.6.1-live.md）。
-			a.log().Warn("与 hub 的连接中断，将退避重连", "err", err, "attempt", attempt)
+			a.log().Warn("connection to hub lost, reconnecting with backoff", "err", err, "attempt", attempt)
 		case isFatal(err):
 			// 准入被拒、协议不可用这类「重试也不会变」的失败：退出，
 			// 让 systemd 与节点日志里留下一条明确的失败（而不是一片重连告警）。
 			return err
 		default:
-			a.log().Warn("与 hub 的连接中断，将退避重连", "err", err, "attempt", attempt)
+			a.log().Warn("connection to hub lost, reconnecting with backoff", "err", err, "attempt", attempt)
 		}
 		if werr := cfg.Wait(ctx, attempt); werr != nil {
 			return werr
@@ -284,7 +284,7 @@ func (a *Agent) runSession(ctx context.Context, machineID string) error {
 	// 放在这里而不是只靠 renewLoop 的节拍，是因为"证书已经过期/快到 70%"这种状态
 	// 必须在**这一次**连接上就处理掉，不能等下一个心跳周期。
 	if err := a.renewIfDue(ctx, pipe, machineID); err != nil {
-		a.log().Warn("续期失败：继续用现有证书，下次再试", "err", err)
+		a.log().Warn("certificate renewal failed: keeping current certificate, will retry", "err", err)
 	}
 	if a.opts.OnSessionReady != nil {
 		a.opts.OnSessionReady()
@@ -303,13 +303,13 @@ func (a *Agent) runSession(ctx context.Context, machineID string) error {
 	if first == nil {
 		first = second
 	} else if second != nil && !errors.Is(second, context.Canceled) {
-		a.log().Warn("会话另一侧也报了错", "err", second)
+		a.log().Warn("hub side of session also reported an error", "err", second)
 	}
 	select {
 	case <-invalidated:
 		// 证书已续期：这是"正常收尾"，不是断连——上面已经把它当成重连处理，
 		// 重连会用新证书重新握一次手（Run 的循环负责）。
-		a.log().Info("本地凭据已更新，重连以使用新证书", "hub", hub)
+		a.log().Info("local credentials updated, reconnecting to use the new certificate", "hub", hub)
 		return nil
 	default:
 	}
@@ -358,7 +358,7 @@ func (a *Agent) hello(ctx context.Context, pipe Pipe, machineID string) (string,
 			HubBinaryVersion:          resp.GetHubBinaryVersion(),
 		}
 	}
-	a.log().Debug("Hello 通过", "hubBinaryVersion", resp.GetHubBinaryVersion(),
+	a.log().Debug("Hello accepted", "hubBinaryVersion", resp.GetHubBinaryVersion(),
 		"hubProtocol", fmt.Sprintf("%d.%d", resp.GetHubProtocolMajor(), resp.GetHubProtocolMinor()))
 	return resp.GetHubBinaryVersion(), nil
 }
@@ -431,14 +431,14 @@ func (a *Agent) nodeIdentity(ctx context.Context) *wire.NodeIdentity {
 		// 展不开就**整个不报**：窗口凭据（join-spec）那一条判据正靠这个目录，
 		// 而它恰好决定"搬家中"与"未接入"的区别——宁可显示"归属未知"，
 		// 也不给一个漏了一条判据的结论（与 Locate 的"判不了就不猜"同一纪律）。
-		a.log().Debug("身份摘要：节点工作目录展不开，本次不上报归属", "err", err)
+		a.log().Debug("identity summary: cannot expand node work dir, not reporting ownership this time", "err", err)
 		return nil
 	}
 	scope, cancel := context.WithTimeout(ctx, identityCollectTimeout)
 	defer cancel()
 	id, err := nodefacts.CollectIdentity(scope, env, nodefacts.Options{Host: a.opts.Config.Hub, ToolsDir: resolved})
 	if err != nil {
-		a.log().Debug("身份摘要采集失败：这次不上报归属", "err", err)
+		a.log().Debug("identity summary collection failed: not reporting ownership this time", "err", err)
 		return nil
 	}
 	return &wire.NodeIdentity{
@@ -487,22 +487,22 @@ func (a *Agent) declareIdentity(ctx context.Context) {
 	id := a.nodeIdentity(callCtx)
 	if id == nil {
 		// 采不到就不声明：hub 会保留旧值（并且**绝不**拿一份空摘要去覆盖它）。
-		a.log().Warn("身份重新声明：本次采不到身份摘要，hub 手里的归属可能仍是旧值")
+		a.log().Warn("identity re-declaration: no identity summary collected, hub may still hold the old ownership")
 		return
 	}
 	resp, err := pipe.ReportIdentity(callCtx, &wire.IdentityReport{MachineId: machineID, Identity: id})
 	if err != nil {
-		a.log().Warn("身份重新声明失败：hub 手里的归属可能仍是旧值，下一次重连会补上", "err", err)
+		a.log().Warn("identity re-declaration failed: hub may still hold the old ownership, retried on next reconnect", "err", err)
 		return
 	}
 	if resp.GetAccepted() {
-		a.log().Info("身份已重新声明", "collectedAtUnix", id.GetCollectedAtUnix())
+		a.log().Info("identity re-declared", "collectedAtUnix", id.GetCollectedAtUnix())
 		return
 	}
 	// 没被采纳不是失败，但必须留痕：要么 hub 手里那份比这份新（乱序/重试），
 	// 要么它视图里已经没有这个会话（hub 刚重启过，视图是空的）——两种都说明
 	// "这次声明没起作用"，下一次重连的 Hello 会兜底。
-	a.log().Warn("hub 没有采纳这次身份声明：它手里那份更新，或它没有这个会话（hub 重启后在线视图是空的）",
+	a.log().Warn("hub did not accept this identity declaration: it holds a newer copy, or has no such session (online view is empty after hub restart)",
 		"collectedAtUnix", id.GetCollectedAtUnix())
 }
 
@@ -513,7 +513,7 @@ func (a *Agent) declareIdentity(ctx context.Context) {
 func (a *Agent) reportState(ctx context.Context, pipe Pipe, machineID string) {
 	states, err := a.journal.Pending(ctx)
 	if err != nil {
-		a.log().Warn("读本地进度失败：本次不上报（下一次重连会再试）", "err", err)
+		a.log().Warn("failed to read local progress: not reporting this time, retried on next reconnect", "err", err)
 		return
 	}
 	if len(states) == 0 {
@@ -521,20 +521,20 @@ func (a *Agent) reportState(ctx context.Context, pipe Pipe, machineID string) {
 	}
 	wireStates, err := contract.EncodeStates(states)
 	if err != nil {
-		a.log().Warn("本地进度无法编码上线：本次不上报", "err", err)
+		a.log().Warn("local progress cannot be encoded for upload: not reporting this time", "err", err)
 		return
 	}
 	resp, err := pipe.ReportState(ctx, &wire.ReportStateRequest{MachineId: machineID, States: wireStates})
 	if err != nil {
 		// 上报失败不算致命：它只是"补报"，动作本身的本地记录还在，下一次重连再报。
-		a.log().Warn("上报本地进度失败", "err", err, "count", len(states))
+		a.log().Warn("failed to report local progress", "err", err, "count", len(states))
 		return
 	}
 	if !resp.GetAccepted() {
-		a.log().Warn("hub 未接受本地进度上报", "count", len(states))
+		a.log().Warn("hub did not accept local progress report", "count", len(states))
 		return
 	}
-	a.log().Info("已补报本地未完成动作", "count", len(states))
+	a.log().Info("reported unfinished local actions", "count", len(states))
 }
 
 // runHeartbeat 周期心跳（契约 §3.2）：每隔 cfg.Heartbeat 发一次，hub 据此维护在线视图。
@@ -560,14 +560,14 @@ func (a *Agent) runHeartbeat(ctx context.Context, pipe Pipe, machineID string, i
 					return ctx.Err()
 				}
 				consecutive++
-				a.log().Warn("心跳失败", "err", err, "consecutive", consecutive)
+				a.log().Warn("heartbeat failed", "err", err, "consecutive", consecutive)
 				if consecutive >= heartbeatFailureLimit {
 					return fmt.Errorf("连续 %d 次心跳失败，判定连接已不可用: %w", consecutive, err)
 				}
 				continue
 			}
 			consecutive = 0
-			a.log().Debug("心跳正常", "hubBinaryVersion", resp.GetHubBinaryVersion())
+			a.log().Debug("heartbeat ok", "hubBinaryVersion", resp.GetHubBinaryVersion())
 		}
 	}
 }
@@ -586,7 +586,7 @@ func (a *Agent) runActionStream(ctx context.Context, pipe Pipe) error {
 	if err != nil {
 		return fmt.Errorf("打开动作流失败: %w", err)
 	}
-	a.log().Info("动作流已建立")
+	a.log().Info("action stream established")
 	err = a.dispatcher.ServeChannel(ctx, streamAdapter{raw})
 	if err == nil || errors.Is(err, io.EOF) {
 		if ctx.Err() != nil {
@@ -612,10 +612,10 @@ func (a *Agent) runActionStream(ctx context.Context, pipe Pipe) error {
 // （already_enrolled 的场景下旧证书通常已经很旧，重连后第一次判据就会触发）。
 func (a *Agent) ensureIdentity(ctx context.Context, machineID string) (certInspection, error) {
 	if inspection := inspectIdentity(a.opts.Config, machineID); inspection.Enrolled {
-		a.log().Info("本地已有身份，走 mTLS", "cert", a.opts.Config.PKI.Cert, "machineId", machineID)
+		a.log().Info("local identity present, using mTLS", "cert", a.opts.Config.PKI.Cert, "machineId", machineID)
 		return inspection, nil
 	}
-	a.log().Info("本地没有可用身份，开始首次入网", "tokenFile", a.opts.Config.TokenFile)
+	a.log().Info("no usable local identity, starting first enrollment", "tokenFile", a.opts.Config.TokenFile)
 	fresh, err := enroll(ctx, a.opts.Dial, a.opts.Config, machineID, a.log())
 	if err != nil {
 		return certInspection{}, err
@@ -632,7 +632,7 @@ func (a *Agent) renewIfDue(ctx context.Context, pipe Pipe, machineID string) err
 	if !inspection.Enrolled || !renewalDue(inspection.Leaf, a.opts.Now()) {
 		return nil
 	}
-	a.log().Info("证书已用到 70%，开始续期", "notAfter", inspection.Leaf.NotAfter)
+	a.log().Info("certificate reached 70% of lifetime, renewing", "notAfter", inspection.Leaf.NotAfter)
 	fresh, err := renewIdentity(ctx, pipe, a.opts.Config, machineID, a.log())
 	if err != nil {
 		return err
@@ -664,7 +664,7 @@ func (a *Agent) renewLoop(ctx context.Context, machineID string) {
 				return
 			}
 			if err := a.renewIfDue(ctx, pipe, machineID); err != nil {
-				a.log().Warn("续期失败：继续用现有证书，下次再试", "err", err)
+				a.log().Warn("certificate renewal failed: keeping current certificate, will retry", "err", err)
 			}
 		}
 	}

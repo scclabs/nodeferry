@@ -38,7 +38,7 @@ func (s *Server) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.Hello
 
 	resp := s.negotiate(req)
 	if !resp.GetAccepted() {
-		s.log.Warn("拒绝 agent 连接", "machineId", certID, "agentVersion", req.GetBinaryVersion(),
+		s.log.Warn("rejected agent connection", "machineId", certID, "agentVersion", req.GetBinaryVersion(),
 			"protocol", protocolText(req), "reason", resp.GetReason())
 		return resp, nil
 	}
@@ -48,7 +48,7 @@ func (s *Server) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.Hello
 	// （上面几步已经做完）。摘要是给人看的快照，让它可以影响准入等于给节点开了一条
 	// "自己声明自己属于谁"的路。
 	s.sessions.hello(certID, node.Name, peerAddr(ctx), req.GetBinaryVersion(), identityOf(req.GetIdentity()))
-	s.log.Info("agent 已连接", "machineId", certID, "name", node.Name, "addr", peerAddr(ctx),
+	s.log.Info("agent connected", "machineId", certID, "name", node.Name, "addr", peerAddr(ctx),
 		"agentVersion", req.GetBinaryVersion(), "identity", identityLogText(req.GetIdentity()))
 	return resp, nil
 }
@@ -161,13 +161,13 @@ func (s *Server) Heartbeat(ctx context.Context, req *wire.HeartbeatRequest) (*wi
 	// 请求体里的 machine-id 与证书不一致时按证书处理并留痕：心跳只回答"谁还活着"，
 	// 为它拒整条连接反而会掩盖真正的入网/权限问题。
 	if reqID, err := identity.CanonicalMachineID(req.GetMachineId()); err != nil || reqID != certID {
-		s.log.Warn("心跳里的 machine-id 与证书不一致", "certMachineId", certID, "declared", req.GetMachineId())
+		s.log.Warn("heartbeat machine-id does not match certificate", "certMachineId", certID, "declared", req.GetMachineId())
 	}
 	if !s.sessions.heartbeat(certID) {
 		// 会话不在视图里通常是两种情况：hub 刚重启（心跳比 Hello 先到），
 		// 或这条连接已被重连替换。proto 的心跳响应里没有"请你补报"这种字段，
 		// 因此这里只留痕——agent 的 Hello 与 ReportState 是独立调用，各自会到。
-		s.log.Debug("收到未知会话的心跳", "machineId", certID, "addr", peerAddr(ctx))
+		s.log.Debug("heartbeat from unknown session", "machineId", certID, "addr", peerAddr(ctx))
 	}
 	return &wire.HeartbeatResponse{HubBinaryVersion: version.Version}, nil
 }
@@ -197,10 +197,10 @@ func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) 
 	if mismatched > 0 {
 		// 两侧都是终态而不一致：以节点为准，但这是一条必须被看到的线索
 		//（重放、或是两侧对动作归属的理解不同）。
-		s.log.Warn("补报与 hub 的记录不一致：已按节点为准覆盖",
+		s.log.Warn("progress report disagrees with hub records: overwritten by node state",
 			"machineId", certID, "mismatched", mismatched, "updated", updated, "orphan", orphan)
 	}
-	s.log.Info("收到本地进度补报", "machineId", certID, "actions", len(states),
+	s.log.Info("received local progress report", "machineId", certID, "actions", len(states),
 		"reconciled", updated, "mismatched", mismatched, "orphan", orphan)
 	return &wire.ReportStateResponse{Accepted: true}, nil
 }
@@ -236,7 +236,7 @@ func (s *Server) ReportIdentity(ctx context.Context, req *wire.IdentityReport) (
 	}
 	accepted := s.sessions.updateIdentity(certID, id)
 	// 被拒（送上来的比手里的旧）也要留痕：它说明上报方手里那份已经过期。
-	s.log.Info("收到身份重新声明", "machineId", certID, "accepted", accepted,
+	s.log.Info("received identity re-declaration", "machineId", certID, "accepted", accepted,
 		"collectedAtUnix", id.CollectedAt.Unix(), "identity", identityLogText(req.GetIdentity()))
 	return &wire.IdentityReportResponse{Accepted: accepted}, nil
 }
@@ -263,18 +263,18 @@ func (s *Server) ActionChannel(stream wire.NodeAgent_ActionChannelServer) error 
 	}
 	defer s.sessions.detachChannel(machineID, ch)
 
-	s.log.Info("动作流已建立", "machineId", machineID, "addr", peerAddr(ctx))
+	s.log.Info("action stream established", "machineId", machineID, "addr", peerAddr(ctx))
 	err := ch.Run(ctx)
 	if n := ch.Unmatched(); n > 0 {
 		// 对不上号的回执意味着"hub 这边没有等这个 actionId 的人"——批次被取消、
 		// 或 hub 重启过。丢了是**安全**的（节点有本地事实、幂等键在节点上），
 		// 但必须留痕：否则将来"动作发下去了却没有结果"会无从查起。
-		s.log.Warn("丢弃了对不上号的动作回执", "machineId", machineID, "count", n)
+		s.log.Warn("dropped action receipts with no matching action", "machineId", machineID, "count", n)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, contract.ErrChannelClosed) {
-		s.log.Warn("动作流异常结束", "machineId", machineID, "err", err)
+		s.log.Warn("action stream ended abnormally", "machineId", machineID, "err", err)
 		return err
 	}
-	s.log.Info("动作流已结束", "machineId", machineID)
+	s.log.Info("action stream ended", "machineId", machineID)
 	return nil
 }

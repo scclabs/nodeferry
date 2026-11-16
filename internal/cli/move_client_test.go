@@ -117,8 +117,8 @@ func TestMoveWithSubmitsTheDefaultPipeline(t *testing.T) {
 		t.Fatalf("方向没传对: %+v", hub.gotRequest)
 	}
 	got := out.String()
-	for _, want := range []string{"已受理", "cn-1", "facts", stateText(string(contract.StateSucceeded)),
-		batchStateText("succeeded"), "成功 1"} {
+	for _, want := range []string{"accepted", "cn-1", "facts", stateText(string(contract.StateSucceeded)),
+		batchStateText("succeeded"), "succeeded 1"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("输出里应含 %q，实际:\n%s", want, got)
 		}
@@ -166,7 +166,7 @@ func TestMoveWithFailedNodesExitOne(t *testing.T) {
 	if !strings.Contains(errOut.String(), "kubeadm join 超时") {
 		t.Fatalf("失败原因必须打出来，实际 stderr:\n%s", errOut.String())
 	}
-	if !strings.Contains(out.String(), "成功 1，失败 1") {
+	if !strings.Contains(out.String(), "succeeded 1, failed 1") {
 		t.Fatalf("汇总要能一眼看出哪几台成了，实际:\n%s", out.String())
 	}
 }
@@ -198,7 +198,7 @@ func TestMoveWithUnknownFinalStateIsNotFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("取不到最终状态应当报错")
 	}
-	if !strings.Contains(err.Error(), "结果未知") {
+	if !strings.Contains(err.Error(), "result unknown") {
 		t.Fatalf("错误信息必须说清是「结果未知」而不是失败，实际 %v", err)
 	}
 }
@@ -345,7 +345,7 @@ func TestMoveWithOmitsFromAndEchoesTheInferredOne(t *testing.T) {
 	if got := hub.gotRequest.GetFromCluster(); got != "" {
 		t.Errorf("--from 缺省时请求里必须留空（推断在 hub 侧），实际 %q", got)
 	}
-	if !strings.Contains(out.String(), "方向：cluster-a → cluster-b（源集群按机器归属推断）") {
+	if !strings.Contains(out.String(), "direction: cluster-a → cluster-b (source cluster inferred from machine membership)") {
 		t.Errorf("方向要用 hub 推断出来的值并标明是推断，实际:\n%s", out.String())
 	}
 	raw, err := os.ReadFile(report)

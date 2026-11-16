@@ -77,10 +77,10 @@ Exit codes: 0 success; 1 a node failed; 2 usage error; 3 not executed; 4 cannot 
 				return err
 			}
 			if strings.TrimSpace(to) == "" {
-				return usagef("缺 --to：要搬到哪个集群（用注册表里的集群名；`nodeferry config check` 能看到有哪些）")
+				return usagef("missing --to: the target cluster (use a cluster name from the registry; `nodeferry config check` lists them)")
 			}
 			if concurrency < 0 {
-				return usagef("--concurrency 不能为负（0 = 用 hub 配置里的窗口宽度）")
+				return usagef("--concurrency must not be negative (0 = use the window width from the hub config)")
 			}
 			return nil
 		},
@@ -95,16 +95,16 @@ Exit codes: 0 success; 1 a node failed; 2 usage error; 3 not executed; 4 cannot 
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&to, "to", "", "目标集群名（注册表里的名字）（必填）")
-	f.StringVar(&from, "from", "", "源集群名；缺省按每台机器的当前归属推断（推不出来时会整批拒绝并说明）")
-	f.StringArrayVar(&nodeFlag, "node", nil, "要搬的机器（machine-id / 预登记名字 / IP / node 名），可重复给多台")
-	f.StringVar(&nodesFile, "nodes", "", "节点清单文件（每行一台，# 注释）；不是逗号列表（逗号列表是 hub dispatch --nodes）")
-	f.Int32Var(&concurrency, "concurrency", 0, "窗口宽度：只影响 cutover；0 = 用 hub 配置值，只能收窄")
-	f.BoolVar(&forceCooling, "force-cooling", false, "放宽冷却（不绕过并发与熔断）")
+	f.StringVar(&to, "to", "", "target cluster name (a name from the registry) (required)")
+	f.StringVar(&from, "from", "", "source cluster name; by default inferred from each machine's current membership (if it cannot be inferred, the whole batch is rejected with an explanation)")
+	f.StringArrayVar(&nodeFlag, "node", nil, "machine to move (machine-id / pre-registered name / IP / node name); repeat to give several")
+	f.StringVar(&nodesFile, "nodes", "", "node list file (one machine per line, # comments); not a comma-separated list (that is hub dispatch --nodes)")
+	f.Int32Var(&concurrency, "concurrency", 0, "window width: affects cutover only; 0 = use the hub config value; can only narrow")
+	f.BoolVar(&forceCooling, "force-cooling", false, "relax cooldown (does not bypass concurrency and the circuit breaker)")
 	f.BoolVar(&keepSourceNode, "keep-source-node", false,
-		"保留源集群里的旧 Node 登记（默认搬完清掉；留着会挂住该节点的 DaemonSet 与镜像 Pod）")
-	f.BoolVar(&detach, "detach", false, "提交后返回，不跟着看进度（用 nodeferry status --batch <id> 看）")
-	f.StringVar(&reportFile, "report", "", "机器可读结论写成 JSON 到该文件；给 - 则写 stdout（此时进度改走 stderr）")
+		"keep the old Node registration in the source cluster (cleared after the move by default; leaving it stalls that node's DaemonSet and mirror Pods)")
+	f.BoolVar(&detach, "detach", false, "return after submitting without following progress (view it with nodeferry status --batch <id>)")
+	f.StringVar(&reportFile, "report", "", "write the machine-readable result as JSON to this file; - writes to stdout (progress then goes to stderr)")
 	return cmd
 }
 
@@ -127,7 +127,7 @@ type moveRequest struct {
 // 参数跑到了 hub 的报错上）。
 func moveNodeInput(nodeFlag []string, nodesFile string) ([]string, error) {
 	if nodesFile != "" && len(nodeFlag) > 0 {
-		return nil, usagef("--node 与 --nodes 只能二选一：少量机器用 --node（可重复），成批用 --nodes <文件>")
+		return nil, usagef("--node and --nodes are mutually exclusive: use --node (repeatable) for a few machines, --nodes <file> for a batch")
 	}
 	var nodes []string
 	if nodesFile != "" {
@@ -144,7 +144,7 @@ func moveNodeInput(nodeFlag []string, nodesFile string) ([]string, error) {
 		}
 	}
 	if len(nodes) == 0 {
-		return nil, usagef("没给要搬的机器：用 --node <machine-id|预登记名字|IP|node 名>（可重复）或 --nodes <文件>")
+		return nil, usagef("no machines given to move: use --node <machine-id|pre-registered name|IP|node name> (repeatable) or --nodes <file>")
 	}
 	return nodes, nil
 }
@@ -156,7 +156,7 @@ func moveNodeInput(nodeFlag []string, nodesFile string) ([]string, error) {
 func readNodeList(path string) ([]string, error) {
 	fh, err := os.Open(path)
 	if err != nil {
-		return nil, usagef("读节点清单 %s 失败: %v", path, err)
+		return nil, usagef("read node list %s failed: %v", path, err)
 	}
 	defer func() { _ = fh.Close() }()
 	var out []string
@@ -171,10 +171,10 @@ func readNodeList(path string) ([]string, error) {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("读节点清单 %s 失败: %w", path, err)
+		return nil, fmt.Errorf("read node list %s failed: %w", path, err)
 	}
 	if len(out) == 0 {
-		return nil, usagef("节点清单 %s 里没有任何节点（空行与 # 注释不算）", path)
+		return nil, usagef("node list %s contains no nodes (blank lines and # comments do not count)", path)
 	}
 	return out, nil
 }
@@ -187,8 +187,8 @@ func (a *App) runMove(ctx context.Context, req moveRequest) error {
 	conn, err := hub.DialSubmit(ctx, loadedMove.Config.Socket)
 	if err != nil {
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份"+
-				"（hub 监听、本机连接，同一个值），本机读的是 %s", err, loadedMove.Path))
+			"%w\nno task was submitted. First confirm the hub is running (`nodeferry hub serve`); there is only one submit socket "+
+				"(the hub listens, the local client connects; same value), and this machine reads %s", err, loadedMove.Path))
 	}
 	defer func() { _ = conn.Close() }()
 	return a.moveWith(ctx, wire.NewHubSubmitClient(conn), req, loadedMove.Config.Move.Timeout.Std())
@@ -223,7 +223,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		for _, sk := range resp.GetSkipped() {
 			fmt.Fprintf(a.ErrOut, "not executed: %s %s\n", entryLabel(sk), sk.GetReason())
 		}
-		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**（照上面的逐条原因处理后重跑）"))
+		return skipf(errors.New("readiness check failed: the whole batch was rejected, **no action was dispatched** (fix each reason above, then rerun)"))
 	}
 	batchID := resp.GetBatchId()
 	// 方向以 **hub 记下的**为准：`--from` 缺省时那个值是 hub 按归属推断出来的，
@@ -234,17 +234,17 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 	}
 	inferredNote := ""
 	if req.from == "" {
-		inferredNote = "（源集群按机器归属推断）"
+		inferredNote = " (source cluster inferred from machine membership)"
 	}
-	fmt.Fprintf(out, "方向：%s → %s%s\n", direction, req.to, inferredNote)
-	fmt.Fprintf(out, "已受理：批次 %s，节点 %d 台，动作 %s\n",
+	fmt.Fprintf(out, "direction: %s → %s%s\n", direction, req.to, inferredNote)
+	fmt.Fprintf(out, "accepted: batch %s, %d node(s), action %s\n",
 		batchID, resp.GetAccepted(), actionsTextOf(nil))
 	// 被按台跳过的（冷却）打在 stderr：受理了但没跑的那几台，正是事后最容易被误读的地方。
 	for _, sk := range resp.GetSkipped() {
 		fmt.Fprintf(a.ErrOut, "skipped in this batch: %s %s\n", entryLabel(sk), sk.GetReason())
 	}
 	if req.detach {
-		fmt.Fprintf(out, "已提交（未跟随）：nodeferry status --batch %s\n", batchID)
+		fmt.Fprintf(out, "submitted (not followed): nodeferry status --batch %s\n", batchID)
 		// detach 时报告只能写"已受理"这一刻的快照：批次还在跑，结论未定。
 		a.emitReport(req.reportFile, newMoveReport(version.Version,
 			&wire.BatchStatus{BatchId: batchID, FromCluster: direction, ToCluster: req.to, State: "running"},
@@ -266,7 +266,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 			&wire.BatchStatus{BatchId: batchID, FromCluster: direction, ToCluster: req.to, State: "unknown"},
 			resp.GetSkipped()))
 		return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
-			"批次 %s 的最终状态取不到（%v；跟随过程: %v）：结果未知，先 `nodeferry status --batch %s` 看，再决定下一步",
+			"final state of batch %s is unavailable (%v; follow process: %v): result unknown; check `nodeferry status --batch %s` first, then decide the next step",
 			batchID, err, followErr, batchID))
 	}
 	a.emitReport(req.reportFile, newMoveReport(version.Version, final, resp.GetSkipped()))
@@ -319,7 +319,7 @@ func (a *App) printEvent(ev *wire.Event, out io.Writer, started map[string]time.
 	when := time.Unix(ev.GetUnix(), 0).Format("15:04:05")
 	if action == "" {
 		// 批次级事件（结束）：单独一行，不跟动作名。
-		fmt.Fprintf(out, "%s  批次 %s\n", when, batchStateText(state))
+		fmt.Fprintf(out, "%s  batch %s\n", when, batchStateText(state))
 		return
 	}
 	if state == string(contract.StateRunning) || state == string(contract.StatePending) {
@@ -362,7 +362,7 @@ func (a *App) finalStatus(ctx context.Context, client wire.HubSubmitClient, batc
 	}
 	b := findBatch(resp.GetBatches(), batchID)
 	if b == nil {
-		return nil, fmt.Errorf("hub 的批次注册表里没有 %s（hub 重启过？）", batchID)
+		return nil, fmt.Errorf("the hub batch registry has no %s (did the hub restart?)", batchID)
 	}
 	return b, nil
 }
@@ -389,7 +389,7 @@ func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus, out io.Write
 			failed++
 		}
 	}
-	fmt.Fprintf(out, "\n批次 %s：%s（成功 %d，失败 %d，跳过 %d）\n",
+	fmt.Fprintf(out, "\nbatch %s: %s (succeeded %d, failed %d, skipped %d)\n",
 		batchID, batchStateText(b.GetState()), done, failed, skipped)
 	for _, n := range b.GetNodes() {
 		if n.GetState() == "done" {
@@ -397,13 +397,13 @@ func (a *App) reportMoveResult(batchID string, b *wire.BatchStatus, out io.Write
 		}
 		fmt.Fprintf(a.ErrOut, "%s %s：%s\n", dashIfEmpty(n.GetNode()), nodeStateText(n.GetState()), n.GetReason())
 	}
-	fmt.Fprintf(out, "逐台明细：nodeferry status --batch %s\n", batchID)
+	fmt.Fprintf(out, "per-node detail: nodeferry status --batch %s\n", batchID)
 
 	switch {
 	case failed > 0:
 		return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
-			"%d 台没搬成（%d 台成功）：逐台原因见上。重跑同一条命令只会处理还没成的那些"+
-				"（hub 按节点现状接着走，已完成的机器只做验收）", failed, done))
+			"%d node(s) not moved (%d succeeded): per-node reasons are above. Rerunning the same command only processes the ones not yet done "+
+				"(the hub continues from each node's current state; completed machines are only verified)", failed, done))
 	case done == 0:
 		return skipf(fmt.Errorf("all %d node(s) in this batch were skipped: no node was changed (reasons above)", skipped))
 	default:

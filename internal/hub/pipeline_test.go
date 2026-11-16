@@ -221,7 +221,7 @@ func TestVerifyFailureFailsTheBatch(t *testing.T) {
 		t.Fatalf("节点状态 = %q，期望 failed", node.GetState())
 	}
 	reason := node.GetReason()
-	if !strings.Contains(reason, "kubelet-server") || !strings.Contains(reason, "验收未通过") {
+	if !strings.Contains(reason, "kubelet-server") || !strings.Contains(reason, "acceptance did not pass") {
 		t.Fatalf("失败原因要点明是哪一条检查项没过，实际: %q", reason)
 	}
 	if strings.Contains(reason, "ca-fingerprint") {

@@ -74,30 +74,30 @@ func (s *Server) ListenSubmit() (net.Listener, error) {
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("创建提交面目录 %s 失败: %w", dir, err)
+		return nil, fmt.Errorf("failed to create submit-surface directory %s: %w", dir, err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("把提交面目录 %s 权限设为 0700 失败: %w（同 uid 之外的人不该能替换 socket）", dir, err)
+		return nil, fmt.Errorf("failed to set submit-surface directory %s mode to 0700: %w (no one outside this uid should be able to replace the socket)", dir, err)
 	}
 	if _, err := os.Stat(path); err == nil {
 		if live, why := socketIsLive(path); live {
-			return nil, fmt.Errorf("提交面 socket %s 已存在且**能连上**：这台机器上已经有一个 hub 在跑（%s）——"+
-				"两个 hub 抢同一个提交面会让 move 提交到其中一个却以为只有一个。先停掉那个 hub 再启动本进程", path, why)
+			return nil, fmt.Errorf("submit socket %s already exists and **accepts connections**: a hub is already running on this machine (%s) — "+
+				"two hubs competing for one submit surface would let move submit to one of them while believing there is only one. Stop that hub before starting this process", path, why)
 		}
 		if err := os.Remove(path); err != nil {
-			return nil, fmt.Errorf("清理残留的 socket %s 失败: %w", path, err)
+			return nil, fmt.Errorf("failed to clean up stale socket %s: %w", path, err)
 		}
 		s.log.Info("removed stale submit-surface socket", "path", path)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("检查 %s 失败: %w", path, err)
+		return nil, fmt.Errorf("failed to check %s: %w", path, err)
 	}
 	lis, err := net.Listen("unix", path)
 	if err != nil {
-		return nil, fmt.Errorf("监听提交面 %s 失败: %w", path, err)
+		return nil, fmt.Errorf("failed to listen on submit surface %s: %w", path, err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		_ = lis.Close()
-		return nil, fmt.Errorf("把 socket %s 权限设为 0600 失败: %w（权限一宽，同机别的用户就能提交任务）", path, err)
+		return nil, fmt.Errorf("failed to set socket %s mode to 0600: %w (with broad permissions, other local users could submit tasks)", path, err)
 	}
 	s.log.Info("submit surface listening", "path", path)
 	return lis, nil
@@ -112,7 +112,7 @@ func socketIsLive(path string) (bool, string) {
 	// 连得上就够了：这条链路上只有本机同 uid 的进程能应答（内核断言）。
 	// 不做额外握手——那会变成"为了判断有没有人而先实现半个协议"。
 	_ = conn.Close()
-	return true, "能建立连接"
+	return true, "connection established"
 }
 
 // ServeSubmit 在提交面上服务，直到 ctx 被取消。
@@ -136,7 +136,7 @@ func (s *Server) ServeSubmit(ctx context.Context) error {
 	select {
 	case err := <-done:
 		if err != nil {
-			return fmt.Errorf("提交面服务退出: %w", err)
+			return fmt.Errorf("submit surface server exited: %w", err)
 		}
 		return nil
 	case <-ctx.Done():
@@ -186,7 +186,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		fromCluster, inferSkips = s.inferFromCluster(ctx, req.GetNodes())
 		if len(inferSkips) > 0 {
 			resp.Skipped = inferSkips
-			s.auditSubmit(req, uid, addr, fromCluster, false, 0, inferSkips, "源集群推不出来，整批拒绝（未执行任何动作）")
+			s.auditSubmit(req, uid, addr, fromCluster, false, 0, inferSkips, "source cluster cannot be inferred; whole batch rejected (no action taken)")
 			return resp, nil
 		}
 		fromInferred = true
@@ -200,24 +200,24 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	ready := s.readiness(ctx, req.GetNodes(), fromCluster, fromInferred, actions, req.GetForceCooling())
 	if len(ready.reject) > 0 {
 		resp.Skipped = ready.reject
-		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, ready.reject, "就绪核对未通过，整批拒绝（未执行任何动作）")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, ready.reject, "readiness check failed; whole batch rejected (no action taken)")
 		return resp, nil
 	}
 	nodes := ready.ready
 	if len(nodes) == 0 {
 		// 全被冷却拦下：与整批拒绝一样"什么都没做"，但原因逐条在 skipped 里。
 		resp.Skipped = ready.skip
-		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, ready.skip, "全部节点被冷却拦下（未执行任何动作）")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, ready.skip, "all nodes blocked by cooldown (no action taken)")
 		return resp, nil
 	}
 	if _, err := s.reg.Get(fromCluster); err != nil {
-		resp.Skipped = []*wire.NodeSkip{{Reason: fmt.Sprintf("源集群 %q 不在注册表里：%v", fromCluster, err)}}
-		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "源集群未知，整批拒绝")
+		resp.Skipped = []*wire.NodeSkip{{Reason: fmt.Sprintf("source cluster %q is not in the registry: %v", fromCluster, err)}}
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "source cluster unknown; whole batch rejected")
 		return resp, nil
 	}
 	if _, err := s.reg.Get(req.GetToCluster()); err != nil {
-		resp.Skipped = []*wire.NodeSkip{{Reason: fmt.Sprintf("目标集群 %q 不在注册表里：%v", req.GetToCluster(), err)}}
-		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "目标集群未知，整批拒绝")
+		resp.Skipped = []*wire.NodeSkip{{Reason: fmt.Sprintf("target cluster %q is not in the registry: %v", req.GetToCluster(), err)}}
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "target cluster unknown; whole batch rejected")
 		return resp, nil
 	}
 
@@ -239,25 +239,25 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	b, err := s.batches.create(spec)
 	if err != nil {
 		resp.Skipped = []*wire.NodeSkip{{Reason: err.Error()}}
-		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "批次登记失败，整批拒绝")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "batch registration failed; whole batch rejected")
 		return resp, nil
 	}
 	if !s.acquireBatch() {
 		// 批次锁：同一时刻只允许一个批次（契约 §3.2 第 6 条）。已经登记的批次要撤掉，
 		// 否则它会永远挂在 Status 里显示 running 而从来没有被跑过。
 		s.batches.discard(batchID)
-		reason := fmt.Sprintf("已有批次在运行（%s）：一次迁移同一时刻只允许一个批次，请等它结束或先查 `status`", s.runningBatchID())
+		reason := fmt.Sprintf("another batch is running (%s): only one batch may run at a time; wait for it to finish or check `status` first", s.runningBatchID())
 		resp.Skipped = []*wire.NodeSkip{{Reason: reason}}
-		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "批次锁争用，整批拒绝")
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "batch lock contended; whole batch rejected")
 		return resp, nil
 	}
 
 	resp.BatchId = batchID
 	resp.Accepted = int32(len(nodes))
 	resp.Skipped = ready.skip
-	verdict := "已受理"
+	verdict := "accepted"
 	if len(ready.skip) > 0 {
-		verdict = fmt.Sprintf("已受理（%d 台按冷却跳过，%d 台下发）", len(ready.skip), len(nodes))
+		verdict = fmt.Sprintf("accepted (%d node(s) skipped by cooldown, %d dispatched)", len(ready.skip), len(nodes))
 	}
 	if len(ready.notes) > 0 {
 		verdict += "；" + strings.Join(ready.notes, "；")
@@ -339,7 +339,7 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 	// 把"没有 kubeconfig"变成"连 facts 都跑不了"是没道理的（那一台会被按台跳过）。
 	//
 	// 构造本身失败**不当成"这台没问题"**：sourceNode 在 srcCli 为 nil 时给出
-	// "源集群的登记 kubeconfig 不可用"，冷却判据照旧按"读不到 ≠ 通过"跳过这一台。
+	// "the registered kubeconfig for the source cluster is unavailable"，冷却判据照旧按"读不到 ≠ 通过"跳过这一台。
 	srcCli, _ := s.sourceClient(fromCluster)
 
 	seen := make(map[string]bool, len(entries))
@@ -361,16 +361,16 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 		switch b := s.nodeBlocker(view); b {
 		case blockerNotEnrolled:
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
-				Reason: "machine-id 未通过准入（不在 identity.enrolled 内或已被 identity.revoked 拦下）"})
+				Reason: "machine-id did not pass admission (not in identity.enrolled, or blocked by identity.revoked)"})
 			continue
 		case blockerOffline:
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
-				Reason: fmt.Sprintf("agent 不在线（最后心跳 %s，超过判定窗口 %s）：离线节点的动作不会排队等待——窗口内只能向前，排队等于让迁移在没人看着的时候继续",
+				Reason: fmt.Sprintf("agent offline (last heartbeat %s, beyond the judgement window %s): actions for offline nodes are not queued — inside the window the only direction is forward; queuing would let the migration continue unattended",
 					view.LastHeartbeat.UTC().Format(time.RFC3339), s.opts.OfflineAfter)})
 			continue
 		case blockerNoChannel:
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
-				Reason: "agent 在线但还没建立动作流：动作发不下去（连接刚建立时会出现这种瞬间状态，稍等再提交）"})
+				Reason: "agent is online but has no action stream yet: actions cannot be delivered (this transient state occurs right after connecting; wait a moment and submit again)"})
 			continue
 		}
 		if !needsCooling(actions) {
@@ -394,10 +394,10 @@ func (s *Server) readiness(ctx context.Context, entries []string, fromCluster st
 			// 正是重跑的正常现场（cutover 之后登记就被清掉，而那台机器此时也已没有集群身份，
 			// 推断根本不会走到这里）。拒的是"拿一个可能过期的归属去空读冷却判据"。
 			res.reject = append(res.reject, &wire.NodeSkip{Node: entry, MachineId: machineID,
-				Reason: fmt.Sprintf("推断出的源集群 %s 里没有这台机器的 Node 登记：hub 手里的身份摘要采集于 %s（agent 只在连接/重连时上报），"+
-					"这是一次刚完成的搬运留下的旧快照的概率很大——先 `nodeferry nodes --why %s` 核实它现在到底属于哪套集群，"+
-					"确认后显式写 --from <真实源集群>；不拿可能过期的归属去空读冷却判据"+
-					"（那等于把「刚搬来的不马上再搬走」这条护栏静默摘掉）",
+				Reason: fmt.Sprintf("the inferred source cluster %s has no Node record for this machine: the identity summary the hub holds was collected at %s (agents report only on connect/reconnect), "+
+					"it is very likely an old snapshot left by a just-completed move — first check which cluster it really belongs to with `nodeferry nodes --why %s`, "+
+					"then explicitly pass --from <real source cluster>; do not read the cooldown check from a possibly stale membership"+
+					"(that would silently remove the guard that a just-moved node is not moved again immediately)",
 					fromCluster, identityAgeText(view, s.now()), key)})
 			continue
 		}
@@ -433,9 +433,9 @@ func needsCooling(actions []contract.Action) bool {
 func identityAgeText(view NodeView, now time.Time) string {
 	at := view.Identity.CollectedAt
 	if at.IsZero() {
-		return "未知时刻（这台没有上报过身份摘要）"
+		return "unknown time (this machine has never reported an identity summary)"
 	}
-	return fmt.Sprintf("%s（%s 前）", at.UTC().Format(time.RFC3339), roundDuration(now.Sub(at)))
+	return fmt.Sprintf("%s (%s ago)", at.UTC().Format(time.RFC3339), roundDuration(now.Sub(at)))
 }
 
 // inferFromCluster 由每台机器的**当前归属**推断源集群（`--from` 缺省时）。
@@ -465,14 +465,14 @@ func (s *Server) inferFromCluster(ctx context.Context, entries []string) (string
 		machineID, view, ok := s.lookupEntry(ctx, key, nil)
 		if !ok {
 			return "", []*wire.NodeSkip{{Node: entry, Reason: fmt.Sprintf(
-				"推不出源集群：%q 在在线视图里找不到（按 node 名解析要读源集群的 Node 对象，而源集群正是要推断的东西）——"+
-					"请显式写 --from <这些机器现在属于的集群>", key)}}
+				"cannot infer source cluster: %q is not in the online view (resolving by node name reads the source cluster's Node object, and the source cluster is what is being inferred) — "+
+					"explicitly pass --from <the cluster these machines belong to now>", key)}}
 		}
 		m := contract.DeriveMembership(view.Identity, s.reg)
 		if !m.Known() {
 			return "", []*wire.NodeSkip{{Node: entry, MachineId: machineID, Reason: fmt.Sprintf(
-				"推不出源集群：这台机器的归属是「%s」（%s）——请显式写 --from <这些机器现在属于的集群>；"+
-					"先看清现状可用 `nodeferry nodes --why`", membershipWord(m), m.Reason)}}
+				"cannot infer source cluster: this machine's membership is \"%s\" (%s) — explicitly pass --from <the cluster these machines belong to now>; "+
+					"check the current state with `nodeferry nodes --why`", membershipWord(m), m.Reason)}}
 		}
 		if cluster == "" {
 			cluster = m.Cluster
@@ -480,12 +480,12 @@ func (s *Server) inferFromCluster(ctx context.Context, entries []string) (string
 		}
 		if cluster != m.Cluster {
 			return "", []*wire.NodeSkip{{Node: entry, MachineId: machineID, Reason: fmt.Sprintf(
-				"推不出唯一方向：这一批分属 %s 与 %s——一次提交只能记一个方向，请按集群分批，或显式写 --from", cluster, m.Cluster)}}
+				"cannot infer a single direction: this batch spans %s and %s — one submission records only one direction; split the batch by cluster, or pass --from explicitly", cluster, m.Cluster)}}
 		}
 	}
 	if cluster == "" {
 		// 清单全空/重复的场景已在 resolveEntries 挡下；这里只是兜底。
-		return "", []*wire.NodeSkip{{Reason: "推不出源集群：清单里没有可用的机器"}}
+		return "", []*wire.NodeSkip{{Reason: "cannot infer source cluster: the list has no usable machines"}}
 	}
 	return cluster, nil
 }
@@ -496,16 +496,16 @@ func (s *Server) inferFromCluster(ctx context.Context, entries []string) (string
 // prep 验幂等是 runbook 的用例，但那要写成两批，而不是一条清单里的两行）——hub 不猜。
 func resolveEntries(entries []string) error {
 	if len(entries) == 0 {
-		return errors.New("节点清单为空：没有要迁移的机器（清单文件写空了，或格式不对）")
+		return errors.New("node list is empty: no machines to migrate (the list file is empty or malformed)")
 	}
 	seen := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		key := strings.TrimSpace(entry)
 		if key == "" {
-			return errors.New("清单里有空行：地址或 node 名不能为空")
+			return errors.New("the list contains an empty line: address or node name must not be empty")
 		}
 		if seen[key] {
-			return fmt.Errorf("清单条目 %q 重复出现：一条清单里同一台机器只能写一次（要去重；连发两次同名动作请分两批提交）", key)
+			return fmt.Errorf("list entry %q appears more than once: each machine may appear once per list (deduplicate; to repeat an action on the same name, submit two batches)", key)
 		}
 		seen[key] = true
 	}
@@ -562,12 +562,12 @@ func (s *Server) checkCoolingNode(entry string, view NodeView, node *corev1.Node
 // 它必须与"读失败"分开：前者是正常状态（上一次搬离已经清掉那条登记），冷却因此不适用；
 // 后者是判据读不到（集群不可达），必须按跳过处理。2026-11-14 把两者混成一个 error 的后果
 // 是：窗口内中断的机器重跑 `move` 会被整批拒绝，而它恰恰是最需要重跑的那一类。
-var errSourceNodeAbsent = errors.New("源集群里没有这台机器的 Node 登记")
+var errSourceNodeAbsent = errors.New("the source cluster has no Node record for this machine")
 
 // sourceNode 取该台在源集群里的 Node 对象（按 node 名，或按它的地址反查）。
 func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, srcCli nodeReader) (*corev1.Node, error) {
 	if srcCli == nil {
-		return nil, fmt.Errorf("源集群的登记 kubeconfig 不可用")
+		return nil, fmt.Errorf("the registered kubeconfig for the source cluster is unavailable")
 	}
 	// 下面每个出口都必须满足"err == nil ⇒ node != nil"：nodeReader 用 (nil, nil) 表示
 	// "集群里没有这个节点"，调用方（冷却判据）只会看 err——2026-11-14 真机就是这么把 hub
@@ -586,7 +586,7 @@ func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, sr
 	// 地址反查：视图里的对端地址就是清单里写的那个 IP（或 node 名解析出的 IP）。
 	ip := hostOnly(view.Addr)
 	if ip == "" {
-		return nil, fmt.Errorf("这条会话没有可用的对端地址（%q）", view.Addr)
+		return nil, fmt.Errorf("this session has no usable peer address (%q)", view.Addr)
 	}
 	node, err := srcCli.NodeByIP(ctx, ip)
 	if err != nil {
@@ -596,7 +596,7 @@ func (s *Server) sourceNode(ctx context.Context, entry string, view NodeView, sr
 		if readErr != nil {
 			return nil, readErr
 		}
-		return nil, fmt.Errorf("%w：名为 %s 的节点与 InternalIP 为 %s 的节点都不存在（上一次搬离已经把它清掉了？）",
+		return nil, fmt.Errorf("%w: neither a node named %s nor a node with InternalIP %s exists (was it already cleaned up by a previous move?)",
 			errSourceNodeAbsent, entry, ip)
 	}
 	return node, nil
@@ -689,18 +689,18 @@ func roundDuration(d time.Duration) time.Duration { return d.Round(time.Second) 
 // 某个**已经拨入**的 agent 上。提示必须说清"该去哪里核对"，而不是只报"没找到"。
 func lookupFailReason(key string, hasCluster bool) string {
 	if id, err := identity.CanonicalMachineID(key); err == nil {
-		return fmt.Sprintf("machine-id %s 没有连着：这台 agent 还没拨入，或 machine-id 写错了（节点上 `cat /etc/machine-id` 核对）", id)
+		return fmt.Sprintf("machine-id %s is not connected: this agent has not dialed in, or the machine-id is wrong (verify on the node with `cat /etc/machine-id`)", id)
 	}
 	if isIPLiteral(key) {
-		return fmt.Sprintf("IP %s 上没有在线的 agent：清单里的 IP 必须是这台机器**出站拨入时用的那个地址**"+
-			"（hub 看到的是对端地址）。先用 `nodeferry status` 看清在线视图里有哪些地址与 machine-id", key)
+		return fmt.Sprintf("no online agent at IP %s: the IP in the list must be the address this machine **uses when dialing out**"+
+			"(the hub sees the peer address). First use `nodeferry status` to see the addresses and machine-ids in the online view", key)
 	}
 	if hasCluster {
-		return fmt.Sprintf("清单条目 %q 不是 machine-id / 预登记名字 / IP，也读不出源集群里同名 Node 的地址："+
-			"先确认源集群里有这个 node（`kubectl get node %s`），再用 `nodeferry status` 核对它的 machine-id", key, key)
+		return fmt.Sprintf("list entry %q is not a machine-id / pre-enrolled name / IP, and no address can be read from a same-named Node in the source cluster: "+
+			"first confirm the node exists in the source cluster (`kubectl get node %s`), then verify its machine-id with `nodeferry status`", key, key)
 	}
-	return fmt.Sprintf("清单条目 %q 不是 machine-id、不是在线 agent 的预登记名字、也不是 IP；而按 node 名解析需要源集群的登记 kubeconfig（当前不可用）。"+
-		"先用 `nodeferry status` 对照在线视图（它列出 machine-id、名字与地址）", key)
+	return fmt.Sprintf("list entry %q is not a machine-id, not a pre-enrolled name of an online agent, and not an IP; resolving by node name needs the registered kubeconfig of the source cluster (currently unavailable). "+
+		"first compare against the online view with `nodeferry status` (it lists machine-ids, names and addresses)", key)
 }
 
 // Status 返回在线视图与批次进度（契约 §4）。
@@ -725,8 +725,8 @@ func (s *Server) Status(ctx context.Context, req *wire.StatusRequest) (*wire.Sta
 		resp.Batches = append(resp.Batches, b.snapshot())
 	}
 	if want != "" && len(resp.Batches) == 0 {
-		return nil, status.Errorf(codes.NotFound, "hub 内存里没有批次 %s：批次运行态不落盘（节点是唯一事实源），hub 重启后就没"+
-			"有了——这不是错误，是设计；要还原节点侧的事实请问节点自己（agent 的本地进度）", want)
+		return nil, status.Errorf(codes.NotFound, "no batch %s in hub memory: batch runtime state is not persisted (nodes are the single source of truth), so it is gone after a hub restart — this is by design, not an error; ask the nodes themselves for node-side facts (the agent's local progress)"+
+			"ask the nodes themselves for node-side facts (the agent's local progress)", want)
 	}
 	return resp, nil
 }
@@ -822,15 +822,15 @@ func checkSubmitVersion(clientVersion, protocolVersion string) error {
 	}
 	hubVersion := version.Version
 	if clientVersion != hubVersion {
-		return fmt.Errorf("调用方版本 %q 与 hub 版本 %q 不等：move 与 hub 是同一个二进制、在同一台机器上，"+
-			"版本不等说明其中一个是旧的（`nodeferry version` 各自核一遍，然后换成同一个二进制）", clientVersion, hubVersion)
+		return fmt.Errorf("caller version %q differs from hub version %q: move and the hub are the same binary on the same machine, "+
+			"a version mismatch means one of them is old (check each with `nodeferry version`, then switch to the same binary)", clientVersion, hubVersion)
 	}
 	peerProto, err := version.ParseProtocol(protocolVersion)
 	if err != nil {
-		return fmt.Errorf("调用方协议版本 %q 无法解析: %w", protocolVersion, err)
+		return fmt.Errorf("caller protocol version %q cannot be parsed: %w", protocolVersion, err)
 	}
 	if hubProto := version.CurrentProtocol(); !peerProto.Compatible(hubProto) {
-		return fmt.Errorf("协议 major 不一致（调用方=%s，hub=%s）：major 变了意味着请求语义变了，双方都不该猜着往下走",
+		return fmt.Errorf("protocol major mismatch (caller=%s, hub=%s): a major change means request semantics changed; neither side should guess and proceed",
 			peerProto, hubProto)
 	}
 	return nil

@@ -172,7 +172,7 @@ func TestInferredFromRefusesWhenSourceHasNoRegistration(t *testing.T) {
 		t.Fatalf("推断出来的源集群里没有登记时应当整批拒绝：%+v", res)
 	}
 	reason := res.reject[0].GetReason()
-	for _, want := range []string{"没有这台机器的 Node 登记", "身份摘要采集于", "连接/重连", "--from", "nodes --why"} {
+	for _, want := range []string{"has no Node record for this machine", "identity summary", "connect/reconnect", "--from", "nodes --why"} {
 		if !contains(reason, want) {
 			t.Errorf("拒绝理由里应含 %q，实际：%s", want, reason)
 		}
@@ -342,7 +342,7 @@ func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
 			name:  "归属未知（没有身份摘要）",
 			setup: func(t *testing.T, f *fixture) { f.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678") },
 			entry: testName,
-			want:  "推不出源集群",
+			want:  "cannot infer source cluster",
 		},
 		{
 			name: "未接入（CA 不属于任何登记集群）",
@@ -350,7 +350,7 @@ func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.CAFingerprint = strings.Repeat("f", 64) })
 			},
 			entry: testName,
-			want:  "推不出源集群",
+			want:  "cannot infer source cluster",
 		},
 		{
 			name: "身份不齐（join 半途）",
@@ -358,13 +358,13 @@ func TestSubmitRefusesWhenFromCannotBeInferred(t *testing.T) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.ClientCertCN = "" })
 			},
 			entry: testName,
-			want:  "推不出源集群",
+			want:  "cannot infer source cluster",
 		},
 		{
 			name:  "在线视图里找不到的 node 名",
 			setup: func(t *testing.T, f *fixture) { f.onlineWithIdentity(t, nil) },
 			entry: "gpu-zzz",
-			want:  "在线视图里找不到",
+			want:  "not in the online view",
 		},
 	}
 	for _, c := range cases {
@@ -420,8 +420,8 @@ func TestSubmitRefusesMixedClustersWithoutFrom(t *testing.T) {
 	if resp.GetAccepted() != 0 {
 		t.Fatalf("跨集群的一批必须整批拒绝：%+v", resp)
 	}
-	if len(resp.GetSkipped()) == 0 || !strings.Contains(resp.GetSkipped()[0].GetReason(), "分属") {
-		t.Fatalf("原因要说清「分属两个集群」：%+v", resp.GetSkipped())
+	if len(resp.GetSkipped()) == 0 || !strings.Contains(resp.GetSkipped()[0].GetReason(), "spans") {
+		t.Fatalf("原因要说清「分属两个集群」(spans two clusters)：%+v", resp.GetSkipped())
 	}
 }
 

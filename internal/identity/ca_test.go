@@ -243,8 +243,8 @@ func TestLoadCAMismatch(t *testing.T) {
 	if err == nil {
 		t.Fatal("证书与私钥不匹配时必须报错（否则签出的叶子在节点侧全部验不过）")
 	}
-	if !strings.Contains(err.Error(), "不匹配") {
-		t.Errorf("错误信息应说明「不匹配」；实际: %v", err)
+	if !strings.Contains(err.Error(), "does not match") {
+		t.Errorf("错误信息应说明「不匹配」(does not match)；实际: %v", err)
 	}
 }
 

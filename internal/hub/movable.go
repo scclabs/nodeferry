@@ -49,9 +49,9 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 		// 必须说清缺什么、下一步做什么——否则升级完 hub 的运维只会看到一排"否"而不知道该去升 agent。
 		if m.State == contract.MembershipUnknown {
 			// 原因以"归属未知"开头：展示层在"可迁移"一列旁边**原样照抄**这句话，状态词不能省。
-			return MovableNo, "归属未知：" + m.Reason + "；先升级这台节点的 agent", nil
+			return MovableNo, "membership unknown: " + m.Reason + "; upgrade this node's agent first", nil
 		}
-		return MovableNo, fmt.Sprintf("归属不是完整成员（%s）：%s", membershipWord(m), m.Reason), nil
+		return MovableNo, fmt.Sprintf("membership is not a complete member (%s): %s", membershipWord(m), m.Reason), nil
 	}
 	// 二、环境：名单 / 在线 / 有动作流——与受理共用同一个判定函数。
 	if reason := s.blockerReason(v); reason != "" {
@@ -59,7 +59,7 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 	}
 	// 三、批次占用：正在跑的批次里已经有它，就不能再提交（批次锁是全局的，这里给出更具体的原因）。
 	if s.batchOccupancy()[v.MachineID] {
-		return MovableNo, "这台在本轮批次里（批次锁期间不能重复提交）", nil
+		return MovableNo, "this machine is in the current batch (cannot resubmit while the batch lock is held)", nil
 	}
 	// 四、冷却：判据读的是**它当前所属集群**里 Node 对象的年龄——"刚搬来的节点不马上再搬走"。
 	srcCli, srcErr := s.sourceClient(m.Cluster)
@@ -83,9 +83,9 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 		//
 		// 判据读不到时不能当通过，这里连"能搬"都不许说：否则资产视图会推荐一台刚落地的机器，
 		// 而提交面要么拒绝它（清单说能搬、提交却被拒），要么在显式 --from 下放行一次没有冷却护栏的搬运。
-		return MovableUnknown, fmt.Sprintf("归属存疑（%s 里没有这台机器的 Node 登记）：hub 手里的身份摘要采集于 %s；"+
-			"这份快照很可能已经过期——刚搬完、agent 还没重新声明。先核实它现在属于哪套集群"+
-			"（`nodeferry nodes %s --why`）；节点会把最新身份带回来，不必手工改表",
+		return MovableUnknown, fmt.Sprintf("membership uncertain (%s has no Node record for this machine): the identity summary the hub holds was collected at %s; "+
+			"this snapshot is probably stale — just moved, and the agent has not re-declared yet. first verify which cluster it belongs to now "+
+			"(`nodeferry nodes %s --why`); the node brings the latest identity back itself, no manual table edit needed",
 			m.Cluster, identityAgeText(v, s.now()), entry), nil
 	}
 	skip, note := s.checkCoolingNode(entry, v, srcNode, srcNodeErr, false)
@@ -93,10 +93,10 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 		// 今天到不了这里：唯一会产生 note 的情形（源集群里没有登记）已经在上面拦下。留着它是因为
 		// note 的语义属于 checkCoolingNode；将来它再添一种"判据不适用"时，这里宁可说"未知"，
 		// 也不再回到"能搬"——资产视图说错"能搬"的代价不对称。
-		return MovableUnknown, fmt.Sprintf("%s 的完整成员；但%s", m.Cluster, note), nil
+		return MovableUnknown, fmt.Sprintf("%s is a complete member; but %s", m.Cluster, note), nil
 	}
 	if skip == nil {
-		return MovableYes, fmt.Sprintf("%s 的完整成员；冷却通过（源集群 Node 年龄 ≥ %s）",
+		return MovableYes, fmt.Sprintf("%s is a complete member; cooldown passed (source cluster Node age ≥ %s)",
 			m.Cluster, roundDuration(s.cfg.Limits.Cooldown.Std())), nil
 	}
 	// 区分"冷却没过"与"判据读不到"：前者是明确的 no，后者只能是 unknown。
@@ -105,7 +105,7 @@ func (s *Server) movableOf(ctx context.Context, v NodeView, m contract.Membershi
 	// （srcNodeErr：API 连不上，或读的过程中出过错）。两者都不能当通过——`nodes` 对外的承诺是
 	// "冷却读不到时可迁移未知"，那就得对每一种读不到都成立，而不是只在拿不到凭据时成立。
 	if srcErr != nil || srcCli == nil || srcNodeErr != nil {
-		return MovableUnknown, fmt.Sprintf("冷却判据读不到（需要 %s 的集群 API）：%s", m.Cluster, skip.GetReason()), nil
+		return MovableUnknown, fmt.Sprintf("cooldown check unreadable (needs the cluster API of %s): %s", m.Cluster, skip.GetReason()), nil
 	}
 	return MovableNo, skip.GetReason(), cooldownRemainingOf(srcNode, s.cfg.Limits.Cooldown.Std(), s.now())
 }
@@ -136,17 +136,17 @@ const movableCoolingTimeout = 5 * time.Second
 func membershipWord(m contract.Membership) string {
 	switch m.State {
 	case contract.MembershipAssigned:
-		return "完整成员"
+		return "complete member"
 	case contract.MembershipIncomplete:
-		return "身份不齐"
+		return "identity incomplete"
 	case contract.MembershipMigrating:
-		return "搬家中"
+		return "migrating"
 	case contract.MembershipUnassigned:
-		return "未接入"
+		return "unassigned"
 	case contract.MembershipUnconfirmed:
-		return "待人工确认"
+		return "pending confirmation"
 	default:
-		return "未知"
+		return "unknown"
 	}
 }
 
@@ -184,11 +184,11 @@ func (s *Server) nodeBlocker(v NodeView) blocker {
 func (s *Server) blockerReason(v NodeView) string {
 	switch s.nodeBlocker(v) {
 	case blockerNotEnrolled:
-		return "不在预登记名单内（或已被拒绝名单拦下）"
+		return "not in the pre-enrollment list (or blocked by the deny list)"
 	case blockerOffline:
-		return fmt.Sprintf("agent 不在线（最后心跳 %s）", v.LastHeartbeat.UTC().Format(time.RFC3339))
+		return fmt.Sprintf("agent offline (last heartbeat %s)", v.LastHeartbeat.UTC().Format(time.RFC3339))
 	case blockerNoChannel:
-		return "agent 在线但还没有动作流：现在发不下去"
+		return "agent online but no action stream yet: cannot deliver actions now"
 	default:
 		return ""
 	}

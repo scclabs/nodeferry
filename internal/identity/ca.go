@@ -77,16 +77,16 @@ type CA struct {
 // 这样"CA 文件已存在就不覆盖"这条保护不会被别的写入口绕过去。
 func NewCA(commonName string) (*CA, error) {
 	if strings.TrimSpace(commonName) == "" {
-		return nil, errors.New("CA 的 CommonName 不能为空：证书在 `openssl x509 -subject`、错误信息与审计留痕里靠它辨认，留空等于事后无法确认签发者是谁（例如 hub-01-ca）")
+		return nil, errors.New("CA CommonName must not be empty: certificates are identified by it in `openssl x509 -subject`, error messages and audit trails; leaving it empty makes it impossible to tell who issued a certificate afterwards (e.g. hub-01-ca)")
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("生成 CA 私钥失败: %w", err)
+		return nil, fmt.Errorf("failed to generate CA private key: %w", err)
 	}
 	serial, err := newSerialNumber()
 	if err != nil {
-		return nil, fmt.Errorf("生成 CA 序列号失败: %w", err)
+		return nil, fmt.Errorf("failed to generate CA serial number: %w", err)
 	}
 
 	now := time.Now()
@@ -106,11 +106,11 @@ func NewCA(commonName string) (*CA, error) {
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
-		return nil, fmt.Errorf("自签 CA 证书失败（CN=%s）: %w", commonName, err)
+		return nil, fmt.Errorf("failed to self-sign CA certificate (CN=%s): %w", commonName, err)
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, fmt.Errorf("回读刚生成的 CA 证书失败: %w", err)
+		return nil, fmt.Errorf("failed to read back the CA certificate just generated: %w", err)
 	}
 	keyPEM, err := EncodeKeyPEM(key)
 	if err != nil {
@@ -133,38 +133,38 @@ func NewCA(commonName string) (*CA, error) {
 func LoadCA(certPath, keyPath string) (*CA, error) {
 	certPEM, err := os.ReadFile(certPath)
 	if err != nil {
-		return nil, fmt.Errorf("读 CA 证书 %s 失败: %w（确认路径拼写，以及本进程对该文件有读权限）", certPath, err)
+		return nil, fmt.Errorf("failed to read CA certificate %s: %w (check the path spelling and that this process can read the file)", certPath, err)
 	}
 	cert, err := ParseCertPEM(certPEM)
 	if err != nil {
-		return nil, fmt.Errorf("解析 CA 证书 %s 失败: %w（该文件应是 PEM 证书，可用 `openssl x509 -in %s -noout -subject` 核对）", certPath, err, certPath)
+		return nil, fmt.Errorf("failed to parse CA certificate %s: %w (the file should be a PEM certificate; verify with `openssl x509 -in %s -noout -subject`)", certPath, err, certPath)
 	}
 	if !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
-		return nil, fmt.Errorf("%s 不是可用于签发的 CA 证书（IsCA=%t，KeyUsage 含 CertSign=%t）：用它签出的叶子在节点侧过不了链校验，请改用正确的那份 CA 证书（或用 identity.NewCA 重新生成一套）",
+		return nil, fmt.Errorf("%s is not a CA certificate usable for signing (IsCA=%t, KeyUsage includes CertSign=%t): leaves signed with it fail chain validation on nodes; use the correct CA certificate instead (or regenerate a set with identity.NewCA)",
 			certPath, cert.IsCA, cert.KeyUsage&x509.KeyUsageCertSign != 0)
 	}
 
 	keyPEM, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, fmt.Errorf("读 CA 私钥 %s 失败: %w（该文件是 0600 的本地文件，确认以同一用户运行）", keyPath, err)
+		return nil, fmt.Errorf("failed to read CA private key %s: %w (the file is a 0600 local file; make sure you run as the same user)", keyPath, err)
 	}
 	key, err := ParseKeyPEM(keyPEM)
 	if err != nil {
-		return nil, fmt.Errorf("解析 CA 私钥 %s 失败: %w", keyPath, err)
+		return nil, fmt.Errorf("failed to parse CA private key %s: %w", keyPath, err)
 	}
 
 	// 比较公钥的 PKIX DER 而不是比较类型断言的结果：DER 比较对密钥类型与曲线都成立，
 	// 也不会因为编码细节（如 P-256 点的压缩/非压缩）产生假不匹配。
 	certPubDER, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
 	if err != nil {
-		return nil, fmt.Errorf("序列化 %s 的公钥失败: %w", certPath, err)
+		return nil, fmt.Errorf("failed to serialize public key of %s: %w", certPath, err)
 	}
 	keyPubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	if err != nil {
-		return nil, fmt.Errorf("序列化 %s 的公钥失败: %w", keyPath, err)
+		return nil, fmt.Errorf("failed to serialize public key of %s: %w", keyPath, err)
 	}
 	if !bytes.Equal(certPubDER, keyPubDER) {
-		return nil, fmt.Errorf("CA 证书 %s 与私钥 %s 不匹配：两个文件不是一对（常见原因是历史上生成过两套 CA，或备份只恢复了其中一个）。这样签出的证书节点验不过，请把配对的那份私钥找回来，或用 identity.NewCA + SaveNew 重新生成一套并让所有节点重新入网", certPath, keyPath)
+		return nil, fmt.Errorf("CA certificate %s does not match private key %s: the two files are not a pair (common causes: two CA sets were generated historically, or a backup restored only one of them). Certificates signed this way fail validation on nodes; recover the matching private key, or regenerate a set with identity.NewCA + SaveNew and have all nodes re-enroll", certPath, keyPath)
 	}
 
 	return &CA{Cert: cert, Key: key, CertPEM: certPEM, KeyPEM: keyPEM}, nil
@@ -180,21 +180,21 @@ func LoadCA(certPath, keyPath string) (*CA, error) {
 // 目录 0700、证书 0644、私钥 0600；已存在的目录权限不动（可能是别人的目录）。
 func (ca *CA) SaveNew(certPath, keyPath string) error {
 	if ca == nil || ca.Cert == nil || ca.Key == nil {
-		return errors.New("CA 未初始化（Cert/Key 为空）：请先用 NewCA 或 LoadCA 得到 CA")
+		return errors.New("CA not initialized (Cert/Key empty): first obtain a CA via NewCA or LoadCA")
 	}
 	if certPath == "" || keyPath == "" {
-		return errors.New("CA 的证书路径与私钥路径都不能为空")
+		return errors.New("CA certificate path and private key path must both be non-empty")
 	}
 	if certPath == keyPath {
-		return fmt.Errorf("CA 证书与私钥不能写到同一个文件 %s：证书要 0644 分发、私钥必须 0600 留在本机，混在一起等于把私钥当公开文件发出去", certPath)
+		return fmt.Errorf("CA certificate and private key must not be written to the same file %s: the certificate is distributed as 0644 and the private key must stay 0600 on this machine; mixing them publishes the private key as a public file", certPath)
 	}
 
 	// 先一次性检查两个目标都不存在：任一已存在就整体拒绝，不留下"证书写了、私钥没写"的半套。
 	for _, p := range []string{certPath, keyPath} {
 		if _, err := os.Stat(p); err == nil {
-			return fmt.Errorf("%s 已存在：SaveNew 不覆盖已有 CA（覆盖会让所有已签发证书立即失效、在跑的 agent 集体掉线）。确认要换 CA 请先人工备份并删除该文件，之后所有节点都要重新入网", p)
+			return fmt.Errorf("%s already exists: SaveNew never overwrites an existing CA (overwriting invalidates every issued certificate immediately and takes all running agents offline). To really replace the CA, first back up and delete the file manually; afterwards all nodes must re-enroll", p)
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("检查 %s 是否存在失败: %w", p, err)
+			return fmt.Errorf("failed to check whether %s exists: %w", p, err)
 		}
 	}
 
@@ -205,12 +205,12 @@ func (ca *CA) SaveNew(certPath, keyPath string) error {
 	}
 
 	if err := writeFileExclusive(certPath, ca.CertPEM, fileModeCert); err != nil {
-		return fmt.Errorf("写 CA 证书 %s 失败: %w", certPath, err)
+		return fmt.Errorf("failed to write CA certificate %s: %w", certPath, err)
 	}
 	if err := writeFileExclusive(keyPath, ca.KeyPEM, fileModeKey); err != nil {
 		// 私钥没落盘，留下的证书文件是半套：删掉它，避免下次 SaveNew 被自己刚写的文件拦住。
 		_ = os.Remove(certPath)
-		return fmt.Errorf("写 CA 私钥 %s 失败: %w", keyPath, err)
+		return fmt.Errorf("failed to write CA private key %s: %w", keyPath, err)
 	}
 	return nil
 }
@@ -237,7 +237,7 @@ func (ca *CA) IssueServer(hosts []string, validity time.Duration) (certPEM, keyP
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("生成服务端私钥失败: %w", err)
+		return nil, nil, fmt.Errorf("failed to generate server private key: %w", err)
 	}
 	tmpl, err := ca.newLeafTemplate(hosts[0], validity, x509.ExtKeyUsageServerAuth, &key.PublicKey)
 	if err != nil {
@@ -256,7 +256,7 @@ func (ca *CA) IssueServer(hosts []string, validity time.Duration) (certPEM, keyP
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &key.PublicKey, ca.Key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("签发服务端证书失败（hosts=%v）: %w", hosts, err)
+		return nil, nil, fmt.Errorf("failed to issue server certificate (hosts=%v): %w", hosts, err)
 	}
 	keyPEM, err = EncodeKeyPEM(key)
 	if err != nil {
@@ -296,7 +296,7 @@ func (ca *CA) IssueClient(machineID string, pub crypto.PublicKey, validity time.
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, pub, ca.Key)
 	if err != nil {
-		return nil, fmt.Errorf("签发客户端证书失败（machine-id=%s）: %w", machineID, err)
+		return nil, fmt.Errorf("failed to issue client certificate (machine-id=%s): %w", machineID, err)
 	}
 	return EncodeCertPEM(der), nil
 }
@@ -324,23 +324,23 @@ func (ca *CA) IssueClientFromCSR(csrPEM []byte, validity time.Duration) (certPEM
 
 	block, _ := pem.Decode(csrPEM)
 	if block == nil {
-		return nil, errors.New("CSR 不是合法的 PEM：缺少 -----BEGIN CERTIFICATE REQUEST----- 块（agent 应提交 PEM 文本，而不是 DER 或 base64）")
+		return nil, errors.New("CSR is not valid PEM: missing a -----BEGIN CERTIFICATE REQUEST----- block (the agent must submit PEM text, not DER or base64)")
 	}
 	switch block.Type {
 	case "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST":
 	default:
-		return nil, fmt.Errorf("PEM 块类型是 %q，不是 CSR：identity.IssueClientFromCSR 只接受 CERTIFICATE REQUEST", block.Type)
+		return nil, fmt.Errorf("PEM block type is %q, not a CSR: identity.IssueClientFromCSR only accepts CERTIFICATE REQUEST", block.Type)
 	}
 	csr, err := x509.ParseCertificateRequest(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("解析 CSR 失败: %w", err)
+		return nil, fmt.Errorf("failed to parse CSR: %w", err)
 	}
 	if err := csr.CheckSignature(); err != nil {
-		return nil, fmt.Errorf("CSR 自签名校验失败: %w（CSR 必须由它自己携带的公钥对应的私钥签名，否则等于任何人都能替别人申请证书）", err)
+		return nil, fmt.Errorf("CSR self-signature check failed: %w (the CSR must be signed by the private key matching its own public key, otherwise anyone could request certificates on behalf of others)", err)
 	}
 	machineID, err := MachineIDFromCSR(csr)
 	if err != nil {
-		return nil, fmt.Errorf("CSR 不能作为节点续期请求: %w", err)
+		return nil, fmt.Errorf("CSR cannot be used as a node renewal request: %w", err)
 	}
 	if err := checkLeafPublicKey(csr.PublicKey); err != nil {
 		return nil, err
@@ -362,7 +362,7 @@ func (ca *CA) IssueClientFromCSR(csrPEM []byte, validity time.Duration) (certPEM
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, csr.PublicKey, ca.Key)
 	if err != nil {
-		return nil, fmt.Errorf("签发 CSR 对应的客户端证书失败（machine-id=%s）: %w", machineID, err)
+		return nil, fmt.Errorf("failed to issue client certificate for the CSR (machine-id=%s): %w", machineID, err)
 	}
 	return EncodeCertPEM(der), nil
 }
@@ -383,7 +383,7 @@ func (ca *CA) IssueClientFromCSR(csrPEM []byte, validity time.Duration) (certPEM
 func Fingerprint(certPEM []byte) (string, error) {
 	fp, err := nodefacts.FingerprintFromCertPEM(certPEM)
 	if err != nil {
-		return "", fmt.Errorf("计算证书指纹失败: %w", err)
+		return "", fmt.Errorf("failed to compute certificate fingerprint: %w", err)
 	}
 	return fp, nil
 }
@@ -399,11 +399,11 @@ func EncodeCertPEM(der []byte) []byte {
 // 出问题时 `openssl ec -in` 能直接读；解析侧两种都接受（见 ParseKeyPEM）。
 func EncodeKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
 	if key == nil {
-		return nil, errors.New("私钥为 nil：无法编码成 PEM")
+		return nil, errors.New("private key is nil: cannot encode as PEM")
 	}
 	der, err := x509.MarshalECPrivateKey(key)
 	if err != nil {
-		return nil, fmt.Errorf("序列化 ECDSA 私钥失败: %w", err)
+		return nil, fmt.Errorf("failed to serialize ECDSA private key: %w", err)
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), nil
 }
@@ -415,34 +415,34 @@ func EncodeKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) {
 func ParseKeyPEM(keyPEM []byte) (*ecdsa.PrivateKey, error) {
 	block, _ := pem.Decode(keyPEM)
 	if block == nil {
-		return nil, errors.New("不是合法的 PEM 私钥：缺少 EC PRIVATE KEY / PRIVATE KEY 块")
+		return nil, errors.New("not a valid PEM private key: missing an EC PRIVATE KEY / PRIVATE KEY block")
 	}
 	switch block.Type {
 	case "EC PRIVATE KEY":
 		key, err := x509.ParseECPrivateKey(block.Bytes)
 		if err != nil {
-			return nil, fmt.Errorf("解析 EC PRIVATE KEY 失败: %w", err)
+			return nil, fmt.Errorf("failed to parse EC PRIVATE KEY: %w", err)
 		}
 		return key, nil
 	case "PRIVATE KEY":
 		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 		if err != nil {
-			return nil, fmt.Errorf("解析 PKCS#8 私钥失败: %w", err)
+			return nil, fmt.Errorf("failed to parse PKCS#8 private key: %w", err)
 		}
 		key, ok := parsed.(*ecdsa.PrivateKey)
 		if !ok {
-			return nil, fmt.Errorf("私钥类型是 %T，不是 ECDSA：本仓库的 CA 与叶子都用 P-256", parsed)
+			return nil, fmt.Errorf("private key type is %T, not ECDSA: this repository uses P-256 for both CA and leaves", parsed)
 		}
 		return key, nil
 	default:
-		return nil, fmt.Errorf("PEM 块类型是 %q，不是 ECDSA 私钥：只接受 EC PRIVATE KEY 或 PRIVATE KEY（RSA 私钥请用别的工具）", block.Type)
+		return nil, fmt.Errorf("PEM block type is %q, not an ECDSA private key: only EC PRIVATE KEY or PRIVATE KEY is accepted (use another tool for RSA keys)", block.Type)
 	}
 }
 
 // ready 检查 CA 可用。放在一处是为了让每个签发入口的失败方式一致。
 func (ca *CA) ready() error {
 	if ca == nil || ca.Cert == nil || ca.Key == nil {
-		return errors.New("CA 未初始化（Cert/Key 为空）：请先用 NewCA 生成或 LoadCA 加载")
+		return errors.New("CA not initialized (Cert/Key empty): first generate one with NewCA or load one with LoadCA")
 	}
 	return nil
 }
@@ -454,7 +454,7 @@ func (ca *CA) ready() error {
 func (ca *CA) newLeafTemplate(cn string, validity time.Duration, eku x509.ExtKeyUsage, pub crypto.PublicKey) (*x509.Certificate, error) {
 	serial, err := newSerialNumber()
 	if err != nil {
-		return nil, fmt.Errorf("生成序列号失败: %w", err)
+		return nil, fmt.Errorf("failed to generate serial number: %w", err)
 	}
 	// KeyUsage 按密钥类型给：ECDSA 只需要 DigitalSignature（TLS 1.3 的签名用途）；
 	// 只有 RSA 才需要 KeyEncipherment，写进 ECDSA 证书属于无效声明。
@@ -481,7 +481,7 @@ func (ca *CA) newLeafTemplate(cn string, validity time.Duration, eku x509.ExtKey
 // 自己设置的短周期生效了（例如想试 1 小时的证书，却拿到 1 年）。
 func checkValidity(validity time.Duration) error {
 	if validity <= 0 {
-		return fmt.Errorf("有效期 %v 不是正数：签发时必须显式给出有效期（叶子证书的契约值是 identity.DefaultLeafValidity = %v）", validity, DefaultLeafValidity)
+		return fmt.Errorf("validity %v is not positive: an explicit validity must be given when issuing (the contract value for leaf certificates is identity.DefaultLeafValidity = %v)", validity, DefaultLeafValidity)
 	}
 	return nil
 }
@@ -497,7 +497,7 @@ func cleanHosts(hosts []string) ([]string, error) {
 		// "192.0.2.10:27443" 看起来"更具体"，但 SAN 里放地址/域名，端口由监听配置决定；
 		// 带上端口会让 VerifyHostname 一律失败，而错误信息只说"证书对不上"。
 		if _, _, err := net.SplitHostPort(h); err == nil {
-			return nil, fmt.Errorf("hosts 里的 %q 带了端口：SAN 只写地址或域名（端口由 hub 的监听配置决定），请去掉 :端口 后重试", h)
+			return nil, fmt.Errorf("%q in hosts includes a port: SAN holds only addresses or domain names (the port is set by the hub listen config); remove the :port and retry", h)
 		}
 		// [::1] 这种不带端口的 IPv6 字面量：去掉方括号才能被 net.ParseIP 认出来。
 		if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
@@ -506,7 +506,7 @@ func cleanHosts(hosts []string) ([]string, error) {
 		out = append(out, h)
 	}
 	if len(out) == 0 {
-		return nil, errors.New("hosts 为空：服务端证书的 SAN 是 agent 校验 hub 身份的唯一依据，空 SAN 的证书在 TLS 校验里一律被拒。请传入节点实际连接的地址，例如 []string{\"192.0.2.10\"}")
+		return nil, errors.New("hosts is empty: the server certificate SAN is the only basis for the agent to verify the hub identity, and a certificate with an empty SAN is always rejected in TLS validation. Pass the address nodes actually connect to, e.g. []string{\"192.0.2.10\"}")
 	}
 	return out, nil
 }
@@ -518,11 +518,11 @@ func cleanHosts(hosts []string) ([]string, error) {
 func checkLeafPublicKey(pub crypto.PublicKey) error {
 	switch pub.(type) {
 	case nil:
-		return errors.New("公钥为 nil：签发证书需要一个真实的公钥（agent 先本地生成私钥，只把公钥送出来）")
+		return errors.New("public key is nil: issuing a certificate needs a real public key (the agent generates its private key locally and sends only the public key)")
 	case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey:
 		return nil
 	default:
-		return fmt.Errorf("不支持的公钥类型 %T：x509.CreateCertificate 只接受 ECDSA / RSA / Ed25519 公钥（注意传值而不是指针的场合）", pub)
+		return fmt.Errorf("unsupported public key type %T: x509.CreateCertificate only accepts ECDSA / RSA / Ed25519 public keys (note: pass values, not pointers, where applicable)", pub)
 	}
 }
 
@@ -534,7 +534,7 @@ func checkLeafPublicKey(pub crypto.PublicKey) error {
 func parseIdentityURI(uri string) (*url.URL, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, fmt.Errorf("解析身份 URI %q 失败: %w", uri, err)
+		return nil, fmt.Errorf("failed to parse identity URI %q: %w", uri, err)
 	}
 	return u, nil
 }
@@ -547,7 +547,7 @@ func newSerialNumber() (*big.Int, error) {
 	limit := new(big.Int).Lsh(big.NewInt(1), 128)
 	serial, err := rand.Int(rand.Reader, limit)
 	if err != nil {
-		return nil, fmt.Errorf("生成随机序列号失败: %w", err)
+		return nil, fmt.Errorf("failed to generate random serial number: %w", err)
 	}
 	// 概率极小，但序列号 0 与负数在部分实现里被当作异常值，直接换成 1 更省事。
 	if serial.Sign() == 0 {
@@ -567,13 +567,13 @@ func ensureDir(dir string) error {
 	if _, err := os.Stat(dir); err == nil {
 		return nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("检查目录 %s 失败: %w", dir, err)
+		return fmt.Errorf("failed to check directory %s: %w", dir, err)
 	}
 	if err := os.MkdirAll(dir, fileModeDir); err != nil {
-		return fmt.Errorf("创建目录 %s 失败: %w", dir, err)
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 	if err := os.Chmod(dir, fileModeDir); err != nil {
-		return fmt.Errorf("设置目录 %s 权限为 0700 失败: %w", dir, err)
+		return fmt.Errorf("failed to set directory %s mode to 0700: %w", dir, err)
 	}
 	return nil
 }
@@ -616,20 +616,20 @@ func writeFileExclusive(path string, data []byte, mode fs.FileMode) error {
 // 只有面向人的措辞不同（CA 与叶子证书换掉后的后果不一样）。
 func SaveCertKey(certPath, keyPath string, certPEM, keyPEM []byte) error {
 	if certPath == "" || keyPath == "" {
-		return errors.New("证书路径与私钥路径都不能为空")
+		return errors.New("certificate path and private key path must both be non-empty")
 	}
 	if certPath == keyPath {
-		return fmt.Errorf("证书与私钥不能写到同一个文件 %s：证书要 0644 分发、私钥必须 0600 留在本机", certPath)
+		return fmt.Errorf("certificate and private key must not be written to the same file %s: the certificate is distributed as 0644 and the private key must stay 0600 on this machine", certPath)
 	}
 	if len(certPEM) == 0 || len(keyPEM) == 0 {
-		return errors.New("证书或私钥内容为空：不写空文件（空证书会让 agent 在握手时报一句看不懂的错）")
+		return errors.New("certificate or private key content is empty: not writing empty files (an empty certificate makes the agent fail the handshake with an unhelpful error)")
 	}
 	for _, p := range []string{certPath, keyPath} {
 		if _, err := os.Stat(p); err == nil {
-			return fmt.Errorf("%s 已存在：不覆盖已有证书。更换 hub 服务端证书需要重新执行 `nodeferry ca init`（先人工删除旧文件），"+
-				"已入网的 agent 用同一个 CA 签发的旧证书仍可继续使用", p)
+			return fmt.Errorf("%s already exists: not overwriting the existing certificate. Replacing the hub server certificate requires rerunning `nodeferry ca init` (delete the old file manually first), "+
+				"already-enrolled agents using old certificates signed by the same CA can keep working", p)
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("检查 %s 是否存在失败: %w", p, err)
+			return fmt.Errorf("failed to check whether %s exists: %w", p, err)
 		}
 	}
 	for _, dir := range []string{filepath.Dir(certPath), filepath.Dir(keyPath)} {
@@ -638,12 +638,12 @@ func SaveCertKey(certPath, keyPath string, certPEM, keyPEM []byte) error {
 		}
 	}
 	if err := writeFileExclusive(certPath, certPEM, fileModeCert); err != nil {
-		return fmt.Errorf("写证书 %s 失败: %w", certPath, err)
+		return fmt.Errorf("failed to write certificate %s: %w", certPath, err)
 	}
 	if err := writeFileExclusive(keyPath, keyPEM, fileModeKey); err != nil {
 		// 私钥没落盘，留下的证书是半套：删掉它，避免下次被自己刚写的文件拦住。
 		_ = os.Remove(certPath)
-		return fmt.Errorf("写私钥 %s 失败: %w", keyPath, err)
+		return fmt.Errorf("failed to write private key %s: %w", keyPath, err)
 	}
 	return nil
 }

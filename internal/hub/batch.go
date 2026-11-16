@@ -112,7 +112,7 @@ func (s *Server) DispatchTask(ctx context.Context, t Task) (res TaskResult) {
 		if vr, ok := value.(contract.VerifyResult); ok {
 			if failed := failedVerifyChecks(vr.Checks); len(failed) > 0 {
 				res.State = contract.StateFailed
-				res.Reason = "验收未通过：" + strings.Join(failed, "；")
+				res.Reason = "acceptance did not pass: " + strings.Join(failed, "; ")
 			}
 		}
 	}

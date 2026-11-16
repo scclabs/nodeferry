@@ -124,7 +124,7 @@ func (c Cluster) validate() error {
 func (r *Registry) Get(name string) (Cluster, error) {
 	c, ok := r.clusters[name]
 	if !ok {
-		return Cluster{}, fmt.Errorf("未知集群 %q（可用: %s）", name, strings.Join(r.order, ", "))
+		return Cluster{}, fmt.Errorf("unknown cluster %q (available: %s)", name, strings.Join(r.order, ", "))
 	}
 	return c, nil
 }

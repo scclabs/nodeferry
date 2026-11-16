@@ -255,7 +255,7 @@ func TestUnregisteredTargetClusterIsRejectedAtSubmit(t *testing.T) {
 	if resp.GetAccepted() != 0 || resp.GetBatchId() != "" {
 		t.Fatalf("目标集群不在注册表里时应当整批拒绝: %+v", resp)
 	}
-	if !contains(resp.GetSkipped()[0].GetReason(), "不在注册表里") {
+	if !contains(resp.GetSkipped()[0].GetReason(), "unknown cluster") {
 		t.Fatalf("拒绝原因要指向注册表: %q", resp.GetSkipped()[0].GetReason())
 	}
 	if len(f.srv.batches.list()) != 0 {

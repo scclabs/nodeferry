@@ -95,7 +95,7 @@ func TestMovableUnknownWhenInferredSourceHasNoRegistration(t *testing.T) {
 		t.Fatalf("可迁移 = %q（%s），期望 unknown", movable, reason)
 	}
 	// 理由要能照做：点明矛盾（源集群里没有登记）、给出采集时刻与下一步。
-	for _, want := range []string{"没有这台机器的 Node 登记", "身份摘要采集于", testName} {
+	for _, want := range []string{"has no Node record for this machine", "identity summary", testName} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("原因里应当含 %q，实际 %q", want, reason)
 		}
@@ -118,7 +118,7 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 				// 改的是 sessions 持有的那一份（视图算 Online 时用的是它）。
 				f.srv.sessions.offlineAfter = -time.Second
 			},
-			want: MovableNo, inReason: "不在线",
+			want: MovableNo, inReason: "offline",
 		},
 		{
 			name: "在线但还没有动作流",
@@ -126,7 +126,7 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 				f.srv.sessions.hello(testMachineID, testName, "", "0.0.0-test", f.member(nil))
 				f.srv.sessions.heartbeat(testMachineID)
 			},
-			want: MovableNo, inReason: "动作流",
+			want: MovableNo, inReason: "action stream",
 		},
 		{
 			name: "归属认不出（老 agent 没上报身份）",
@@ -135,21 +135,21 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 				f.srv.sessions.heartbeat(testMachineID)
 				f.srv.sessions.attachChannel(testMachineID, contract.NewGRPCChannel(nil, "b-placeholder"))
 			},
-			want: MovableNo, inReason: "未知",
+			want: MovableNo, inReason: "unknown",
 		},
 		{
 			name: "身份不齐（join 半途）",
 			setup: func(t *testing.T, f *fixture) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.ClientCertCN = "" })
 			},
-			want: MovableNo, inReason: "身份不齐",
+			want: MovableNo, inReason: "identity incomplete",
 		},
 		{
 			name: "搬家中（窗口里）",
 			setup: func(t *testing.T, f *fixture) {
 				f.onlineWithIdentity(t, func(id *nodefacts.Identity) { id.JoinSpecPresent = true })
 			},
-			want: MovableNo, inReason: "搬家中",
+			want: MovableNo, inReason: "migrating",
 		},
 		{
 			name: "位置不明（认不出的 CA）",
@@ -158,7 +158,7 @@ func TestMovableNoForEveryBlocker(t *testing.T) {
 					id.CAFingerprint = strings.Repeat("f", 64)
 				})
 			},
-			want: MovableNo, inReason: "待人工确认",
+			want: MovableNo, inReason: "pending confirmation",
 		},
 	}
 
@@ -206,8 +206,8 @@ func TestMovableUnknownWhenCriterionUnreadable(t *testing.T) {
 			if movable != MovableUnknown {
 				t.Fatalf("判据读不到时可迁移 = %q（%s），必须是 unknown——判据读不到不能当通过", movable, reason)
 			}
-			if !strings.Contains(reason, "读不到") {
-				t.Errorf("unknown 的原因要说清\"读不到\"，实际 %q", reason)
+			if !strings.Contains(reason, "unreadable") {
+				t.Errorf("unknown 的原因要说清 unreadable，实际 %q", reason)
 			}
 		})
 	}
@@ -249,8 +249,8 @@ func TestMovableNoWhenAlreadyInRunningBatch(t *testing.T) {
 	if movable != MovableNo {
 		t.Fatalf("已在跑的批次里可迁移 = %q（%s），期望 no", movable, reason)
 	}
-	if !strings.Contains(reason, "批次") {
-		t.Errorf("原因里应当点明批次占用，实际 %q", reason)
+	if !strings.Contains(reason, "batch") {
+		t.Errorf("原因里应当点明 batch 占用，实际 %q", reason)
 	}
 }
 

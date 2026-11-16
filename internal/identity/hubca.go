@@ -29,7 +29,7 @@ func (f CAFiles) Paths() []string { return []string{f.CACert, f.CAKey, f.ServerC
 //
 // 单独一个哨兵错误是为了让 `hub init` 能把"重跑"与"出错"分开：复用是正常路径（幂等），
 // 而任何别的错误都要停下来让人看。
-var ErrCAExists = errors.New("hub 的 CA 与服务端证书已存在")
+var ErrCAExists = errors.New("the hub CA and server certificate already exist")
 
 // InitHubCA 生成四件套，返回 CA 指纹（agent 的信任锚）。
 //
@@ -48,16 +48,16 @@ func InitHubCA(files CAFiles, cn string, hosts []string) (fingerprint string, er
 		case os.IsNotExist(statErr):
 			// 缺一个就是缺一个，继续数
 		default:
-			return "", fmt.Errorf("检查 %s 是否存在失败: %w", p, statErr)
+			return "", fmt.Errorf("check whether %s exists failed: %w", p, statErr)
 		}
 	}
 	switch {
 	case present == 4:
 		return "", ErrCAExists
 	case present > 0:
-		return "", fmt.Errorf("证书四件套只存在一部分（%d/%d）：`ca init` 既不覆盖已有证书，也不补半套——"+
-			"CA 换了而服务端证书还是旧的，会让所有 agent 连不上，而现象离原因很远。"+
-			"要重来请先人工备份并删掉这四个文件：%v", present, len(files.Paths()), files.Paths())
+		return "", fmt.Errorf("only part of the four-file certificate set exists (%d/%d): `ca init` neither overwrites existing certificates nor fills in a partial set; "+
+			"if the CA is replaced while the server certificate is still the old one, every agent loses connectivity, and the symptom is far from the cause. "+
+			"to start over, first back up and delete these four files manually: %v", present, len(files.Paths()), files.Paths())
 	}
 
 	ca, err := NewCA(cn)
@@ -89,18 +89,18 @@ func VerifyHubCA(files CAFiles) error {
 	}
 	serverPEM, err := os.ReadFile(files.ServerCert)
 	if err != nil {
-		return fmt.Errorf("读服务端证书 %s: %w", files.ServerCert, err)
+		return fmt.Errorf("read server certificate %s: %w", files.ServerCert, err)
 	}
 	leaf, err := ParseCertPEM(serverPEM)
 	if err != nil {
-		return fmt.Errorf("解析服务端证书 %s: %w", files.ServerCert, err)
+		return fmt.Errorf("parse server certificate %s: %w", files.ServerCert, err)
 	}
 	if err := leaf.CheckSignatureFrom(ca.Cert); err != nil {
-		return fmt.Errorf("服务端证书 %s 不是由 %s 签发的（换过 CA 或搬错了文件）: %w",
+		return fmt.Errorf("server certificate %s was not issued by %s (the CA was replaced or the wrong file was moved): %w",
 			files.ServerCert, files.CACert, err)
 	}
 	if _, err := tls.LoadX509KeyPair(files.ServerCert, files.ServerKey); err != nil {
-		return fmt.Errorf("服务端证书与私钥不是一对（%s / %s）: %w", files.ServerCert, files.ServerKey, err)
+		return fmt.Errorf("server certificate and private key do not match (%s / %s): %w", files.ServerCert, files.ServerKey, err)
 	}
 	return nil
 }
@@ -112,11 +112,11 @@ func VerifyHubCA(files CAFiles) error {
 func CAFingerprintFile(path string) (string, error) {
 	pem, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("读 CA 证书 %s: %w", path, err)
+		return "", fmt.Errorf("read CA certificate %s: %w", path, err)
 	}
 	fp, err := Fingerprint(pem)
 	if err != nil {
-		return "", fmt.Errorf("算 %s 的指纹: %w", path, err)
+		return "", fmt.Errorf("compute fingerprint of %s: %w", path, err)
 	}
 	return fp, nil
 }

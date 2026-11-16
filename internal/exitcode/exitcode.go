@@ -39,22 +39,22 @@ const (
 	NodeUnreachable = 5
 )
 
-// Text 返回该码的一句话说明（进日志、`--help`、以及"exitCode 是几"的提示）。
-// 未知码返回空串：调用方据此决定是"照抄说明"还是"原样报数字"。
+// Text returns a one-line description of the code (for logs, `--help`, and the "exitCode is N" hint).
+// An unknown code returns an empty string: callers use that to decide between "quote the description" and "print the bare number".
 func Text(code int) string {
 	switch code {
 	case OK:
-		return "全部执行成功"
+		return "all nodes succeeded"
 	case Failure:
-		return "真实失败（有节点/批次执行失败，或配置非法）"
+		return "real failure (a node or batch failed to execute, or the configuration is invalid)"
 	case Usage:
-		return "用法错误（参数或标志写错，什么都没做）"
+		return "usage error (wrong argument or flag; nothing was done)"
 	case NotRun:
-		return "本次未执行（跳过）：批次锁争用、整批被就绪核对拒绝，或全部节点被跳过（冷却/熔断）"
+		return "not run (skipped): batch lock contention, the whole batch was rejected by the readiness check, or all nodes were skipped (cooldown/circuit breaker)"
 	case HubUnreachable:
-		return "连不上 hub（hub 未启动或未监听提交 socket）：什么都没做"
+		return "cannot reach hub (hub is not running or is not listening on the submit socket): nothing was done"
 	case NodeUnreachable:
-		return "连不上节点（SSH 连接或认证失败）：这台机器没有被碰过，重跑即可"
+		return "cannot reach node (SSH connection or authentication failed): this machine was not touched; rerun is safe"
 	default:
 		return ""
 	}
@@ -84,7 +84,7 @@ func (e *Error) Unwrap() error { return e.Err }
 // Wrap 给错误打上退出码。code 非法属于编程错误，直接 panic——退出码是契约，不接受"随手写个 9"。
 func Wrap(code int, err error) error {
 	if !Known(code) {
-		panic(fmt.Sprintf("exitcode.Wrap: 未定义的退出码 %d（新增码必须先写进 docs/refactor/contract-cli-errors.md）", code))
+		panic(fmt.Sprintf("exitcode.Wrap: undefined exit code %d (a new code must first be written into docs/refactor/contract-cli-errors.md)", code))
 	}
 	if err == nil {
 		return &Error{Code: code}

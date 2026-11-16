@@ -54,11 +54,11 @@ func TestNotRunIsNotFailure(t *testing.T) {
 	if NotRun == Failure {
 		t.Fatal("「未执行」与「真实失败」必须是两个码：否则告警侧分不出'没跑'与'跑坏了'")
 	}
-	if !strings.Contains(Text(NotRun), "未执行") {
-		t.Errorf("退出码 3 的说明应当点明「未执行」，实际 %q", Text(NotRun))
+	if !strings.Contains(Text(NotRun), "not run") {
+		t.Errorf("exit code 3 description should say \"not run\", got %q", Text(NotRun))
 	}
 	if !strings.Contains(Text(HubUnreachable), "hub") {
-		t.Errorf("退出码 4 的说明应当点明 hub，实际 %q", Text(HubUnreachable))
+		t.Errorf("exit code 4 description should name the hub, got %q", Text(HubUnreachable))
 	}
 }
 

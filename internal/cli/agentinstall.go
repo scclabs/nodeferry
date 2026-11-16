@@ -38,32 +38,32 @@ func (a *App) newAgentInstallCmd() *cobra.Command {
 		sshKey     string
 	)
 	cmd := &cobra.Command{
-		Use:   "install (--node <机器> | --from-file <清单>)",
-		Short: "把节点装好并接入（推二进制 → 登记 → 投放凭据 → 装单元 → 自检）",
-		Long: `把节点装好并接入，节点侧不需要任何手工步骤。
+		Use:   "install (--node <machine> | --from-file <list>)",
+		Short: "install and enroll nodes (push binary → register → deliver credentials → install unit → self-check)",
+		Long: `Install and enroll nodes; no manual step is needed on the node side.
 
-执行机形态（默认）按四轮做，顺序由两条硬约束决定：
-  1. 逐台推二进制、校验 sha256，并让节点报出它自己的 machine-id 与现状；
-  2. 把这批 machine-id **一次性**登记进 nodeferry.yaml 的 identity.enrolled，然后**重启一次 hub**
-     （hub 没有配置热重载：不重启，刚登记的机器入网会被拒）；
-  3. 逐台取/签入网凭据（已存在则沿用，不重发）；
-  4. 逐台把凭据经 stdin 交给节点上的那一份二进制，由它在本机完成写入：装二进制、
-     落 agent.yaml 与凭据（0600）、装 systemd 单元、跑一次 agent run --once 自检、起服务。
+The exec-host form (default) runs in four rounds; the order is set by two hard constraints:
+  1. Push the binary to each node, verify sha256, and have the node report its own machine-id and current state;
+  2. Register this batch of machine-ids **at once** in identity.enrolled in nodeferry.yaml, then **restart the hub once**
+     (the hub has no live config reload: without a restart, newly registered machines will be refused on enrollment);
+  3. Fetch or issue enrollment credentials per node (reuse if present, do not resend);
+  4. Pass the credentials to the node's binary per node over stdin; it writes locally: install the binary,
+     place agent.yaml and credentials (0600), install the systemd unit, run an agent run --once self-check, and start the service.
 
-一台失败不停：其余照做，末尾汇总。幂等：重跑逐项报"已是最新"，不重写文件、不重启服务、
-不重发凭据（名单里已有的条目也不会触发重启）。
+One failure does not stop the rest: the others proceed and a summary is printed at the end. Idempotent: rerunning reports "already latest" per item, does not rewrite files, restart services,
+or resend credentials (entries already in the roster do not trigger a restart).
 
-节点本机形态：--local 由执行机经 SSH 调用（凭据从 stdin 进来，stdout 只输出给执行机读的
-machineId/installed/enrolled/unit 四个键值行），用于排障时手工复现同一条路径。
+Node-local form: --local is invoked by the exec host over SSH (credentials come in on stdin, stdout prints only the
+machineId/installed/enrolled/unit key-value lines read by the exec host); used to reproduce the same path by hand when troubleshooting.
 
-退出码：0 成功（含"已是最新"）；1 有节点在执行时失败；2 用法错；4 连不上 hub；
-5 有节点连不上（SSH 不可达，那台机器没有被碰过，修好后重跑即可）。
+Exit codes: 0 success (including "already latest"); 1 some node failed while running; 2 usage error; 4 cannot reach hub;
+5 some nodes unreachable (SSH failed; that machine was not touched; rerun after fixing).
 
-示例：
+Examples:
   nodeferry agent install --node cn-192-168-3-50
   nodeferry agent install --from-file gpu-nodes.txt
   nodeferry agent install --from-file gpu-nodes.txt --dry-run
-  cat enroll.yaml | nodeferry agent install --local      # 在节点上（排障）`,
+  cat enroll.yaml | nodeferry agent install --local      # on the node (troubleshooting)`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if local {
@@ -87,31 +87,31 @@ machineId/installed/enrolled/unit 四个键值行），用于排障时手工复�
 		},
 	}
 	cmd.Flags().StringArrayVar(&nodes, "node", nil,
-		"目标节点：主机名或 IP（可重复；DNS 与 ~/.ssh/config 的别名都可用）")
+		"target node: hostname or IP (repeatable; DNS and ~/.ssh/config aliases work)")
 	cmd.Flags().StringVar(&fromFile, "from-file", "",
-		"节点清单文件（每行一台，# 注释）：与 nodes --plain 的输出同格式，可直接喂")
+		"node list file (one node per line, # comments): same format as nodes --plain output")
 	cmd.Flags().BoolVar(&local, "local", false,
-		"节点本机形态（由执行机经 SSH 调用）：从 stdin 读入网凭据，在本机完成安装")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只打印计划，不碰任何一台节点、不写任何文件")
+		"node-local mode (invoked by the exec host over SSH): read enrollment credentials from stdin and install locally")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the plan only; touch no node and write no file")
 	cmd.Flags().StringVar(&reportFile, "report", "",
-		"机器可读报告写成 JSON 到该文件；给 - 则写 stdout（此时人读输出改走 stderr）")
-	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH 用户（默认 root）")
-	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH 端口（默认交给 ssh 自己决定，即 22 或 ~/.ssh/config）")
-	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH 私钥路径（默认交给 ssh agent 与 ~/.ssh/config）")
+		"write the machine-readable report as JSON to this file; - writes to stdout (human output then goes to stderr)")
+	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH user (default root)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH port (default left to ssh itself: 22 or ~/.ssh/config)")
+	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH private key path (default left to the ssh agent and ~/.ssh/config)")
 	return cmd
 }
 
 // installTargets 把 --node / --from-file 合成一份目标清单。
 func installTargets(nodes []string, fromFile string) ([]string, error) {
 	if len(nodes) > 0 && fromFile != "" {
-		return nil, usagef("--node 与 --from-file 只能二选一：少量机器用 --node（可重复），成批用 --from-file <文件>")
+		return nil, usagef("--node and --from-file are mutually exclusive: use --node (repeatable) for a few machines, --from-file <file> for a batch")
 	}
 	if fromFile != "" {
 		// 与 move --nodes 用同一个解析器：清单格式只该有一处实现（每行一台、# 注释）。
 		return readNodeList(fromFile)
 	}
 	if len(nodes) == 0 {
-		return nil, usagef("要装哪台？给 --node <机器>（可重复）或 --from-file <清单>")
+		return nil, usagef("which machine to install? give --node <machine> (repeatable) or --from-file <list>")
 	}
 	return nodes, nil
 }
@@ -120,22 +120,22 @@ func installTargets(nodes []string, fromFile string) ([]string, error) {
 func (a *App) runAgentInstallLocal(ctx context.Context, cmd *cobra.Command, dryRun bool,
 	nodes []string, fromFile, reportFile, sshUser, sshKey string) error {
 	if len(nodes) > 0 || fromFile != "" {
-		return usagef("--local 是节点本机形态：不接受 --node / --from-file（那是执行机上的用法）")
+		return usagef("--local is node-local mode: it does not accept --node / --from-file (those are exec-host options)")
 	}
 	if reportFile != "" {
-		return usagef("--local 没有 --report：它的 stdout 就是给执行机读的 machineId/installed/enrolled/unit 四行（真装一次还会多一行 changed），" +
-			"写报告会污染这份协议（执行机侧的 --report 才是给人读的汇总）")
+		return usagef("--local has no --report: its stdout is the machineId/installed/enrolled/unit lines read by the exec host (a real install adds one changed line), " +
+			"writing a report would pollute this protocol (--report on the exec host is the human-readable summary)")
 	}
 	if sshUser != "" || sshKey != "" || cmd.Flags().Changed("ssh-port") {
-		return usagef("--local 不涉及 SSH：它就跑在节点本机上（--ssh-* 只属于执行机形态）")
+		return usagef("--local does not use SSH: it runs on the node itself (--ssh-* belongs only to exec-host mode)")
 	}
 	token, err := io.ReadAll(a.In)
 	if err != nil {
-		return fmt.Errorf("读 stdin（入网凭据）失败: %w", err)
+		return fmt.Errorf("failed to read stdin (enrollment credentials): %w", err)
 	}
 	if !dryRun && len(token) == 0 {
-		return usagef("节点本机形态需要入网凭据从 stdin 送进来（执行机上的 `agent install --node` 就是这么做的）；" +
-			"手工跑时用 `cat ~/.nodeferry/enroll.yaml | nodeferry agent install --local`")
+		return usagef("node-local mode needs enrollment credentials piped in on stdin (this is how `agent install --node` on the exec host does it); " +
+			"when run by hand, use `cat ~/.nodeferry/enroll.yaml | nodeferry agent install --local`")
 	}
 	res, err := lifecycle.AgentInstallLocal(ctx, lifecycle.LocalOptions{
 		Token:  token,
@@ -184,13 +184,13 @@ func installErr(res *lifecycle.InstallResult, err error) error {
 	}
 	switch {
 	case failed:
-		return fmt.Errorf("%s：有节点在节点上执行失败（明细见上面的逐台输出与 --report）", res.Target)
+		return fmt.Errorf("%s: some nodes failed while running on the node (see the per-node output above and --report)", res.Target)
 	case res.Unreachable():
 		return exitcode.Wrap(exitcode.NodeUnreachable,
-			fmt.Errorf("有节点连不上（SSH 不可达）：那些机器没有被碰过，修好网络或凭据后重跑同一条命令即可"))
+			fmt.Errorf("some nodes are unreachable (SSH failed): those machines were not touched; fix the network or credentials and rerun the same command"))
 	case hubDown:
 		return exitcode.Wrap(exitcode.HubUnreachable,
-			fmt.Errorf("hub 重启后提交面没回来：本次没有节点开始安装。先看 hub（进程与监听），修好后重跑同一条命令即可"))
+			fmt.Errorf("the submit surface did not come back after the hub restart: no node started installing. First check the hub (process and listener), then rerun the same command"))
 	}
 	return nil
 }
@@ -199,32 +199,32 @@ func installErr(res *lifecycle.InstallResult, err error) error {
 func (a *App) printAgentInstall(out io.Writer, res *lifecycle.InstallResult, err error) {
 	if res == nil {
 		if err != nil {
-			fmt.Fprintf(out, "安装未开始：%v\n", err)
+			fmt.Fprintf(out, "install did not start: %v\n", err)
 		}
 		return
 	}
 	if res.DryRun {
-		fmt.Fprintf(out, "节点安装计划（dry-run：没有碰任何一台节点）\n")
-		fmt.Fprintf(out, "  目标：%d 台（%s）\n", len(res.Nodes), joinOr(hostsOf(res), "（无）"))
+		fmt.Fprintf(out, "node install plan (dry-run: no node was touched)\n")
+		fmt.Fprintf(out, "  targets: %d (%s)\n", len(res.Nodes), joinOr(hostsOf(res), "(none)"))
 		for _, s := range res.Nodes[0].Steps {
 			fmt.Fprintf(out, "  [%s] %s：%s\n", stepMark(s.State), s.Name, s.Reason)
 		}
-		fmt.Fprintf(out, "去掉 --dry-run 即可执行。\n")
+		fmt.Fprintf(out, "remove --dry-run to execute.\n")
 		return
 	}
 
 	ok, failed, unreachable := 0, 0, 0
-	fmt.Fprintf(out, "节点安装（执行机 %s）\n", res.Target)
+	fmt.Fprintf(out, "node install (exec host %s)\n", res.Target)
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		switch {
 		case n.Err == nil:
 			ok++
-			fmt.Fprintf(out, "  [ok  ] %s  machine-id %s  已入网 %v  服务 %s%s\n",
+			fmt.Fprintf(out, "  [ok  ] %s  machine-id %s  enrolled %v  service %s%s\n",
 				n.Host, shortID(n.MachineID), n.Enrolled, orDash(n.Service), changedWord(n.Changed))
 		case n.Unreachable:
 			unreachable++
-			fmt.Fprintf(out, "  [skip] %s  连不上（这台没有被碰过）：%v\n", n.Host, n.Err)
+			fmt.Fprintf(out, "  [skip] %s  unreachable (this machine was not touched): %v\n", n.Host, n.Err)
 		default:
 			failed++
 			fmt.Fprintf(out, "  [fail] %s：%v\n", n.Host, n.Err)
@@ -237,15 +237,15 @@ func (a *App) printAgentInstall(out io.Writer, res *lifecycle.InstallResult, err
 	}
 	switch {
 	case res.RegistryChanged && res.HubRestarted:
-		fmt.Fprintf(out, "  名单：登记了新的 machine-id → 已重启一次 hub（让它重新读配置）\n")
+		fmt.Fprintf(out, "  roster: registered new machine-ids → hub restarted once (so it reloads config)\n")
 	case res.RegistryChanged:
-		fmt.Fprintf(out, "  名单：登记了新的 machine-id；本次没能重启 hub——新条目要等 hub 重启后才生效\n")
+		fmt.Fprintf(out, "  roster: registered new machine-ids; the hub could not be restarted this time — new entries take effect only after the hub restarts\n")
 	default:
-		fmt.Fprintf(out, "  名单：这些 machine-id 本来就都登记过（未改配置、未重启 hub）\n")
+		fmt.Fprintf(out, "  roster: these machine-ids were already registered (config unchanged, hub not restarted)\n")
 	}
-	fmt.Fprintf(out, "汇总：成功 %d，失败 %d，连不上 %d（共 %d）\n", ok, failed, unreachable, len(res.Nodes))
+	fmt.Fprintf(out, "summary: succeeded %d, failed %d, unreachable %d (total %d)\n", ok, failed, unreachable, len(res.Nodes))
 	if err != nil {
-		fmt.Fprintf(out, "安装未完成：%v\n", err)
+		fmt.Fprintf(out, "install incomplete: %v\n", err)
 	}
 }
 

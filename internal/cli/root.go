@@ -60,9 +60,9 @@ func NewApp() *App {
 func (a *App) newVersionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
-		Short: "打印版本、协议版本与支持形态",
-		Long: `打印版本、协议版本与支持的部署形态；不读任何配置。
-第一行机器可读（nodeferry <x.y.z> (commit …, built …)），发布工作流用它比对标签。`,
+		Short: "print version, protocol version and supported form",
+		Long: `Print version, protocol version and the supported deployment form; reads no configuration.
+The first line is machine-readable (nodeferry <x.y.z> (commit …, built …)); the release workflow compares tags against it.`,
 		Args: noArgs,
 		// 覆盖根命令的 pre-run：version 不加载配置，但仍要校验全局标志。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
@@ -70,10 +70,10 @@ func (a *App) newVersionCmd() *cobra.Command {
 			// 第一行是机器可读的（`nodeferry <x.y.z> (commit …)`）：发布工作流用 awk 取第二个字段
 			// 与标签比对，改动这一行的形状会打断发版（单测钉着它）。
 			fmt.Fprintln(a.Out, version.String())
-			fmt.Fprintf(a.Out, "协议版本 %s | 支持形态 %s\n", version.Protocol, gate.SupportedFormText)
+			fmt.Fprintf(a.Out, "protocol version %s | supported form %s\n", version.Protocol, gate.SupportedFormText)
 			// 这个区间是**门禁放行**区间（下沿属灰区），不等于对外承诺的支持范围；
 			// 承诺以 docs/compatibility.md 的支持矩阵为准，这里只指路、不复述。
-			fmt.Fprintf(a.Out, "K8s 门禁放行 %s（声明支持与未验证形态见 docs/compatibility.md）\n",
+			fmt.Fprintf(a.Out, "K8s gate allows %s (declared support and unverified forms: see docs/compatibility.md)\n",
 				gate.SupportedK8sRangeText())
 			return nil
 		},
@@ -84,18 +84,19 @@ func (a *App) newVersionCmd() *cobra.Command {
 func (a *App) NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "nodeferry",
-		Short: "在独立 Kubernetes 集群之间摆渡计算节点（身份平移，不重装）",
-		Long: `nodeferry 在多个独立 Kubernetes 集群之间摆渡同一批物理 GPU 节点：换集群只替换节点上的
-集群身份并重新 join，不重装组件。
+		Short: "Move compute nodes between independent Kubernetes clusters (identity carried over, no reinstall)",
+		Long: `nodeferry moves the same physical GPU nodes between several independent Kubernetes clusters: moving a node
+only replaces its cluster identity on the node and rejoins it; components are not reinstalled.
 
-hub 是唯一的监听方与唯一调度者（节点面 mTLS + 本机提交面 unix socket；并发、熔断、冷却、
-限速、批次锁都在它一侧）。move 只提交并看进度，agent 只出站拨号并在本机执行动作。
-节点当前属于哪套集群由 hub 判定；--from/--to 仍要显式写出（冷却判据读源集群里 Node 的年龄）。
+The hub is the only listener and the only scheduler (mTLS on the node plane + a local submit surface on a unix socket;
+concurrency, circuit breaking, cooldown, rate limiting and batch locks all live on its side). move only submits and watches
+progress; the agent only dials out and runs actions locally.
+The hub decides which cluster a node currently belongs to; --from/--to must still be given explicitly (the cooldown check reads the age of the Node in the source cluster).
 
-退出码：0 成功；1 失败；2 用法错；3 未执行；4 连不上 hub
+Exit codes: 0 success; 1 failure; 2 usage error; 3 not executed; 4 cannot reach hub
 
-上手：ca init → config init <kubeconfig> → 填 listen.address → config check --role hub → hub serve
-（细节见各子命令 --help 与 docs/）`,
+Quick start: ca init → config init <kubeconfig> → set listen.address → config check --role hub → hub serve
+(see each subcommand's --help and docs/ for details)`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		// 全局标志的校验挂在根上：completion / help 这类没有自己 pre-run 的命令也走它。
@@ -107,9 +108,9 @@ hub 是唯一的监听方与唯一调度者（节点面 mTLS + 本机提交面 u
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usagef("%v", err) })
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&a.Flags.logLevel, "log-level", "", "日志级别 debug|info|warn|error（覆盖 $NODEFERRY_LOG_LEVEL 与配置文件）")
-	pf.StringVar(&a.Flags.logFormat, "log-format", "", "日志格式 text|json（覆盖 $NODEFERRY_LOG_FORMAT 与配置文件）")
-	pf.BoolVar(&a.Flags.quiet, "quiet", false, "只输出 WARN 及以上（优先于 --log-level）")
+	pf.StringVar(&a.Flags.logLevel, "log-level", "", "log level debug|info|warn|error (overrides $NODEFERRY_LOG_LEVEL and the config file)")
+	pf.StringVar(&a.Flags.logFormat, "log-format", "", "log format text|json (overrides $NODEFERRY_LOG_FORMAT and the config file)")
+	pf.BoolVar(&a.Flags.quiet, "quiet", false, "print only WARN and above (takes precedence over --log-level)")
 
 	root.AddCommand(
 		a.newVersionCmd(),
@@ -151,10 +152,10 @@ func Execute(ctx context.Context) int {
 		var ue *usageError
 		switch {
 		case errors.As(err, &ue):
-			fmt.Fprintf(app.ErrOut, "参数错误: %v\n", ue.err)
+			fmt.Fprintf(app.ErrOut, "invalid arguments: %v\n", ue.err)
 			return 2
 		case isUsageErr(err):
-			fmt.Fprintf(app.ErrOut, "参数错误: %v（更多用法见 --help）\n", err)
+			fmt.Fprintf(app.ErrOut, "invalid arguments: %v (see --help for usage)\n", err)
 			return 2
 		case isSkipErr(err):
 			// 跳过不是失败：单独一个码，让脚本/告警能把它从失败里摘出来。
@@ -202,7 +203,7 @@ func isUsageErr(err error) bool {
 // 而"多给了参数"属于用法错误，应当是 2。
 func noArgs(cmd *cobra.Command, args []string) error {
 	if len(args) > 0 {
-		return usagef("%s 不接受位置参数（收到 %q）", cmd.CommandPath(), args)
+		return usagef("%s takes no positional arguments (got %q)", cmd.CommandPath(), args)
 	}
 	return nil
 }
@@ -339,35 +340,35 @@ func (f flags) validateLog() error {
 //
 // 为什么用模板而不是给每条命令写一份帮助：cobra 的子命令**继承父命令的模板**
 // （Command.UsageTemplate 会向上找），一处就覆盖整棵树，也不会随命令增减而漂移。
-const usageTemplate = `用法：{{if .Runnable}}
+const usageTemplate = `Usage:{{if .Runnable}}
   {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
   {{.CommandPath}} [command]{{end}}{{if gt (len .Aliases) 0}}
 
-别名：
+Aliases:
   {{.NameAndAliases}}{{end}}{{if .HasExample}}
 
-示例：
+Examples:
 {{.Example}}{{end}}{{if .HasAvailableSubCommands}}{{$cmds := .Commands}}{{if eq (len .Groups) 0}}
 
-可用命令：{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
+Available Commands:{{range $cmds}}{{if (or .IsAvailableCommand (eq .Name "help"))}}
   {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{else}}{{range $group := .Groups}}
 
 {{.Title}}{{range $cmds}}{{if (and (eq .GroupID $group.ID) (or .IsAvailableCommand (eq .Name "help")))}}
   {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{if not .AllChildCommandsHaveGroup}}
 
-附加命令：{{range $cmds}}{{if (and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help")))}}
+Additional Commands:{{range $cmds}}{{if (and (eq .GroupID "") (or .IsAvailableCommand (eq .Name "help")))}}
   {{rpad .Name .NamePadding }} {{.Short}}{{end}}{{end}}{{end}}{{end}}{{end}}{{if .HasAvailableLocalFlags}}
 
-标志：
+Flags:
 {{.LocalFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasAvailableInheritedFlags}}
 
-全局标志：
+Global Flags:
 {{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}{{end}}{{if .HasHelpSubCommands}}
 
-附加帮助主题：{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
+Additional help topics:{{range .Commands}}{{if .IsAdditionalHelpTopicCommand}}
   {{rpad .CommandPath .CommandPathPadding}} {{.Short}}{{end}}{{end}}{{end}}{{if .HasAvailableSubCommands}}
 
-用 "{{.CommandPath}} [command] --help" 查看某条命令的详细用法。{{end}}
+Use "{{.CommandPath}} [command] --help" for more information about a command.{{end}}
 `
 
 // localizeCmdTree 把 cobra 自动生成的英文元素换成中文：-h/--help 的说明，以及 help 与
@@ -384,9 +385,9 @@ func localizeCmdTree(root *cobra.Command) {
 		c.InitDefaultHelpFlag()
 		if f := c.Flags().Lookup("help"); f != nil {
 			if c.HasParent() {
-				f.Usage = "显示 " + c.Name() + " 的帮助"
+				f.Usage = "help for " + c.Name()
 			} else {
-				f.Usage = "显示帮助"
+				f.Usage = "help for this command"
 			}
 		}
 		for _, sub := range c.Commands() {
@@ -398,16 +399,16 @@ func localizeCmdTree(root *cobra.Command) {
 	for _, c := range root.Commands() {
 		switch c.Name() {
 		case "help":
-			c.Short = "查看任意命令的帮助"
-			c.Long = "查看任意命令的帮助：nodeferry help [命令]。"
+			c.Short = "Help about any command"
+			c.Long = "Help provides help for any command in the application. Run nodeferry help [command] for details."
 		case "completion":
-			c.Short = "生成 shell 补全脚本"
-			c.Long = "生成 nodeferry 的 shell 补全脚本。"
+			c.Short = "Generate the autocompletion script for the specified shell"
+			c.Long = "Generate the autocompletion script for nodeferry for the specified shell."
 			for _, sub := range c.Commands() {
-				sub.Short = "生成 " + sub.Name() + " 补全脚本"
-				sub.Long = "把 " + sub.Name() + " 补全脚本写到 stdout，由 shell 加载。"
+				sub.Short = "Generate the autocompletion script for " + sub.Name()
+				sub.Long = "Generate the autocompletion script for " + sub.Name() + " and write it to stdout for the shell to load."
 				if f := sub.Flags().Lookup("no-descriptions"); f != nil {
-					f.Usage = "不生成描述文本"
+					f.Usage = "disable completion descriptions"
 				}
 			}
 		}

@@ -36,7 +36,7 @@ func (a *App) newConfigCheckCmd() *cobra.Command {
 	var role string
 	cmd := &cobra.Command{
 		Use:   "check",
-		Short: "检查两台机器的配置能不能用",
+		Short: "check whether the configuration of two machines is usable",
 		Long: `按机器读取各自的配置文件并整体校验，一次报出所有问题。
 
   nodeferry.yaml   执行机：hub 监听、CA、名单、集群注册表、护栏 + move/status 的提交 socket 与超时

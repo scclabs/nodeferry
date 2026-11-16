@@ -35,7 +35,7 @@ func (a *App) newStatusCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "查看 hub 在线视图与批次进度",
+		Short: "show the hub online view and batch progress",
 		Long: `查看 hub 的在线视图（每个集群的节点摘要，离线的才列名字）与批次运行态。
 
 “在线”不等于“健康”：心跳只证明通道活着；归属来自节点自报的身份摘要（连接时上报一次，身份被动作改写后会重新声明），

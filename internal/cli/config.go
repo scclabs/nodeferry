@@ -14,7 +14,7 @@ import (
 func (a *App) newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
-		Short: "配置工具（从 kubeconfig 生成集群注册表）",
+		Short: "config tools (generate the cluster registry from kubeconfig)",
 		Long: `从 kubeconfig 推导集群注册表，生成一份可直接用的配置文件（~/.nodeferry/nodeferry.yaml，位置固定）。
 
 集群短名、CA 指纹、完整控制面列表、apiServer 全部由工具推导；集群名与地址始终来自你的输入，
@@ -32,7 +32,7 @@ func (a *App) newConfigCmd() *cobra.Command {
 func (a *App) newConfigInitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init <kubeconfig>...",
-		Short: "从 kubeconfig 生成集群注册表",
+		Short: "generate the cluster registry from kubeconfig",
 		Long: `把 kubeconfig 变成一份配置文件（可给多个文件；合并过的 ~/.kube/config 直接给它就行）。
 
 工具推导全部其余信息：

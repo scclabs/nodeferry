@@ -67,8 +67,8 @@ func TestDispatchActions(t *testing.T) {
 
 func TestActionsTextOfSpellsOutDefault(t *testing.T) {
 	// 默认流水线必须印出来：空白会让人以为自己漏写了动作。
-	if got := actionsTextOf(nil); !strings.Contains(got, "默认流水线") {
-		t.Fatalf("空列表应当印成默认流水线说明，得到 %q", got)
+	if got := actionsTextOf(nil); !strings.Contains(got, "default pipeline") {
+		t.Fatalf("empty action list should print the default-pipeline note, got %q", got)
 	}
 	if got := actionsTextOf([]contract.Action{contract.ActionFacts, contract.ActionPrep}); got != "facts,prep" {
 		t.Fatalf("actionsTextOf = %q", got)

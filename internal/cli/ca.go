@@ -20,7 +20,7 @@ import (
 func (a *App) newCACmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ca",
-		Short: "证书与信任锚工具",
+		Short: "certificate and trust-anchor tools",
 		Args:  noArgs,
 		Long: `生成并管理 hub 侧的证书。
 
@@ -37,7 +37,7 @@ func (a *App) newCAInitCmd() *cobra.Command {
 	var cn string
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "创建 hub 的 CA 与服务器证书",
+		Short: "create the hub CA and server certificate",
 		Long: `生成四个文件（路径取自 nodeferry.yaml 的 pki 段，默认 ~/.nodeferry/pki/）：
   ca.crt / ca.key      hub 的 CA：证书分发给节点作信任锚，私钥必须留在 hub 机器上
   hub.crt / hub.key    hub 的服务端证书：SAN 取 listen.address 与本机主机名

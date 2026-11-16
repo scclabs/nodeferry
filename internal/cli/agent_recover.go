@@ -22,7 +22,7 @@ func (a *App) newAgentRecoverCmd() *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "recover",
-		Short: "带外收尾（hub 不可达时在节点本地执行）",
+		Short: "out-of-band cleanup (runs locally on the node when the hub is unreachable)",
 		Long: `把节点从“半路状态”推到稳定态，不联网、不碰 hub。
 
 只做一件会改节点的事：本地有窗口内的 join 凭据时，把 join 做完（判断与幂等调与常驻 agent

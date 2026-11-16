@@ -46,7 +46,7 @@ type serviceFlags struct {
 func (a *App) newServiceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "service",
-		Short: "服务与日志：默认管本机 hub，给了 --node / --in 就管节点上的 agent",
+		Short: "service and logs: manages the local hub by default; with --node / --in, manages the agents on nodes",
 		Long: `服务与日志。管哪台机器由参数决定（不猜）：
 
   nodeferry service status                     # 本机 hub：systemctl status（不经 SSH）

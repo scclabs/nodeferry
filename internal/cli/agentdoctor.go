@@ -40,22 +40,22 @@ func (a *App) newAgentDoctorCmd() *cobra.Command {
 		sshKey     string
 	)
 	cmd := &cobra.Command{
-		Use:   "doctor (--node <机器> | --from-file <清单>)",
-		Short: "只读体检：目录与权限、关键文件、配置、接入自检、单元与服务状态",
-		Long: `体检一台（或一批）节点，逐项给出"没问题 / 有问题 / 这项没跑"。
+		Use:   "doctor (--node <machine> | --from-file <list>)",
+		Short: "Read-only health check: directories and permissions, key files, config, enrollment self-check, unit and service state",
+		Long: `Health-check one node (or a batch), reporting for each check: "ok / problem / not run".
 
-检查项（都在节点本机跑，执行机只收结论）：
-  机器身份、配置、目录与权限（0700/0755）、关键文件（凭据与私钥必须 0600）、
-  服务（单元在不在、在不在跑）、接入自检（agent run --once 真的连一次 hub）。
+Checks (all run on the node itself; the exec host only collects results):
+  machine identity, config, directories and permissions (0700/0755), key files (credentials and private keys must be 0600),
+  service (unit present, running), enrollment self-check (agent run --once really connects to the hub once).
 
-两条纪律：
-  - 只读：不推文件、不改配置、不重启服务。装没装本身就是一条结论（"没装"退 1，不是工具故障）。
-  - 不扰动：服务已经在跑时**跳过**接入自检（再拨一次会与在跑的 agent 抢同一条会话）——
-    这一项记为 skip，而不是 ok（把没查的东西说成好的最误事）。
+Two rules:
+  - Read-only: pushes no files, changes no config, restarts no service. Not installed is itself a result (exit 1, not a tool fault).
+  - Non-disruptive: when the service is already running, the enrollment self-check is SKIPPED (dialing again would fight the running agent for the same session);
+    it is recorded as skip, not ok (calling an unchecked item good is the most misleading outcome).
 
-退出码：0 全部通过；1 有 FAIL（含"这台机器还没装"）；2 用法错；5 只是连不上（那些机器没有被碰过）。
+Exit codes: 0 all passed; 1 some FAIL (including "not installed on this machine"); 2 usage error; 5 only unreachable (those machines were not touched).
 
-示例：
+Examples:
   nodeferry agent doctor --node cn-192-168-3-50
   nodeferry agent doctor --from-file gpu-nodes.txt
   nodeferry agent doctor --from-file gpu-nodes.txt --report doctor.json`,
@@ -81,17 +81,17 @@ func (a *App) newAgentDoctorCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&nodes, "node", nil,
-		"目标节点：主机名或 IP（可重复；DNS 与 ~/.ssh/config 的别名都可用）")
+		"target node: hostname or IP (repeatable; DNS and ~/.ssh/config aliases work)")
 	cmd.Flags().StringVar(&fromFile, "from-file", "",
-		"节点清单文件（每行一台，# 注释）：与 nodes --plain 的输出同格式，可直接喂")
+		"node list file (one node per line, # comments): same format as nodes --plain output")
 	cmd.Flags().BoolVar(&local, "local", false,
-		"节点本机形态（由执行机经 SSH 调用）：结论按 JSON 出在 stdout")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只打印将要执行的检查，不碰任何一台节点")
+		"node-local mode (invoked by the exec host over SSH): result is printed as JSON on stdout")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the checks that would run, without touching any node")
 	cmd.Flags().StringVar(&reportFile, "report", "",
-		"机器可读报告写成 JSON 到该文件；给 - 则写 stdout（此时人读输出改走 stderr）")
-	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH 用户（默认 root）")
-	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH 端口（默认交给 ssh 自己决定，即 22 或 ~/.ssh/config）")
-	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH 私钥路径（默认交给 ssh agent 与 ~/.ssh/config）")
+		"write the machine-readable report as JSON to this file; - writes to stdout (human output then goes to stderr)")
+	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH user (default root)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH port (default left to ssh itself: 22 or ~/.ssh/config)")
+	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH private key path (default left to the ssh agent and ~/.ssh/config)")
 	return cmd
 }
 
@@ -99,16 +99,16 @@ func (a *App) newAgentDoctorCmd() *cobra.Command {
 func (a *App) runAgentDoctorLocal(ctx context.Context, cmd *cobra.Command, nodes []string,
 	fromFile, reportFile, sshUser, sshKey string, dryRun bool) error {
 	if len(nodes) > 0 || fromFile != "" {
-		return usagef("--local 是节点本机形态：不接受 --node / --from-file（那是执行机上的用法）")
+		return usagef("--local is node-local mode: it does not accept --node / --from-file (those are exec-host options)")
 	}
 	if reportFile != "" {
-		return usagef("--local 没有 --report：它的 stdout 就是给执行机读的 JSON（执行机侧的 --report 才是汇总）")
+		return usagef("--local has no --report: its stdout is the JSON read by the exec host (--report on the exec host is the summary)")
 	}
 	if dryRun {
-		return usagef("--local 没有 --dry-run：它本来就是“在节点上真查一遍”；执行机侧的计划用 --dry-run")
+		return usagef("--local has no --dry-run: it always checks for real on the node; use --dry-run on the exec host for the plan")
 	}
 	if sshUser != "" || sshKey != "" || cmd.Flags().Changed("ssh-port") {
-		return usagef("--local 不涉及 SSH：它就跑在节点本机上（--ssh-* 只属于执行机形态）")
+		return usagef("--local does not use SSH: it runs on the node itself (--ssh-* belongs only to exec-host mode)")
 	}
 	res, err := lifecycle.AgentDoctorLocal(ctx, lifecycle.DoctorOptions{Log: a.Log})
 	if err != nil {
@@ -122,7 +122,7 @@ func (a *App) runAgentDoctorLocal(ctx context.Context, cmd *cobra.Command, nodes
 	fmt.Fprint(a.Out, out)
 	if res.Failed() {
 		// 退出码必须跟着结论走：否则执行机只看到"命令成功"，而节点其实有问题。
-		return fmt.Errorf("体检发现 %d 项问题", countFailed(res.Checks))
+		return fmt.Errorf("health check found %d problem(s)", countFailed(res.Checks))
 	}
 	return nil
 }
@@ -148,10 +148,10 @@ func doctorErr(res *lifecycle.DoctorResult, err error) error {
 	}
 	if !realProblem && res.Unreachable() {
 		return exitcode.Wrap(exitcode.NodeUnreachable,
-			fmt.Errorf("有节点连不上（SSH 不可达）：那些机器没有被碰过，修好网络或凭据后重跑同一条命令即可"))
+			fmt.Errorf("some nodes are unreachable (SSH failed): those machines were not touched; fix the network or credentials and rerun the same command"))
 	}
 	if res.Failed() {
-		return fmt.Errorf("%s：体检发现问题（逐项明细见上面的输出与 --report）", res.Target)
+		return fmt.Errorf("%s: health check found problems (see the per-check details above and --report)", res.Target)
 	}
 	return nil
 }
@@ -160,12 +160,12 @@ func doctorErr(res *lifecycle.DoctorResult, err error) error {
 func (a *App) printAgentDoctor(out io.Writer, res *lifecycle.DoctorResult, err error) {
 	if res == nil {
 		if err != nil {
-			fmt.Fprintf(out, "体检未开始：%v\n", err)
+			fmt.Fprintf(out, "health check did not start: %v\n", err)
 		}
 		return
 	}
 	if res.DryRun {
-		fmt.Fprintf(out, "节点体检计划（dry-run：没有碰任何一台节点）\n")
+		fmt.Fprintf(out, "node health check plan (dry-run: no node was touched)\n")
 		for i := range res.Nodes {
 			n := &res.Nodes[i]
 			fmt.Fprintf(out, "  %s：%s\n", n.Host, n.Checks[0].Reason)
@@ -173,7 +173,7 @@ func (a *App) printAgentDoctor(out io.Writer, res *lifecycle.DoctorResult, err e
 		return
 	}
 	ok, failed, unreachable := 0, 0, 0
-	fmt.Fprintf(out, "节点体检（执行机 %s）\n", res.Target)
+	fmt.Fprintf(out, "node health check (exec host %s)\n", res.Target)
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		switch {
@@ -204,9 +204,9 @@ func (a *App) printAgentDoctor(out io.Writer, res *lifecycle.DoctorResult, err e
 			fmt.Fprintf(out, "         · [%s] %s：%s\n", stepMark(c.State), c.Name, c.Reason)
 		}
 	}
-	fmt.Fprintf(out, "汇总：通过 %d，有问题 %d，连不上 %d（共 %d）\n", ok, failed, unreachable, len(res.Nodes))
+	fmt.Fprintf(out, "summary: passed %d, problems %d, unreachable %d (total %d)\n", ok, failed, unreachable, len(res.Nodes))
 	if err != nil {
-		fmt.Fprintf(out, "体检未通过：%v\n", err)
+		fmt.Fprintf(out, "health check failed: %v\n", err)
 	}
 }
 
@@ -308,26 +308,26 @@ func (a *App) newAgentServiceCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "service --local --action status|restart|logs [--lines N]",
-		Short: "节点本机形态的服务与日志（由执行机经 SSH 调用）",
-		Long: `节点本机形态的服务与日志。这不是给人日常敲的命令：执行机上的
-service status|restart|logs --node <机器> 就是这么调它的。
+		Short: "service and logs in node-local mode (invoked by the exec host over SSH)",
+		Long: `Service and logs in node-local mode. This is not a command for people to type: the exec host's
+service status|restart|logs --node <machine> invokes it this way.
 
-为什么要有这一层：远程命令必须只由 nodeferry 自己的子命令拼成（设计稿 §7.1）——
-让执行机在节点上直接拼 systemctl，白名单就退化成了“任意命令”。
+Why this layer exists: remote commands must be assembled only by nodeferry's own subcommands (design §7.1) —
+if the exec host built systemctl calls on the node directly, the allowlist would degrade into "arbitrary command".
 
-stdout 是 systemctl / journalctl 的原文，执行机原样转给人看。
+stdout is the raw systemctl / journalctl output, passed through to the operator unchanged by the exec host.
 
-退出码：0 成功；1 失败；2 用法错。`,
+Exit codes: 0 success; 1 failure; 2 usage error.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !local {
-				return usagef("agent service 只有节点本机形态：加 --local（由执行机经 SSH 调用）；" +
-					"在执行机上要管节点或本机 hub，用 `nodeferry service status|restart|logs`")
+				return usagef("agent service only has a node-local form: add --local (invoked by the exec host over SSH); " +
+					"to manage nodes or the local hub from the exec host, use `nodeferry service status|restart|logs`")
 			}
 			switch action {
 			case lifecycle.ServiceStatus, lifecycle.ServiceRestart, lifecycle.ServiceLogs:
 			default:
-				return usagef("--action 只认 %s / %s / %s（得到 %q）",
+				return usagef("--action accepts only %s / %s / %s (got %q)",
 					lifecycle.ServiceStatus, lifecycle.ServiceRestart, lifecycle.ServiceLogs, action)
 			}
 			// 节点侧与执行机一致：主出口是 logs/ 下当天的 agent 运行日志，文件不在时退回 journal。
@@ -346,8 +346,8 @@ stdout 是 systemctl / journalctl 的原文，执行机原样转给人看。
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&local, "local", false, "节点本机形态（由执行机经 SSH 调用）")
-	cmd.Flags().StringVar(&action, "action", "", "服务动作：status | restart | logs")
-	cmd.Flags().IntVar(&lines, "lines", 0, "只对 logs 有意义：取最近多少行（默认 50）")
+	cmd.Flags().BoolVar(&local, "local", false, "node-local mode (invoked by the exec host over SSH)")
+	cmd.Flags().StringVar(&action, "action", "", "service action: status | restart | logs")
+	cmd.Flags().IntVar(&lines, "lines", 0, "only meaningful for logs: how many recent lines (default 50)")
 	return cmd
 }

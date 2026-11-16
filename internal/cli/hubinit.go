@@ -29,7 +29,7 @@ func (a *App) newHubInitCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "init --kubeconfig <kubeconfig>...",
-		Short: "把执行机初始化到可用状态（一条命令）",
+		Short: "initialize the exec host to a usable state (one command)",
 		Long: `把执行机从“刚拿到 kubeconfig”推到“hub 在跑”，过程中不需要人手工填任何配置。
 
 它按顺序做这几件事（每一步都调与低层命令相同的那份实现）：

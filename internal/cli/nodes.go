@@ -371,8 +371,8 @@ func (a *App) newNodesCmd() *cobra.Command {
 		discover  bool
 	)
 	cmd := &cobra.Command{
-		Use:   "nodes [<名字|IP|machine-id> ...]",
-		Short: "列出节点属于哪套集群、哪些可以迁移",
+		Use:   "nodes [<name|IP|machine-id> ...]",
+		Short: "list which cluster each node belongs to and which can be moved",
 		Long: `把节点按“现在属于哪套集群”列出来，并标出哪些可以迁移。
 
 点查一台：nodeferry nodes cn01

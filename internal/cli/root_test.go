@@ -392,7 +392,7 @@ func TestJoinCommandIsGone(t *testing.T) {
 // **提交给 hub、只有一条通路**、单台也是一批（护栏照常生效）。
 func TestMoveHelpStatesTheSinglePath(t *testing.T) {
 	mv := findMoveCmd(t, NewApp().NewRootCmd())
-	for _, want := range []string{"提交给 hub", "一台也是一批", "默认流水线", "退出码", "--detach", "--report"} {
+	for _, want := range []string{"submitted to the hub", "a single node is also a batch", "Default pipeline", "Exit codes", "--detach", "--report"} {
 		if !strings.Contains(mv.Long, want) {
 			t.Errorf("move --help 里应含 %q，实际:\n%s", want, mv.Long)
 		}

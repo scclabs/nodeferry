@@ -36,15 +36,15 @@ import (
 func (a *App) newHubCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hub",
-		Short: "执行机侧 hub（常驻；唯一监听方与唯一调度者）",
-		Long: `hub 是执行机上的常驻进程：唯一监听方、唯一决策者。
+		Short: "hub on the exec host (resident; the only listener and the only scheduler)",
+		Long: `The hub is a resident process on the exec host: the only listener and the only decision maker.
 
-节点面：mTLS 监听，六个 RPC（Hello/Heartbeat/Enroll/Renew/ActionChannel/ReportState），
-在线签发入网与续期证书，并经 ActionChannel 下发动作。
-提交面：unix socket（~/.nodeferry/hub.sock，0600），对本机同一个 uid 提供 Submit/Status/Watch；
-不提供远程提交入口。
+Node plane: mTLS listener, six RPCs (Hello/Heartbeat/Enroll/Renew/ActionChannel/ReportState),
+issues enrollment and renewal certificates online, and dispatches actions via ActionChannel.
+Submit surface: unix socket (~/.nodeferry/hub.sock, 0600), providing Submit/Status/Watch to the same uid on this machine;
+no remote submit entry point is provided.
 
-节点是唯一事实源，hub 不落动作台账：重启后靠 agent 重连与补报恢复视图。`,
+Nodes are the only source of truth; the hub keeps no action ledger: after a restart, the view is restored by agents reconnecting and reporting.`,
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	cmd.AddCommand(a.newHubInitCmd())
@@ -57,12 +57,12 @@ func (a *App) newHubCmd() *cobra.Command {
 func (a *App) newHubServeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "serve",
-		Short: "启动 hub（常驻，直到被中断）",
-		Long: `加载 ~/.nodeferry/nodeferry.yaml → 建提交面 socket（含启动自检）→ 监听节点面 → 服务。
+		Short: "start the hub (resident, until interrupted)",
+		Long: `Load ~/.nodeferry/nodeferry.yaml → create the submit-surface socket (with startup self-check) → listen on the node plane → serve.
 
-启动自检：socket 已存在且能连上 → 拒绝启动（已有 hub 在跑，两个 hub 抢一个提交面）；
-连不上 = 上次崩溃的残留 → 清掉重建；socket 0600、目录 0700：同 uid 之外谁也连不上。
-中断（Ctrl-C / SIGTERM）温和收尾：在途 RPC 最多等几秒，然后强停并删掉 socket。`,
+Startup self-check: socket already exists and accepts connections → refuse to start (a hub is already running; two hubs would fight over one submit surface);
+cannot connect = leftover from a previous crash → remove and recreate; socket 0600, directory 0700: nobody outside the same uid can connect.
+On interrupt (Ctrl-C / SIGTERM) shut down gracefully: in-flight RPCs get a few seconds, then forced stop and the socket is removed.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runHubServe(cmd.Context())
@@ -75,8 +75,8 @@ func (a *App) runHubServe(ctx context.Context) error {
 	loaded, err := rolecfg.LoadHub(rolecfg.Options{})
 	if err != nil {
 		if !loaded.Exists {
-			fmt.Fprintf(a.ErrOut, "提示：%s 还不存在。先跑 `nodeferry ca init` 建 CA 与服务器证书，"+
-				"再跑 `nodeferry config init <kubeconfig>` 登记集群与 listener\n", loaded.Path)
+			fmt.Fprintf(a.ErrOut, "hint: %s does not exist. First run `nodeferry ca init` to create the CA and server certificate, "+
+				"then run `nodeferry config init <kubeconfig>` to register clusters and the listener\n", loaded.Path)
 		}
 		return err
 	}
@@ -97,12 +97,12 @@ func (a *App) runHubServe(ctx context.Context) error {
 func (a *App) newHubTokenCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "token",
-		Short: "入网凭据（一次性 token + hub CA）",
-		Long: `入网凭据是每台机器一枚的一次性 token，连同 hub 地址与 hub CA 证书（信任锚）一起投放给
-节点（cloud-init / 平台 metadata），落在节点的 ~/.nodeferry/enroll.yaml。
+		Short: "enrollment credentials (one-time token + hub CA)",
+		Long: `An enrollment credential is a one-time token per machine, delivered together with the hub address and the hub CA certificate (trust anchor) to the
+node (cloud-init / platform metadata), stored at ~/.nodeferry/enroll.yaml on the node.
 
-hub 侧那份是原件（~/.nodeferry/enroll-tokens/<machine-id>.yaml），节点侧是副本，校验读原件，
-因此没有第二份 token 台账。必须随文件带 CA：首次入网时 agent 手里还没有任何可信根。`,
+The hub-side copy is the original (~/.nodeferry/enroll-tokens/<machine-id>.yaml); the node-side copy is a duplicate, and validation reads the original,
+so there is no second token ledger. The CA must travel with the file: on first enrollment the agent has no trusted root yet.`,
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.prepare() },
 	}
 	cmd.AddCommand(a.newHubTokenIssueCmd())
@@ -117,23 +117,23 @@ func (a *App) newHubTokenIssueCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "issue",
-		Short: "为某台机器签一枚入网凭据",
-		Long: `为 --machine-id 指定的机器生成一枚 token，落到 hub 侧的原件目录。
-前提：该 machine-id 必须已在 nodeferry.yaml 的 identity.enrolled 名单里（否则会被准入拒绝）。
-签发后把该文件投放给节点，节点首次启动会用它入网。`,
+		Short: "issue an enrollment credential for a machine",
+		Long: `Generate a token for the machine given by --machine-id and store it in the hub-side original directory.
+Prerequisite: the machine-id must already be in identity.enrolled in nodeferry.yaml (otherwise admission is refused).
+After issuing, deliver the file to the node; the node uses it to enroll on first start.`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runHubTokenIssue(machineID, force)
 		},
 	}
-	cmd.Flags().StringVar(&machineID, "machine-id", "", "目标机器的 machine-id（节点上执行 cat /etc/machine-id）（必填）")
-	cmd.Flags().BoolVar(&force, "force", false, "已存在时覆盖（会让节点上那份旧凭据作废，换完记得重新投放）")
+	cmd.Flags().StringVar(&machineID, "machine-id", "", "machine-id of the target machine (run cat /etc/machine-id on the node) (required)")
+	cmd.Flags().BoolVar(&force, "force", false, "overwrite if it exists (invalidates the old credential on the node; remember to redeliver after replacing)")
 	return cmd
 }
 
 func (a *App) runHubTokenIssue(machineID string, force bool) error {
 	if strings.TrimSpace(machineID) == "" {
-		return usagef("缺 --machine-id：入网凭据是按机器签的（machine-id 是身份的权威键，见 contract-identity-protocol.md §2.1）")
+		return usagef("missing --machine-id: enrollment credentials are issued per machine (machine-id is the authoritative identity key, see contract-identity-protocol.md §2.1)")
 	}
 	srv, loaded, err := a.loadHubForLocal()
 	if err != nil {
@@ -143,20 +143,20 @@ func (a *App) runHubTokenIssue(machineID string, force bool) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(a.Out, "已签发入网凭据: %s\n", path)
-	fmt.Fprintf(a.Out, "  机器 machine-id: %s\n", tf.MachineID)
-	fmt.Fprintf(a.Out, "  hub 地址: %s（取自 %s 的 listen）\n", tf.Hub, loaded.Path)
-	fmt.Fprintf(a.Out, "  hub CA 指纹: %s\n", tf.CAFingerprint)
-	fmt.Fprintln(a.Out, "下一步：把这份文件投放给该节点，落到它的 ~/.nodeferry/enroll.yaml（cloud-init / 平台 metadata），")
-	fmt.Fprintln(a.Out, "       然后在该节点上启动 `nodeferry agent run` 完成入网（文件里已带信任锚，agent 首次连接会把它钉死）。")
+	fmt.Fprintf(a.Out, "enrollment credential issued: %s\n", path)
+	fmt.Fprintf(a.Out, "  machine-id: %s\n", tf.MachineID)
+	fmt.Fprintf(a.Out, "  hub address: %s (taken from listen in %s)\n", tf.Hub, loaded.Path)
+	fmt.Fprintf(a.Out, "  hub CA fingerprint: %s\n", tf.CAFingerprint)
+	fmt.Fprintln(a.Out, "next: deliver this file to the node, placing it at its ~/.nodeferry/enroll.yaml (cloud-init / platform metadata), ")
+	fmt.Fprintln(a.Out, "       then start `nodeferry agent run` on that node to complete enrollment (the file already carries the trust anchor; the agent pins it on first connect).")
 	return nil
 }
 
 func (a *App) newHubTokenListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "列出已经签出凭据的 machine-id",
-		Long:  `列出 hub 侧入网凭据原件目录里的 machine-id（不打印 token 本身：它是凭据，只应存在于 0600 的文件里）。`,
+		Short: "list machine-ids that have credentials issued",
+		Long:  `List the machine-ids in the hub-side enrollment credential original directory (the token itself is not printed: it is a credential and should only exist in a 0600 file).`,
 		Args:  noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			srv, _, err := a.loadHubForLocal()
@@ -168,7 +168,7 @@ func (a *App) newHubTokenListCmd() *cobra.Command {
 				return err
 			}
 			if len(ids) == 0 {
-				fmt.Fprintln(a.Out, "（还没有签出任何入网凭据：`nodeferry hub token issue --machine-id <id>`）")
+				fmt.Fprintln(a.Out, "(no enrollment credential issued yet: `nodeferry hub token issue --machine-id <id>`)")
 				return nil
 			}
 			for _, id := range ids {
@@ -195,12 +195,12 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "dispatch",
-		Short: "下发一个批次（排障入口，走提交面）",
-		Long: `下发一个批次（排障入口）：一台机器 + 一个动作也是普通批次，走同一个提交面、同一个调度器、
-同一条 ActionChannel。前提是目标机器在线且已建立动作流（nodeferry status 可见）。
-本命令的 --nodes 是逗号列表；move 的 --nodes 是清单文件。
+		Short: "submit one batch (troubleshooting entry point, via the submit surface)",
+		Long: `Submit one batch (troubleshooting entry point): even one machine + one action is an ordinary batch, going through the same submit surface, the same scheduler and the same
+ActionChannel. Prerequisite: the target machine is online and its action stream is established (visible in nodeferry status).
+In this command --nodes is a comma-separated list; for move, --nodes is a list file.
 
-退出码：0 受理（--wait 时还要求批次成功）；1 失败；2 用法错；3 未执行；4 连不上 hub`,
+Exit codes: 0 accepted (with --wait, the batch must also succeed); 1 failure; 2 usage error; 3 not executed; 4 cannot reach hub`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return a.runHubDispatch(cmd.Context(), dispatchRequest{
@@ -216,18 +216,18 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringArrayVar(&nodes, "node", nil, "目标机器：machine-id / 预登记名字 / IP / node 名（可重复）")
-	cmd.Flags().StringVar(&nodeList, "nodes", "", "目标机器列表（逗号分隔，中英文逗号都认；等价于重复写 --node）")
-	cmd.Flags().StringVar(&action, "action", "", "单个动作（facts / prep / cutover / join / verify / reset）；与 --actions 二选一")
-	cmd.Flags().StringVar(&actionsText, "actions", "", "动作序列（逗号分隔，按给定顺序执行），例如 prep,cutover,join,verify")
-	cmd.Flags().StringVar(&from, "from", "", "源集群名（注册表里的短名）；缺省按每台机器的当前归属推断（推不出来时会整批拒绝并说明）")
-	cmd.Flags().StringVar(&to, "to", "", "目标集群名（注册表里的短名）（必填）")
-	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "窗口宽度（只影响 cutover；0 = 用 hub 配置值，只能收窄）")
-	cmd.Flags().BoolVar(&forceCooling, "force-cooling", false, "一次性放行被冷却拦下的节点（审计里会记下实测年龄）")
+	cmd.Flags().StringArrayVar(&nodes, "node", nil, "target machine: machine-id / pre-registered name / IP / node name (repeatable)")
+	cmd.Flags().StringVar(&nodeList, "nodes", "", "target machine list (comma-separated; both ASCII and full-width commas are accepted; same as repeating --node)")
+	cmd.Flags().StringVar(&action, "action", "", "single action (facts / prep / cutover / join / verify / reset); mutually exclusive with --actions")
+	cmd.Flags().StringVar(&actionsText, "actions", "", "action sequence (comma-separated, run in the given order), e.g. prep,cutover,join,verify")
+	cmd.Flags().StringVar(&from, "from", "", "source cluster name (short name from the registry); defaults to each machine's current membership (if it cannot be inferred, the whole batch is refused with an explanation)")
+	cmd.Flags().StringVar(&to, "to", "", "target cluster name (short name from the registry) (required)")
+	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "window width (affects cutover only; 0 = use the hub config value, can only narrow)")
+	cmd.Flags().BoolVar(&forceCooling, "force-cooling", false, "one-time override to let through nodes blocked by cooldown (the measured age is recorded in the audit)")
 	cmd.Flags().BoolVar(&keepSourceNode, "keep-source-node", false,
-		"保留源集群里的旧 Node 登记（默认搬完就清掉）")
-	cmd.Flags().BoolVar(&wait, "wait", false, "留在前台等到批次结束（按 Status 轮询），并打印每台的动作进度")
-	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 30*time.Minute, "等待批次结束的上限（配合 --wait）")
+		"keep the old Node registration in the source cluster (cleaned up after the move by default)")
+	cmd.Flags().BoolVar(&wait, "wait", false, "stay in the foreground until the batch ends (polling Status), and print per-machine action progress")
+	cmd.Flags().DurationVar(&waitTimeout, "wait-timeout", 30*time.Minute, "maximum time to wait for the batch to end (used with --wait)")
 	return cmd
 }
 
@@ -262,14 +262,14 @@ func splitList(s string) []string {
 
 func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 	if len(req.nodes) == 0 {
-		return usagef("缺 --node/--nodes：要下发到哪台机器（machine-id / 预登记名字 / IP / node 名；用 `nodeferry status` 看有哪些）")
+		return usagef("missing --node/--nodes: which machine(s) to submit to (machine-id / pre-registered name / IP / node name; use `nodeferry status` to list them)")
 	}
 	actions, err := dispatchActions(req.action, req.actionsText)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(req.to) == "" {
-		return usagef("缺 --to：要下发到哪个集群（批次记录方向；`nodeferry config check` 能看到有哪些）")
+		return usagef("missing --to: which cluster to submit to (the batch records the direction; `nodeferry config check` shows the available ones)")
 	}
 	// --from 可省：与 `move` 同一条规则（hub 按机器归属推断；推不出来整批拒绝并说明）。
 	// 这里不再拦"缺 --from"——那是**服务端的**判断，客户端说不了（它看不到在线视图）。
@@ -282,8 +282,8 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 	conn, err := hub.DialSubmit(ctx, sock)
 	if err != nil {
 		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf(
-			"%w\n本次没有提交任何任务。先确认 hub 在跑（`nodeferry hub serve`）；提交面 socket 只有一份，"+
-				"写在本机执行机配置里（来自 %s）", err, loadedMove.Path))
+			"%w\nno task was submitted. First confirm the hub is running (`nodeferry hub serve`); there is only one submit-surface socket, "+
+				"set in the local exec-host config (from %s)", err, loadedMove.Path))
 	}
 	defer func() { _ = conn.Close() }()
 
@@ -305,9 +305,9 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 	if resp.GetAccepted() == 0 {
 		// 整批拒绝 = 本次未执行：退出码 3，并把逐条原因打出来（那是运维照做的那句话）。
 		for _, sk := range resp.GetSkipped() {
-			fmt.Fprintf(a.ErrOut, "未执行：%s %s\n", entryLabel(sk), sk.GetReason())
+			fmt.Fprintf(a.ErrOut, "not executed: %s %s\n", entryLabel(sk), sk.GetReason())
 		}
-		return skipf(errors.New("就绪核对未通过：整批被拒绝，**没有下发任何动作**"))
+		return skipf(errors.New("readiness check failed: the whole batch was refused, **no action was submitted**"))
 	}
 	direction := resp.GetFromCluster()
 	if strings.TrimSpace(direction) == "" {
@@ -315,17 +315,17 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 	}
 	inferredNote := ""
 	if strings.TrimSpace(req.from) == "" {
-		inferredNote = "（源集群按机器归属推断）"
+		inferredNote = "(source cluster inferred from machine membership)"
 	}
-	fmt.Fprintf(a.Out, "方向: %s → %s%s\n", direction, req.to, inferredNote)
-	fmt.Fprintf(a.Out, "已受理: 批次 %s，节点 %s，动作 %s\n",
+	fmt.Fprintf(a.Out, "direction: %s → %s%s\n", direction, req.to, inferredNote)
+	fmt.Fprintf(a.Out, "accepted: batch %s, nodes %s, actions %s\n",
 		resp.GetBatchId(), strings.Join(req.nodes, ","), actionsTextOf(actions))
 	// 被按台跳过的（冷却）也要打出来：受理了但没跑的那几台，正是事后最容易被误读的地方。
 	for _, sk := range resp.GetSkipped() {
-		fmt.Fprintf(a.ErrOut, "本批跳过：%s %s\n", entryLabel(sk), sk.GetReason())
+		fmt.Fprintf(a.ErrOut, "skipped in this batch: %s %s\n", entryLabel(sk), sk.GetReason())
 	}
 	if !req.wait {
-		fmt.Fprintf(a.Out, "查看进度: nodeferry status（批次 %s）\n", resp.GetBatchId())
+		fmt.Fprintf(a.Out, "check progress: nodeferry status (batch %s)\n", resp.GetBatchId())
 		return nil
 	}
 	return a.waitBatch(ctx, client, resp.GetBatchId(), req.waitTimeout)
@@ -337,7 +337,7 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 // 只会让"少打一个"变成常态。
 func dispatchActions(action, actionsText string) ([]contract.Action, error) {
 	if action != "" && actionsText != "" {
-		return nil, usagef("--action 与 --actions 只能给一个：前者是单动作排障，后者是动作序列")
+		return nil, usagef("--action and --actions are mutually exclusive: the former is single-action troubleshooting, the latter an action sequence")
 	}
 	if action != "" {
 		parsed, err := contract.ParseAction(action)
@@ -358,7 +358,7 @@ func dispatchActions(action, actionsText string) ([]contract.Action, error) {
 		out = append(out, parsed)
 	}
 	if len(out) == 0 {
-		return nil, usagef("--actions 解析后是空的：例如 prep,cutover,join,verify")
+		return nil, usagef("--actions is empty after parsing: e.g. prep,cutover,join,verify")
 	}
 	return out, nil
 }
@@ -378,7 +378,7 @@ func wireActionsOf(actions []contract.Action) []wire.Action {
 // 否则运维会以为自己漏写了动作。
 func actionsTextOf(actions []contract.Action) string {
 	if len(actions) == 0 {
-		return "（默认流水线 prep,cutover,join,verify）"
+		return "(default pipeline prep,cutover,join,verify)"
 	}
 	parts := make([]string, 0, len(actions))
 	for _, act := range actions {
@@ -405,20 +405,20 @@ func (a *App) waitBatch(ctx context.Context, client wire.HubSubmitClient, batchI
 		if batch == nil {
 			// 批次不在内存里：hub 重启过（运行态不保留），此时真相只在节点上。
 			return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
-				"批次 %s 不在 hub 的内存里了（hub 重启后批次运行态不保留）：去节点上看本地进度，"+
-					"或重新提交一个新的批次", batchID))
+				"batch %s is no longer in hub memory (batch runtime state is not kept across hub restarts): check local progress on the node, "+
+					"or submit a new batch", batchID))
 		}
 		a.printBatches([]*wire.BatchStatus{batch})
 		switch batch.GetState() {
 		case "succeeded":
 			return nil
 		case "failed":
-			return exitcode.Wrap(exitcode.Failure, fmt.Errorf("批次 %s 失败：逐台原因见上表", batchID))
+			return exitcode.Wrap(exitcode.Failure, fmt.Errorf("batch %s failed: per-machine reasons are in the table above", batchID))
 		}
 		if time.Now().After(deadline) {
 			return exitcode.Wrap(exitcode.Failure, fmt.Errorf(
-				"等批次 %s 超过 %s 还没结束：窗口内只能向前，别在这里按 Ctrl-C 就以为停了——"+
-					"去节点上看它走到哪一步，必要时用 `nodeferry status` 持续观察", batchID, timeout))
+				"batch %s has not ended after %s: inside the window it can only move forward; pressing Ctrl-C here does not stop it——"+
+					"check on the node how far it got, and if needed watch with `nodeferry status`", batchID, timeout))
 		}
 		select {
 		case <-ctx.Done():
@@ -506,7 +506,7 @@ func submitError(err error) error {
 	msg := st.Message()
 	switch st.Code() {
 	case codes.Unavailable:
-		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf("提交面不可达: %s", msg))
+		return exitcode.Wrap(exitcode.HubUnreachable, fmt.Errorf("submit surface unreachable: %s", msg))
 	case codes.FailedPrecondition:
 		return exitcode.Wrap(exitcode.Failure, fmt.Errorf("%s", msg))
 	default:

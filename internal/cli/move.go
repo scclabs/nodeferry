@@ -47,21 +47,21 @@ func (a *App) newMoveCmd() *cobra.Command {
 		nodes []string
 	)
 	cmd := &cobra.Command{
-		Use:   "move --to <目标集群> [--from <源集群>] (--node <机器> | --nodes <文件>)",
-		Short: "把节点搬到目标集群（提交给 hub，并跟着看进度）",
-		Long: `把一台或多台节点搬到 --to 指定的集群：提交给 hub，然后跟着看进度。
+		Use:   "move --to <target-cluster> [--from <source-cluster>] (--node <machine> | --nodes <file>)",
+		Short: "move nodes to the target cluster (submitted to the hub, progress followed)",
+		Long: `Move one or more nodes to the cluster given by --to: submitted to the hub, then progress is followed.
 
-  --node          可重复给多台；一台也是一批（护栏照常生效）
-  --nodes         清单文件，每行一台，# 注释（不是逗号列表）
-  --to            必填：要搬到哪个集群
-  --from          可省：缺省按每台机器的当前归属推断（CA 指纹命中注册表），同一批必须同属一个集群；
-                  推不出来时整批拒绝并逐条说明（归属未知/不齐/搬家中/未接入、node 名认不出、跨集群一批）
+  --node          repeatable for several nodes; a single node is also a batch (guardrails still apply)
+  --nodes         list file, one node per line, # comments (not a comma-separated list)
+  --to            required: the cluster to move to
+  --from          optional: defaults to each machine's current membership (CA fingerprint matched against the registry); all machines in a batch must belong to the same cluster;
+                  if it cannot be inferred, the whole batch is refused with a per-item explanation (unknown/incomplete/migrating/unassigned membership, unrecognised node name, cross-cluster batch)
 
-默认流水线 prep → cutover → join → verify，由 hub 按现场决定；重跑安全（已搬完的只做验收）。
---detach 只提交不跟随；--report 把机器可读结论写成 JSON（给 - 则进 stdout，进度改走 stderr）。
+Default pipeline prep → cutover → join → verify, decided on site by the hub; safe to rerun (nodes already moved only get verified).
+--detach submits without following; --report writes the machine-readable result as JSON (with - it goes to stdout and progress moves to stderr).
 
-退出码：0 成功；1 有节点失败；2 用法错；3 未执行；4 连不上 hub
-（预检用 nodeferry status 与 nodeferry hub dispatch --action facts，没有单独的 --plan 开关）`,
+Exit codes: 0 success; 1 a node failed; 2 usage error; 3 not executed; 4 cannot reach hub
+(pre-checks use nodeferry status and nodeferry hub dispatch --action facts; there is no separate --plan switch)`,
 		// move 与 hub 同机：提交面 socket 与等待超时都读执行机那一份 nodeferry.yaml，
 		// 日志也据此建（见 setupClient）。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.setupClient() },

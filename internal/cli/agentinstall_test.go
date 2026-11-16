@@ -91,7 +91,7 @@ func TestInstallErrMapsExitCodes(t *testing.T) {
 	if code, ok := exitCodeOf(err); ok && code == exitcode.NodeUnreachable {
 		t.Errorf("混着失败时必须优先报 1（有机器被碰过）：得到 %d %v", code, err)
 	}
-	if !strings.Contains(err.Error(), "执行失败") {
+	if !strings.Contains(err.Error(), "failed while running") {
 		t.Errorf("错误文本要说清是哪一类失败：%v", err)
 	}
 }

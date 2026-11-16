@@ -25,7 +25,7 @@ import (
 func (a *App) newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agent",
-		Short: "节点侧 agent（常驻，出站拨号到 hub）",
+		Short: "node-side agent (resident, dials out to the hub)",
 		Long: `节点侧执行者：只出站拨号到 hub，不开任何入站监听。
 
 身份与信任锚：未入网时读 token 文件（cloud-init / 平台 metadata 投放）里的 hub 地址与 CA，
@@ -50,7 +50,7 @@ func (a *App) newAgentRunCmd() *cobra.Command {
 	var once bool
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "启动 agent（常驻，直到被中断）",
+		Short: "start the agent (resident, until interrupted)",
 		Long: `加载 ~/.nodeferry/agent.yaml → 确认身份（入网或 mTLS）→ Hello → 心跳 + 动作流。
 
 用 --once 做一次“能不能接入”的自检：建连、Hello、建立动作流后退出，

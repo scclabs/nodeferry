@@ -38,23 +38,23 @@ func (a *App) newAgentUpgradeCmd() *cobra.Command {
 		sshKey     string
 	)
 	cmd := &cobra.Command{
-		Use:   "upgrade (--node <机器> | --in <集群> | --from-file <清单>)",
-		Short: "把节点上的 nodeferry 换成本次运行的那一份（旧版留 .bak，内容一致则不动）",
-		Long: `把节点上的 nodeferry 换成本次运行的那一份。
+		Use:   "upgrade (--node <machine> | --in <cluster> | --from-file <list>)",
+		Short: "replace nodeferry on the node with this run's binary (old version kept as .bak; untouched if identical)",
+		Long: `Replace nodeferry on the node with this run's binary.
 
-顺序（设计稿 §6.3）：推二进制 → 节点侧算 sha256 与执行机比对 → 一致才替换（同目录 tmp + rename
-原子替换）→ 旧版备份成 nodeferry.bak → 重启服务并等它真的起来。
+Order (design §6.3): push binary → compute sha256 on the node and compare with the exec host → replace only if equal (same-dir tmp + rename
+atomic replace) → back up the old version as nodeferry.bak → restart the service and wait until it is really up.
 
-三条判据：
-  - 内容是同一份时**什么都不做**：不换 inode、不重启服务（重跑一次升级不该打扰在跑的 agent）；
-  - **不自动回滚**：nodeferry.bak 是回滚点，回滚是人的决定，报告里会写清它在哪；
-  - 升级**不碰 hub**（machine-id 没变，名单不用改），所以 hub 挂着也能升级。
+Three rules:
+  - When the content is identical, **do nothing**: no inode change, no service restart (rerunning an upgrade should not disturb a running agent);
+  - **No automatic rollback**: nodeferry.bak is the rollback point; rolling back is a human decision, and the report states where it is;
+  - Upgrading **does not touch the hub** (machine-id is unchanged, the roster need not change), so it works even if the hub is down.
 
-这台机器还没装时直接拒绝（"升级"不该悄悄变成没有凭据的安装）——全新机器用 agent install。
+If the machine is not installed yet, refuse outright ("upgrade" must not silently become an install without credentials) — use agent install for new machines.
 
-退出码：0 成功（含"已是最新"）；1 有 FAIL；2 用法错；5 只是连不上。
+Exit codes: 0 success (including "already latest"); 1 some FAIL; 2 usage error; 5 unreachable only.
 
-示例：
+Examples:
   nodeferry agent upgrade --node cn-192-168-3-50
   nodeferry agent upgrade --in maas --report upgrade.json
   nodeferry agent upgrade --from-file gpu-nodes.txt --dry-run`,
@@ -79,19 +79,19 @@ func (a *App) newAgentUpgradeCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&nodes, "node", nil,
-		"目标节点：主机名或 IP（可重复；DNS 与 ~/.ssh/config 的别名都可用）")
+		"target node: hostname or IP (repeatable; DNS and ~/.ssh/config aliases work)")
 	cmd.Flags().StringVar(&fromFile, "from-file", "",
-		"节点清单文件（每行一台，# 注释）：与 nodes --plain 的输出同格式，可直接喂")
+		"node list file (one node per line, # comments): same format as nodes --plain output")
 	cmd.Flags().StringVar(&inCluster, "in", "",
-		"该集群的全部节点（经 hub 的在线视图取名单）")
+		"all nodes in this cluster (roster taken from the hub online view)")
 	cmd.Flags().BoolVar(&local, "local", false,
-		"节点本机形态（由执行机经 SSH 调用）：把自己换成正在跑的这一份")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只打印将要执行的步骤，不碰任何一台节点")
+		"node-local mode (invoked by the exec host over SSH): replace itself with the running binary")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps that would run, without touching any node")
 	cmd.Flags().StringVar(&reportFile, "report", "",
-		"机器可读报告写成 JSON 到该文件；给 - 则写 stdout（此时人读输出改走 stderr）")
-	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH 用户（默认 root）")
-	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH 端口（默认交给 ssh 自己决定，即 22 或 ~/.ssh/config）")
-	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH 私钥路径（默认交给 ssh agent 与 ~/.ssh/config）")
+		"write the machine-readable report as JSON to this file; - writes to stdout (human output then goes to stderr)")
+	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH user (default root)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH port (default left to ssh itself: 22 or ~/.ssh/config)")
+	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH private key path (default left to the ssh agent and ~/.ssh/config)")
 	return cmd
 }
 
@@ -99,16 +99,16 @@ func (a *App) newAgentUpgradeCmd() *cobra.Command {
 func (a *App) runAgentUpgradeLocal(ctx context.Context, cmd *cobra.Command, nodes []string,
 	fromFile, inCluster, reportFile, sshUser, sshKey string, dryRun bool) error {
 	if len(nodes) > 0 || fromFile != "" || inCluster != "" {
-		return usagef("--local 是节点本机形态：不接受 --node / --in / --from-file（那是执行机上的用法）")
+		return usagef("--local is node-local mode: it does not accept --node / --in / --from-file (those are exec-host options)")
 	}
 	if reportFile != "" {
-		return usagef("--local 没有 --report：它的 stdout 就是给执行机读的 kv 行（执行机侧的 --report 才是汇总）")
+		return usagef("--local has no --report: its stdout is the key-value lines read by the exec host (--report on the exec host is the summary)")
 	}
 	if dryRun {
-		return usagef("--local 没有 --dry-run：它本来就是“在节点上真换一次”；执行机侧的计划用 --dry-run")
+		return usagef("--local has no --dry-run: it always replaces for real on the node; use --dry-run on the exec host for the plan")
 	}
 	if sshUser != "" || sshKey != "" || cmd.Flags().Changed("ssh-port") {
-		return usagef("--local 不涉及 SSH：它就跑在节点本机上（--ssh-* 只属于执行机形态）")
+		return usagef("--local does not use SSH: it runs on the node itself (--ssh-* belongs only to exec-host mode)")
 	}
 	res, err := lifecycle.AgentUpgradeLocal(ctx, lifecycle.UpgradeOptions{})
 	if res != nil {
@@ -124,20 +124,20 @@ func (a *App) runAgentUpgradeLocal(ctx context.Context, cmd *cobra.Command, node
 func (a *App) printAgentUpgrade(out io.Writer, res *lifecycle.UpgradeResult, err error) {
 	if res == nil {
 		if err != nil {
-			fmt.Fprintf(out, "升级未开始：%v\n", err)
+			fmt.Fprintf(out, "upgrade did not start: %v\n", err)
 		}
 		return
 	}
 	if res.DryRun {
-		fmt.Fprintln(out, "节点升级计划（dry-run：没有碰任何一台节点）")
+		fmt.Fprintln(out, "node upgrade plan (dry-run: no node was touched)")
 		for i := range res.Nodes {
 			n := &res.Nodes[i]
-			fmt.Fprintf(out, "  %s：推二进制 → 校验 sha256 → 替换（旧版留 .bak）→ 重启服务\n", n.Host)
+			fmt.Fprintf(out, "  %s: push binary → verify sha256 → replace (old version kept as .bak) → restart service\n", n.Host)
 		}
 		return
 	}
 	ok, unchanged, failed, unreachable := 0, 0, 0, 0
-	fmt.Fprintf(out, "节点升级（执行机 %s）\n", res.Target)
+	fmt.Fprintf(out, "node upgrade (exec host %s)\n", res.Target)
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		switch {
@@ -168,18 +168,18 @@ func (a *App) printAgentUpgrade(out io.Writer, res *lifecycle.UpgradeResult, err
 			fmt.Fprintf(out, "         · %v\n", n.Err)
 		}
 		if n.Changed {
-			fmt.Fprintf(out, "         · 已替换；回滚点 %s（cp 回去再重启即可）\n", n.Backup)
+			fmt.Fprintf(out, "         · replaced; rollback point %s (copy it back and restart)\n", n.Backup)
 		} else if n.Err == nil {
-			fmt.Fprintf(out, "         · 已是最新（未改动）\n")
+			fmt.Fprintf(out, "         · already latest (unchanged)\n")
 		}
 		if n.Unit != "" {
-			fmt.Fprintf(out, "         · 服务：%s\n", n.Unit)
+			fmt.Fprintf(out, "         · service: %s\n", n.Unit)
 		}
 	}
-	fmt.Fprintf(out, "汇总：升级 %d，已是最新 %d，失败 %d，连不上 %d（共 %d）\n",
+	fmt.Fprintf(out, "summary: upgraded %d, already latest %d, failed %d, unreachable %d (total %d)\n",
 		ok, unchanged, failed, unreachable, len(res.Nodes))
 	if err != nil {
-		fmt.Fprintf(out, "升级未完成：%v\n", err)
+		fmt.Fprintf(out, "upgrade incomplete: %v\n", err)
 	}
 }
 
@@ -199,10 +199,10 @@ func upgradeErr(res *lifecycle.UpgradeResult, err error) error {
 		}
 	}
 	if real || !res.Unreachable() {
-		return fmt.Errorf("有节点升级失败（明细见上面的逐台输出与 --report）")
+		return fmt.Errorf("some nodes failed to upgrade (see the per-node output above and --report)")
 	}
 	return exitcode.Wrap(exitcode.NodeUnreachable,
-		fmt.Errorf("有节点连不上（SSH 不可达）：那些机器没有被碰过，修好网络或凭据后重跑同一条命令即可"))
+		fmt.Errorf("some nodes are unreachable (SSH failed): those machines were not touched; fix the network or credentials and rerun the same command"))
 }
 
 // newAgentUpgradeReport 造升级报告。
@@ -243,22 +243,22 @@ func (a *App) newAgentUninstallCmd() *cobra.Command {
 		sshKey       string
 	)
 	cmd := &cobra.Command{
-		Use:   "uninstall (--node <机器> | --from-file <清单>)",
-		Short: "把节点卸干净：停服务、删单元、清 ~/.nodeferry，并撤销执行机上的预登记",
-		Long: `把节点卸干净。顺序与 install 刚好相反：停服务 → 删单元 → daemon-reload → 清 ~/.nodeferry。
+		Use:   "uninstall (--node <machine> | --from-file <list>)",
+		Short: "fully uninstall nodes: stop services, remove units, clean ~/.nodeferry, and revoke the pre-registration on the exec host",
+		Long: `Fully uninstall nodes. The order is the reverse of install: stop service → remove unit → daemon-reload → clean ~/.nodeferry.
 
-然后（除非 --keep-registry）把这几台的 machine-id 从执行机的 identity.enrolled 里删掉，
-并重启一次 hub——hub 没有配置热重载，改完名单不重启等于没改。
+Then (unless --keep-registry) remove these machines' machine-ids from identity.enrolled on the exec host,
+and restart the hub once — the hub has no live config reload, so changing the roster without a restart changes nothing.
 
-两条纪律：
-  - 幂等：已经干净的机器不装作做了事，也不算失败（"本来就没有"就是"卸干净了"）；
-  - 删完要复核：报"卸干净了"之前再看一眼目录与单元在不在，删不掉就说删不掉。
+Two rules:
+  - Idempotent: a machine that is already clean is not pretended to have done work, and is not a failure ("already absent" means "fully uninstalled");
+  - Verify after deleting: before reporting "fully uninstalled", check again that the directory and unit are gone; if something cannot be deleted, say so.
 
-退役不是这条命令的事：先 uninstall 卸干净、再用 move 把它挪走——两步各自可查、可重跑。
+Retirement is not this command's job: first uninstall to clean up, then move it away with move — each step can be checked and rerun on its own.
 
-退出码：0 成功；1 有 FAIL；2 用法错；5 只是连不上。
+Exit codes: 0 success; 1 some FAIL; 2 usage error; 5 unreachable only.
 
-示例：
+Examples:
   nodeferry agent uninstall --node cn-192-168-3-50
   nodeferry agent uninstall --from-file retiring-nodes.txt --keep-registry`,
 		Args: noArgs,
@@ -284,19 +284,19 @@ func (a *App) newAgentUninstallCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&nodes, "node", nil,
-		"目标节点：主机名或 IP（可重复；DNS 与 ~/.ssh/config 的别名都可用）")
+		"target node: hostname or IP (repeatable; DNS and ~/.ssh/config aliases work)")
 	cmd.Flags().StringVar(&fromFile, "from-file", "",
-		"节点清单文件（每行一台，# 注释）：与 nodes --plain 的输出同格式，可直接喂")
+		"node list file (one node per line, # comments): same format as nodes --plain output")
 	cmd.Flags().BoolVar(&local, "local", false,
-		"节点本机形态（由执行机经 SSH 调用）：停服务、删单元、清本机目录")
+		"node-local mode (invoked by the exec host over SSH): stop service, remove unit, clean local directories")
 	cmd.Flags().BoolVar(&keepRegistry, "keep-registry", false,
-		"不动执行机的预登记名单（先卸机器、名单以后再收）")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "只打印将要执行的步骤，不碰任何一台节点与名单")
+		"leave the exec host's pre-registration roster untouched (uninstall the machine first; prune the roster later)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps that would run, without touching any node or the roster")
 	cmd.Flags().StringVar(&reportFile, "report", "",
-		"机器可读报告写成 JSON 到该文件；给 - 则写 stdout（此时人读输出改走 stderr）")
-	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH 用户（默认 root）")
-	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH 端口（默认交给 ssh 自己决定，即 22 或 ~/.ssh/config）")
-	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH 私钥路径（默认交给 ssh agent 与 ~/.ssh/config）")
+		"write the machine-readable report as JSON to this file; - writes to stdout (human output then goes to stderr)")
+	cmd.Flags().StringVar(&sshUser, "ssh-user", "", "SSH user (default root)")
+	cmd.Flags().IntVar(&sshPort, "ssh-port", 0, "SSH port (default left to ssh itself: 22 or ~/.ssh/config)")
+	cmd.Flags().StringVar(&sshKey, "ssh-key", "", "SSH private key path (default left to the ssh agent and ~/.ssh/config)")
 	return cmd
 }
 
@@ -306,19 +306,19 @@ func (a *App) newAgentUninstallCmd() *cobra.Command {
 func (a *App) runAgentUninstallLocal(ctx context.Context, cmd *cobra.Command, nodes []string,
 	fromFile, reportFile, sshUser, sshKey string, keepRegistry, dryRun bool) error {
 	if len(nodes) > 0 || fromFile != "" {
-		return usagef("--local 是节点本机形态：不接受 --node / --from-file（那是执行机上的用法）")
+		return usagef("--local is node-local mode: it does not accept --node / --from-file (those are exec-host options)")
 	}
 	if reportFile != "" {
-		return usagef("--local 没有 --report：它的 stdout 就是给执行机读的 kv 行（执行机侧的 --report 才是汇总）")
+		return usagef("--local has no --report: its stdout is the key-value lines read by the exec host (--report on the exec host is the summary)")
 	}
 	if keepRegistry {
-		return usagef("--local 没有 --keep-registry：名单在执行机上，节点这一半不碰它")
+		return usagef("--local has no --keep-registry: the roster is on the exec host, the node half does not touch it")
 	}
 	if dryRun {
-		return usagef("--local 没有 --dry-run：它本来就是“在节点上真卸一次”；执行机侧的计划用 --dry-run")
+		return usagef("--local has no --dry-run: it always uninstalls for real on the node; use --dry-run on the exec host for the plan")
 	}
 	if sshUser != "" || sshKey != "" || cmd.Flags().Changed("ssh-port") {
-		return usagef("--local 不涉及 SSH：它就跑在节点本机上（--ssh-* 只属于执行机形态）")
+		return usagef("--local does not use SSH: it runs on the node itself (--ssh-* belongs only to exec-host mode)")
 	}
 	res, err := lifecycle.AgentUninstallLocal(ctx, lifecycle.UninstallOptions{})
 	if res != nil {
@@ -334,19 +334,19 @@ func (a *App) runAgentUninstallLocal(ctx context.Context, cmd *cobra.Command, no
 func (a *App) printAgentUninstall(out io.Writer, res *lifecycle.UninstallResult, err error) {
 	if res == nil {
 		if err != nil {
-			fmt.Fprintf(out, "卸载未开始：%v\n", err)
+			fmt.Fprintf(out, "uninstall did not start: %v\n", err)
 		}
 		return
 	}
 	if res.DryRun {
-		fmt.Fprintln(out, "节点卸载计划（dry-run：没有碰任何一台节点，也没有改名单）")
+		fmt.Fprintln(out, "node uninstall plan (dry-run: no node touched, roster unchanged)")
 		for i := range res.Nodes {
-			fmt.Fprintf(out, "  %s：停服务 → 删单元 → 清 ~/.nodeferry → 撤销预登记（可 --keep-registry）\n", res.Nodes[i].Host)
+			fmt.Fprintf(out, "  %s: stop service → remove unit → clean ~/.nodeferry → revoke pre-registration (or --keep-registry)\n", res.Nodes[i].Host)
 		}
 		return
 	}
 	removed, clean, failed, unreachable := 0, 0, 0, 0
-	fmt.Fprintf(out, "节点卸载（执行机 %s）\n", res.Target)
+	fmt.Fprintf(out, "node uninstall (exec host %s)\n", res.Target)
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		switch {
@@ -376,16 +376,16 @@ func (a *App) printAgentUninstall(out io.Writer, res *lifecycle.UninstallResult,
 		if n.Err != nil {
 			fmt.Fprintf(out, "         · %v\n", n.Err)
 		} else if !n.Changed {
-			fmt.Fprintf(out, "         · 本来就没有痕迹（不用卸）\n")
+			fmt.Fprintf(out, "         · no traces present (nothing to uninstall)\n")
 		}
 	}
-	fmt.Fprintf(out, "汇总：已卸载 %d，本来就没有 %d，失败 %d，连不上 %d（共 %d）\n",
+	fmt.Fprintf(out, "summary: uninstalled %d, already absent %d, failed %d, unreachable %d (total %d)\n",
 		removed, clean, failed, unreachable, len(res.Nodes))
 	if res.RegistryChanged {
-		fmt.Fprintf(out, "执行机名单：已撤销这些 machine-id；hub 重启 %v\n", res.HubRestarted)
+		fmt.Fprintf(out, "exec-host roster: these machine-ids revoked; hub restarted %v\n", res.HubRestarted)
 	}
 	if err != nil {
-		fmt.Fprintf(out, "卸载未完成：%v\n", err)
+		fmt.Fprintf(out, "uninstall incomplete: %v\n", err)
 	}
 }
 
@@ -405,10 +405,10 @@ func uninstallErr(res *lifecycle.UninstallResult, err error) error {
 		}
 	}
 	if real || !res.Unreachable() {
-		return fmt.Errorf("有节点卸载失败（明细见上面的逐台输出与 --report）")
+		return fmt.Errorf("some nodes failed to uninstall (see the per-node output above and --report)")
 	}
 	return exitcode.Wrap(exitcode.NodeUnreachable,
-		fmt.Errorf("有节点连不上（SSH 不可达）：那些机器没有被碰过，修好网络或凭据后重跑同一条命令即可"))
+		fmt.Errorf("some nodes are unreachable (SSH failed): those machines were not touched; fix the network or credentials and rerun the same command"))
 }
 
 // newAgentUninstallReport 造卸载报告。
@@ -492,10 +492,10 @@ func (a *App) lifecycleTargets(ctx context.Context, nodes []string, fromFile, in
 		}
 	}
 	if given > 1 {
-		return nil, usagef("--node / --from-file / --in 只能三选一：要合并名单就先 nodes --plain > f 再 --from-file f")
+		return nil, usagef("--node / --from-file / --in are mutually exclusive: to merge rosters, first run nodes --plain > f, then --from-file f")
 	}
 	if given == 0 {
-		return nil, usagef("至少要给一个目标：--node <机器>（可重复）、--from-file <清单> 或 --in <集群>")
+		return nil, usagef("at least one target is required: --node <machine> (repeatable), --from-file <list> or --in <cluster>")
 	}
 	if inCluster == "" {
 		return installTargets(nodes, fromFile)
@@ -505,7 +505,7 @@ func (a *App) lifecycleTargets(ctx context.Context, nodes []string, fromFile, in
 		return nil, err
 	}
 	if len(hosts) == 0 {
-		return nil, fmt.Errorf("集群 %s 里没有任何在线节点：hub 的在线视图是空的（先确认节点在跑 `agent run`）", inCluster)
+		return nil, fmt.Errorf("no online node in cluster %s: the hub online view is empty (first confirm the nodes are running `agent run`)", inCluster)
 	}
 	return hosts, nil
 }

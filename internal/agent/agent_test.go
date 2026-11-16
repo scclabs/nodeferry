@@ -163,7 +163,7 @@ func TestEnrollRejectsMismatchedCAFingerprint(t *testing.T) {
 	// 这条路径的失败点在**读 token 文件**时：文件里 caFingerprint 与 caCert 都对不上，
 	// LoadTokenFile 会在建立任何连接之前就拒绝（更早、更省事）。
 	// 入网响应与信任锚不一致的那道校验由 TestEnrollAlreadyEnrolledRejectsForeignCA 兼住。
-	if !strings.Contains(gerr.Error(), "caFingerprint 与 caCert 不一致") {
+	if !strings.Contains(gerr.Error(), "does not match caCert") {
 		t.Fatalf("错误里应当指出 token 文件的指纹与证书不一致：%v", gerr)
 	}
 

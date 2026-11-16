@@ -35,11 +35,11 @@ type Token struct {
 func NewToken() (Token, error) {
 	id, err := randomHex(tokenPartBytes)
 	if err != nil {
-		return Token{}, fmt.Errorf("生成 enrollment token 的 ID 失败: %w", err)
+		return Token{}, fmt.Errorf("generate enrollment token ID failed: %w", err)
 	}
 	secret, err := randomHex(tokenPartBytes)
 	if err != nil {
-		return Token{}, fmt.Errorf("生成 enrollment token 的 Secret 失败: %w", err)
+		return Token{}, fmt.Errorf("generate enrollment token secret failed: %w", err)
 	}
 	return Token{ID: id, Secret: secret}, nil
 }
@@ -55,7 +55,7 @@ func NewToken() (Token, error) {
 func ParseToken(s string) (Token, error) {
 	parts := strings.Split(s, ".")
 	if len(parts) != 2 {
-		return Token{}, fmt.Errorf("token %q 不是 \"<id>.<secret>\" 形式（按 '.' 切开得到 %d 段，应为 2 段）：请核对是不是复制时多带了字符，例如末尾粘上了引号或说明文字", s, len(parts))
+		return Token{}, fmt.Errorf("token %q is not in \"<id>.<secret>\" form (split on '.' gives %d part(s), need 2): check whether extra characters were copied, such as a trailing quote or a pasted note", s, len(parts))
 	}
 	id, err := canonicalTokenPart("id", parts[0])
 	if err != nil {
@@ -116,9 +116,9 @@ func ParseTokenFile(data []byte) (TokenFile, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&tf); err != nil {
 		if errors.Is(err, io.EOF) {
-			return TokenFile{}, errors.New("token 文件是空的：它至少要有 hub、token、caCert 三项（检查 cloud-init 是否真的把文件写到了节点上）")
+			return TokenFile{}, errors.New("token file is empty: it must contain at least the hub, token and caCert fields (check whether cloud-init actually wrote the file to the node)")
 		}
-		return TokenFile{}, fmt.Errorf("解析 token 文件失败（严格模式：未知键、类型不符都会被拒绝）: %w", err)
+		return TokenFile{}, fmt.Errorf("parse token file failed (strict mode: unknown keys and wrong types are rejected): %w", err)
 	}
 	return tf, nil
 }
@@ -130,14 +130,14 @@ func ParseTokenFile(data []byte) (TokenFile, error) {
 func LoadTokenFile(path string) (TokenFile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return TokenFile{}, fmt.Errorf("读 token 文件 %s 失败: %w（该文件由 cloud-init / 平台 metadata 投放，确认路径以及本进程的读权限）", path, err)
+		return TokenFile{}, fmt.Errorf("read token file %s failed: %w (this file is delivered by cloud-init / platform metadata; check the path and this process's read permission)", path, err)
 	}
 	tf, err := ParseTokenFile(data)
 	if err != nil {
-		return TokenFile{}, fmt.Errorf("token 文件 %s 不可用: %w", path, err)
+		return TokenFile{}, fmt.Errorf("token file %s is unusable: %w", path, err)
 	}
 	if err := tf.Validate(); err != nil {
-		return TokenFile{}, fmt.Errorf("token 文件 %s 内容不完整: %w", path, err)
+		return TokenFile{}, fmt.Errorf("token file %s is incomplete: %w", path, err)
 	}
 	return tf, nil
 }
@@ -150,25 +150,25 @@ func LoadTokenFile(path string) (TokenFile, error) {
 // 绝不能挑一个信——挑错的那次连接正好就是把凭据交给了冒名者。
 func (tf TokenFile) Validate() error {
 	if strings.TrimSpace(tf.Hub) == "" {
-		return errors.New("token 文件的 hub 为空：agent 不知道该连哪里，请填 hub 的 host:port 与节点实际可达的地址（例如 192.0.2.10:27443）")
+		return errors.New("the hub in the token file is empty: the agent does not know where to connect; set the hub to host:port at an address the node can actually reach (for example 192.0.2.10:27443)")
 	}
 	if _, err := ParseToken(tf.Token); err != nil {
-		return fmt.Errorf("token 文件的 token 非法: %w", err)
+		return fmt.Errorf("the token in the token file is invalid: %w", err)
 	}
 	// 这里只要求"能解析成证书"，不额外要求 IsCA：本函数管的是文件自身的一致性与可用性，
 	// 而"这张证书能不能当 CA 用"是真正建立校验链时的事，由 LoadCA 这类使用点把关。
 	if _, err := ParseCertPEM([]byte(tf.CACertPEM)); err != nil {
-		return fmt.Errorf("token 文件的 caCert 不是可用证书: %w（它应是 hub CA 的 PEM 文本，用来把首次连接钉死在这张 CA 上）", err)
+		return fmt.Errorf("the caCert in the token file is not a usable certificate: %w (it should be the PEM text of the hub CA, used to pin the first connection to this CA)", err)
 	}
 	if fp := strings.TrimSpace(tf.CAFingerprint); fp != "" {
 		want, err := Fingerprint([]byte(tf.CACertPEM))
 		if err != nil {
-			return fmt.Errorf("按 token 文件的 caCert 计算指纹失败: %w", err)
+			return fmt.Errorf("compute fingerprint from the token file's caCert failed: %w", err)
 		}
 		// 大小写不敏感：指纹是十六进制字符串，人工誊抄时常见全大写，
 		// 它不影响任何安全性（值本身仍必须完全一致）。
 		if !strings.EqualFold(fp, want) {
-			return fmt.Errorf("token 文件的 caFingerprint 与 caCert 不一致：文件里写的是 %q，按 caCert 实算是 %q。这说明文件被改过或拿错了备份，请以 hub 上 `identity.Fingerprint(caCertPEM)` 的结果为准重新投放，不要挑其中一个相信", fp, want)
+			return fmt.Errorf("the caFingerprint in the token file does not match caCert: the file says %q, but computing from caCert gives %q. This means the file was edited or a wrong backup was used; redeliver using the result of `identity.Fingerprint(caCertPEM)` on the hub, and do not trust either value on its own", fp, want)
 		}
 	}
 	// MachineID 故意不在这里校验：它是可选的自检提示值，且它的权威形态要在真正与
@@ -189,7 +189,7 @@ func (tf TokenFile) Validate() error {
 func (tf TokenFile) Save(path string) error {
 	out, err := yaml.Marshal(tf)
 	if err != nil {
-		return fmt.Errorf("序列化 token 文件失败: %w", err)
+		return fmt.Errorf("serialize token file failed: %w", err)
 	}
 	dir := filepath.Dir(path)
 	if err := ensureDir(dir); err != nil {
@@ -197,7 +197,7 @@ func (tf TokenFile) Save(path string) error {
 	}
 	tmp, err := os.CreateTemp(dir, ".tokenfile-*.tmp")
 	if err != nil {
-		return fmt.Errorf("在 %s 建临时文件失败: %w", dir, err)
+		return fmt.Errorf("create temp file in %s failed: %w", dir, err)
 	}
 	tmpName := tmp.Name()
 	// 任何一步失败都要清掉临时文件：凭据的残留文件比普通垃圾危险（它还带着 0600 权限，
@@ -209,17 +209,17 @@ func (tf TokenFile) Save(path string) error {
 	}()
 	if _, err := tmp.Write(out); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("写 token 临时文件 %s 失败: %w", tmpName, err)
+		return fmt.Errorf("write token temp file %s failed: %w", tmpName, err)
 	}
 	if err := tmp.Chmod(fileModeKey); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("设置 token 文件权限为 0600 失败: %w", err)
+		return fmt.Errorf("set token file permissions to 0600 failed: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关闭 token 临时文件 %s 失败: %w", tmpName, err)
+		return fmt.Errorf("close token temp file %s failed: %w", tmpName, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("把 token 文件落到 %s 失败: %w", path, err)
+		return fmt.Errorf("write token file to %s failed: %w", path, err)
 	}
 	tmpName = "" // 已 rename，别在 defer 里删掉刚写好的文件
 	return nil
@@ -237,11 +237,11 @@ func randomHex(n int) (string, error) {
 // canonicalTokenPart 校验并规范化 token 的一段。
 func canonicalTokenPart(name, part string) (string, error) {
 	if len(part) != tokenPartBytes*2 {
-		return "", fmt.Errorf("token 的 %s 段 %q 是 %d 个字符，应为 %d 个十六进制字符：多半是复制时被截断或多带了字符", name, part, len(part), tokenPartBytes*2)
+		return "", fmt.Errorf("the %s segment %q of the token is %d characters, but must be %d hex characters: most likely truncated or extra characters were copied", name, part, len(part), tokenPartBytes*2)
 	}
 	decoded, err := hex.DecodeString(part)
 	if err != nil {
-		return "", fmt.Errorf("token 的 %s 段 %q 不是十六进制: %w（只允许 0-9 a-f）", name, part, err)
+		return "", fmt.Errorf("the %s segment %q of the token is not hexadecimal: %w (only 0-9 a-f are allowed)", name, part, err)
 	}
 	return hex.EncodeToString(decoded), nil
 }

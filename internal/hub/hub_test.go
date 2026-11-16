@@ -339,7 +339,7 @@ func TestNonEnrollRPCWithoutCertificateIsRejected(t *testing.T) {
 	// Enroll 本身**没有**被准入拦下：这条请求走到了凭据校验（错误文本是"没有待用的入网凭据"，
 	// 而不是"这条连接没有可校验的客户端身份"）。成功路径由 TestEnrollSignsCertificate 覆盖。
 	_, err = wire.NewNodeAgentClient(conn).Enroll(ctx, &wire.EnrollRequest{MachineId: testMachineID, Token: "x.y", CsrPem: []byte("nope")})
-	if err == nil || !strings.Contains(err.Error(), "入网凭据") {
+	if err == nil || !strings.Contains(err.Error(), "enrollment credential") {
 		t.Fatalf("Enroll 应当走到凭据校验并因缺凭据失败，实际: %v", err)
 	}
 }

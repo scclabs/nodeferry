@@ -72,28 +72,28 @@ func (t *tokenStore) Verify(machineID, tokenStr string) error {
 	tf, err := identity.LoadTokenFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("这台机器没有待用的入网凭据（找不到 %s）：先在 hub 上跑 `nodeferry hub token issue --machine-id %s`，"+
-				"把生成的 %s 投放给节点（cloud-init / 平台 metadata），或核对 machine-id 是否写成了另一台机器的", path, machineID, path)
+			return fmt.Errorf("this machine has no unused enrollment credential (%s not found): first run `nodeferry hub token issue --machine-id %s` on the hub, "+
+				"deliver the generated %s to the node (cloud-init / platform metadata), or check whether the machine-id was written for a different machine", path, machineID, path)
 		}
 		return err
 	}
 	want, err := identity.ParseToken(tf.Token)
 	if err != nil {
-		return fmt.Errorf("入网凭据原件 %s 里的 token 非法: %w", path, err)
+		return fmt.Errorf("the token in the enrollment credential file %s is invalid: %w", path, err)
 	}
 	got, err := identity.ParseToken(tokenStr)
 	if err != nil {
 		// 不把解析细节回给对端也能排障：错误文本里只有格式问题，没有凭据内容。
-		return fmt.Errorf("请求里的 token 格式非法: %w", err)
+		return fmt.Errorf("the token format in the request is invalid: %w", err)
 	}
 	if !want.Equal(got) {
-		return fmt.Errorf("token 与这台机器的入网凭据不一致（凭据 ID %s）：核对投放给节点的 %s 是不是这一份", want.ID, path)
+		return fmt.Errorf("token does not match this machine's enrollment credential (credential ID %s): check whether the %s delivered to the node is this one", want.ID, path)
 	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if owner, used := t.consumed[want.ID]; used && owner != machineID {
-		return fmt.Errorf("这枚凭据已经被另一台机器（%s）用过了：每台机器一枚，请为 %s 重新签发一枚（`nodeferry hub token issue`）",
+		return fmt.Errorf("this credential was already used by another machine (%s): each machine gets one; reissue one for %s (`nodeferry hub token issue`)",
 			owner, machineID)
 	}
 	t.consumed[want.ID] = machineID
@@ -112,10 +112,10 @@ func (t *tokenStore) Issue(machineID, hubAddr string, caPEM []byte, caFingerprin
 	id, _ := identity.CanonicalMachineID(machineID)
 	if !force {
 		if _, err := os.Stat(path); err == nil {
-			return identity.TokenFile{}, path, fmt.Errorf("入网凭据 %s 已存在：它可能已经投放给节点了，覆盖会让节点上那份作废。"+
-				"确定要换一枚就加 --force（换完记得重新投放）", path)
+			return identity.TokenFile{}, path, fmt.Errorf("enrollment credential %s already exists: it may already be delivered to a node, and overwriting it would invalidate the copy on that node. "+
+				"To replace it deliberately, add --force (and deliver the new one afterwards)", path)
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return identity.TokenFile{}, path, fmt.Errorf("检查 %s 是否存在失败: %w", path, err)
+			return identity.TokenFile{}, path, fmt.Errorf("check whether %s exists failed: %w", path, err)
 		}
 	}
 	tok, err := identity.NewToken()
@@ -132,7 +132,7 @@ func (t *tokenStore) Issue(machineID, hubAddr string, caPEM []byte, caFingerprin
 	if err := tf.Validate(); err != nil {
 		// 自己刚拼的东西校验不过 = 编程错误（例如 CA 证书为空），必须当场炸，
 		// 不能把一份不可用的凭据投出去再让节点报"信任锚为空"。
-		return identity.TokenFile{}, path, fmt.Errorf("生成的入网凭据自身不合法: %w", err)
+		return identity.TokenFile{}, path, fmt.Errorf("the generated enrollment credential is itself invalid: %w", err)
 	}
 	if err := tf.Save(path); err != nil {
 		return identity.TokenFile{}, path, err
@@ -147,7 +147,7 @@ func (t *tokenStore) Issued() ([]string, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("读入网凭据目录 %s 失败: %w", t.dir, err)
+		return nil, fmt.Errorf("read enrollment credential directory %s failed: %w", t.dir, err)
 	}
 	var out []string
 	for _, e := range entries {
@@ -212,16 +212,16 @@ func (i *issuances) record(machineID string, rec issuance) {
 func (s *Server) IssueEnrollmentToken(machineID string, force bool) (identity.TokenFile, string, error) {
 	id, err := identity.CanonicalMachineID(machineID)
 	if err != nil {
-		return identity.TokenFile{}, "", fmt.Errorf("machine-id 非法: %w", err)
+		return identity.TokenFile{}, "", fmt.Errorf("invalid machine-id: %w", err)
 	}
 	node, ok := s.cfg.Identity.CanAccept(id)
 	if !ok {
-		return identity.TokenFile{}, "", fmt.Errorf("machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）："+
-			"先把它登记进 nodeferry.yaml 的 identity.enrolled，再签发凭据——否则这份凭据投到节点上也会被拒绝", id)
+		return identity.TokenFile{}, "", fmt.Errorf("machine-id %s is not admitted (not in identity.enrolled, or blocked by identity.revoked): "+
+			"first register it in identity.enrolled in nodeferry.yaml, then issue the credential; otherwise the credential will be refused on the node too", id)
 	}
 	fp, err := identity.Fingerprint(s.caPEM)
 	if err != nil {
-		return identity.TokenFile{}, "", fmt.Errorf("计算 hub CA 指纹失败: %w", err)
+		return identity.TokenFile{}, "", fmt.Errorf("compute hub CA fingerprint failed: %w", err)
 	}
 	tf, path, err := s.tokens.Issue(id, s.cfg.Listen.Addr(), s.caPEM, fp, force)
 	if err != nil {
@@ -249,7 +249,7 @@ func (s *Server) EnrollmentTokens() ([]string, error) { return s.tokens.Issued()
 func (s *Server) EnsureEnrollmentToken(machineID string) (identity.TokenFile, string, error) {
 	id, err := identity.CanonicalMachineID(machineID)
 	if err != nil {
-		return identity.TokenFile{}, "", fmt.Errorf("machine-id 非法: %w", err)
+		return identity.TokenFile{}, "", fmt.Errorf("invalid machine-id: %w", err)
 	}
 	path, err := s.tokens.Path(id)
 	if err != nil {
@@ -261,7 +261,7 @@ func (s *Server) EnsureEnrollmentToken(machineID string) (identity.TokenFile, st
 	case errors.Is(err, os.ErrNotExist):
 		return s.IssueEnrollmentToken(id, false)
 	default:
-		return identity.TokenFile{}, path, fmt.Errorf("读取既有入网凭据 %s 失败: %w", path, err)
+		return identity.TokenFile{}, path, fmt.Errorf("read existing enrollment credential %s failed: %w", path, err)
 	}
 }
 
@@ -272,23 +272,23 @@ func (s *Server) EnsureEnrollmentToken(machineID string) (identity.TokenFile, st
 func (s *Server) Enroll(ctx context.Context, req *wire.EnrollRequest) (*wire.EnrollResponse, error) {
 	machineID, err := identity.CanonicalMachineID(req.GetMachineId())
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "入网请求里的 machine-id 非法: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "invalid machine-id in the enrollment request: %v", err)
 	}
 	node, ok := s.cfg.Identity.CanAccept(machineID)
 	if !ok {
 		return nil, status.Errorf(codes.PermissionDenied,
-			"machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）：这是入网的第一步，"+
-				"未登记的机器不会拿到任何证书", machineID)
+			"machine-id %s is not admitted (not in identity.enrolled, or blocked by identity.revoked): this is the first step of enrollment, "+
+				"an unregistered machine gets no certificate", machineID)
 	}
 	if err := s.checkPeerSegment(ctx, "enroll", machineID); err != nil {
 		return nil, err
 	}
 	if err := s.tokens.Verify(machineID, req.GetToken()); err != nil {
-		return nil, status.Errorf(codes.Unauthenticated, "入网凭据校验失败: %v", err)
+		return nil, status.Errorf(codes.Unauthenticated, "enrollment credential check failed: %v", err)
 	}
 	pubFP, err := csrPublicKeyFingerprint(req.GetCsrPem())
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "入网请求里的 CSR 不可用: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "the CSR in the enrollment request is unusable: %v", err)
 	}
 	if err := csrIdentityMatches(req.GetCsrPem(), machineID); err != nil {
 		return nil, status.Errorf(codes.PermissionDenied, "%v", err)
@@ -303,7 +303,7 @@ func (s *Server) Enroll(ctx context.Context, req *wire.EnrollRequest) (*wire.Enr
 
 	certPEM, notAfter, err := s.signClientCSR(req.GetCsrPem())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "签发客户端证书失败: %v", err)
+		return nil, status.Errorf(codes.Internal, "issue client certificate failed: %v", err)
 	}
 	s.issued.record(machineID, issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP})
 	s.log.Info("agent client certificate issued", "machineId", machineID, "name", node.Name,
@@ -318,32 +318,32 @@ func (s *Server) Enroll(ctx context.Context, req *wire.EnrollRequest) (*wire.Enr
 func (s *Server) Renew(ctx context.Context, req *wire.RenewRequest) (*wire.RenewResponse, error) {
 	cert, ok := peerCert(ctx)
 	if !ok {
-		return nil, status.Error(codes.Unauthenticated, "续期必须走 mTLS：这条连接没有可校验的客户端证书")
+		return nil, status.Error(codes.Unauthenticated, "renewal must go over mTLS: this connection has no verifiable client certificate")
 	}
 	certID, err := identity.MachineIDFromCert(cert)
 	if err != nil {
-		return nil, status.Errorf(codes.PermissionDenied, "对端证书里没有 nodeferry 身份: %v", err)
+		return nil, status.Errorf(codes.PermissionDenied, "the peer certificate has no nodeferry identity: %v", err)
 	}
 	reqID, err := identity.CanonicalMachineID(req.GetMachineId())
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "续期请求里的 machine-id 非法: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "invalid machine-id in the renewal request: %v", err)
 	}
 	if reqID != certID {
 		return nil, status.Errorf(codes.PermissionDenied,
-			"续期请求里的 machine-id %s 与证书里的 %s 不一致：证书才是身份，请求体不是（一张合法证书不得替别的机器续期）",
+			"the machine-id %s in the renewal request does not match %s in the certificate: the certificate is the identity, the request body is not (a valid certificate must not renew for another machine)",
 			reqID, certID)
 	}
 	node, ok := s.cfg.Identity.CanAccept(certID)
 	if !ok {
 		return nil, status.Errorf(codes.PermissionDenied,
-			"machine-id %s 未通过准入（不在 identity.enrolled 名单内，或已被 identity.revoked 拦下）：拒绝续期即拒绝该节点继续被下发动作", certID)
+			"machine-id %s is not admitted (not in identity.enrolled, or blocked by identity.revoked): refusing renewal means refusing this node further actions", certID)
 	}
 	if err := s.checkPeerSegment(ctx, "renew", certID); err != nil {
 		return nil, err
 	}
 	pubFP, err := csrPublicKeyFingerprint(req.GetCsrPem())
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "续期请求里的 CSR 不可用: %v", err)
+		return nil, status.Errorf(codes.InvalidArgument, "the CSR in the renewal request is unusable: %v", err)
 	}
 	if err := csrIdentityMatches(req.GetCsrPem(), certID); err != nil {
 		return nil, status.Errorf(codes.PermissionDenied, "%v", err)
@@ -354,7 +354,7 @@ func (s *Server) Renew(ctx context.Context, req *wire.RenewRequest) (*wire.Renew
 	}
 	certPEM, notAfter, err := s.signClientCSR(req.GetCsrPem())
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "签发续期证书失败: %v", err)
+		return nil, status.Errorf(codes.Internal, "issue renewed certificate failed: %v", err)
 	}
 	s.issued.record(certID, issuance{certPEM: certPEM, notAfter: notAfter, pubFP: pubFP})
 	s.log.Info("renewal certificate issued", "machineId", certID, "name", node.Name, "notAfter", notAfter.UTC().Format(time.RFC3339))
@@ -369,7 +369,7 @@ func (s *Server) signClientCSR(csrPEM []byte) ([]byte, time.Time, error) {
 	}
 	leaf, err := identity.ParseCertPEM(certPEM)
 	if err != nil {
-		return nil, time.Time{}, fmt.Errorf("解析刚签发的证书失败（CA 实现与解析器不一致）: %w", err)
+		return nil, time.Time{}, fmt.Errorf("parse the just-issued certificate failed (CA implementation and parser disagree): %w", err)
 	}
 	return certPEM, leaf.NotAfter, nil
 }
@@ -396,7 +396,7 @@ func csrPublicKeyFingerprint(csrPEM []byte) (string, error) {
 	}
 	der, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
 	if err != nil {
-		return "", fmt.Errorf("序列化 CSR 公钥失败: %w", err)
+		return "", fmt.Errorf("serialize CSR public key failed: %w", err)
 	}
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:]), nil
@@ -410,15 +410,14 @@ func csrPublicKeyFingerprint(csrPEM []byte) (string, error) {
 func csrIdentityMatches(csrPEM []byte, machineID string) error {
 	csr, err := identity.ParseCSRPEM(csrPEM)
 	if err != nil {
-		return fmt.Errorf("CSR 不可用: %w", err)
+		return fmt.Errorf("CSR is unusable: %w", err)
 	}
 	got, err := identity.MachineIDFromCSR(csr)
 	if err != nil {
-		return fmt.Errorf("CSR 里没有 nodeferry 身份（SAN 缺少 URI:nodeferry://node/<machine-id>）: %w", err)
+		return fmt.Errorf("the CSR has no nodeferry identity (SAN is missing URI:nodeferry://node/<machine-id>): %w", err)
 	}
 	if got != machineID {
-		return fmt.Errorf("CSR 里的 machine-id %s 与请求声称的 %s 不一致：凭据按 machine-id 发放，"+
-			"签给不一致的机器等于把身份绑定绕过去", got, machineID)
+		return fmt.Errorf("the machine-id %s in the CSR does not match the claimed %s: credentials are issued by machine-id, and signing for a mismatched machine would bypass the identity binding", got, machineID)
 	}
 	return nil
 }
@@ -437,7 +436,7 @@ func (s *Server) checkPeerSegment(ctx context.Context, phase, machineID string) 
 	}
 	ip := peerIP(ctx)
 	if ip == nil {
-		return status.Errorf(codes.PermissionDenied, "%s：取不到对端 IP，而 identity.allowedCIDRs 配了网段（%s）：拒绝", phase, s.allowedText)
+		return status.Errorf(codes.PermissionDenied, "%s: cannot read the peer IP, while identity.allowedCIDRs is configured (%s): refused", phase, s.allowedText)
 	}
 	for _, n := range s.allowed {
 		if n.Contains(ip) {
@@ -445,6 +444,6 @@ func (s *Server) checkPeerSegment(ctx context.Context, phase, machineID string) 
 		}
 	}
 	return status.Errorf(codes.PermissionDenied,
-		"%s：对端 IP %s（machine-id %s）不在 identity.allowedCIDRs（%s）内：这道门禁防的是凭据被拿到别的网段使用。"+
-			"若这台机器确实该能入网，把它的网段加进 nodeferry.yaml", phase, ip, machineID, s.allowedText)
+		"%s: peer IP %s (machine-id %s) is not inside identity.allowedCIDRs (%s): this gate prevents a credential being used from another network. "+
+			"If this machine should be able to enroll, add its network to nodeferry.yaml", phase, ip, machineID, s.allowedText)
 }

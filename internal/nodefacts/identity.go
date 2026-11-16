@@ -98,7 +98,7 @@ func collectIdentity(ctx context.Context, env *Env, toolsDir, host string) (Iden
 	if pemBytes, ok := env.ReadFile(caCertPath); ok {
 		fp, err := FingerprintFromCertPEM(pemBytes)
 		if err != nil {
-			return id, x, fmt.Errorf("计算 %s 的 CA 指纹: %w", host, err)
+			return id, x, fmt.Errorf("compute the CA fingerprint of %s: %w", host, err)
 		}
 		id.CAFingerprint = fp
 	}
@@ -107,7 +107,7 @@ func collectIdentity(ctx context.Context, env *Env, toolsDir, host string) (Iden
 	if pemBytes, ok := env.ReadFile(clientCertPath); ok {
 		cert, err := parseCert(pemBytes)
 		if err != nil {
-			return id, x, fmt.Errorf("解析 %s 的客户端证书: %w", host, err)
+			return id, x, fmt.Errorf("parse the client certificate of %s: %w", host, err)
 		}
 		id.ClientCertCN = cert.Subject.CommonName
 		x.ClientCertNotAfter = cert.NotAfter

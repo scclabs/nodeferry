@@ -154,7 +154,7 @@ type GPUFacts struct {
 // staging_mb 变成 0，报告里看不出任何异常。
 func validateToolsDir(toolsDir string) error {
 	if toolsDir == "~" || strings.HasPrefix(toolsDir, "~/") {
-		return fmt.Errorf("toolsDir %q 还是未展开的 `~`：应先按该主机的 $HOME 展开再采集事实", toolsDir)
+		return fmt.Errorf("toolsDir %q is still an unexpanded `~`: expand it against this host's $HOME before collecting facts", toolsDir)
 	}
 	return nil
 }
@@ -178,7 +178,7 @@ func FingerprintFromCertPEM(certPEM []byte) (string, error) {
 	}
 	der, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
 	if err != nil {
-		return "", fmt.Errorf("序列化公钥: %w", err)
+		return "", fmt.Errorf("serialize public key: %w", err)
 	}
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:]), nil
@@ -221,7 +221,7 @@ func KubeadmJoinTokenHashFromPEM(certPEM []byte) (string, error) {
 func parseCert(certPEM []byte) (*x509.Certificate, error) {
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
-		return nil, errors.New("不是合法的 PEM 证书")
+		return nil, errors.New("not a valid PEM certificate")
 	}
 	return x509.ParseCertificate(block.Bytes)
 }

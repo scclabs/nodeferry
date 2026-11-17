@@ -9,9 +9,11 @@ package identity
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 )
 
 // CAFiles 是 hub 侧四件套的落点。
@@ -103,6 +105,46 @@ func VerifyHubCA(files CAFiles) error {
 		return fmt.Errorf("server certificate and private key do not match (%s / %s): %w", files.ServerCert, files.ServerKey, err)
 	}
 	return nil
+}
+
+// VerifyServerCoversHost 检查服务端证书的 SAN 是否覆盖 host，不覆盖就报错。
+//
+// 为什么必须单独做这一条：VerifyHubCA 只验"四件套彼此匹配"（这把 CA 签了这张叶子、私钥配得上），
+// **不验 SAN**。于是"配置里的 listen.address 被人改过、证书还是老 SAN"这种现场能一路走完：
+// 服务起得来、自检也过，但每个 agent 都因 ServerName 对不上而握手失败——症状离原因很远。
+// listen.address 现在是人工给的（`--listen`），所以复用既有证书时必须把这一条显式核对一遍。
+func VerifyServerCoversHost(files CAFiles, host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return errors.New("cannot verify the server certificate against listen.address: the address to check is empty")
+	}
+	certPEM, err := os.ReadFile(files.ServerCert)
+	if err != nil {
+		return fmt.Errorf("read server certificate %s: %w", files.ServerCert, err)
+	}
+	leaf, err := ParseCertPEM(certPEM)
+	if err != nil {
+		return fmt.Errorf("parse server certificate %s: %w", files.ServerCert, err)
+	}
+	if err := leaf.VerifyHostname(host); err == nil {
+		return nil
+	}
+	return fmt.Errorf("server certificate %s does not cover listen.address %s (its SAN is %s): agents verify the name they dial, so every node would fail the handshake; "+
+		"either keep the address this certificate was issued for, or regenerate the set deliberately (stop the hub, back up and delete %s, then rerun hub init — a new CA also means every agent must enroll again)",
+		files.ServerCert, host, sanList(leaf), strings.Join(files.Paths(), " "))
+}
+
+// sanList 把证书里的 SAN 列成一行，进错误信息——"证书到底写了什么"是这类报错最该回答的问题。
+func sanList(cert *x509.Certificate) string {
+	items := make([]string, 0, len(cert.IPAddresses)+len(cert.DNSNames))
+	for _, ip := range cert.IPAddresses {
+		items = append(items, ip.String())
+	}
+	items = append(items, cert.DNSNames...)
+	if len(items) == 0 {
+		return "(none)"
+	}
+	return strings.Join(items, ", ")
 }
 
 // CAFingerprintFile 读 ca.crt 算指纹。

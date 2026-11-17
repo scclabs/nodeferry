@@ -67,9 +67,10 @@ const servicePollTimeout = 5 * time.Second
 type HubOptions struct {
 	// Kubeconfigs 是集群身份的来源（至少一份）。
 	Kubeconfigs []string
-	// Listen 是 `--listen` 的显式覆盖；空表示从路由推导。
+	// Listen 是 `--listen` 的值：本次要写的 listen.address。空表示沿用配置里已有的值——
+	// 首次初始化两处都没有时是按用法错误拒绝（见 resolveListen），不猜、不推导。
 	Listen string
-	// DryRun 只推导并打印计划，不写任何文件、不动任何服务。
+	// DryRun 只确认并打印计划，不写任何文件、不动任何服务。
 	DryRun bool
 	// SelfPath 是"要装的那份二进制"，空表示 os.Executable()（正常路径：装自己）。
 	// 可覆盖是为了让单测用一个小文件代替整个测试二进制（几十 MB）。
@@ -156,19 +157,18 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 	if err != nil {
 		return res, err
 	}
-	apiServers := make([]string, 0, len(resolved))
 	for _, r := range resolved {
 		res.Clusters = append(res.Clusters, r.Cluster.Name)
-		apiServers = append(apiServers, r.Cluster.APIServer)
 	}
 
-	// ② listen.address：节点要连的那个 IP。手填这一步正是本期要消掉的东西（设计稿 §5.1）。
-	listen, err := setup.DeriveListen(ctx, apiServers, opts.Listen, setup.Options{Log: opts.Log})
+	// ② listen.address：节点要连的那个 IP。**由人给**（--listen），不自动推导——
+	// 执行机常有多张网卡，"哪一张节点能连到"只有人知道（设计稿 §5.1 已按此改写）。
+	listen, listenFrom, err := resolveListen(opts.Listen)
 	if err != nil {
 		return res, err
 	}
 	res.Listen = listen
-	res.step(StepDone, "derive listen.address", "%s (= this machine's route source address to the cluster apiserver)", listen)
+	res.step(StepDone, "confirm listen.address", "%s (%s; the IP nodes can reach, and the server certificate SAN)", listen, listenFrom)
 
 	// 这台机器有没有 systemd：只影响"装完能不能 start"，不影响装。
 	systemdUp, systemdWhy := systemdAvailable(ctx, run)
@@ -307,6 +307,70 @@ func ensureLayout(root string) error {
 	return nil
 }
 
+// resolveListen 决定这次要写进配置的 listen.address：**首次必须由 `--listen` 给出，重跑沿用配置里的值**。
+//
+// 为什么不自动推导：执行机经常有多张网卡，而"哪一张节点能连到"只有人知道；推错一次的代价是
+// 证书 SAN 写错 → 所有 agent 握手失败（症状离原因很远）。`hub init` 是低频命令，多敲一个 IP
+// 比猜错便宜。
+//
+// 三档规则（顺序即优先级）：
+//  1. 给了 `--listen`：用它；已有值合格却不一致时**拒绝**（地址已经签进证书 SAN，改配置不改证书等于让
+//     所有节点连不上）；
+//  2. 没给、配置里已有合格的值：沿用（"重跑 hub init = 执行机升级"因此不必重敲任何参数）；
+//  3. 配置里的值不合格：报错指路——`--listen` 能给一个合格的值顶掉它，但错的配置不该被静默沿用；
+//  4. 两处都没有：用法错误（退出码 2），并说清这个 IP 该怎么挑。
+//
+// 第二个返回值是"这个值从哪来"，进人读输出与报告——运维最需要知道的就是"工具替我做主了什么"。
+func resolveListen(explicit string) (address, from string, err error) {
+	loaded, err := rolecfg.LoadHub(rolecfg.Options{SkipValidate: true})
+	if err != nil {
+		return "", "", err
+	}
+	port := loaded.Config.Listen.Port
+	given := strings.TrimSpace(explicit)
+	existing := strings.TrimSpace(loaded.Config.Listen.Address)
+
+	// 已有值合不合格要单独判：不合格时 `--listen` 是**修**它的手段，不能被下面的"地址冲突"挡住。
+	existingErr := rolecfg.Listen{Address: existing, Port: port}.Validate()
+	existingOK := existing != "" && existingErr == nil
+
+	switch {
+	case given != "" && existingOK && given != existing:
+		files := identity.CAFiles{
+			CACert: loaded.Config.PKI.CACert, CAKey: loaded.Config.PKI.CAKey,
+			ServerCert: loaded.Config.PKI.ServerCert, ServerKey: loaded.Config.PKI.ServerKey,
+		}
+		return "", "", exitcode.Wrap(exitcode.Usage, fmt.Errorf(
+			"refusing to change listen.address from %s (already in the config) to %s: the address is baked into the server certificate's SAN, "+
+				"so the running hub would keep presenting the old address and every agent would fail the TLS handshake. "+
+				"if the hub really has to move: stop the hub, back up and delete the four files (%s), then rerun with --listen %s "+
+				"(the new CA means every agent must enroll again); if it does not have to move, keep %s",
+			existing, given, strings.Join(files.Paths(), " "), given, existing))
+
+	case given != "":
+		if err := (rolecfg.Listen{Address: given, Port: port}).Validate(); err != nil {
+			return "", "", exitcode.Wrap(exitcode.Usage, fmt.Errorf("--listen: %w", err))
+		}
+		return given, "set by --listen", nil
+
+	case existingOK:
+		return existing, "reused from the config (pass --listen to state it explicitly)", nil
+
+	case existing != "":
+		return "", "", fmt.Errorf("listen.address %q in %s is not usable: %w — fix it there, or pass a valid value with --listen <IP the nodes can reach>",
+			existing, loaded.Path, existingErr)
+
+	default:
+		return "", "", exitcode.Wrap(exitcode.Usage, errors.New(
+			"hub init needs --listen <the IP nodes can reach> on the first initialization: listen.address is not derived automatically "+
+				"(an exec host usually has several NICs, and only a human knows which one the cluster nodes can reach), and this machine's config has none yet.\n"+
+				"on the exec host, `ip route get <a control-plane IP>` prints the source address it would use (`src <IP>`) — take that one (or read `ip -4 addr`), then rerun:\n"+
+				"  nodeferry hub init --kubeconfig <file>... --listen 192.0.2.10\n"+
+				"it must be a concrete IP literal (no hostname, no 0.0.0.0/::, no loopback): the hub binds it and it goes into the server "+
+				"certificate's SAN, so a wrong value means no node can connect"))
+	}
+}
+
 // ensureListenAddress 只在该键确实不同的时候写文件：配置内容不变就不产生写动作
 // （报告里的 changed 必须反映"有没有真的改"，而不是"有没有调用过"）。
 func ensureListenAddress(listen string) (rolecfg.Hub, bool, error) {
@@ -346,6 +410,11 @@ func ensureCA(cfg rolecfg.Hub, listen string) (fingerprint string, reused bool, 
 	case errors.Is(err, identity.ErrCAExists):
 		if err := identity.VerifyHubCA(files); err != nil {
 			return "", false, fmt.Errorf("existing certificate set unusable: %w", err)
+		}
+		// 四件套彼此匹配还不够：证书必须**覆盖本次要用的地址**。否则配置改成新 IP、证书还是老 SAN，
+		// 服务起得来、自检也过，但每个 agent 都会因 ServerName 对不上握手失败。
+		if err := identity.VerifyServerCoversHost(files, listen); err != nil {
+			return "", false, err
 		}
 		caFP, err := identity.CAFingerprintFile(files.CACert)
 		if err != nil {

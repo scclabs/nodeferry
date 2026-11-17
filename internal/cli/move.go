@@ -49,19 +49,45 @@ func (a *App) newMoveCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "move --to <target-cluster> [--from <source-cluster>] (--node <machine> | --nodes <file>)",
 		Short: "move nodes to the target cluster (submitted to the hub, progress followed)",
-		Long: `Move one or more nodes to the cluster given by --to: submitted to the hub, then progress is followed.
+		Long: `Move one or more nodes to the cluster given by --to: the run is submitted to the hub, then progress is followed here.
+This command is a thin client: it never connects to nodes and schedules nothing itself, so the hub keeps the single answer
+to "may this batch run" (concurrency window, cooldown, circuit breaker, batch lock).
 
-  --node          repeatable for several nodes; a single node is also a batch (guardrails still apply)
-  --nodes         list file, one node per line, # comments (not a comma-separated list)
-  --to            required: the cluster to move to
-  --from          optional: defaults to each machine's current membership (CA fingerprint matched against the registry); all machines in a batch must belong to the same cluster;
-                  if it cannot be inferred, the whole batch is refused with a per-item explanation (unknown/incomplete/migrating/unassigned membership, unrecognised node name, cross-cluster batch)
+What to move (pick one):
+  --node <machine>   repeatable; a single node is also a batch (guardrails still apply)
+  --nodes <file>     list file, one machine per line, # comments (not a comma-separated list; that form is hub dispatch --nodes)
+  A machine may be written as machine-id / pre-registered name / IP / node name.
+
+Where to:
+  --to <cluster>     required; a cluster name from the registry (nodeferry config check lists them)
+  --from <cluster>   optional; by default each machine's current membership is used (CA fingerprint matched against the
+                     registry). Every machine in a batch must belong to the same cluster; when it cannot be inferred, the
+                     whole batch is refused with a per-item reason (unknown / incomplete / migrating / unassigned
+                     membership, unrecognised node name, cross-cluster batch).
 
 Default pipeline prep → cutover → join → verify, decided on site by the hub; safe to rerun (nodes already moved only get verified).
---detach submits without following; --report writes the machine-readable result as JSON (with - it goes to stdout and progress moves to stderr).
 
-Exit codes: 0 success; 1 a node failed; 2 usage error; 3 not executed; 4 cannot reach hub
-(pre-checks use nodeferry status and nodeferry hub dispatch --action facts; there is no separate --plan switch)`,
+Switches that change this run (the rest lives on the hub side, above all the guardrails):
+  --concurrency N     narrow the window (0 = the hub config value)
+  --force-cooling     relax the cooldown for a planned window (not a bypass of the window or the circuit breaker)
+  --keep-source-node  keep the old Node registration in the source cluster (cleared by default after the move)
+  --detach            submit and return; follow it later with nodeferry status --batch <batch-id>
+  --report <file|->   write the machine-readable result as JSON (- = stdout, progress then moves to stderr)
+
+Exit codes: 0 success; 1 a node failed; 2 usage error; 3 not executed (the whole batch was refused, or every node was
+skipped: nothing was changed); 4 cannot reach hub (nothing was submitted).
+Pre-checks use nodeferry status and nodeferry hub dispatch --action facts; there is no separate --plan switch.
+
+Examples:
+  nodeferry move --node 192.0.2.54 --to cluster-b                     # one machine; source inferred from its membership
+  nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt    # a batch from a list file
+  nodeferry move --from cluster-a --to cluster-b --node 192.0.2.54 --node cn-192-168-3-50
+  nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt --concurrency 2 --force-cooling
+  nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt --detach
+  nodeferry status --batch <batch-id>                                 # the batch that was just submitted
+  nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt --report /root/.nodeferry/logs/last.json
+  nodeferry move --from cluster-a --to cluster-b --node 192.0.2.54 --keep-source-node
+  nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt    # after a failure: rerun, moved nodes are verified only`,
 		// move 与 hub 同机：提交面 socket 与等待超时都读执行机那一份 nodeferry.yaml，
 		// 日志也据此建（见 setupClient）。
 		PersistentPreRunE: func(*cobra.Command, []string) error { return a.setupClient() },

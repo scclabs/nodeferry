@@ -308,7 +308,7 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 | # | 内容 | 出口条件 |
 |---|---|---|
 | P0 | 契约与计划收口：命令面、退出码 5、`listen.address` 来源、`hub init` 幂等、名单生效时序、SSH 实现与 host key、报告字段 | 四份契约与本节一致；`make ci` |
-| P1 | `hub init`（登记集群 → 定 `listen.address` → CA → 配置 → 单元 → 起服务 → 自检） | 全新执行机一条命令起好服务；重跑不重建 CA、报"已是最新"；`listen` 推导与幂等有单测；`make ci` |
+| P1 | `hub init`（登记集群 → 写入 `listen.address` → CA → 配置 → 单元 → 起服务 → 自检） | 全新执行机一条命令起好服务；重跑不重建 CA、报"已是最新"；`listen` 规则（**首次必填 / 重跑沿用配置 / 换地址被拒**）与幂等有单测；`make ci` |
 | P2 | `agent install`（SSH 通道 + `--dry-run` + 幂等 + 末尾接入自检；`agent doctor` 是 P3） | 一台全新节点零手工装完并接入；同一条命令重跑不改动、不重启 hub；`make ci` |
 | P3 | `agent doctor`、`service status\|restart\|logs` | 每台 FAIL 0；状态 / 日志 / 重启从执行机一条命令拿到（本机 hub 不经 SSH，节点经 SSH）；`make ci` |
 | P4 | `agent upgrade`、`agent uninstall` | 升级后两侧同源同版本且留 `.bak`；卸载后目录、单元与名单清理干净（`--keep-registry` 除外）；`make ci` |
@@ -318,7 +318,8 @@ U0 ──> U1 ──┬──> U2(切片1) ──> U2(切片2) ──┬──> 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | P0 | 完成（2026-11） | 契约与计划已收口 |
-| P1 | 完成（2026-11） | `hub init` 已落地：`internal/lifecycle` 编排 + `internal/setup`（落盘 / `listen.address` 推导）+ `internal/identity`（四件套）+ `internal/payload`（二进制）+ `internal/systemd`（单元与 argv）；`config init` / `ca init` 改为调用同一份实现；重跑不重建 CA、内容一致即报"已是最新" |
+| P1 | 完成（2026-11） | `hub init` 已落地：`internal/lifecycle` 编排 + `internal/setup`（落盘；`listen.address` 路由推导见下条修订，已删除）+ `internal/identity`（四件套）+ `internal/payload`（二进制）+ `internal/systemd`（单元与 argv）；`config init` / `ca init` 改为调用同一份实现；重跑不重建 CA、内容一致即报"已是最新" |
+| P1 修订 | 完成（2026-11） | `listen.address` 改为**人工指定**：`hub init` 首次必须给 `--listen`（执行机多网卡，推错代价高），重跑沿用配置里的值、换地址被拒；`internal/setup` 的 `DeriveListen` / `routeSourceIP` / `Options.Dial` 与 `localaddr.go` 整体删除；回环地址在配置校验层被拒；复用四件套时核对证书 SAN 是否覆盖本次地址（设计稿 §5.1） |
 | P2 | 完成（2026-11） | `agent install` 已落地：执行机侧四轮编排（推二进制 + sha256 → 一批一次登记 `identity.enrolled` 并重启 hub → 取/签凭据 → 节点本机安装与接入自检）在 `internal/lifecycle`；SSH / SCP 走系统 `ssh` / `scp`（`internal/lifecycle/ssh.go`，退 255 = 连不上 → 退 5）；节点本机形态 `agent install --local` 把写入全部留在节点（凭据走 stdin，不经 scp）；推过去的临时二进制用完即删 |
 | P3 | 完成（2026-11） | `agent doctor` 与 `service` 已落地：体检在节点本机跑七项（身份 / 配置 / 目录权限 0700、0755 / 关键文件 0600 / 单元与服务状态 / 接入自检），**只读**且服务在跑时把接入自检记 `skip`（不扰动、也不把没查的说成好的），“还没装”按 FAIL 退 1；`service status\|restart\|logs` 不给 `--node` / `--in` 就是本机 hub（直接 `systemctl` / `journalctl`，不经 SSH），给了则经 SSH 调 `agent service --local`（远程仍然只跑 nodeferry 自己的子命令）；`status` 报现状（没在跑也是成功回答），`restart` 轮询到 active 才算成功；报告 kind `agent-doctor` / `service`，action 走契约 §4 词表 |
 | P4 | 完成（2026-11） | `agent upgrade` 与 `agent uninstall` 已落地：升级推执行机上正在跑的那一份（sha256 → 同目录 tmp + rename 原子替换 → 旧版 `.bak` → 重启并等 active），执行者是**新**二进制，内容一致时不动不重启，不碰 hub，没装的机器拒绝；卸载停服务 → 删单元 → `daemon-reload` → 清 `~/.nodeferry` → 复核，再撤销 `identity.enrolled` 并重启一次 hub（`--keep-registry` 跳过），幂等且干净机器算成功；报告 kind `agent-upgrade` / `agent-uninstall`，回滚点落进 `backup` 字段 |

@@ -26,13 +26,30 @@ type Cluster struct {
 	// Name 是集群短名（如 cluster-a / cluster-b），用于命令行 --from/--to 与日志。
 	Name string `yaml:"name" json:"name"`
 	// APIServer 是控制面主节点 IP：拉取 CA、签发 bootstrap token、执行 kubectl 等价操作都走它。
-	// **可以留空**，此时取 ControlPlanes 的第一个（见 New）——多控制面集群里"用哪一台"通常无所谓，
+	// **可以留空**，此时取 ControlPlanes 的第一个（见 EffectiveAPIServer）——多控制面集群里"用哪一台"通常无所谓，
 	// 真要钉住某一台（例如只有它的凭据可用）再显式写。
 	APIServer string `yaml:"apiServer" json:"apiServer"`
 	// ControlPlanes 是全部控制面 IP；节点侧 nginx-proxy 的 upstream 必须与它完全一致。
 	ControlPlanes []string `yaml:"controlPlanes" json:"controlPlanes"`
 	// CAFingerprint 是 /etc/kubernetes/ssl/ca.crt 公钥 DER 的 sha256（小写十六进制）。
 	CAFingerprint string `yaml:"caFingerprint" json:"caFingerprint"`
+}
+
+// EffectiveAPIServer 返回这份身份**运行期实际**会用的控制面入口：显式写的 apiServer 优先，
+// 留空时取 ControlPlanes 的第一个。
+//
+// 为什么要有这个方法：留空是**生成侧的常态**——setup.Resolve 只推导控制面列表，不替人决定
+// apiServer（写进配置的也只有列表），所以任何要"这台集群的入口"的调用方都得先补上缺省值。
+// 这条规则曾经在 New 里写一遍、别处又各写一遍（`hub init` 就因为漏了它拿空串去用），
+// 现在只有这一份实现：谁要入口谁调它。
+func (c Cluster) EffectiveAPIServer() string {
+	if c.APIServer != "" {
+		return c.APIServer
+	}
+	if len(c.ControlPlanes) > 0 {
+		return c.ControlPlanes[0]
+	}
+	return ""
 }
 
 // Registry 是只读的集群集合。
@@ -59,9 +76,8 @@ func New(clusters []Cluster) (*Registry, error) {
 	var errs []error
 	for i, c := range clusters {
 		// apiServer 缺省 = 控制面列表的第一个：少一个必填项，且不会指向列表外的地址。
-		if c.APIServer == "" && len(c.ControlPlanes) > 0 {
-			c.APIServer = c.ControlPlanes[0]
-		}
+		// 缺省规则只有一份实现（EffectiveAPIServer），生成侧与运行期共用。
+		c.APIServer = c.EffectiveAPIServer()
 		if err := c.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("clusters[%d] (%s): %w", i, c.Name, err))
 			continue

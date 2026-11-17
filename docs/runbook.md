@@ -25,6 +25,8 @@ ssh root@<主机> 'chmod +x /root/.nodeferry/bin/nodeferry && /root/.nodeferry/b
 **落一次就够**：此后执行机自己的升级走 `nodeferry hub init`（重跑即换二进制，旧版备份为 `nodeferry.bak`），
 节点的升级走 `nodeferry agent upgrade`——两个都幂等，都不再需要手工 `scp`
 （设计见[SSH 化的安装与生命周期管理](refactor/design-lifecycle-ssh.md)）。
+**首次初始化**如果直接用 `hub init` 一条命令（README 的快速开始），必须给它 `--listen <节点能连到的 IP>`：
+地址不推导（执行机常有多张网卡），且它同时是服务端证书的 SAN；重跑升级不必再给，沿用配置里已有的值。
 
 ### 0.2 登记集群（执行机，一次性）
 

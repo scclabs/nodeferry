@@ -61,6 +61,12 @@ Example: nodeferry ca init --cn nodeferry-hub-ca`,
 				return fmt.Errorf("nodeferry.yaml (%s) has no listen.address: it is the server certificate SAN, "+
 					"the certificate cannot be issued without it. First set **the IP nodes can reach** (not 0.0.0.0, not a domain name)", loaded.Path)
 			}
+			// 非空之外还要合格，判据只有一份实现（`hub init --listen` 走的是同一个方法）：
+			// 0.0.0.0 / 回环 / 域名都不能进 SAN——证书签出去就改不了，而症状是所有 agent 握手失败。
+			// 这一段本命令的帮助文本早就写过（"refused outright"），就该由它自己兑现。
+			if err := (rolecfg.Listen{Address: addr, Port: h.Listen.Port}).Validate(); err != nil {
+				return fmt.Errorf("listen.address in %s cannot be the server certificate SAN: %w", loaded.Path, err)
+			}
 
 			// 生成规则全在 identity.InitHubCA 里（与 `hub init` 共用同一份实现）：
 			// 四件套齐全即 ErrCAExists（不覆盖），只齐一部分直接报错（不留半套）。

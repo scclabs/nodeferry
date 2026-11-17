@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -70,9 +69,6 @@ type Options struct {
 	Timeout time.Duration
 	// Log 记录推导过程：每一项都要说清"从哪来"，不能让工具悄悄替用户决定。
 	Log *slog.Logger
-	// Dial 是路由探测（DeriveListen）用的连接构造器；为 nil 时用带超时的 net.Dialer。
-	// 抽成函数值是为了让"listen.address 从哪来"这条判据能单测——真拨号在单测里既慢又不确定。
-	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 // Resolve 从若干 kubeconfig 文件推导集群身份。

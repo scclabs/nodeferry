@@ -34,6 +34,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/scclabs/nodeferry/internal/exitcode"
 )
 
 // fakeRunner 是一个只记账的 Runner：回答 systemctl 的几个问句，其余命令记下就返回空。
@@ -232,7 +234,7 @@ func newInitFixture(t *testing.T) *initFixture {
 func (f *initFixture) options(kubeconfig string) HubOptions {
 	return HubOptions{
 		Kubeconfigs: []string{kubeconfig},
-		Listen:      "192.0.2.5", // 假 API 在 127.0.0.1 上，路由推导会得到回环地址（会被拒绝）
+		Listen:      "192.0.2.5", // 节点能连到的文档地址段 IP：回环/0.0.0.0/域名都会被 Listen.Validate 拒
 		UnitDir:     f.unitDir,
 		SelfPath:    f.self,
 		Runner:      f.runner,
@@ -437,22 +439,164 @@ func TestHubInitWithoutSystemdStillInstalls(t *testing.T) {
 	}
 }
 
-func TestHubInitAmbiguousListenNeedsDecision(t *testing.T) {
+// TestHubInitNeedsListenOnFirstInit：首次初始化**必须**由 `--listen` 给出节点能连到的 IP。
+//
+// 地址不再自动推导（执行机常有多张网卡，推错一次的代价是所有节点握手失败），所以"没给"这件事
+// 必须是**用法错误**（退出码 2：什么都没做），而且不能顺手写下半份配置。
+func TestHubInitNeedsListenOnFirstInit(t *testing.T) {
 	fx := newInitFixture(t)
-	kubeconfig := writeKubeconfig(t, newFakeAPI(t))
-	opts := fx.options(kubeconfig)
-	opts.Listen = "" // 交给路由推导：假 API 在 127.0.0.1 上 → 推出回环地址
+	opts := fx.options(writeKubeconfig(t, newFakeAPI(t)))
+	opts.Listen = ""
 
 	_, err := HubInit(context.Background(), opts)
 	if err == nil {
-		t.Fatal("when the derived address is loopback it must error and point to --listen")
+		t.Fatal("without --listen and without a configured address it must refuse")
 	}
-	if !strings.Contains(err.Error(), "--listen") {
-		t.Errorf("the error should give the next step (--listen)：%v", err)
+	if code, _ := exitcode.Of(err); code != exitcode.Usage {
+		t.Errorf("a missing --listen is a usage error (2), got exit code %d: %v", code, err)
 	}
-	if _, err := os.Stat(filepath.Join(fx.root, "nodeferry.yaml")); err != nil {
-		t.Errorf("derivation failure happens before writing files, so the config file should still exist: %v", err)
+	for _, want := range []string{"--listen", "ip route get"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error must say what to do next (contain %q): %v", want, err)
+		}
 	}
+	assertNothingInstalled(t, fx)
+}
+
+// TestHubInitRejectsBadListen：给的 IP 必须合格——含糊的（0.0.0.0）、节点连不到的（回环）、
+// 名字而不是地址的，都在写任何东西之前就被拒。判据来自 rolecfg.Listen.Validate（配置层同一份规则）。
+func TestHubInitRejectsBadListen(t *testing.T) {
+	cases := []struct{ why, listen, want string }{
+		{"unspecified", "0.0.0.0", "unspecified address"},
+		{"loopback", "127.0.0.1", "loopback address"},
+		{"hostname, not a literal", "hub.example.invalid", "is not an IP"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.why, func(t *testing.T) {
+			fx := newInitFixture(t)
+			opts := fx.options(writeKubeconfig(t, newFakeAPI(t)))
+			opts.Listen = tc.listen
+
+			_, err := HubInit(context.Background(), opts)
+			if err == nil {
+				t.Fatalf("--listen %s must be refused", tc.listen)
+			}
+			if code, _ := exitcode.Of(err); code != exitcode.Usage {
+				t.Errorf("a bad --listen is a usage error (2), got exit code %d: %v", code, err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the error should contain %q: %v", tc.want, err)
+			}
+			assertNothingInstalled(t, fx)
+		})
+	}
+}
+
+// TestHubInitReusesListenOnRerun：重跑（= 文档里的"执行机升级"）不必重敲 --listen——
+// 配置里已经有值就沿用。这条是"强制首次"与"重跑幂等"能同时成立的关键。
+func TestHubInitReusesListenOnRerun(t *testing.T) {
+	fx := newInitFixture(t)
+	kubeconfig := writeKubeconfig(t, newFakeAPI(t))
+	if _, err := HubInit(context.Background(), fx.options(kubeconfig)); err != nil {
+		t.Fatalf("first initialization should succeed: %v", err)
+	}
+
+	opts := fx.options(kubeconfig)
+	opts.Listen = "" // 不给：应当沿用配置里那一份
+	res, err := HubInit(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("rerun without --listen must reuse the configured address: %v", err)
+	}
+	if res.Listen != "192.0.2.5" {
+		t.Errorf("rerun should reuse 192.0.2.5, got %q", res.Listen)
+	}
+	if res.Changed() {
+		t.Errorf("rerun must stay idempotent: %+v", res.Steps)
+	}
+}
+
+// TestHubInitRefusesListenChange：已有地址时想换一个——拒绝。地址已经被签进服务端证书的 SAN，
+// 悄悄改配置只会让"配置说新地址、证书还是老地址"，而症状是所有节点握手失败。
+func TestHubInitRefusesListenChange(t *testing.T) {
+	fx := newInitFixture(t)
+	kubeconfig := writeKubeconfig(t, newFakeAPI(t))
+	if _, err := HubInit(context.Background(), fx.options(kubeconfig)); err != nil {
+		t.Fatalf("first initialization should succeed: %v", err)
+	}
+	before := readConfig(t, fx)
+
+	opts := fx.options(kubeconfig)
+	opts.Listen = "192.0.2.6"
+	_, err := HubInit(context.Background(), opts)
+	if err == nil {
+		t.Fatal("changing an address that is already in the certificate must be refused, not silently applied")
+	}
+	for _, want := range []string{"192.0.2.5", "192.0.2.6", "SAN"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error should contain %q: %v", want, err)
+		}
+	}
+	if after := readConfig(t, fx); after != before {
+		t.Errorf("a refused run must not touch the config:\nbefore: %s\nafter: %s", before, after)
+	}
+}
+
+// TestHubInitRejectsCertNotCoveringListen：配置被手工改成另一个（合法）IP 时，证书的 SAN 对不上——
+// 必须在复用分支当场报错。否则服务起得来、自检也过，但每个 agent 都会因 ServerName 不匹配失败。
+func TestHubInitRejectsCertNotCoveringListen(t *testing.T) {
+	fx := newInitFixture(t)
+	kubeconfig := writeKubeconfig(t, newFakeAPI(t))
+	if _, err := HubInit(context.Background(), fx.options(kubeconfig)); err != nil {
+		t.Fatalf("first initialization should succeed: %v", err)
+	}
+	cfgPath := filepath.Join(fx.root, "nodeferry.yaml")
+	body, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched := strings.Replace(string(body), "address: 192.0.2.5", "address: 192.0.2.6", 1)
+	if patched == string(body) {
+		t.Fatalf("test setup: listen.address not found in the config:\n%s", body)
+	}
+	if err := os.WriteFile(cfgPath, []byte(patched), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := fx.options(kubeconfig)
+	opts.Listen = "" // 沿用配置里的 192.0.2.6，而证书的 SAN 还是 192.0.2.5
+	_, err = HubInit(context.Background(), opts)
+	if err == nil {
+		t.Fatal("a certificate that does not cover the configured address must be reported, not reused silently")
+	}
+	for _, want := range []string{"192.0.2.6", "SAN"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error should contain %q: %v", want, err)
+		}
+	}
+}
+
+// assertNothingInstalled 断言这一轮什么都没落盘（失败发生在写文件之前）。
+func assertNothingInstalled(t *testing.T, fx *initFixture) {
+	t.Helper()
+	for _, p := range []string{
+		filepath.Join(fx.root, "bin"),
+		filepath.Join(fx.root, "pki"),
+		filepath.Join(fx.unitDir, "nodeferry-hub.service"),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("nothing should be written when the inputs are refused, but %s exists", p)
+		}
+	}
+}
+
+// readConfig 读回执行机配置原文（判"有没有被改"用字节比较，不看时间戳）。
+func readConfig(t *testing.T, fx *initFixture) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(fx.root, "nodeferry.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
 
 func TestHubInitNeedsKubeconfig(t *testing.T) {

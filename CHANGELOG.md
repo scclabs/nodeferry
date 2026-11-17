@@ -20,6 +20,27 @@
 
 ## [Unreleased]
 
+## [0.7.12] - 2026-11-17
+
+### Changed (BREAKING)
+
+- **`listen.address` 改为人工指定：`hub init` 首次必须给 `--listen <IP>`，不再自动推导。** 执行机通常有多张网卡，"节点能连到哪一张"只有人知道，而推错一次的代价（证书 SAN 写错 → 所有 agent 握手失败）远高于多敲一个 IP，`hub init` 又是低频命令。
+  - 取值规则（判据只有一份实现 `rolecfg.Listen.Validate`，`hub init` 与 `config check` 共用）：必须是**具体 IP 字面量**，且不是 `0.0.0.0`/`::`、不是回环、不能是域名；两处都没有时按**用法错误退 2**，并打印挑 IP 的办法（`ip route get <控制面 IP>` 的 `src`）。
+  - **重跑（= 执行机升级）不给 `--listen` 时沿用配置里已有的值**；给一个**与已有值不同**的值会被拒绝，并给出"真要搬 hub 该怎么做"的步骤（地址已签进证书 SAN，改配置不改证书等于让所有节点连不上）。
+  - `internal/setup` 的 `DeriveListen` / `routeSourceIP` / `Options.Dial` 接缝与 `localaddr.go` 已**整体删除**——不自留一份不跑的代码。顺带消掉了 0.7.4 起"不传 `--listen` 必然失败"（`failed to derive listen.address: apiserver address "" has no hostname`）那条缺陷：代码路径本身没有了。
+- **回环地址现在被配置校验拒绝**：`listen.address: 127.0.0.1`（或 `::1`）在任何位置都是错误——节点永远连不到它。此前只有 `--listen` 会被拒，手写配置能过。
+- **`ca init` 在签发前用同一份规则判一次地址**（`rolecfg.Listen.Validate`）：0.0.0.0 / 回环 / 域名都不再可能被写进证书 SAN。此前它的帮助文本就写着这类值"refused outright"，而代码里没有判——文档说得到、代码做不到。
+
+### Changed
+
+- **`nodeferry move --help` 重写、补上 Examples**：正文按「搬什么 / 搬到哪 / 默认流水线 / 会改变这次运行的开关 / 退出码」重排，不再把 `Flags:` 那段重复一遍；新增 9 条示例（单台且按归属推断 `--from`、清单文件成批、多个 `--node`、收窄并发 + 放松冷却、`--detach` 后用 `status --batch` 跟进、`--report` 落证据、失败后重跑同一条命令、`--keep-source-node`）。退出码 3 的含义写清楚了：整批被拒**或**每台都被跳过 = 什么都没改。
+- **新增 `TestMoveHelpExamplesUseRealFlags`**：示例是纯文本，编译器管不着，写错标志名或照抄已删除的旧入口评审时未必看得出来。这条测试把每条示例真解析一遍——子命令必须存在、用到的每个 `--flag` 必须是那个子命令真有的（含继承的全局标志），示例少于 5 条也算失败（已用变异验证：把 `--force-cooling` 改错一个字即失败）。
+
+### Fixed
+
+- **配置与证书不再可能各说一套地址**：`hub init` 复用既有四件套时用 `identity.VerifyServerCoversHost` 核对"证书 SAN 是否覆盖本次地址"，覆盖不到就**当场报错**（此前会静默复用老证书：服务起得来、自检也过，但每个 agent 都因 `ServerName` 不匹配失败，症状离原因很远）。
+- **删掉一条一直假通过的断言**：`TestHubInitAmbiguousListenNeedsDecision` 只查错误串里有没有 `--listen`，而上面那条空地址报错同样带着 `--listen`，所以它在缺陷存在期间照样通过。该用例连同有缺陷的推导路径一起删除，改由"首次必填（退 2）/ 重跑沿用 / 换地址被拒 / 坏地址被拒 / 证书 SAN 不覆盖"五组用例覆盖。
+
 ## [0.7.11] - 2026-11-16
 
 ### Changed (BREAKING)

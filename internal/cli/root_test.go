@@ -405,6 +405,61 @@ func TestMoveHelpStatesTheSinglePath(t *testing.T) {
 	}
 }
 
+// TestMoveHelpExamplesUseRealFlags 钉住 help 里的示例不是抄错的。
+//
+// 为什么值得一条测试：示例是纯文本，编译器管不着；写错一个标志名（或者照抄一个已经删掉的旧入口）
+// 在评审时也未必看得出来，而它恰恰是人最常直接抄的那几行。这里把每条示例真的解析一遍：
+// 子命令必须存在，示例里用到的每个 --flag 必须是那个子命令真有的（含继承来的全局标志）。
+func TestMoveHelpExamplesUseRealFlags(t *testing.T) {
+	root := NewApp().NewRootCmd()
+	mv := findMoveCmd(t, root)
+
+	_, after, ok := strings.Cut(mv.Long, "Examples:")
+	if !ok {
+		t.Fatalf("move --help should carry an Examples section:\n%s", mv.Long)
+	}
+	var lines []string
+	for _, line := range strings.Split(after, "\n") {
+		if i := strings.Index(line, "#"); i >= 0 {
+			line = line[:i] // 行尾注释里出现的 --flag 不算示例
+		}
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) < 5 {
+		t.Fatalf("the Examples section should cover the real usage forms, got %d line(s):\n%s", len(lines), after)
+	}
+
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != "nodeferry" {
+			t.Errorf("example %q should start with nodeferry <subcommand> ...", line)
+			continue
+		}
+		var sub *cobra.Command
+		for _, c := range root.Commands() {
+			if c.Name() == fields[1] {
+				sub = c
+				break
+			}
+		}
+		if sub == nil {
+			t.Errorf("example %q names a subcommand that does not exist: %s", line, fields[1])
+			continue
+		}
+		for _, f := range fields[2:] {
+			if !strings.HasPrefix(f, "--") {
+				continue // 位置参数：IP / 集群名 / 文件名
+			}
+			name, _, _ := strings.Cut(strings.TrimPrefix(f, "--"), "=")
+			if sub.Flags().Lookup(name) == nil && sub.InheritedFlags().Lookup(name) == nil {
+				t.Errorf("example %q uses --%s, which %s does not have", line, name, sub.Name())
+			}
+		}
+	}
+}
+
 // TestNoSecondMechanism 锁住"只有一套机制"：撤销是反向 move，续跑是重跑同一条命令，
 // 观察现状用 status——不再有 rollback、resume、list 或 --job 这类第二套入口。
 func TestNoSecondMechanism(t *testing.T) {

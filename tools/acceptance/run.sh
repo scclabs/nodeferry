@@ -34,7 +34,8 @@
 #   --nodes "a b c"       节点清单，写 **SSH 能连到的地址**（默认本环境的 192.168.3.50-54）
 #   --clusters "A B"      两套集群短名（默认 maas mlops；kubeconfig 取 <kube-dir>/<短名>.yaml）
 #   --kube-dir <目录>     kubeconfig 目录（默认 /root/.kube）
-#   --listen <IP>         推给节点的 hub 地址（默认按"到节点的路由源地址"推；多网卡推不准就显式给）
+#   --listen <IP>         hub 给节点的地址（`hub init` 首次必须给；不给就按"到第一台节点的路由源地址"推，
+#                         多网卡推不准时显式写明）
 #   --evidence-root <目录> 证据根目录（默认 <root>/runs）
 #   --ssh-user/-port/-key 透传给 agent 命令（默认交给 ssh 自己决定）
 #   --confirm             允许动节点：p0 / p5 / p6 / p9 / p10 必需
@@ -573,7 +574,7 @@ cluster_b() { printf '%s' "$CLUSTERS" | awk '{print $2}'; }
 # detect_listen <一个节点地址>：推出本机"节点能连回来的那个 IP"。
 #
 # 用**到节点的路由源地址**而不是 hostname -I 的第一个：执行机常常有多张网卡，第一个不一定是
-# 节点那张；多网卡推不出时 `hub init` 会报错，那就显式 --listen。
+# 节点那张。`hub init` 首次必须给 --listen，所以这里统一推一个并打印出来（升级重跑沿用配置里的值）。
 detect_listen() {
 	_dl_ip=$1
 	if command -v ip >/dev/null 2>&1 && [ -n "$_dl_ip" ]; then
@@ -588,8 +589,8 @@ detect_listen() {
 
 # hub_init：一条命令把"启动 hub 需要的东西"备齐。
 #
-# --listen 必须显式推：`hub init` 默认从"本机到 apiserver 的路由"推导，而现场 kubeconfig 里
-# 指向 apiserver 的地址不一定是节点能连到的那个（真机上直接报 apiserver 地址 "" 里没有主机名）。
+# --listen 必须显式推：`hub init` 首次初始化必须给这个值（地址不再自动推导——执行机常有多张网卡，
+# 只有人知道节点能连哪一张）。重跑（升级）时沿用配置里的值，所以同一条命令重跑也安全。
 hub_init() {
 	_hi_listen=$LISTEN
 	[ -n "$_hi_listen" ] || _hi_listen=$(detect_listen "$(first_node)")

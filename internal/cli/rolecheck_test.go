@@ -377,3 +377,41 @@ func TestCAInitNeedsListenAddress(t *testing.T) {
 		t.Errorf("the error must name the missing listen.address: %v", err)
 	}
 }
+
+// TestCAInitRefusesBadListenAddress：帮助文本说 0.0.0.0 / 域名"refused outright"，那它就得自己兑现。
+// 地址规则只有一份实现（rolecfg.Listen.Validate，`hub init --listen` 走同一个方法），签发之前先判——
+// 证书一旦签出去就改不了，而症状是所有 agent 握手失败。
+func TestCAInitRefusesBadListenAddress(t *testing.T) {
+	for _, tc := range []struct{ why, address, want string }{
+		{"unspecified", "0.0.0.0", "unspecified address"},
+		{"loopback", "127.0.0.1", "loopback address"},
+		{"domain name", "hub.example.invalid", "is not an IP"},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			dir := roleHome(t)
+			writeRoleFile(t, filepath.Join(dir, "nodeferry.yaml"),
+				"listen:\n  address: "+tc.address+"\n  port: 27443\n")
+
+			root := NewApp().NewRootCmd()
+			root.SetArgs([]string{"ca", "init"})
+			err := root.ExecuteContext(context.Background())
+			if err == nil {
+				t.Fatalf("ca init must refuse to put %s into the certificate SAN", tc.address)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the error should say why (%q): %v", tc.want, err)
+			}
+
+			// 拒绝必须是干净的：四个文件一个都不能留下。
+			loaded, loadErr := rolecfg.LoadHub(rolecfg.Options{SkipValidate: true})
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			for _, p := range []string{loaded.Config.PKI.CACert, loaded.Config.PKI.CAKey, loaded.Config.PKI.ServerCert, loaded.Config.PKI.ServerKey} {
+				if _, statErr := os.Stat(p); statErr == nil {
+					t.Errorf("a refused ca init must not leave %s behind", p)
+				}
+			}
+		})
+	}
+}

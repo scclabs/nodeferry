@@ -43,7 +43,9 @@ import (
 const (
 	testMachineID = "0123456789abcdef0123456789abcdef"
 	testName      = "node-a"
-	testHubIP     = "127.0.0.1"
+	// 用文档地址段而不是 127.0.0.1：listen.address 在配置校验里就拒绝回环（节点永远连不到），
+	// 测试现场也不该依赖一个生产上不合法的值。
+	testHubIP = "192.0.2.10"
 )
 
 // fixture 是一套"能跑起来的最小 hub"。

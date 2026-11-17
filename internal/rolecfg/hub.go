@@ -120,7 +120,11 @@ type Listen struct {
 // Addr 返回 net 层用的 host:port。
 func (l Listen) Addr() string { return net.JoinHostPort(l.Address, strconv.Itoa(l.Port)) }
 
-func (l Listen) validate() error {
+// Validate 按契约 §4 判监听地址与端口。
+//
+// 导出是给 `hub init` 用的：地址现在**由人给**（`--listen`），必须在落盘之前先按同一份规则判一次。
+// 若初始化层另写一份判据，两处迟早分叉——"配置校验放过、初始化拒绝"或反过来，都只会浪费排查时间。
+func (l Listen) Validate() error {
 	var errs []error
 	addr := strings.TrimSpace(l.Address)
 	ip := net.ParseIP(addr)
@@ -134,6 +138,10 @@ func (l Listen) validate() error {
 	case ip.IsUnspecified():
 		errs = append(errs, fmt.Errorf("listen.address %q is an unspecified address: binding 0.0.0.0/:: leaves the certificate SAN and "+
 			"'where nodes should connect' without a definite target", l.Address))
+	case ip.IsLoopback():
+		errs = append(errs, fmt.Errorf("listen.address %q is a loopback address: only this machine can reach the bound socket, "+
+			"so no node can ever enroll (this is what you get by blindly taking the first line of `hostname -I`, or by running the hub "+
+			"on the apiserver's own machine); give one of this machine's real interface IPs", l.Address))
 	}
 	if err := validatePort("listen.port", l.Port); err != nil {
 		errs = append(errs, err)
@@ -450,7 +458,7 @@ func DefaultHub() (Hub, error) {
 func (h Hub) Validate() error {
 	var errs []error
 	errs = append(errs, h.Log.Validate())
-	if err := h.Listen.validate(); err != nil {
+	if err := h.Listen.Validate(); err != nil {
 		errs = append(errs, err)
 	}
 	for _, p := range []struct{ field, path string }{

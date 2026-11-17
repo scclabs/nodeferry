@@ -70,6 +70,8 @@ func TestListenValidation(t *testing.T) {
 		{"default port + specific IP", "192.0.2.10", 27443, ""},
 		{"empty address", "", 27443, "listen.address must not be empty"},
 		{"0.0.0.0", "0.0.0.0", 27443, "is an unspecified address"},
+		{"loopback", "127.0.0.1", 27443, "is a loopback address"},
+		{"IPv6 loopback", "::1", 27443, "is a loopback address"},
 		{"domain name", "exec-01.example.invalid", 27443, "is not an IP"},
 		{"privileged port", "192.0.2.10", 80, "privileged port"},
 		{"NodePort range", "192.0.2.10", 31000, "NodePort"},

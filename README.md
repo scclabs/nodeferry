@@ -4,7 +4,7 @@
   <img src="docs/logo.webp" alt="nodeferry" width="256">
   <br><br>
   <a href="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml"><img src="https://github.com/scclabs/nodeferry/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.11-ea7233" alt="最新版本"></a>
+  <a href="https://github.com/scclabs/nodeferry/releases"><img src="https://img.shields.io/badge/版本-v0.7.12-ea7233" alt="最新版本"></a>
   <img src="https://img.shields.io/badge/Go-1.27.3-007ec6" alt="Go 版本">
   <img src="https://img.shields.io/badge/许可证-Apache--2.0-67ac09" alt="许可证">
 </p>
@@ -61,9 +61,15 @@ GOROOT 与 `go.mod` 要求对不上时直接 `unset`）。`make build` 另有一
 三步：装执行机 → 起 hub → 给节点入网，然后就可以反复搬。
 
 ```bash
-# 1) 执行机：一条命令从 kubeconfig 装到“hub 在跑”——登记集群 → 定 listen.address（本机到
-#    apiserver 的路由源地址）→ 建 CA 与服务端证书 → 装二进制 → 装 systemd 单元 → 启动 → 自检
-nodeferry hub init --kubeconfig ~/.kube/a.conf --kubeconfig ~/.kube/b.conf
+# 1) 执行机：一条命令从 kubeconfig 装到“hub 在跑”——登记集群 → 写入 listen.address（节点要连
+#    的那个 IP，**由 --listen 给**：执行机常有多张网卡，哪一张节点能连到只有人知道，工具不猜）
+#    → 建 CA 与服务端证书 → 装二进制 → 装 systemd 单元 → 启动 → 自检
+nodeferry hub init --kubeconfig ~/.kube/a.conf --kubeconfig ~/.kube/b.conf --listen 10.0.0.12
+# 必须是节点能连到的**具体 IP**（不能写 0.0.0.0、不能是回环、不能写域名）：hub 绑它，服务端证书
+# 的 SAN 也取它，写错就是所有节点都连不上。挑法：执行机上 `ip route get <任一控制面 IP>`，取它
+# 打印的 src（或看 `ip -4 addr`）。
+# 首次初始化必须给 --listen；重跑（升级）可以不给——配置里已有就沿用，给一个不同的值会被拒绝：
+#   nodeferry hub init --kubeconfig ~/.kube/a.conf --kubeconfig ~/.kube/b.conf
 nodeferry config check                       # 两台机器的配置一次全查
 
 # hub init 是幂等的：重跑只报“已是最新”，不重建 CA、也不重启在跑的 hub。
@@ -91,7 +97,7 @@ nodeferry service logs --lines 200                # 本机 hub 的日志（不�
 # 3.1) 升级与退役：升级只换二进制（旧版留 .bak），退役 = 先卸干净、再 move 把机器挪走
 nodeferry agent upgrade --in cluster-a                  # 把这一群的 nodeferry 换成本次运行的那一份
 nodeferry agent uninstall --from-file retiring.txt      # 卸干净并撤销预登记（--keep-registry 可留名单）
-nodeferry hub init --kubeconfig maas.yaml               # 执行机自己的升级：重跑 hub init（同样留 .bak、幂等）
+nodeferry hub init --kubeconfig maas.yaml               # 执行机自己的升级：重跑 hub init（不必再给 --listen，沿用配置；同样留 .bak、幂等）
 
 # 4) 看现状：每台现在属于哪套集群、哪些能搬（可迁移只看静态条件，节点上的负载要人工核对）
 nodeferry status
@@ -175,7 +181,7 @@ containerd 版本读不到只记 WARN（运行时由 `prep` 负责，判不了�
 
 | 文件 | 谁读 | 关键字段 |
 | --- | --- | --- |
-| `nodeferry.yaml` | **执行机**：hub，以及本机的 `move` / `status` / `hub dispatch` | `listen.address/port`（必须是节点能连到的**具体 IP**，默认端口 27443）· `pki`（`ca init` 生成）· `identity.enrolled`（预登记名单）· `clusters`（名字/控制面/CA 指纹）· `limits`（护栏）· `socket`（提交面：hub 监听、客户端连接，**同一个值只写一遍**）· `move.timeout`（等批次结束的上限，默认 0 = 不限） |
+| `nodeferry.yaml` | **执行机**：hub，以及本机的 `move` / `status` / `hub dispatch` | `listen.address/port`（必须是节点能连到的**具体 IP**，默认端口 27443；首次初始化由 `hub init --listen` 给出、此后重跑沿用，它同时是服务端证书的 SAN）· `pki`（`ca init` 生成）· `identity.enrolled`（预登记名单）· `clusters`（名字/控制面/CA 指纹）· `limits`（护栏）· `socket`（提交面：hub 监听、客户端连接，**同一个值只写一遍**）· `move.timeout`（等批次结束的上限，默认 0 = 不限） |
 | `agent.yaml` | **节点**：agent | `hub`（`host:port`）· `trustAnchor.caCert`（信任锚，必需）· `tokenFile`（一次性入网凭据）· `stateDir`（本地进度）· `toolsDir`（节点工作目录，默认 **`~/.nodeferry/tools`**：窗口内那份明文 bootstrap token 落在 `join-spec.json`；日志不在这里，统一在 `~/.nodeferry/logs/`） |
 
 为什么 `move` 没有自己的文件：它与 hub 同机（提交面是 unix socket，只有本机同 uid 的调用方能连），

@@ -2,7 +2,7 @@ package cli
 
 // `hub init`：把执行机从"刚拿到 kubeconfig"推到"hub 在跑"。
 //
-// 它是**复合命令**（设计稿 §6.1）：集群登记 + 推导并写入 listen.address + CA 与服务端证书
+// 它是**复合命令**（设计稿 §6.1）：集群登记 + 写入 listen.address（`--listen` 给） + CA 与服务端证书
 // + 装二进制 + 装 systemd 单元 + 启动 + 自检。每一步都调既有实现（setup / identity /
 // payload / systemd），所以 `config init` 与 `ca init` 仍然可用，且与这条命令行为一致。
 //
@@ -30,11 +30,11 @@ func (a *App) newHubInitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init --kubeconfig <kubeconfig>...",
 		Short: "initialize the exec host to a usable state (one command)",
-		Long: `Take the exec host from "just received a kubeconfig" to "hub running"; no manual configuration is needed along the way.
+		Long: `Take the exec host from "just received a kubeconfig" to "hub running". The only thing you must decide is the IP the nodes can reach (--listen).
 
 It does these steps in order (each step calls the same implementation as the low-level command):
   1. Read kubeconfig, derive the cluster registry and control-plane list (asks the cluster for no write permission)
-  2. Derive listen.address: the local source address of the route to the cluster apiserver (= the IP nodes can reach)
+  2. Confirm listen.address — the IP nodes can reach, given by --listen on the first initialization and reused from the config on reruns. It is never derived: an exec host usually has several NICs, and only a human knows which one the cluster nodes can reach
   3. Write ~/.nodeferry/nodeferry.yaml (clusters + listen.address) and the registered credentials
   4. Generate the CA and hub server certificate (four files; reused if present, never rebuilt)
   5. Install **this binary** to ~/.nodeferry/bin/nodeferry (old version backed up as .bak)
@@ -49,9 +49,10 @@ use them when you need fine control (e.g. only the certificate, without installi
 Exit codes: 0 success; 1 failure; 2 usage error; 4 hub started but the submit surface is unreachable (see contract §1).
 
 Examples:
-  nodeferry hub init --kubeconfig ~/.kube/a.conf
   nodeferry hub init --kubeconfig ~/.kube/a.conf --listen 10.0.0.12
-  nodeferry hub init --kubeconfig ~/.kube/a.conf --dry-run`,
+  nodeferry hub init --kubeconfig ~/.kube/a.conf --kubeconfig ~/.kube/b.conf --listen 10.0.0.12
+  nodeferry hub init --kubeconfig ~/.kube/a.conf --dry-run
+  nodeferry hub init --kubeconfig ~/.kube/a.conf                      # rerun/upgrade: reuse the configured listen.address`,
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if len(kubeconfigs) == 0 {
@@ -74,8 +75,8 @@ Examples:
 	cmd.Flags().StringArrayVar(&kubeconfigs, "kubeconfig", nil,
 		"source of cluster identity (repeatable; required. A merged ~/.kube/config can be given directly)")
 	cmd.Flags().StringVar(&listen, "listen", "",
-		"address this machine advertises to nodes; derived from the route to the apiserver by default (must be given explicitly when multiple NICs yield different results)")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "derive and print the plan only; write no file, touch no service")
+		"IP this machine advertises to nodes: a concrete IP the nodes can reach (no hostname, no 0.0.0.0, no loopback). Required on the first initialization; on a rerun the address already in the config is reused and a different value is refused")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "check and print the plan only; write no file, touch no service")
 	cmd.Flags().StringVar(&reportFile, "report", "",
 		"write the machine-readable report as JSON to this file; - writes to stdout (human output then goes to stderr)")
 	return cmd

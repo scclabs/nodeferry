@@ -32,7 +32,7 @@
 ## 3 命令面（全在执行机执行）
 
 ```sh
-./nodeferry hub init --kubeconfig maas.yaml --kubeconfig mlops.yaml   # 执行机：装好并起服务
+./nodeferry hub init --kubeconfig maas.yaml --kubeconfig mlops.yaml --listen 10.0.0.12  # 执行机：装好并起服务
 nodeferry agent install --node cn-192-168-3-50                         # 节点：推送+入网+装服务+自检
 nodeferry agent install --from-file gpu-nodes.txt                      # 一批
 nodeferry nodes --discover --in maas --plain > gpu-nodes.txt           # 生成候选清单（只列没接入的）
@@ -71,7 +71,7 @@ nodeferry service status|restart|logs --in maas
 
 ```sh
 tar xf nodeferry_<版本>_linux_amd64.tar.gz && cd nodeferry
-./nodeferry hub init --kubeconfig maas.yaml --kubeconfig mlops.yaml
+./nodeferry hub init --kubeconfig maas.yaml --kubeconfig mlops.yaml --listen 10.0.0.12
 nodeferry agent install --from-file gpu-nodes.txt      # maas 10 台 + mlops 1 台
 ```
 
@@ -82,15 +82,22 @@ nodeferry agent install --from-file gpu-nodes.txt      # maas 10 台 + mlops 1 �
   `nodes --discover` 生成的候选。**候选 ≠ 名单**：常驻不参与迁移的节点不进预登记名单，装了 agent
   照旧在 `status` 里可见，只是永不进 `nodes --movable`。
 
-### 5.1 `listen.address` 从哪来（P0 拍板）
+### 5.1 `listen.address` 从哪来（P0 拍板，2026-11 修订）
 
-**由 `hub init` 推导、可以覆盖，但绝不让人手填**（手填正是现在 `deploy/README.md` 里的那一步）：
+**由人给，不推导**（原决定是"由 `hub init` 推导、绝不让人手填"，已按下述理由改）：执行机通常有多张网卡，
+"节点能连到哪一张"只有人知道，而推错一次的代价（证书 SAN 写错 → 所有 agent 握手失败）远高于多敲一个 IP；
+`hub init` 又是低频命令。规则：
 
-1. 取本机到**各份 kubeconfig 的 apiserver** 的路由源地址（只有一份时它就是答案）——这是"集群那一侧看得到的本机地址"；
-2. 必须是本机接口上真实存在的具体 IP 字面量，且不是 `0.0.0.0` / `::` / 回环（[命令行契约](contract-cli-errors.md) §4 的老规矩）；
-3. 多份 kubeconfig 推出的源地址不一致时**不猜**：报错并列出候选，要求用 `--listen <IP>` 显式指定；
-4. 写进 `nodeferry.yaml` 的 `listen.address`，并把它**原样打出来**——"我选了这个 IP，节点必须能连到它"。
+1. 首次初始化**必须**给 `--listen <IP>`：没给且配置里也没有 → 用法错误（退出码 2），并打印挑 IP 的办法
+   （执行机上 `ip route get <控制面 IP>` 的 `src`）；
+2. 必须是具体 IP 字面量，且不是 `0.0.0.0` / `::` / 回环（[命令行契约](contract-cli-errors.md) §4 的老规矩）——
+   判据只有一份实现（`rolecfg.Listen.Validate`），`hub init` 与 `config check` 共用；
+3. 重跑（= 执行机升级）不给 `--listen` 时**沿用配置里已有的值**；给一个与已有值**不同**的值则拒绝并给出
+   "真要搬 hub 该怎么做"的步骤——地址已经签进证书 SAN，改配置不改证书等于让所有节点连不上；
+4. 写进 `nodeferry.yaml` 的 `listen.address`，并把它**原样打出来**（含"值从哪来"：`--listen` 还是沿用配置）。
    `ca init` 的服务端证书 SAN 取的就是这个值（另加本机主机名一个 SAN，方便在本机上用名字排障），所以顺序只能是先定 IP、再签证书。
+5. 复用既有四件套时额外核对"证书 SAN 是否覆盖本次地址"（`identity.VerifyServerCoversHost`）：覆盖不到就报错。
+   "配置说新地址、证书还是老地址"必须是**当场可见的错误**，而不是几天后"节点都连不上"的谜题。
 ### 5.2 候选清单从哪来（P0 拍板）
 
 `nodes --discover --in <集群>` 的候选来自**集群 API 的 `Node` 列表**，不是 hub 的在线视图——没装 agent 的机器

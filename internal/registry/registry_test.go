@@ -94,3 +94,42 @@ func TestGetUnknownListsAvailable(t *testing.T) {
 		t.Fatalf("the unknown-cluster error should list the available names, got: %v", err)
 	}
 }
+
+// TestEffectiveAPIServer 钉住"缺省 apiServer = 控制面列表的第一个"这条规则：
+// 生成侧（setup.Resolve）**故意**不填 apiServer，所以谁要集群入口都必须先补缺省值。
+// 漏补的实况：调用方拿空串去当入口用，报 "apiserver address \"\" has no hostname"。
+func TestEffectiveAPIServer(t *testing.T) {
+	cases := []struct {
+		why  string
+		c    Cluster
+		want string
+	}{
+		{"explicit apiServer wins",
+			Cluster{APIServer: "10.0.0.9", ControlPlanes: []string{"10.0.0.1", "10.0.0.2"}}, "10.0.0.9"},
+		{"unset falls back to the first control plane",
+			Cluster{ControlPlanes: []string{"10.0.0.1", "10.0.0.2"}}, "10.0.0.1"},
+		{"nothing to fall back to stays empty",
+			Cluster{}, ""},
+	}
+	for _, tc := range cases {
+		if got := tc.c.EffectiveAPIServer(); got != tc.want {
+			t.Errorf("%s: EffectiveAPIServer() = %q, want %q", tc.why, got, tc.want)
+		}
+	}
+}
+
+// TestNewFillsEffectiveAPIServer：New 存进注册表的是补过缺省值的那一份（运行期读到的
+// 永远是具体 IP，不会有人再遇到空 apiServer）。
+func TestNewFillsEffectiveAPIServer(t *testing.T) {
+	r, err := New([]Cluster{{Name: "a", ControlPlanes: []string{"10.0.0.1", "10.0.0.2"}, CAFingerprint: fpA}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got, err := r.Get("a")
+	if err != nil {
+		t.Fatalf("Get(a): %v", err)
+	}
+	if got.APIServer != "10.0.0.1" {
+		t.Fatalf("apiServer should default to controlPlanes[0], got %q", got.APIServer)
+	}
+}

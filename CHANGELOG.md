@@ -20,6 +20,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **CI 冒烟测试里两条早已过期的断言**：空 HOME 那条找的是 `.nodeferry/config.yaml`，而配置文件早已改名 `nodeferry.yaml`（main 的 ci 从那时起一直是红的，上一次推送也是同一步失败）；`move --config /nonexistent.yaml` 那半截更早失效——`--config` 已随角色化配置发现一起删除，拿到的是 "unknown flag" 的退出码 2，**永远假通过**。现在判当前真实行为：默认位置必须被点名；配置在但不可用时 `config check` 必须退非零并点名文件与原因。
+
 ## [0.7.12] - 2026-11-17
 
 ### Changed (BREAKING)

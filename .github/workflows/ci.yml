@@ -47,24 +47,32 @@ jobs:
           ./bin/nodeferry --help >/dev/null
           # 取不到配置必须失败，并且点名配置位置——这是本项目"取不到值 = 失败"的底线。
           # 用空 HOME 模拟"这台机器还没配过"：报错里必须出现默认位置，位置契约一旦变了 CI 就红。
-          # （原先是 `registry validate --config /nonexistent.yaml`，但 registry 子命令早已不存在，
-          #  那条断言拿到的是"未知命令"的退出码 2，于是永远假通过。）
+          # （原先是 `registry validate --config /nonexistent.yaml`，但 registry 子命令早已不存在；
+          #  后来那半截改成 `move --config /nonexistent.yaml`，而 `--config` 也早就没有了——
+          #  它拿到的是 "unknown flag" 的退出码 2，于是**永远假通过**。下面两条判当前真实行为。）
           empty=$(mktemp -d)
           if out=$(HOME="$empty" ./bin/nodeferry move --node 192.0.2.1 --to x 2>&1); then
             echo "should not succeed without a config: $out" >&2
             exit 1
           fi
-          printf '%s' "$out" | grep -q '.nodeferry/config.yaml' || {
-            echo "the error without a config should name the config location, got: $out" >&2
+          # 配置文件的**名字**也在契约里：nodeferry.yaml（它曾经叫 config.yaml，改名时这条漏改了）。
+          printf '%s' "$out" | grep -q '\.nodeferry/nodeferry\.yaml' || {
+            echo "the error without a config should name the default location (.nodeferry/nodeferry.yaml), got: $out" >&2
             exit 1
           }
-          # --config 是"显式逃生门"：路径必须存在，拼错了要当场失败，而不是继续往下跑。
-          if out=$(./bin/nodeferry move --node 192.0.2.1 --to x --config /nonexistent.yaml 2>&1); then
-            echo "--config pointing to a nonexistent file should not succeed: $out" >&2
+          # 配置在但不可用：必须点名**文件与原因**，而不是继续往下跑（"取不到值 = 失败"在配置层的同一底线）。
+          mkdir -p "$empty/.nodeferry"
+          printf 'listen:\n  address: 0.0.0.0\n  port: 27443\n' >"$empty/.nodeferry/nodeferry.yaml"
+          if out=$(HOME="$empty" ./bin/nodeferry config check 2>&1); then
+            echo "an unusable config must not pass config check: $out" >&2
             exit 1
           fi
-          printf '%s' "$out" | grep -q 'no such file' || {
-            echo "a nonexistent config path should report a read failure, got: $out" >&2
+          printf '%s' "$out" | grep -q 'nodeferry\.yaml' || {
+            echo "config check should name the unusable config file, got: $out" >&2
+            exit 1
+          }
+          printf '%s' "$out" | grep -q 'unspecified address' || {
+            echo "config check should say why the config is unusable, got: $out" >&2
             exit 1
           }
 

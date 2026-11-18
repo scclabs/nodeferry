@@ -8,7 +8,7 @@ import (
 )
 
 // NodeChannel 是 hub 与节点之间的**唯一**抽象（方案 §3.3）：只暴露类型化动作，
-// 参数与结果结构体以 docs/refactor/contract-actions.md 为准，线格式见 contract-identity-protocol.md §1。
+// 参数与结果结构体以 docs/contracts/contract-actions.md 为准，线格式见 contract-identity-protocol.md §1。
 //
 // 为什么必须有这个接口而不是让 hub 直接调 gRPC：hub 的批次、并发、熔断、冷却、对账逻辑
 // 必须在没有任何节点与集群的环境下定跑（计划 §7「单元/契约：用假实现，不依赖真机」）。

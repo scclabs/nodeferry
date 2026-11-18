@@ -1,4 +1,4 @@
-// Package exitcode 冻结 nodeferry 的**进程退出码契约**（唯一事实源：docs/refactor/contract-cli-errors.md）。
+// Package exitcode 冻结 nodeferry 的**进程退出码契约**（唯一事实源：docs/contracts/contract-cli-errors.md）。
 //
 // 为什么值得单独一个包：退出码是**运维接口**——cron、告警、上层脚本只看得到它。
 // 旧代码里退出码散在 `internal/cli` 的几处 `return N` 与业务包的哨兵错误之间，
@@ -84,7 +84,7 @@ func (e *Error) Unwrap() error { return e.Err }
 // Wrap 给错误打上退出码。code 非法属于编程错误，直接 panic——退出码是契约，不接受"随手写个 9"。
 func Wrap(code int, err error) error {
 	if !Known(code) {
-		panic(fmt.Sprintf("exitcode.Wrap: undefined exit code %d (a new code must first be written into docs/refactor/contract-cli-errors.md)", code))
+		panic(fmt.Sprintf("exitcode.Wrap: undefined exit code %d (a new code must first be written into docs/contracts/contract-cli-errors.md)", code))
 	}
 	if err == nil {
 		return &Error{Code: code}

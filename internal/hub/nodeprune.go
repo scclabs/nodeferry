@@ -15,7 +15,7 @@ import (
 
 // 本文件处理"集群侧的陈旧 Node 对象"。它是 hub 唯一一处主动删集群侧状态的地方。
 //
-// 真机来由（2026-11-14，见 docs/acceptance/records/0.6.1-live.md §9 与 §13）：
+// 真机来由（2026-11-14，见 docs/archive/records/0.6.1-live.md §9 与 §13）：
 //
 //   - 搬走之后，**源集群**里会留下一条同名对象：`cutover` 停掉 kubelet、抹掉本机身份，
 //     从那一刻起再也没有心跳，node-lifecycle-controller 把它翻成 `Unknown` 并打上

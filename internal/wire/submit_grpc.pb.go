@@ -1,6 +1,6 @@
 // HubSubmit 服务：本机提交面（move → hub）。
 //
-// 语义见 docs/refactor/contract-submit.md：这是**第二处跨进程契约面**（第一处是
+// 语义见 docs/contracts/contract-submit.md：这是**第二处跨进程契约面**（第一处是
 // NodeAgent，见 agent.proto）。不冻结它，U2 的提交面服务端与 U4 的 move 客户端
 // 并行开发必然漂移——理由与 U1 冻结 NodeChannel 完全同构。
 //

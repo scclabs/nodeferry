@@ -43,10 +43,9 @@ import (
 
 // contractDoc 是输出契约（报告字段的唯一事实源）。
 //
-// U5（删 SSH 全链）把报告契约从 docs/ferry/contract.md 迁到 docs/refactor/contract-report.md：
-// 旧报告的字段描述的是"执行机 SSH 到节点上做了几步"，而新架构里节点自己报告状态、
-// 执行机不再有"步骤"可言，那份契约随执行链一起删除。
-const contractDoc = "docs/refactor/contract-report.md"
+// 报告契约（报告字段的唯一事实源）。旧的 SSH 执行链报告已删除：它描述的是"执行机 SSH 到节点上做了几步"，
+// 而现行架构里节点自己报告状态，执行机不再有"步骤"可言。
+const contractDoc = "docs/contracts/contract-report.md"
 
 // reportSource 是报告结构体的定义处。
 const reportSource = "internal/cli/report.go"

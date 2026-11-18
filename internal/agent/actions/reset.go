@@ -1,6 +1,6 @@
 // reset.go —— 白名单第 6 个动作：清理节点身份（破坏性）。
 //
-// 契约（docs/refactor/contract-actions.md §2.6）：与 cutover 的分界是**出口状态**——
+// 契约（docs/contracts/contract-actions.md §2.6）：与 cutover 的分界是**出口状态**——
 // `cutover` 是"离开旧集群去新的"（带着 JoinSpec，窗口内只能向前），`reset` 是"变干净"
 // （不与某个目标集群绑定，例如节点要下线）。所以这里不碰代理指向、不做归属判定、不联网。
 //

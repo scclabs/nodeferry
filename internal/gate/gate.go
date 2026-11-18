@@ -67,7 +67,7 @@ func (g *gate) failf(format string, args ...any) {
 // Check 校验节点是否满足已声明支持形态的环境类前提。
 //
 // **这是全仓唯一一份门禁判据。** hub（配批次前）、CLI（预检）、agent（动手前本地复核）
-// 三处都调它，见 docs/refactor/contract-actions.md §1「cutover 动手前的本地判据 agent 也要
+// 三处都调它，见 docs/contracts/contract-actions.md §1「cutover 动手前的本地判据 agent 也要
 // 自己算一次，用的是同一份纯函数」。它是纯函数：只看 Facts 与源集群 API 主机名，不碰 IO。
 //
 // ok/fail 是"判定的呈现方式"：CLI 逐行打印，agent 传一个空 ok、把 fail 收进错误里。

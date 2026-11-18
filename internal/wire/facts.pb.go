@@ -2,7 +2,7 @@
 //
 // 这是 internal/nodefacts.Facts 的**逐字段镜像**：字段顺序、含义、单位都与那里一致。
 // 为什么要有镜像而不是直接把 nodefacts.Facts 当线格式：nodefacts 是节点侧采集用的 Go 结构体
-// （带 json 标签、供旧通道与 --report 使用），线格式必须是 proto（见 docs/refactor/contract-identity-protocol.md §1）。
+// （带 json 标签、供旧通道与 --report 使用），线格式必须是 proto（见 docs/contracts/contract-identity-protocol.md §1）。
 //
 // 两边的逐字段对应由 internal/contract 的并行性契约测试钉住：任何一边加字段而另一边没跟上，
 // 测试直接失败并点名是哪个字段——这正是"同一件事只有一个所有者"的机械保障。

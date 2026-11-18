@@ -132,8 +132,7 @@ Quick start: ca init → config init <kubeconfig> → set listen.address → con
 
 // Execute 是入口：返回进程退出码。
 //
-// 退出码契约（唯一事实源见 docs/refactor/contract-cli-errors.md；旧输出契约
-// docs/ferry/contract.md §1 是它的前身，只增新码、不改既有码的语义）：
+// 退出码契约（唯一事实源见 docs/contracts/contract-cli-errors.md；只增新码、不改既有码的语义）：
 //
 //	0 = 全部执行成功（含"已在目标集群、只做验收"）
 //	1 = 真实失败：至少一台在执行中失败；配置文件/注册表非法或缺失也退 1

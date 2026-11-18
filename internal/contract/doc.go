@@ -2,8 +2,8 @@
 //
 // 它冻结三件事：
 //
-//   - **动作白名单**与每个动作的参数/结果值类型（见 docs/refactor/contract-actions.md §2）；
-//   - **线格式**：proto/nodeferry/v1/*.proto 生成的 internal/wire（见 docs/refactor/contract-identity-protocol.md §1）；
+//   - **动作白名单**与每个动作的参数/结果值类型（见 docs/contracts/contract-actions.md §2）；
+//   - **线格式**：proto/nodeferry/v1/*.proto 生成的 internal/wire（见 docs/contracts/contract-identity-protocol.md §1）；
 //   - **NodeChannel**：hub 下发动作的唯一抽象，带一个真实现（GRPCChannel）与一个进程内替身（FakeChannel）。
 //
 // 为什么值类型是手写的镜像而不是直接用生成类型：冻结契约里写的是 Go 速记（ActionID、ConfigTOML、

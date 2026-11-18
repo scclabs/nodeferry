@@ -244,7 +244,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			// 这一条曾经与上面那条写在同一个 case 里、并 `return ctx.Err()`：拨号超时命中它时
 			// 父 ctx 还活着，于是 Run 返回 **nil**，`agent run` 把它当成正常结束、退出码 0——
 			// 现网表现是"hub 停掉十几秒后 agent 自己静默退了"，而日志里最后一句还写着
-			// "将退避重连"（2026-11-14 真机验收，见 docs/acceptance/records/0.6.1-live.md）。
+			// "将退避重连"（2026-11-14 真机验收，见 docs/archive/records/0.6.1-live.md）。
 			a.log().Warn("connection to hub lost, reconnecting with backoff", "err", err, "attempt", attempt)
 		case isFatal(err):
 			// 准入被拒、协议不可用这类「重试也不会变」的失败：退出，

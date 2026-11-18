@@ -2,7 +2,7 @@ package contract
 
 import "github.com/scclabs/nodeferry/internal/nodefacts"
 
-// 本文件是 docs/refactor/contract-actions.md 里那份 Go 速记的落地：字段名、可空性、单位都照抄。
+// 本文件是 docs/contracts/contract-actions.md 里那份 Go 速记的落地：字段名、可空性、单位都照抄。
 // 对应的线格式在 proto/nodeferry/v1/actions.proto，两侧的搬运在 convert.go/convert_facts.go，
 // 一致性由 convert_parity_test.go 断言。
 
@@ -85,7 +85,7 @@ type JoinSpec struct {
 	CACertHash     string
 	ServerOverride string
 	// CACertPEM 是目标集群 CA 的 PEM（公开材料，不是凭据）。用于节点上"kubelet 读 CA 的路径与
-	// kubeadm 写 CA 的路径不是同一个文件"时的自愈：见 docs/refactor/contract-actions.md §3。
+	// kubeadm 写 CA 的路径不是同一个文件"时的自愈：见 docs/contracts/contract-actions.md §3。
 	// 旧 hub 不带这个字段，agent 遇到空值就不动手（正常布局也不需要）。
 	CACertPEM string
 }

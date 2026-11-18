@@ -210,7 +210,7 @@ func containsSub(list []string, sub string) bool {
 
 // TestBareOSNodeIsRejectedWithFullList 把边界写死：只有操作系统与 IP 的裸机
 // 属于"什么都不满足"，必须在 preflight 被拦下并逐条列出缺什么。
-// 它同时也是文档（docs/runbook.md §3.6）里那份准备清单的可执行版本。
+// 它同时也是文档（docs/requirements.md §A–§D）里那份准备清单的可执行版本。
 func TestBareOSNodeIsRejectedWithFullList(t *testing.T) {
 	// 夹具必须与真实采集在裸机上的结果一致：采集不到的项是 -1 / 空 / false。
 	// 注意 Go 零值 0 会被读成“swap 设备数为 0 = 已关闭”而假通过（采集层把缺失映射为 -1，

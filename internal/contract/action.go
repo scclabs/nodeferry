@@ -7,14 +7,14 @@ import (
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
-// Action 是动作白名单里的一个动作（docs/refactor/contract-actions.md §2）。
+// Action 是动作白名单里的一个动作（docs/contracts/contract-actions.md §2）。
 //
 // 用字符串而不是 proto 枚举：日志、报告、CLI 都要直接可读（"prep" 而不是 "PREP"）。
 // 与线格式的对应只在 wireAction / actionFromWire 两处，且 action_test.go 会断言
 // 映射表覆盖线格式里的每一个取值——加了动作忘了改这里会红。
 type Action string
 
-// 白名单。顺序与 docs/refactor/contract-actions.md §2 一致。
+// 白名单。顺序与 docs/contracts/contract-actions.md §2 一致。
 const (
 	ActionFacts   Action = "facts"
 	ActionPrep    Action = "prep"
@@ -49,7 +49,7 @@ func (a Action) Valid() bool {
 
 // Destructive 表示该动作是否产生破坏性副作用。
 //
-// 依据 docs/refactor/contract-actions.md §2 与 contract-identity-protocol.md §3.4：
+// 依据 docs/contracts/contract-actions.md §2 与 contract-identity-protocol.md §3.4：
 // cutover / join / reset 是破坏性的，**同一节点同一时刻最多一个**；facts / verify 是只读的，
 // 可以与破坏性动作并行。prep 会改节点（写配置、重启 containerd）但可重复、可回退，
 // 按契约不计入破坏性动作（见计划 §2）。

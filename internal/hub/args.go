@@ -59,7 +59,7 @@ func targetRefFor(to registry.Cluster) contract.TargetRef {
 //	address https://192.0.2.10:6443: too many colons in address
 //
 // 这不是假想：2026-11-14 的真机验收里 `join` 就是这样失败的，而现场 `kubeadm join` 的
-// 报错因为只收 stdout 而是一片空白（见 docs/acceptance/records/0.6.1-live.md）。
+// 报错因为只收 stdout 而是一片空白（见 docs/archive/records/0.6.1-live.md）。
 // 端点形态还有一个好处：`join-spec.json` 是窗口内**带外人工**也要照着敲的凭据，
 // 里面的地址应当能直接粘进 kubeadm。
 //

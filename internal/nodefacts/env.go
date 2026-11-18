@@ -12,7 +12,7 @@ import (
 //
 // 为什么是"结构体 + 函数字段"而不是接口：它描述的正是**操作系统边界**（文件系统与进程），
 // 生产实现只有一个（直接打操作系统），测试实现在一个临时根目录 + 脚本化命令上跑。按
-// docs/refactor/dev-plan-by-boundary.md §9：进程/角色边界之外不为测试引入抽象层次，
+// docs/archive/plans/dev-plan-by-boundary.md §9：进程/角色边界之外不为测试引入抽象层次，
 // 所以这里不留接口、也不做"实现类型动物园"——Root 就是那唯一的可替换点。
 type Env struct {
 	// Root 是文件系统根前缀：生产为空串（真实根），测试指向一个临时目录。
@@ -56,7 +56,7 @@ func RunLocal(ctx context.Context, name string, args ...string) (string, error) 
 //     混进来会把 `sysctl -n`、`systemctl is-active` 这类“stdout 就是要解析的值”的命令弄脏。
 //   - 跑动作命令：失败时的诊断几乎全在 stderr。kubeadm 尤其如此——它把 “token 无效 /
 //     参数非法” 这类结论写在 stderr，只收 stdout 的结果是“exit status 1 + 一份空日志”。
-//     2026-11-14 真机验收就是这么被坑掉一轮的（见 docs/acceptance/records/0.6.1-live.md）。
+//     2026-11-14 真机验收就是这么被坑掉一轮的（见 docs/archive/records/0.6.1-live.md）。
 //
 // 交回来的文本是“已读到的合并输出”，即使命令非零退出也保留——错误信息要的正是它。
 func RunLocalCombined(ctx context.Context, name string, args ...string) (string, error) {

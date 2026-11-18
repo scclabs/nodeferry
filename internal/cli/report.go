@@ -12,7 +12,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
-// 本文件是**机器可读输出**的唯一事实源（契约：docs/refactor/contract-report.md）。
+// 本文件是**机器可读输出**的唯一事实源（契约：docs/contracts/contract-report.md）。
 //
 // 为什么它必须只有一个出口：读它的是告警与工单机器人，不是人。字段名一旦漂移，
 // 它们会静默地读到空值而毫无提示——所以字段是**冻过的**，docscheck 会对着契约文档
@@ -80,7 +80,7 @@ type Report struct {
 	// Batches 是批次运行态；move 报告里只有一个（本次这一批）。
 	Batches []ReportBatch `json:"batches,omitempty"`
 	// Operations 是生命周期命令族的逐台动作流水（hub init / agent … / service）；
-	// 查询与搬运类报告没有它。字段契约见 docs/refactor/contract-report.md §4。
+	// 查询与搬运类报告没有它。字段契约见 docs/contracts/contract-report.md §4。
 	Operations []ReportOperation `json:"operations,omitempty"`
 }
 

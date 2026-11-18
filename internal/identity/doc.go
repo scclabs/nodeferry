@@ -7,8 +7,8 @@
 // 但不是这台机器"（证书把 A 节点的动作下到了 B 节点），因此取值、格式、校验只允许有
 // 一个实现：本包只做纯计算与文件读写，不依赖网络、不依赖真实集群，便于单测与复用。
 //
-// 归属开发单元：U0（公共基础，见 docs/refactor/dev-plan-by-boundary.md §4 U0）；
-// 契约冻结物是 docs/refactor/contract-identity-protocol.md §2（身份与入网），
+// 归属开发单元：U0（公共基础，见 docs/archive/plans/dev-plan-by-boundary.md §4 U0）；
+// 契约冻结物是 docs/contracts/contract-identity-protocol.md §2（身份与入网），
 // 本包的常量与行为以它为准。下游消费方：
 //   - U2 连接准入、`renew` 的 machine-id 核对；
 //   - U3 agent 启动自检、`enroll`/`renew` 的 CSR 提交与证书落盘；

@@ -1,6 +1,6 @@
 // verify.go —— 白名单第 5 个动作：验收（只读）。
 //
-// 契约（docs/refactor/contract-actions.md §2.5）：**hub 给期望，agent 只比对报结论**。
+// 契约（docs/contracts/contract-actions.md §2.5）：**hub 给期望，agent 只比对报结论**。
 // 旧脚本（nodeferry-node-join.sh 的 cmd_verify）只做自洽性比对——"kubelet.conf 里的 CA
 // 指纹 == 节点 ca.crt 的指纹"——那只能证明节点自己前后一致，证明不了它信的是**目标集群**：
 // 一台还挂在旧集群上的节点，这两处也一致。本实现改成拿 args.Expect 比，这才是要改的重点。

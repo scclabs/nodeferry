@@ -120,7 +120,7 @@ fmt-check: ## check formatting (fails on any diff)
 # proto 代码生成。
 #
 # proto/nodeferry/v1/*.proto 是线格式的唯一事实源，生成物（internal/wire/*.pb.go）入库——
-# 因此 CI 不需要 protoc（见 docs/refactor/dev-plan-by-boundary.md §7：契约测试跑在生成物上）。
+# 因此 CI 不需要 protoc（见 docs/archive/plans/dev-plan-by-boundary.md §7：契约测试跑在生成物上）。
 # 插件版本与运行时的 protobuf/grpc 版本对齐；make proto-tools 装到当前 GOPATH/bin，
 # 受限环境下 source ./.goenv 后即落在 .cache/gopath/bin（.cache 已被 .gitignore 忽略）。
 PROTOC ?= protoc

@@ -1,6 +1,6 @@
 // NodeAgent 服务：hub → agent 的指令面与 agent → hub 的上报面。
 //
-// RPC 一览与语义见 docs/refactor/contract-identity-protocol.md §1 / §3：六个动作只能经
+// RPC 一览与语义见 docs/contracts/contract-identity-protocol.md §1 / §3：六个动作只能经
 // ActionChannel 下发；hello / enroll / renew 是独立 RPC，不占动作白名单。
 //
 // 方向：agent 是**唯一的拨入方**（hub 是唯一监听方，agent 零入站），因此本服务由 hub 提供、

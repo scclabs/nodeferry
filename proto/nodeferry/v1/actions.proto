@@ -1,4 +1,4 @@
-// 六个动作的参数与结果（见 docs/refactor/contract-actions.md §2）。
+// 六个动作的参数与结果（见 docs/contracts/contract-actions.md §2）。
 //
 // 这里是参数/结果结构的唯一事实源；internal/contract 里的 Go 值类型是它的镜像，
 // 两者的逐字段对应由并行性契约测试钉住。
@@ -55,7 +55,7 @@ message TargetRef {
 }
 
 // JoinSpec 是窗口内"只能向前"所需的一切：它随 cutover 下发，agent 在 cutover 收尾时写入
-// 本地 0600 文件，join 成功后立即删除（见 docs/refactor/contract-actions.md §3）。
+// 本地 0600 文件，join 成功后立即删除（见 docs/contracts/contract-actions.md §3）。
 message JoinSpec {
   // <控制面IP>:6443（kubeadm 端点写法；它自己补 https://，带 scheme 会被判非法）
   string url = 1;

@@ -1,7 +1,7 @@
 // Package hub 是执行机侧的常驻进程：C/S 架构里**唯一的决策者与调度者**。
 //
 // 它做什么（切片1 的范围）：作为唯一监听方提供 `nodeferry.v1.NodeAgent` 的六个 RPC
-// （agent 只拨入、零入站，见 docs/refactor/contract-identity-protocol.md §1），
+// （agent 只拨入、零入站，见 docs/contracts/contract-identity-protocol.md §1），
 // 维护在线视图，在线签发入网/续期证书，并在 `ActionChannel` 这条双向流上下发动作。
 //
 // 它刻意不做什么：

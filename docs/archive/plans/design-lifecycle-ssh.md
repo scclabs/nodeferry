@@ -9,8 +9,8 @@
 > **SSH 是重新引入的、且只用于生命周期**：方案 §6 只在 **S1 阶段**保留过"执行机 → 节点"那一条，S3/U5 已把它
 > 删除（`internal/sshx` 已删、全仓无 `crypto/ssh`）。本设计按[开发计划](dev-plan-by-boundary.md) §12 把它作为
 > 独立的**生命周期管理通道**重新引入——只传二进制、只起服务、只看日志，不承载任何搬运动作。
-> 契约：[动作白名单与参数/结果](contract-actions.md)、[身份与协议](contract-identity-protocol.md)、
-> [命令行与退出码](contract-cli-errors.md)、[本机提交面](contract-submit.md)、[报告](contract-report.md)。
+> 契约：[动作白名单与参数/结果](../../contracts/contract-actions.md)、[身份与协议](../../contracts/contract-identity-protocol.md)、
+> [命令行与退出码](../../contracts/contract-cli-errors.md)、[本机提交面](../../contracts/contract-submit.md)、[报告](../../contracts/contract-report.md)。
 
 ## 1 最终形态
 
@@ -90,7 +90,7 @@ nodeferry agent install --from-file gpu-nodes.txt      # maas 10 台 + mlops 1 �
 
 1. 首次初始化**必须**给 `--listen <IP>`：没给且配置里也没有 → 用法错误（退出码 2），并打印挑 IP 的办法
    （执行机上 `ip route get <控制面 IP>` 的 `src`）；
-2. 必须是具体 IP 字面量，且不是 `0.0.0.0` / `::` / 回环（[命令行契约](contract-cli-errors.md) §4 的老规矩）——
+2. 必须是具体 IP 字面量，且不是 `0.0.0.0` / `::` / 回环（[命令行契约](../../contracts/contract-cli-errors.md) §4 的老规矩）——
    判据只有一份实现（`rolecfg.Listen.Validate`），`hub init` 与 `config check` 共用；
 3. 重跑（= 执行机升级）不给 `--listen` 时**沿用配置里已有的值**；给一个与已有值**不同**的值则拒绝并给出
    "真要搬 hub 该怎么做"的步骤——地址已经签进证书 SAN，改配置不改证书等于让所有节点连不上；
@@ -240,7 +240,7 @@ agent、`known_hosts`、跳板机全在系统 ssh 手上；换成 `golang.org/x/
 
 ### 7.2 留痕先冻进报告契约（P0 拍板）
 
-`--report` 的字段**先冻进[报告契约](contract-report.md) §4 再写实现**——字段漂移是静默的，而 `docscheck`
+`--report` 的字段**先冻进[报告契约](../../contracts/contract-report.md) §4 再写实现**——字段漂移是静默的，而 `docscheck`
 只核对 `internal/cli/report.go` 一处，另起文件不会被拦。生命周期操作一律记 `operations[]`：
 `target` / `machineId` / `action` / `result` / `changed`（幂等判据：`false` = 已是最新、未改动）/ `reason` /
 `startedAt` / `finishedAt` / `operator` / `backup`（回滚点在哪）/ `steps`（本次实际跑到的步骤）。
@@ -252,7 +252,7 @@ CA 与证书、enrol 流程、业务面动作通道与批次护栏、`nodes` 的
 
 ## 9 退出码
 
-沿用既有的 0/1/2/4，并**新增 5**（既有码的数值与含义不动——只增不改，见[命令行契约](contract-cli-errors.md) §1）：
+沿用既有的 0/1/2/4，并**新增 5**（既有码的数值与含义不动——只增不改，见[命令行契约](../../contracts/contract-cli-errors.md) §1）：
 
 | 码 | 用在生命周期命令上的含义 |
 |---|---|

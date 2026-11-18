@@ -1,15 +1,15 @@
-# 归档文档
+# 归档
 
-这里放**已经不描述当前实现**、但作为历史记录仍然有价值、且不再随代码更新的文档。
-归档不等于删除：它们记的是"当时真机上/当时决策下发生了什么"，改写等于篡改历史，
-所以内容按原样保留，只在搬家时同步过相对链接。
+这里是已不描述当前实现、但仍有参考价值的历史文档。归档文档只读，不再更新：它们记录的是当时的决策和实测结果，改写等于篡改历史。发现链接失效只修正路径，不改正文。
 
-| 文档 | 内容 | 归档原因 | 现在该看什么 |
+| 目录 | 内容 | 归档原因 | 现在该看什么 |
 | --- | --- | --- | --- |
-| [verification.md](verification.md) | 0.2.x 快照与 0.4.0 复测的真机数字与结论 | v0.7 重构把执行链换成 hub + agent（无 SSH），文中的命令名、步骤数、`--plan`/`--force` 之类的旗标都已不存在；只有"约 40 秒/台"这个身份平移本身的量级仍然可用 | [../runbook.md](../runbook.md)（部署与运行）、[../acceptance/agent-runbook.md](../acceptance/agent-runbook.md)（当前验收） |
+| [plans/](plans/) | 去 SSH 重构的方案、示例、开发计划与迁移清单，以及 SSH 化生命周期的设计稿 | 对应的重构已落地，现行规范见 [contracts/](../contracts/) 与 [design.md](../design.md) | [design.md](../design.md)、[contracts/](../contracts/) |
+| [records/](records/) | 0.6.1 与 0.7.7、0.7.8 的真机验收记录 | 只追加的历史记录，对应版本已过时 | [acceptance/](../acceptance/) |
+| [research/](research/) | 已实现的并发搬运评估，以及 apiserver 并发压测 | 方案已实现，对应代码见 `internal/hub` | [design.md](../design.md) §5 |
+| [verification.md](verification.md) | 0.2.x 快照与 0.4.0 复测的真机数据 | 命令与旗标均已变化；仅“约 40 秒/台”的量级仍可参考 | [runbook.md](../runbook.md) |
 
 约定：
 
-- 归档目录里的文档**不再改内容**——发现笔误也只改路径链接，不动实测数字与当时的结论。
-- 新的事实写进当前文档：[../requirements.md](../requirements.md)、[../design.md](../design.md)、
-  [../runbook.md](../runbook.md)，或按既有做法另起 [../research/README.md](../research/README.md) 里的调研文档。
+- 归档内容不随代码更新。发现笔误只修正链接，不改实测数字与当时的结论。
+- 新的事实写进现行文档，不写回归档。

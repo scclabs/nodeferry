@@ -1,6 +1,6 @@
 # 动作迁移：新旧差异清单（U3）
 
-> **用途**：U3 的六个动作是**按[动作契约](contract-actions.md)实现**，不是把旧 SSH + bash 路径翻译一遍。
+> **用途**：U3 的六个动作是**按[动作契约](../../contracts/contract-actions.md)实现**，不是把旧 SSH + bash 路径翻译一遍。
 > 本文把两者不一致的地方逐条记下来并附旧实现证据（`文件:行号`），作为 U5 删除旧路径时的核对清单、
 > 以及真机验收（见 §3）的关注点。
 >
@@ -9,7 +9,7 @@
 > 别名：`M`=`internal/move/steps.go`、`MV`=`internal/move/move.go`、`L`=`locate.go`、`G`=`gates.go`、
 > `R`=`residue.go`、`RC`=`runtimeconfig.go`、`NR`=`node_reset.go`、`TK`=`token.go`、`E`=`embed.go`、
 > `S`=`scripts/nodeferry-node-join.sh`、`N`=`internal/nodefacts/facts.go|collect.go`、
-> `CT`=`internal/contract/types.go`、`C`=`docs/refactor/contract-actions.md`。
+> `CT`=`internal/contract/types.go`、`C`=`docs/contracts/contract-actions.md`。
 
 ## 0. 骨架差异（决定了后面每一条）
 
@@ -119,7 +119,7 @@
 | prep 不跑门禁 | prep 修的就是门禁查的项 | 坏机器不会被 prep 自己挡住；hub 侧的门禁仍在 cutover 前 |
 | verify 的 `OK=false` 不返回 error | "不通过"是给 hub 的数据 | 调用方必须自己看 `Checks`，不能把 `err == nil` 当通过 |
 
-## 4. 真机验收要盯的点（已展开为[验收 runbook](../acceptance/agent-runbook.md)）
+## 4. 真机验收要盯的点（已展开为[验收 runbook](../../acceptance/agent-runbook.md)）
 
 1. prep 之后 `Env.SwapOn==0`、sysctl 十项达标、`containerd` 只重启一次（没改就不重启）；
 2. GPU 节点的 `/etc/containerd/config.toml` 里 nvidia 段与 `conf.d` 注入**仍在**（这是旧脚本会抹掉的地方）；

@@ -1,7 +1,6 @@
 # 契约：机器可读报告（`--report`）
 
-> 本文是 [开发计划](dev-plan-by-boundary.md) §4 U5 的冻结物：`status --report` 与 `move --report` 打出来的 JSON。
-> **已冻结**（2026-11-17；2026-11 增补生命周期报告 §4）。变更规则见 §5。
+> 本文定义 `status --report` 与 `move --report` 输出的 JSON 字段。变更规则见 §5。
 > 唯一事实源：`internal/cli/report.go`（结构体与 json tag）；本文是它的散文版本，`docscheck` 会逐字核对"代码里每个字段都写进了这里"（方向是单向的：契约里多写的词不追究，代码里新增而契约没写 = CI 失败）。
 > 为什么需要它：读这份 JSON 的是告警与工单机器人，不是人。字段名一旦漂移，它们会**静默读到空值而毫无提示**——所以字段是冻过的。
 
@@ -33,7 +32,7 @@
 |---|---|---|
 | `node` | string | 预登记名单里给人看的名字（未登记时为空） |
 | `machineId` | string | machine-id（身份的唯一键） |
-| `cluster` | string | 这台机器**现在**属于哪套集群（展示词，英文）：集群名 / `migrating A→B` / `unassigned` / `pending confirmation` / `unknown`；hub 没上报身份摘要时省略。**脚本请用 `membership` 分类，不要解析本字段的文字**（2026-11-18 起展示词由中文改为英文，见 CHANGELOG） |
+| `cluster` | string | 这台机器**现在**属于哪套集群（展示词，英文）：集群名 / `migrating A→B` / `unassigned` / `pending confirmation` / `unknown`；hub 没上报身份摘要时省略。**脚本请用 `membership` 分类，不要解析本字段的文字**（展示词为英文，见 CHANGELOG） |
 | `membership` | string | 归属判定的机器可读取值：`assigned` / `incomplete` / `unassigned` / `unconfirmed` / `migrating` / `unknown`（与 `cluster` 同源，供脚本分类） |
 | `movable` | string | hub 对「现在能不能搬」的三态结论：`yes` / `no` / `unknown`；本次查询没判定（`status`）时省略（机器值，始终英文） |
 | `movableReason` | string | 可迁移结论的最短原因（`movable` 为 `yes` 时是「为什么能」） |
@@ -72,7 +71,7 @@
 ## 4. `operations[]`（生命周期操作）
 
 一次生命周期命令（`hub init` / `agent …` / `service …`）逐台一条记录。**与 `nodes[]` 分开**：那不是在线视图，而是
-"谁在什么时候对哪台做了什么"的留痕（[设计稿](design-lifecycle-ssh.md) §7）；字段先冻在这里再写实现——
+"谁在什么时候对哪台做了什么"的留痕（[设计稿](../archive/plans/README.md)）；字段先冻在这里再写实现——
 字段漂移是静默的，而 `docscheck` 只核对 `internal/cli/report.go` 一处。
 
 | 字段 | 类型 | 含义 |
@@ -101,4 +100,4 @@
 
 ## 6. 与旧报告契约的关系（历史）
 
-旧报告（`internal/move/report.go` + `docs/ferry/contract.md`）随 SSH 执行链在 U5 一起删除：它的字段描述的是"执行机 SSH 到节点上做了几步"，而新架构里**节点才是唯一事实源**（它自己报告状态），执行机不再有"步骤"可言。新报告只描述 hub 的视图：批次、逐台、逐动作。
+报告只描述 hub 的视图：批次、逐台、逐动作。节点是唯一事实源（它自己报告状态），执行机不再有"步骤"可言，因此没有 SSH 执行链时代的步骤型字段。

@@ -1,7 +1,7 @@
 # 并发批量搬运：评估与设计草案（默认 4 台）
 
-> 评估草案，**未实施**。正式行为仍以 [README.md](../../README.md) / [design.md](../design.md) 为准（这两处现在都写"顺序执行"）。
-> 对应 `VERSION` 0.5.2；单台耗时基准见 [verification.md](../archive/verification.md)（38.4–43.2 秒/台，非 GPU 环境）。
+> 评估草案，**未实施**。正式行为仍以 [README.md](../../../README.md) / [design.md](../../design.md) 为准（这两处现在都写"顺序执行"）。
+> 对应 `VERSION` 0.5.2；单台耗时基准见 [verification.md](../verification.md)（38.4–43.2 秒/台，非 GPU 环境）。
 > 【事实】= 本仓库代码/文档；【判断】= 评估意见。代码只给**符号名**，行号会漂移。
 
 ## 0. 结论
@@ -12,7 +12,7 @@
    `Run` 每台新建一个；`sshx.Client` 自己写着"无状态，可并发复用"；`logging.textHandler`
    的互斥锁在 `WithAttrs` 副本间**共用**（源码注释即此意）；节点锁本就按节点粒度。
    更关键：**并发不改变任何一台内部的步骤顺序**，所以"顺序即安全"这条不变量完全不受影响。
-3. **原设计拒绝并发不是因为做不到，而是为了爆炸半径 = 1**（[design.md](../design.md) §5；§7 第 3 条
+3. **原设计拒绝并发不是因为做不到，而是为了爆炸半径 = 1**（[design.md](../../design.md) §5；§7 第 3 条
    已把"分批 + 并发上限"列为**需要重新论证**的待办）。论证结论：并发把"最坏情况下要人工跟进的台数"
    从 1 提到 N，而恢复手段（幂等重跑、`status` 看现状）一点没变——因为工具本来就在**每台机器内部**
    才存在不可逆窗口，跨台之间没有任何逻辑耦合。因此**默认 4 可接受**，代价必须明码标价。
@@ -37,10 +37,10 @@
 | `internal/cli/move.go` | `--nodes <文件>` 走 `runBatch`，表头写"顺序执行，一台一台进不可逆窗口"；`--node` 走 `runOne`，不取批次锁 |
 | `internal/move/nodes.go` `ParseNodeList` | 已按首次出现去重；注释承诺"批量执行按这个顺序一台一台来" |
 
-文档里"顺序执行"是**公开承诺**，共三处主口径：[README.md](../../README.md)（快速开始）、
-[design.md](../design.md) §5、[runbook.md](../runbook.md)（批量结果表后）。
+文档里"顺序执行"是**公开承诺**，共三处主口径：[README.md](../../../README.md)（快速开始）、
+[design.md](../../design.md) §5、[runbook.md](../../runbook.md)（批量结果表后）。
 
-【事实】需求方现在已有的绕过办法写在 [runbook.md](../runbook.md)：*"需要多台并行时，用同一个列表文件
+【事实】需求方现在已有的绕过办法写在 [runbook.md](../../runbook.md)：*"需要多台并行时，用同一个列表文件
 起多个进程、各带自己的 `--node`：每台有独立 `flock` 锁，不会互相踩——但请自己控制同时处于窗口中的台数。"*
 这条既证明需求真实存在，也说明**当前形态把并发度交给了人的手**：没有上限、没有进度、没有统一结果表、
 没有统一退出码。
@@ -119,11 +119,11 @@ wg.Wait()                                       // ★ 必须在 release() 之�
    被取消 ctx、当前步骤**立刻中止**（不是"让它跑完"），凭据清理（`dropJoinEnv` / `dropBootstrapToken`）
    走 `WithoutCancel`、中断后照样执行完。未启动的标 `SkipInterrupted`，在跑的记 `failed`，
    `RunBatch` 返回 `ctx.Err()` → CLI 退 **1**（有失败时失败优先于跳过；真机数据见
-   [verification.md](../archive/verification.md) §0.1）。**不能"返回了但还在动"**。
+   [verification.md](../verification.md) §0.1）。**不能"返回了但还在动"**。
 
    > 真机修正（2026-11-11）：本节初稿写的是"已在跑的继续走完"，实测是**在跑的步骤会被取消**——SIGINT
    > 落在 `cutover` 里会把节点停在"kubelet 已停、身份还在"的中间态，重跑前得先 `systemctl start kubelet`
-   > （恢复步骤已写进 [runbook.md](../runbook.md) §3.4）。
+   > （恢复步骤已写进 [runbook.md](../../runbook.md) §3.4）。
 
 进度日志改成"两个口径"：`开始 3/100`（投喂时）与 `完成 7/100 成功`（收尾时），用 `atomic.Int64` 或
 一个小互斥计数器。人读表尾补一行"并发 4，实际总耗时 16m42s"，否则并发之后"耗时"这个词会读不懂。
@@ -301,10 +301,10 @@ P1 已按下面的清单实现并过了 `make ci`（含 `-race`）：
 
 **文档**（"顺序执行"是公开承诺，一处不改就是撒谎）
 
-- [README.md](../../README.md)（快速开始 + 只有一条编排命令一节的批量说明）
-- [design.md](../design.md) §5 与 §7 第 3 条
-- [runbook.md](../runbook.md)（批量结果表后的五条要点；"起多个进程"那条要降级/删除）
-- [verification.md](../archive/verification.md)（实测口径注明"顺序执行"）
+- [README.md](../../../README.md)（快速开始 + 只有一条编排命令一节的批量说明）
+- [design.md](../../design.md) §5 与 §7 第 3 条
+- [runbook.md](../../runbook.md)（批量结果表后的五条要点；"起多个进程"那条要降级/删除）
+- [verification.md](../verification.md)（实测口径注明"顺序执行"）
 - 旧的 `docs/ferry/`（`prd.md`、`p0-checklist.md`、`control-plane.md`、`dev-plan.md`、`contract.md`）：
   
   `docs/ferry/control-plane.md`、`docs/ferry/dev-plan.md`
@@ -318,5 +318,5 @@ P1 已按下面的清单实现并过了 `make ci`（含 `-race`）：
 控制面，清单 3 台、并发度钳到 3）：往返各一次真搬 —— A 向（无 `--force`）墙钟 **50.5 s**、
 B 向（带 `--force`）墙钟 **44.7 s**，同日串行基线 126.1 s / 130.8 s；`--plan` 并发 **3.5 s** vs
 `--concurrency=1` **6.8 s**。完整记录（含报告头字段与产物路径）见
-[verification.md](../archive/verification.md) §0.1，上线记录见
+[verification.md](../verification.md) §0.1，上线记录见
 `deploy/scheduled-ferry/README.md`（该目录随 U5 删除）。

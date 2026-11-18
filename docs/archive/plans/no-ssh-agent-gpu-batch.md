@@ -34,7 +34,7 @@
 | 读控制面 `admin.conf` 建客户端 | 用执行机上已登记的 kubeconfig |
 | `kubeadm token create` 签发 bootstrap token | 直接创建 bootstrap token Secret，TTL 覆盖整批 |
 | 读控制面 CA 算 `--discovery-token-ca-cert-hash` | 用注册表里**离线算好**的 CA 指纹 |
-| `tar` 控制面 containerd 配置下发 | hub 在 `prep` 中经 agent 通道下发**现取的原始文件**（每次从目标集群控制面现读，见[动作契约](contract-actions.md) §2.2），不新增集群侧分发设施 |
+| `tar` 控制面 containerd 配置下发 | hub 在 `prep` 中经 agent 通道下发**现取的原始文件**（每次从目标集群控制面现读，见[动作契约](../../contracts/contract-actions.md) §2.2），不新增集群侧分发设施 |
 | 节点 → 控制面第二跳 SSH 做 CA 交叉校验 | **删除**；只比对注册表指纹与节点 `ca.crt` |
 | 其余对控制面的只读 SSH（采事实、比对运行时配置、暂存 join-env） | 改为本地或节点侧承担；join-env 不再落控制面 |
 
@@ -42,7 +42,7 @@
 
 - **S1 的范围按代码枚举**：控制面 SSH 调用点逐条归零（含 join-env 不再落控制面、运行时配置比对不再读控制面）；出口条件见 §6。
 - 本地 kubeconfig 加载时必须与注册表 CA 指纹核对一次，防"取错集群"：不符即失败，不降级。
-- containerd 配置**不建副本**：每次 prep 从目标集群控制面的原始文件现读、随即随动作下发，**不保存、不刷新、不留指纹**，因此不存在"新鲜度"问题（见计划 §8 第 4 项与[动作契约](contract-actions.md) §2.2）；取用粒度是"每批次每个目标集群一次"。
+- containerd 配置**不建副本**：每次 prep 从目标集群控制面的原始文件现读、随即随动作下发，**不保存、不刷新、不留指纹**，因此不存在"新鲜度"问题（见计划 §8 第 4 项与[动作契约](../../contracts/contract-actions.md) §2.2）；取用粒度是"每批次每个目标集群一次"。
 
 ### 3.2 节点：`nodeferry agent`
 
@@ -50,7 +50,7 @@
 
 **连接方向**：agent **主动**连执行机上的 hub（mTLS 长连接），之后所有指令走这条连接。节点**不开入站端口**（kubelet 等既有端口不变），执行机也不需要预知节点 IP 全集。
 
-**身份 ↔ 节点绑定**：破坏性动作只下发给通过**三重校验**的连接——agent 启动自检（证书 `machine-id` == 本机现值）、连接准入（在预登记名单内、不在拒绝名单内）、下发前复核（对端 IP 与就绪核对解析出的地址一致，且 `machine-id` 与清单该台一致）；任一不符按跳过处理并留痕。`prep` 只核对一次，**不产生事实源**（三处校验与"清单→身份"解析见[身份与协议契约](contract-identity-protocol.md) §2.1）。
+**身份 ↔ 节点绑定**：破坏性动作只下发给通过**三重校验**的连接——agent 启动自检（证书 `machine-id` == 本机现值）、连接准入（在预登记名单内、不在拒绝名单内）、下发前复核（对端 IP 与就绪核对解析出的地址一致，且 `machine-id` 与清单该台一致）；任一不符按跳过处理并留痕。`prep` 只核对一次，**不产生事实源**（三处校验与"清单→身份"解析见[身份与协议契约](../../contracts/contract-identity-protocol.md) §2.1）。
 
 默认监听端口 **27443**（可配）：非特权，避开 NodePort 段 30000–32767、Linux 临时端口段 32768–60999 与 Kubernetes 固定端口（6443 / 2379–2380 / 10250 / 10256 / 10257 / 10259）；IANA 登记表中 27443–27503 为 **Unassigned**。hub 启动自检端口合法性与占用，绑定节点可达的具体 IP，防火墙只放行节点网段。
 
@@ -61,7 +61,7 @@
 | 环节 | 设计 |
 |---|---|
 | 传输 | TCP + TLS 1.3 **双向 mTLS**：hub 出示服务端证书，agent 出示携带本机标识的客户端证书，双方互验；**agent 不新增任何入站监听** |
-| 握手 | agent 连上后发 `hello`：协议版本 + 二进制版本 + 节点标识；版本低于 hub 的**最低支持版本**即拒绝并提示升级，**版本高于 hub 同样拒绝**（因此升级顺序是 hub 先行、agent 随后，见[身份与协议契约](contract-identity-protocol.md) §3.1） |
+| 握手 | agent 连上后发 `hello`：协议版本 + 二进制版本 + 节点标识；版本低于 hub 的**最低支持版本**即拒绝并提示升级，**版本高于 hub 同样拒绝**（因此升级顺序是 hub 先行、agent 随后，见[身份与协议契约](../../contracts/contract-identity-protocol.md) §3.1） |
 | 入网 / 续期 | 两个独立 RPC：`enroll`（首次入网，凭 enrollment token 并校验 hub 信任锚）与 `renew`（在已建立的 mTLS 上提交 CSR，hub 校验 `machine-id` 与拒绝名单后签发）；**都不占动作白名单**（不是破坏性动作） |
 | 心跳 | 周期心跳；hub 据此维护在线视图，丢失即判定断连，agent 按退避重连 |
 | 指令与回执 | hub → agent：`{actionId, action, args}`；agent → hub：`{actionId, result}`。`action` 取自白名单，`args` 是固定结构体 |
@@ -108,7 +108,7 @@
 
 ### 3.3 执行层：`NodeChannel` 抽象
 
-在共享层定义接口（参数与结果结构体以[动作契约](contract-actions.md)为准，线格式见[身份与协议契约](contract-identity-protocol.md) §1），只暴露类型化动作：
+在共享层定义接口（参数与结果结构体以[动作契约](../../contracts/contract-actions.md)为准，线格式见[身份与协议契约](../../contracts/contract-identity-protocol.md) §1），只暴露类型化动作：
 
 ```go
 type NodeChannel interface {
@@ -128,9 +128,9 @@ type NodeChannel interface {
 
 ### 3.4 调度与护栏
 
-- **流水线：3 个阶段、4 个动作（`prep` / `cutover` / `join` / `verify`）**：A 段 = **只读拍**（`facts` 采集 + 预渲染，全并行，受 API QPS 限速）**+ 写入拍**（`prep`：写运行时与 containerd 配置、**重启 containerd**——这一步会扰动节点，必须有自己的准入门禁与并发上限，**不能当作"只读、全并行"**）→ B 段 **Cut + Join**（2 个动作合并为一段，**破坏性**，信号量控制并发 C）→ C 段 Verify（只读，并行）。**B 段的信号量是唯一的"窗口宽度"旋钮**。白名单另有 `facts`（A 段的输入）与 `reset`（不在批次流水线内），口径见[动作契约](contract-actions.md) §2。
+- **流水线：3 个阶段、4 个动作（`prep` / `cutover` / `join` / `verify`）**：A 段 = **只读拍**（`facts` 采集 + 预渲染，全并行，受 API QPS 限速）**+ 写入拍**（`prep`：写运行时与 containerd 配置、**重启 containerd**——这一步会扰动节点，必须有自己的准入门禁与并发上限，**不能当作"只读、全并行"**）→ B 段 **Cut + Join**（2 个动作合并为一段，**破坏性**，信号量控制并发 C）→ C 段 Verify（只读，并行）。**B 段的信号量是唯一的"窗口宽度"旋钮**。白名单另有 `facts`（A 段的输入）与 `reset`（不在批次流水线内），口径见[动作契约](../../contracts/contract-actions.md) §2。
 - **批次清单是唯一入口格式**：一份纯文本文件，每行一个节点 IP 或 node 名，`#` 注释（沿用现有 `--nodes` 文件格式）。**人工执行、定时任务、ferryctl 三种触发方共用这一套**，不引入第二种格式；方向由 `--to` 给（两个方向 = 两次调用，与"两方向不并发"一致）；解析、去重、身份匹配与就绪核对全由工具做。
-- **批次前就绪核对（工具做，不靠人点检）**：清单内每台是否唯一、有 agent 在线、版本达标、`machine-id` 与预登记一致、不在拒绝名单；**清单条目（IP 或 node 名）在这一次解析为「地址 + `machine-id`」，B 段不再解析**（见[身份与协议契约](contract-identity-protocol.md) §2.1）。缺谁、谁过期、谁被拒、谁版本低一次列清，不满足即拒绝开跑（按"没执行"报，退出码归契约文档，不混进失败）。
+- **批次前就绪核对（工具做，不靠人点检）**：清单内每台是否唯一、有 agent 在线、版本达标、`machine-id` 与预登记一致、不在拒绝名单；**清单条目（IP 或 node 名）在这一次解析为「地址 + `machine-id`」，B 段不再解析**（见[身份与协议契约](../../contracts/contract-identity-protocol.md) §2.1）。缺谁、谁过期、谁被拒、谁版本低一次列清，不满足即拒绝开跑（按"没执行"报，退出码归契约文档，不混进失败）。
 - **并发**：只在批次开始时指定一次（优先级：命令行 > 配置），批次内不调整：爬坡按批次（5 → 20 → 50 → 100）；遇压力靠熔断或终止重跑（可幂等续跑）。
 - **异步验收**：join 成功即标记 `joined`；Ready、GPU 资源、nft 规则等由后台轮询收敛；批次结束输出**待收敛清单**（日志 / 独立文件），可随时用 `status` 复查，不靠人记。
 - **限速**：apiserver 客户端设 QPS/Burst；bootstrap token 整批只签发一次。

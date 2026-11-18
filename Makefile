@@ -133,12 +133,21 @@ proto-tools: ## install the plugins needed to generate proto code (versions pinn
 	$(GO) install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
 	$(GO) install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)
 
-.PHONY: proto
-proto: ## generate Go code under internal/wire from proto/ (generated files are committed; commit them with proto changes)
-	@command -v $(PROTOC) >/dev/null 2>&1 || { \
-		echo "cannot find $(PROTOC): it is only needed when changing proto (this project uses 24.x); generated code is committed, so building/testing does not require it" >&2; exit 1; }
+.PHONY: proto-check
+proto-check: ## fail unless the installed protoc plugins match the pinned versions (generated code depends on them)
 	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go" || { echo "missing $(PROTO_PLUGIN_DIR)/protoc-gen-go: run make proto-tools first" >&2; exit 1; }
 	@test -x "$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc" || { echo "missing $(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc: run make proto-tools first" >&2; exit 1; }
+	@got=$$($(PROTO_PLUGIN_DIR)/protoc-gen-go --version | awk '{print $$2}'); \
+		want=$(PROTOC_GEN_GO_VERSION); \
+		[ "$$got" = "$$want" ] || { echo "protoc-gen-go is $$got, want $$want: run make proto-tools" >&2; exit 1; }
+	@got=$$($(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc --version | awk '{print $$2}'); \
+		want=$(PROTOC_GEN_GO_GRPC_VERSION); \
+		[ "v$$got" = "$$want" ] || [ "$$got" = "$$want" ] || { echo "protoc-gen-go-grpc is $$got, want $$want: run make proto-tools" >&2; exit 1; }
+
+.PHONY: proto
+proto: proto-check ## generate Go code under internal/wire from proto/ (generated files are committed; commit them with proto changes)
+	@command -v $(PROTOC) >/dev/null 2>&1 || { \
+		echo "cannot find $(PROTOC): it is only needed when changing proto (this project uses 24.x); generated code is committed, so building/testing does not require it" >&2; exit 1; }
 	$(PROTOC) --proto_path=proto \
 		--plugin=protoc-gen-go=$(PROTO_PLUGIN_DIR)/protoc-gen-go \
 		--plugin=protoc-gen-go-grpc=$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc \
@@ -146,6 +155,20 @@ proto: ## generate Go code under internal/wire from proto/ (generated files are 
 		--go-grpc_out=. --go-grpc_opt=module=$(PKG) \
 		proto/nodeferry/v1/*.proto
 	@echo "generated internal/wire from proto/; commit the generated files together with the proto changes"
+
+.PHONY: proto-drift
+proto-drift: proto-check ## fail if internal/wire differs from a fresh generation (committed generated code must match proto/)
+	@tmp=$$(mktemp -d); \
+	$(PROTOC) --proto_path=proto \
+		--plugin=protoc-gen-go=$(PROTO_PLUGIN_DIR)/protoc-gen-go \
+		--plugin=protoc-gen-go-grpc=$(PROTO_PLUGIN_DIR)/protoc-gen-go-grpc \
+		--go_out=$$tmp --go_opt=module=$(PKG) \
+		--go-grpc_out=$$tmp --go-grpc_opt=module=$(PKG) \
+		proto/nodeferry/v1/*.proto || { rm -rf $$tmp; exit 1; }; \
+	if ! diff -r $$tmp/internal/wire internal/wire >/dev/null; then \
+		echo "internal/wire is out of date with proto/: run make proto and commit the result" >&2; \
+		diff -r $$tmp/internal/wire internal/wire | head -40 >&2; rm -rf $$tmp; exit 1; fi; \
+	rm -rf $$tmp; echo "proto-drift: internal/wire matches proto/"
 
 .PHONY: docs-check
 docs-check: ## consistency checks (reachable links / table columns / report fields / header badges / ledger column contract)

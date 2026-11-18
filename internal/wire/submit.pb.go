@@ -64,7 +64,7 @@ type SubmitRequest struct {
 	// 保留源集群里的旧 Node 登记（默认**清掉**）。
 	//
 	// 默认清：cutover 之后那条对象只剩僵尸身份，还会连带挂着该节点的 DaemonSet 与镜像 Pod
-	// （只在对象被删时才清理）；清掉它，搬回去时才不会撞上"同名对象已存在"。
+	//（只在对象被删时才清理）；清掉它，搬回去时才不会撞上"同名对象已存在"。
 	// 想留审计痕迹、或准备马上搬回去的人显式打开它，并接受"搬回去前要手动删同名对象"。
 	KeepSourceNode bool `protobuf:"varint,10,opt,name=keep_source_node,json=keepSourceNode,proto3" json:"keep_source_node,omitempty"`
 	unknownFields  protoimpl.UnknownFields

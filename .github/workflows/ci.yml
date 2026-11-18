@@ -11,6 +11,34 @@ permissions:
   contents: read
 
 jobs:
+  proto-drift:
+    name: 生成物与 proto 一致（pinned protoc 插件）
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go (version from go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+
+      - name: Install protoc 24.x (generated headers record protoc v4.24.3)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/protoc.zip \
+            https://github.com/protocolbuffers/protobuf/releases/download/v24.3/protoc-24.3-linux-x86_64.zip
+          sudo unzip -o /tmp/protoc.zip -d /usr/local bin/protoc 'include/*'
+          protoc --version | grep -q 'libprotoc 24\.' || { echo "unexpected protoc version" >&2; exit 1; }
+
+      - name: Install pinned protoc plugins
+        run: make proto-tools
+
+      - name: Verify committed generated code matches proto/
+        run: make proto-drift
+
   ci:
     name: fmt / vet / test / build
     runs-on: ubuntu-latest

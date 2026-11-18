@@ -20,6 +20,14 @@
 
 ## [Unreleased]
 
+## [0.7.13] - 2026-11-18
+
+### Changed
+
+- **文档目录按现行代码重组**：`docs/refactor/` 改为 `docs/contracts/`（现行契约）；历史方案、计划与旧验收记录移入 `docs/archive/`（只读）；未落地的草案放入 `docs/proposals/`；`docs/README.md` 作为按读者分类的索引。已不描述现状的调研（`nvidia-k8s-compat-research`、`nodeferry-batch-concurrency-estimate`）已删除。
+- **README 重写**：补充搬运流程、不可逆窗口、前提条件、安装与快速开始、常用命令、退出码与故障排查、文档索引。
+- **生成物版本锁定**：`make proto` 先校验 `protoc-gen-go` v1.36.10 与 `protoc-gen-go-grpc` v1.5.1，版本不符即失败；新增 `make proto-drift`，CI 中比对 `internal/wire` 与 `proto/` 是否一致。
+
 ### Fixed
 
 - **CI 冒烟测试里两条早已过期的断言**：空 HOME 那条找的是 `.nodeferry/config.yaml`，而配置文件早已改名 `nodeferry.yaml`（main 的 ci 从那时起一直是红的，上一次推送也是同一步失败）；`move --config /nonexistent.yaml` 那半截更早失效——`--config` 已随角色化配置发现一起删除，拿到的是 "unknown flag" 的退出码 2，**永远假通过**。现在判当前真实行为：默认位置必须被点名；配置在但不可用时 `config check` 必须退非零并点名文件与原因。

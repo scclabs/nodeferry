@@ -167,12 +167,12 @@
 
 ### Added
 
-- **[设计稿：SSH 化的安装与生命周期管理](docs/refactor/design-lifecycle-ssh.md)**：把执行机与节点两侧的
+- **[设计稿：SSH 化的安装与生命周期管理](docs/archive/plans/design-lifecycle-ssh.md)**：把执行机与节点两侧的
   安装、升级、卸载、体检、服务与日志收进 `nodeferry` 一个二进制——`hub init` 装好执行机，
   `agent install|doctor|upgrade|uninstall` 与 `service status|restart|logs` 全部由执行机经 SSH 远程完成，
   节点侧不需要手工步骤、也不手写配置；用户只提供 kubeconfig 与节点清单（k8s Node 列表生成候选 +
   人工清单文件）。业务面（迁移、facts、就绪核对、批次）仍只走 agent 的动作通道。设计已对齐，
-  实现顺序见[开发计划](docs/refactor/dev-plan-by-boundary.md) §12（该文 §10 是摘要），按 P0–P6 六个阶段落地。
+  实现顺序见[开发计划](docs/archive/plans/dev-plan-by-boundary.md) §12（该文 §10 是摘要），按 P0–P6 六个阶段落地。
 
 - **`nodeferry nodes --discover`：装机候选从集群 API 来（P5，2026-11 开发期）**：
   没装 agent 的机器在 hub 的在线视图里根本不存在，而"哪些机器还没装"正是装机前唯一要知道的事——
@@ -235,7 +235,7 @@
 
 ### Changed
 
-- **生命周期管理先收口契约与计划（P0，2026-11 开发期）**：新增退出码 **5 = 连不上节点（SSH 不可达）**（既有 0–4 语义不动）；`contract-cli-errors.md` §2 命令面补上 `hub init` / `agent install|doctor|upgrade|uninstall` / `service` / `nodes --discover`；`contract-report.md` 新增 §4 `operations[]`（生命周期留痕字段，含幂等判据 `changed`）；[开发计划](docs/refactor/dev-plan-by-boundary.md) 新增 §12 承接一期顺序与出口条件（设计稿 §10 降为摘要），并把 §11.3 末行的"无 SSH 残留"判据限定在业务面。同批拍板：`listen.address` 由 `hub init` 从路由源地址推导（`--listen` 可覆盖）、`hub init` 重跑永不重建 CA、登记名单靠"先登记 → 重启一次 hub → 再入网"生效、SSH 走系统 `ssh`/`scp`（沿用运维现有 key，`BatchMode=yes` + `StrictHostKeyChecking=accept-new`）。
+- **生命周期管理先收口契约与计划（P0，2026-11 开发期）**：新增退出码 **5 = 连不上节点（SSH 不可达）**（既有 0–4 语义不动）；`contract-cli-errors.md` §2 命令面补上 `hub init` / `agent install|doctor|upgrade|uninstall` / `service` / `nodes --discover`；`contract-report.md` 新增 §4 `operations[]`（生命周期留痕字段，含幂等判据 `changed`）；[开发计划](docs/archive/plans/dev-plan-by-boundary.md) 新增 §12 承接一期顺序与出口条件（设计稿 §10 降为摘要），并把 §11.3 末行的"无 SSH 残留"判据限定在业务面。同批拍板：`listen.address` 由 `hub init` 从路由源地址推导（`--listen` 可覆盖）、`hub init` 重跑永不重建 CA、登记名单靠"先登记 → 重启一次 hub → 再入网"生效、SSH 走系统 `ssh`/`scp`（沿用运维现有 key，`BatchMode=yes` + `StrictHostKeyChecking=accept-new`）。
 
 ### Fixed
 
@@ -356,7 +356,7 @@
 ### 迁移（0.7.x → 0.7.2）
 
 **顺序是 hub 先行、agent 随后**——更新的 agent 会被旧 hub 拒绝，反之亦然，所以顺序不能反（见
-[身份与协议契约](docs/refactor/contract-identity-protocol.md) §3.1）：
+[身份与协议契约](docs/contracts/contract-identity-protocol.md) §3.1）：
 
 1. **执行机**：`mv /root/.nodeferry/hub.yaml /root/.nodeferry/nodeferry.yaml`，把 `~/.nodeferry/move.yaml`
    与 `~/.nodeferry/config.yaml`（若存在）删掉；在 `nodeferry.yaml` 里把 `minAgentVersion` 临时写成旧版本
@@ -391,7 +391,7 @@
   旧配置，`config check` **不读**它（`configcheck.go` 的 PreRun 直接返回），原文写成"config check 会读它"。
 
 - **退出码 3 的说明改准**（`exitcode.Text` 与根命令帮助）：批次锁争用、整批被就绪核对拒绝，或全部节点
-  被跳过（冷却/熔断）——与 `docs/refactor/contract-cli-errors.md` 和 `move` 的实际分支一致；原文的
+  被跳过（冷却/熔断）——与 `docs/contracts/contract-cli-errors.md` 和 `move` 的实际分支一致；原文的
   "节点未连上"会把一种成因说成独立情形。
 
 - **`internal/gate` 的 CNI 插件注释改对**：`requiredCNIPlugins` 随基线形态（kubespray 的 Cilium 部署）
@@ -408,7 +408,7 @@
 
 - **`docs/archive/` 归档目录与索引**（`docs/archive/README.md`）：写明收录范围、每个文档的归档原因、
   当前替代文档，以及"归档文档只改路径链接、不动内容"的维护约定；首个归档文档是 `verification.md`，
-  `docs/research/` 与 `docs/refactor/dev-plan-by-boundary.md` 里的引用一并收敛到新路径。
+  `docs/research/` 与 `docs/archive/plans/dev-plan-by-boundary.md` 里的引用一并收敛到新路径。
 
 ## [0.7.0] - 2026-11-14
 

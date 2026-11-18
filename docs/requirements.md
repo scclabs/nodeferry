@@ -94,9 +94,9 @@ vm.panic_on_oom                        0
 | 前提 | 判据 | 等级 |
 | --- | --- | --- |
 | 节点身份能定位到某套注册集群 | 比 CA 指纹（`openssl x509 -pubkey \| pkey -pubin -outform der \| sha256sum`）+ `kubelet.conf` 是否存在 | 判不了就**整台跳过**（不猜、也不碰它） |
-| 半成品身份（只有 CA 没有 `kubelet.conf`） | `completeMember(ca)` 为假 | 判为半成品：`prep → join → verify` 接着做完 |
-| 根分区余量 ≥ 2048MB | `df -Pm /` | 硬门禁（日志与 staging 写不下） |
-| `/etc/kubernetes-identities` 为空 | `ls /etc/kubernetes-identities` | 提示：历史双身份库，两套集群凭据常驻 |
+| 半成品身份（只有 CA 没有 `kubelet.conf`） | 不满足完整成员判据（见 `internal/contract/locate.go`） | 判为半成品：`prep → join → verify` 接着做完 |
+| 根分区余量 ≥ 2048MB | `df -Pm /` | **未实现**：采集已有（`nodefacts`），门禁尚未判据化，当前不拦截 |
+| `/etc/kubernetes-identities` 为空 | `ls /etc/kubernetes-identities` | **未实现**：采集已有，门禁尚未接线 |
 | `/var/lib/kubelet/pki` 无旧客户端证书 | `ls /var/lib/kubelet/pki` | 由工具自身保证：`cutover` 摘除旧身份时直接删除 |
 
 ## F 集群侧前提与访问（硬门禁）
@@ -115,7 +115,7 @@ vm.panic_on_oom                        0
 Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在线体现（不在线按跳过或整批拒绝处理）；提交面
 能不能连上由 `move` 自己退 4；目标 apiserver 从节点可达没有独立探测，靠 `join` 自己失败留日志。
 
-**不再需要 SSH**：v0.6.x 的形态要求"执行机能免密登录每个控制面与计算节点"，那条通路已在 U5 删除。
+**不再需要 SSH**：v0.6.x 的形态要求"执行机能免密登录每个控制面与计算节点"，该通路已删除。
 现在节点侧唯一的通道是 agent 主动拨到 hub 的 mTLS 连接，执行机侧唯一的通道是本机 unix socket。
 
 ## G 版本（硬门禁）
@@ -137,7 +137,7 @@ Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在�
 
 **已知缺口**：与**目标集群 apiserver** 的版本比较、kubelet 版本的 skew 规则（≤3 个 minor）、
 以及"节点 kubeadm 旧于目标集群 kubeadm"这条约束**目前没有实现**——旧实现是 SSH 读控制面
-`admin.conf` 时顺带取到目标版本的，那条通路已随 U5 删除。补法是让 hub 从目标集群 API 读版本后
+`admin.conf` 时顺带取到目标版本的，该通路已删除。补法是让 hub 从目标集群 API 读版本后
 传进门禁（不能在客户端留一条"自己连过去读"的近路）。
 
 ## H GPU 计算节点（风险告知，不阻断）
@@ -167,7 +167,7 @@ Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在�
 **已知缺口**：节点事实与集群侧的两条查询都已实现，但**尚未接进决策拍的报告**——也就是说
 `move` 现在不会自动打印这些 GPU 风险，需要人工按上表核对。接线时要一并给出"WARN 落在哪一条
 报告字段"的契约（当前 `ReportNode` 没有 warnings 字段，见
-[contract-report.md](refactor/contract-report.md) 的变更规则）。
+[contract-report.md](contracts/contract-report.md) 的变更规则）。
 
 ## I 已知缺口（不影响机制成立）
 
@@ -175,8 +175,7 @@ Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在�
 2. **GPU 风险未接进报告**（§H 末条）。
 3. **内核模块判据**只在人工核对清单里（加载模块会改内核状态，不进只读采集）。
 4. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
-   批次清单（每行一个 IP/node 名，`#` 注释）是唯一入口格式，见
-   [工作流与运行示例](refactor/no-ssh-agent-gpu-batch-workflow.md)。
+   批次清单（每行一个 IP/node 名，`#` 注释）是唯一入口格式，由 `move --nodes` 读取。
 5. **集群侧判据未接线**：`/readyz`（`internal/cluster.ReadyZ`）、节点上的非 DaemonSet 负载
    （`PodsOnNode`）、`CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）三处实现都在，
    但没有调用点——所以"源集群还有没有在跑的负载""地址块归谁"目前全靠人工核对（§F/§H 已按实际行为改写）。

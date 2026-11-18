@@ -1,13 +1,10 @@
-# agent 动作真机验收 runbook（U3 收口 / P8）
+# agent 动作实测验收 runbook
 
-> **用途**：U3 的六个动作在真机上各跑一次、再走一轮完整搬运，留下一份可复核的证据。
-> 判据取**节点本地事实**与**目标集群 API 结果**，**不与旧通道输出比对**（开发计划 §9 第一条：
-> 不做新旧对照测试——那会把"两边一致"当成正确性，而两边都错时它不报）。
+> **用途**：六个动作在实测环境中各跑一次、再走一轮完整搬运，留下一份可复核的证据。
+> 判据取**节点本地事实**与**目标集群 API 结果**，**不与旧通道输出比对**：新旧对照会把"两边一致"当成正确性，而两边都错时它不报。
 >
-> **前提**：U2（hub）已能经 `ActionChannel` 下发动作；agent 已入网（`agent run --once` 能过）。
-> **分片前提（2026-11-17）**：U2 切片1 只装配得出一类动作的参数——`facts`（它不带参数），
-> 因此 **§0 与 §1 在切片1 就能跑**；`prep`/`cutover`/`join`/`verify` 的参数要读集群、现取控制面配置、
-> 生成 bootstrap token，属**切片2**（[开发计划](../refactor/dev-plan-by-boundary.md) §4 U2 的出口条件修订）。
+> **前提**：hub 已能经 `ActionChannel` 下发动作；agent 已入网（`agent run --once` 能过）。
+> **分段**：`facts` 不带参数，§0 与 §1 可以直接跑；`prep`/`cutover`/`join`/`verify` 的参数要读集群、现取控制面配置、生成 bootstrap token，需要 hub 先就绪。
 > 逐动作下发用 `nodeferry hub dispatch --node <id|名字> --action <动作> --from <源> --to <目标>`——
 > 它是"一台机器一个动作"的批次，走同一条提交面，不是第二条通路。
 > 本文里的地址与名字一律是占位：`192.0.2.x`、`gpu-a1`/`gpu-a2`、`cp-a*`。执行前替换成现场值。
@@ -21,13 +18,13 @@
 |---|---|---|
 | 0.0a | hub 侧 `nodeferry hub token issue --machine-id <id>` | 退出码 0；打印凭据原件路径与 CA 指纹（把该文件投放给该节点，落到它的 `~/.nodeferry/enroll.yaml`） |
 | 0.0b | hub 侧 `nodeferry hub serve` | 常驻；日志出现监听地址与提交面 socket 路径（先跑它，后面的步骤才有可连的 hub） |
-| 0.1 | `nodeferry agent run --once` | 退出码 0；日志出现 Enroll/Hello 与"动作流已建立" |
+| 0.1 | `nodeferry agent run --once` | 退出码 0；日志出现 Enroll 与 Hello |
 | 0.2 | `nodeferry agent recover --dry-run` | 退出码 0；输出"没有可收尾的东西"（此刻还没下发过动作） |
-| 0.3 | hub 侧 `nodeferry status`（U2 提供，经[本机提交面](../refactor/contract-submit.md)查在线视图） | 两台节点都显示在线、心跳新鲜 |
-| 0.4 | 节点侧 `ls -l ~/.nodeferry/state` | 进度账文件存在（append-only JSONL）；权限 0600/目录 0700 |
-| 0.5 | 执行机 `kubectl config current-context` | **必须是目标集群**：`config init <kubeconfig>` 登记的是"当前 context 所在的集群"，context 选错就会把另一个集群登记成目标（真机踩过） |
-| 0.6 | 改过 `hub.yaml` 的 `clusters` 之后重启 hub | hub 会把集群客户端**缓存**起来；`config init` 之后不重启，护栏与参数装配读到的还是旧登记（真机踩过：新登记的集群被判成"不在注册表里"） |
-| 0.7 | systemd 托管时看单元里的 `Environment` | systemd 给的 `HOME` 不一定是运行用户的家目录，而三个角色的配置默认按 `~/` 找：单元里显式写 `Environment=HOME=<家目录>`（真机踩过：凭据一个都找不到） |
+| 0.3 | hub 侧 `nodeferry status`（经[本机提交面](../contracts/contract-submit.md)查在线视图） | 两台节点都显示在线、心跳新鲜 |
+| 0.4 | 节点侧 `ls -l ~/.nodeferry/state` | 进度账文件存在（append-only JSONL） |
+| 0.5 | 执行机 `kubectl config current-context` | **必须是目标集群**：`config init <kubeconfig>` 登记的是"当前 context 所在的集群"，context 选错就会把另一个集群登记成目标（实测踩过） |
+| 0.6 | 改过 `nodeferry.yaml` 的 `clusters` 之后重启 hub | hub 会把集群客户端**缓存**起来；`config init` 之后不重启，护栏与参数装配读到的还是旧登记（实测踩过：新登记的集群被判成"不在注册表里"） |
+| 0.7 | systemd 托管时看单元里的 `Environment` | systemd 给的 `HOME` 不一定是运行用户的家目录，而三个角色的配置默认按 `~/` 找：单元里显式写 `Environment=HOME=<家目录>`（实测踩过：凭据一个都找不到） |
 
 **为什么先跑 0.2**：带外收尾是"hub 不可达"时唯一的自愈路径。在一切正常时就确认它可用，
 比出事时才发现它敲不出来要好。
@@ -57,7 +54,7 @@
    `runtimes.nvidia` 段与 `imports` 指向 `/etc/containerd/conf.d/` 的注入**仍在**。
    判据命令：`grep -n -A3 'runtimes.nvidia' /etc/containerd/config.toml`、`grep -n conf.d /etc/containerd/config.toml`。
 4. 反例（必须能判错）：把 `containerd` 停掉后下发 `prep` → 必须报错并点明是 `containerd` 不在跑。
-5. 两点真机口径（2026-11-14）：
+5. 两点现场口径：
    - `prep` 写运行时配置时 `containerd` 会**先停再起**，单次采样会抓到 `activating`；
      判"它重新起来了"要等它回到 `active`（别用一次 `systemctl is-active` 定生死）。
    - `timedatectl set-ntp true` 在幂等重放时**也回 `Applied`**，因此这条判据只能说
@@ -78,7 +75,7 @@
      （语义是"最终观察到的状态"，不是"这一轮做了什么"）；
    - 现场**逐字节不变**（`nginx.conf` 的 sha256 与上一轮相同；备份目录不再增加）。
 4. **裁剪是正常行为**：节点已经是目标集群成员时，决策拍会把 `cutover` 裁掉、只留 `join` 收尾
-   （真机 2026-11-14：`path=verify-only nextAction=join`）。逐台看 hub 日志里那行 `决策拍`，
+   （现场示例：`path=verify-only nextAction=join`）。逐台看 hub 日志里那行 `决策拍`，
    判据是"最终现场对不对"，不是"这一轮跑没跑 cutover"。
 5. 半途路径：手工删掉 `kubelet.conf`（模拟 purge 完成后崩溃）再下发一次：
    - 只补做代理改指与凭据补齐，不得重跑 destructive 清理；结果仍报 `true/true`。
@@ -126,10 +123,9 @@
    - 明文凭据（`join-spec.json`）优先被删。
 3. **`reset` 只清节点本地**：集群侧对象一个都不动（`reset` 不与任何集群绑定，它没有 `--from/--to`
    可依据）。因此重置过的节点要重新入网时，先按需 `kubectl delete node <名字>`，否则 `kubeadm join`
-   会以 `a Node with name "<…>" and status "Ready" already exists in the cluster` 失败
-   （真机 2026-11-14）。
+   会以 `a Node with name "<…>" and status "Ready" already exists in the cluster` 失败。
    **走 `move`/`cutover` 时不用人工删**：目标侧的同名旧登记由 hub 在派发 `join` 之前按
-   machine-id 判掉，源侧的墓碑由 hub 在 `cutover` 成功后清掉（见[动作契约](../refactor/contract-actions.md) §2.3）。
+   machine-id 判掉，源侧的墓碑由 hub 在 `cutover` 成功后清掉（见[动作契约](../contracts/contract-actions.md) §2.3）。
 4. 幂等：紧接着**再下发一次** `reset` → `Removed` 必须为空、`Remaining` 与上一轮相同。
 5. 反例（必须拒绝而不是误删）：`ResetArgs.Targets` 里给一个未知名字 → 必须报错并列出可用名字，
    且**零改动**。
@@ -150,12 +146,12 @@
    - 再跑一次 → 幂等：没有可收尾的东西，明说理由。
 3. 反向演练：只下发过 `cutover`、本地**没有**凭据时执行 `recover` → 必须不动作、只说
    "需要 hub 才能做"，**不得**清身份或改代理指向。
-4. 三条真机口径（2026-11-14，都在 `docs/acceptance/records/0.6.1-live.md` §9 有原始输出）：
+4. 三条现场口径（原始输出见 `docs/archive/records/0.6.1-live.md` §9）：
    - **窗口凭据只在"批次还没跑完"时有意义**：批次一结束 hub 就回收引导 token。造现场要把 hub
-     **在 join 跑完之前**弄死（真机做法：`cutover,join` 下发后立刻 `kill -9`），否则回收过的
+     **在 join 跑完之前**弄死（做法：`cutover,join` 下发后立刻 `kill -9`），否则回收过的
      token 会让 recover 以一条与真实原因无关的 JWS/TLS 报错结束。
    - **那条 JWS 报错意味着“重试也没用”**：token 被回收后，kubeadm 会每 5 秒重试一次，直到它自己的
-     发现阶段上限才认输——2026-11-14 实测**整整 300 秒**，那段时间节点上没有任何输出，看起来就像挂死了
+     发现阶段上限才认输——实测**整整 300 秒**，那段时间节点上没有任何输出，看起来就像挂死了
      （当时曾被据此误判过一次）。nodeferry **不设**自己的限时：试过给 kubeadm 加 `--discovery-timeout`，
      目标集群这台 kubeadm 不认这个旗标，直接 `unknown flag` 退出，反而让每一次 join 都失败。
      它能做的是两件事：动手前先打一行 `开始 kubeadm join（目标 …）：这一步可能安静几分钟…`；
@@ -165,9 +161,9 @@
      自己的保护，先 `kubectl delete node` 再重试。
    - `kubeadm` 失败会留下 `/etc/kubernetes/bootstrap-kubelet.conf`（明文 token）与半程的
      `kubelet.conf`；`join` 已经会清前者、并在"只有 `kubelet.conf` 没有客户端证书"时重跑
-     `kubeadm`（见 [contract-actions.md](../refactor/contract-actions.md) §2.1.1）。
+     `kubeadm`（见 [contract-actions.md](../contracts/contract-actions.md) §2.1.1）。
 
-## 9. 判定总表（U3 的出口证据）
+## 9. 判定总表
 
 | 判据 | 出处 | 证据形式 |
 |---|---|---|
@@ -179,4 +175,4 @@
 | `verify` 只读且 `OK=false` 是数据 | §5 | 前后 sha256 + `Checks` 全量 |
 | `reset` 幂等且保留清单完好 | §6 | 两次 `Removed`/`Remaining` |
 | 带外 recover 能在 hub 不可达时把 join 做完 | §8 | 带外通道上的会话记录 |
-| 全程**没有**新旧通道对照比较 | 开发计划 §9 | 验收记录里不出现"与旧输出一致"这类判据 |
+| 全程**没有**新旧通道对照比较 | 本文开头 | 验收记录里不出现"与旧输出一致"这类判据 |

@@ -441,22 +441,22 @@ RUNTIME_DROP_IN_CONFIG  默认 /etc/containerd/conf.d/99-nvidia.toml
 
 按投入产出排序：
 
-1. **preflight 增加「目标集群 GPU Operator 版本 × 目标 k8s minor × containerd 版本」三元组校验。**【**现状：未实现**——`internal/move/version.go` 只判 k8s 区间（1.34–1.36）与 containerd ≥2.0.0，没有 operator 版本矩阵。】对 kubespray v2.32.0 基线（k8s 1.36 / containerd 2.3.5），合法组合基本只有 26.3.x 与 26.7.x。硬编码一张最小矩阵（§2.1）即可，来源 URL 写进注释。
+1. **preflight 增加「目标集群 GPU Operator 版本 × 目标 k8s minor × containerd 版本」三元组校验。**【**现状：未实现**——`internal/gate/versions.go` 只判 k8s 区间（1.34–1.36）与 containerd ≥2.0.0，没有 operator 版本矩阵。】对 kubespray v2.32.0 基线（k8s 1.36 / containerd 2.3.5），合法组合基本只有 26.3.x 与 26.7.x。硬编码一张最小矩阵（§2.1）即可，来源 URL 写进注释。
 
-2. **preflight 增加「目标集群是否有 GPU 供给方」探测。**【**现状：已实现**，见 `internal/move/gpu.go` 的 `cluster.GPUProviderDaemonSets()`。】查目标集群是否存在 device plugin DaemonSet（`gpu-operator` 命名空间，或集群内任一节点 `allocatable["nvidia.com/gpu"]` 存在）。没有就强警告，因为这直接决定 §6.3 的静默降级。
+2. **preflight 增加「目标集群是否有 GPU 供给方」探测。**【**现状：查询已有、判据未接线**——`internal/cluster` 的 `GPUProviderDaemonSets()` 存在，但没有调用点，没有任何强警告。见 [requirements.md](../requirements.md) §I。】查目标集群是否存在 device plugin DaemonSet（`gpu-operator` 命名空间，或集群内任一节点 `allocatable["nvidia.com/gpu"]` 存在）。没有就强警告，因为这直接决定 §6.3 的静默降级。
 
-3. **preflight 增加「宿主驱动可见性」探测。**【**现状：已实现**——`gpu.go` 的 `gpuFindings` 已按下面三条分支给结论。】在节点上执行 `nvidia-smi --query-gpu=driver_version --format=csv,noheader`（**从宿主直接执行**，模拟 GPU Operator 的 `chroot /host nvidia-smi`）：
+3. **preflight 增加「宿主驱动可见性」探测。**【**现状：采集已有、判据未接线**——`internal/nodefacts` 已采集 `nvidia-smi` 的 `DriverVersion`，但没有任何代码按下面三条分支给结论。】在节点上执行 `nvidia-smi --query-gpu=driver_version --format=csv,noheader`（**从宿主直接执行**，模拟 GPU Operator 的 `chroot /host nvidia-smi`）：
    - 成功 + 目标集群有 GPU Operator → 预期走 `pre-installed` 分支，**不动宿主驱动**，风险低；
    - 失败 + 目标集群有 GPU Operator 且 `driver.enabled=true` → **强警告：目标集群会 rmmod 并重装驱动**；
    - 失败 + 目标集群无 GPU Operator → 警告：GPU 大概率不可用。
 
-4. **探测并记录 `/run/nvidia/nvidia-driver.state` 与 `/sys/module/nvidia/refcnt`。**【**现状：部分实现**——两者都已由 `internal/nodefacts` 作为只读事实采集（`DriverState` / `DriverRefcnt`），`DriverState` 已参与 `gpuFindings` 的告警，`DriverRefcnt` 尚未参与结论；`snapshot` 步骤已在 0.3.x 删除，所以比对只能放在 `verify` 或事后日志分析里。】这两个文件决定目标集群是否会走「快速旁路」，记录下来就能留下"是否发生了驱动重装"的证据。
+4. **探测并记录 `/run/nvidia/nvidia-driver.state` 与 `/sys/module/nvidia/refcnt`。**【**现状：部分实现**——两者都已由 `internal/nodefacts` 作为只读事实采集（`DriverState` / `DriverRefcnt`），`DriverState` 已采集但没有判据消费，`DriverRefcnt` 尚未采集；`snapshot` 步骤已在 0.3.x 删除，所以比对只能放在 `verify` 或事后日志分析里。】这两个文件决定目标集群是否会走「快速旁路」，记录下来就能留下"是否发生了驱动重装"的证据。
 
-5. **verify 增加断言：本节点在目标集群的 `allocatable["nvidia.com/gpu"]` 是否恢复。**【**现状：未实现**——仓库里没有任何读取 `allocatable` 的代码。】建议带超时（device plugin 注册 + kubelet 上报不是瞬时的）。注意 `nodeferry` 目前 30–40 秒的窗口可能**不够**：NFD 打标 → operator 同步 → DaemonSet 调度 → device plugin 注册是一条多跳链路，v0.19.0 的「节点重建立即重打标」能显著缩短，但 MIG Manager / driver 重装不受此保护。
+5. **verify 增加断言：本节点在目标集群的 `allocatable["nvidia.com/gpu"]` 是否恢复。**【**现状：未实现**——`GPUCapacityNodes()` 存在但没有调用点，verify 不读 `allocatable`。】建议带超时（device plugin 注册 + kubelet 上报不是瞬时的）。注意 `nodeferry` 目前 30–40 秒的窗口可能**不够**：NFD 打标 → operator 同步 → DaemonSet 调度 → device plugin 注册是一条多跳链路，v0.19.0 的「节点重建立即重打标」能显著缩短，但 MIG Manager / driver 重装不受此保护。
 
-6. **文档里明确写出「节点平移的宿主侧残留清单」**（§5.4 + §8 R11/R12）。**【**现状：已实现**——`docs/requirements.md` §H 有清单，`gpu.go` 也会在预检时报出实际发现的残留。】**特别是：`/etc/containerd/conf.d/99-nvidia.toml`、`/etc/nvidia-container-runtime/config.toml`、`/var/run/cdi/*`、`/run/nvidia/*`、`/run/kernel/postinst.d/update-nvidia-driver`。这些**不在 nodeferry 现有的「集群身份」清单里**，但确实会影响平移后的行为。
+6. **文档里明确写出「节点平移的宿主侧残留清单」**（§5.4 + §8 R11/R12）。**【**现状：清单已写入、预检未报出**——`docs/requirements.md` §H 有清单，但门禁不按它判据。】**特别是：`/etc/containerd/conf.d/99-nvidia.toml`、`/etc/nvidia-container-runtime/config.toml`、`/var/run/cdi/*`、`/run/nvidia/*`、`/run/kernel/postinst.d/update-nvidia-driver`。这些**不在 nodeferry 现有的「集群身份」清单里**，但确实会影响平移后的行为。
 
-7. **MIG 与 time-slicing 单列一节风险说明。**【**现状：部分落地**——`gpu.go` 已有 MIG 实例告警、`requirements.md` §H 有说明，但没有单列一节。】这两者的「期望状态」都在集群 side（node label + ConfigMap），跨集群必然丢失，且 MIG Manager 会主动终止 GPU Pod 去重配。用户如果以为「平移只丢 30 秒」会在这个场景被打脸。
+7. **MIG 与 time-slicing 单列一节风险说明。**【**现状：部分落地**——`MIGInstances` 已采集但没有告警，`requirements.md` §H 有说明，但没有单列一节。】这两者的「期望状态」都在集群 side（node label + ConfigMap），跨集群必然丢失，且 MIG Manager 会主动终止 GPU Pod 去重配。用户如果以为「平移只丢 30 秒」会在这个场景被打脸。
 
 ---
 

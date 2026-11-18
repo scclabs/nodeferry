@@ -1,4 +1,4 @@
-# 全流程真机验收手册
+# 全流程实测验收手册
 
 > **用途**：每轮改动/发版后，在测试环境把 nodeferry 的完整流程跑一遍——部署、配置、主要子命令、
 > 迁移、护栏、恢复、生命周期——逐阶段给判据、逐阶段留证据，跑完写一份记录。
@@ -7,14 +7,14 @@
 > 阶段与判据改动都改在本文件里，记录只追加、不回改。
 >
 > **角色命名**：本文件的阶段与判据用角色占位（执行机 `exec-01`、节点 `cn-a1`…）。测试环境记录保留真实地址，
-> 不做脱敏（见 [records/README.md](records/README.md)）。
+> 不做脱敏（见 [records/README.md](../archive/records/README.md)）。
 
 相关文档：[运行手册](../runbook.md)（一次性准备与现场处置）·
-[agent 动作真机验收手册](agent-runbook.md)（六个动作的逐项判据）·
-[身份与协议契约](../refactor/contract-identity-protocol.md) ·
-[CLI 与退出码契约](../refactor/contract-cli-errors.md) ·
-[机器可读报告契约](../refactor/contract-report.md) ·
-[SSH 化安装与生命周期设计](../refactor/design-lifecycle-ssh.md) ·
+[agent 动作实测验收手册](agent-runbook.md)（六个动作的逐项判据）·
+[身份与协议契约](../contracts/contract-identity-protocol.md) ·
+[CLI 与退出码契约](../contracts/contract-cli-errors.md) ·
+[机器可读报告契约](../contracts/contract-report.md) ·
+[SSH 化安装与生命周期设计](../archive/plans/README.md) ·
 [兼容范围](../compatibility.md)。
 
 ## 1. 环境与角色
@@ -53,20 +53,20 @@ ssh root@192.168.3.21 '[ "$(hostname)" = "mn-192-168-3-21" ] && ip -4 -o addr sh
 # 输出必须是 IDENTITY_OK 才可继续；否则整轮停止，不得换一台机器继续
 ```
 
-**执行机可能已经在跑 hub**（真机 2026-11-16 的 `maas-mc01` 就是：`nodeferry-hub` active、
+**执行机可能已经在跑 hub**（现场曾遇到：`maas-mc01` 上 `nodeferry-hub` active，
 二进制 0.7.7）。这不是错误，但 P0 会**停掉并删除它**——开始前要确认这台执行机确实可以被清零，
 不是别人在用的生产 hub。
 
 **注册名要用集群里的 node 名**：hub 找集群侧 Node 对象用的是**注册名**（`nodes` 里的名字）。
 `nodes --discover --plain` 给的是 IP，直接拿去 `agent install` 就会按 IP 注册——集群里的对象叫
-`cn-…`，两边对不上，同名清理查不到对象就**静默跳过**（真机 2026-11-16 撞过，见[验收记录](records/2026-11-16-0.7.7.md) F-1）。
+`cn-…`，两边对不上，同名清理查不到对象就**静默跳过**（见[验收记录](../archive/records/2026-11-16-0.7.7.md) F-1）。
 所以装机清单统一换成集群里的 node 名（`run.sh` 的 `candidates-as-node-names` 做这件事），并且
 **执行机要能解析这些名字**（`getent hosts cn-…`，hosts 或 DNS），否则 SSH 都进不去。
 
 **目标机器还得"归属读得出来"**：kubelet 用的那份集群 CA，指纹必须等于它所在集群登记的那一枚
 （P3 的 `attribution-readable` 会逐台核）。对不上或读不到（kubelet 没跑、CA 文件被删掉）时，
 hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过**它、`move` 会说"这台不在源集群里"，
-而它在线视图里看着还是绿点。真机 2026-11-16：51 号机在验收途中被外面的人重置（kubelet 停、
+而它在线视图里看着还是绿点。现场曾出现：51 号机在验收途中被外部重置（kubelet 停、
 `/etc/kubernetes/ssl` 清空），于是升级漏掉它、门禁收回后它被拒在门外——那台机器这一轮就不该进
 `--nodes`。
 
@@ -99,7 +99,7 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
   执行机上不一定有 `jq`，所以脚本用 `python3`）。人读的表只做展示，不作为判据。
 - **一台失败不停**：脚本继续跑完本阶段、末尾汇总；记录里逐条写"过/不过/未跑"，**不写推测**。
 - **搬运步骤按 `baseline.tsv` 挑机器**，不按固定序号：现场从来不保证"所有节点都在同一套集群里"
-  （2026-11-16 那轮就是 4 台在 `maas`、1 台在 `mlops`）；源集群里没有的机器不硬搬。
+  （某轮即为 4 台在 `maas`、1 台在 `mlops`）；源集群里没有的机器不硬搬。
 - **升级的门禁那一步由脚本执行、并留痕**：按 §6 压低/收回 `minAgentVersion` 是手册规定的动作
   （配置留空 = 跟随 hub，新 hub 一起来就会把旧 agent 全挡在门外），脚本只改这一个顶层字段。
 - **等心跳再判"全在线"**：hub 重启后视图会先空一会儿（agent 按 15s 心跳回来），所以这一步轮询等待，
@@ -107,11 +107,11 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 - **喂 hub 认的那个名字**：搬运/下发用视图里的名字（脚本现场解析），`--nodes` 给的 SSH 地址只用来连；
   kubectl 侧另按集群里的 node 名核。两边叫法不同是常态（用 IP 装就叫 IP，用 node 名装就叫 node 名）。
 - **"全在线"= 目标机器一台不缺**，不是"在线台数够"：比台数会让"掉了一台、另有别的 agent 在线"的
-  现场静默通过，下游按集群升级就漏掉那台（真机 2026-11-16 的 51 号机）。
+  现场静默通过，下游按集群升级就漏掉那台（即上文 51 号机的情形）。
 - **反方向/推断路径的搬运带 `--force-cooling`**：它们要验的是归属刷新与"缺 `--from` 也能推出来"，
   而被搬的机器刚进目标集群、必然在冷却期里；冷却判据由它自己的两条（P6/P9）单独验。
 - **等批次跑完再发下一条**：`move --detach` 把批次留在后台跑，hub 一次只允许一个批次；
-  不等就发下一条会被"已有批次在运行"整批拒绝（真机踩到：P5 之后整串 move 全红，看着像搬运坏了）。
+  不等就发下一条会被"已有批次在运行"整批拒绝（实测踩到：P5 之后整串 move 全红，看着像搬运坏了）。
 - **装机收敛重跑**：装机命令反复执行到退 0。上一发布版若带"新签一枚入网凭据就崩"的缺陷
   （0.7.6 现场：进程内 hub 没有日志口，签完那行日志 SIGSEGV），每跑一次至少多装一台——凭据已经落盘，
   重跑就沿用——所以按台数收敛；每次退出码都留证据，收敛不了才算失败。
@@ -127,12 +127,12 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 | **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report`；逐台核**归属可读**（kubelet CA 指纹 == 集群登记的那一枚，命令见下） | 目标机器一台不缺、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
 | **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错（`verify` 是"住进目标集群了吗"的验收动作，放在 P5 搬完之后跑） | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
 | **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群；目标集群 Node Ready、代理指向正确；源集群旧登记被清（`source-registration-pruned` 自动判） |
-| **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](../refactor/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
-| **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次；**窗口内中断 cutover（人工项，见下）** | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；重连退避有上界。**窗口内中断的补删不计入通过**：它是已知产品缺口（[验收记录 F-4](records/2026-11-16-0.7.7.md)），本轮按人工清理，记为"已知缺口"，不作为判据 |
+| **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](../contracts/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
+| **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次；**窗口内中断 cutover（人工项，见下）** | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；重连退避有上界。**窗口内中断的补删不计入通过**：它是已知产品缺口（[验收记录 F-4](../archive/records/2026-11-16-0.7.7.md)），本轮按人工清理，记为"已知缺口"，不作为判据 |
 
 **窗口内中断 cutover（已知不自动化，仅记录）**：在 cutover 中途打断 hub 需要人在跟前盯着制造半途状态，本流程不做，简报里标 `仅记录`。这是已知边界，不是缺陷；对应的 F-4（孤儿补删）同样不判。
 | **P8 生命周期子命令** | `agent doctor --from-file f`；`service status\|logs --node`、`--in maas`；`agent upgrade --in maas`（已是最新）；`agent uninstall --node <一台>`（含 `--keep-registry`）；重新 `agent install` | doctor 只读且"没装"退 1；`restart` 轮询到 active 才算成功；升级/重装幂等；uninstall 清干净并（默认）撤预登记；重装后回到在线 |
-| **P9 本轮专项** | 见 §5（0.7.6 的身份刷新与同判），每轮把当轮修复的判据补进来 | 逐条见 §5 |
+| **P9 版本专项** | 见 §5（按版本列出的回归判据），每轮把当轮修复的判据补进来 | 逐条见 §5 |
 | **P10 复位与结论** | **不再搬回起始归属**（决定：验收结束时节点停在最后一次搬运之后的集群，不做复位搬运）；`nodes`/`status`/`kubectl` 三方复核当前归属一致；脚本生成 `REPORT.md` 简报 | 三方（hub 视图、kubectl、`nodes --why` 的归属）逐台一致；简报每项一行，失败项附一句原因；`baseline.tsv` 仅作留痕，不作为验收判据 |
 
 **归属可读的人工核对命令**（与 `run.sh` 的 `ca_fingerprint_want` / 归属核对同一口径）：
@@ -152,8 +152,7 @@ grep -n caFingerprint /root/.nodeferry/nodeferry.yaml
 
 ### 5.1 归属快照不再停在搬之前（0.7.6）
 
-真机 2026-11-15：`move` 成功后 `status`/`nodes` 仍显示旧集群、且"可迁移=是"。下列判据每轮都要重跑，
-作为"归属视图会不会再次过期"的回归点：
+现场现象：`move` 成功后 `status`/`nodes` 仍显示旧集群、且"可迁移=是"。下列判据每轮都要重跑，作为"归属视图会不会再次过期"的回归点：
 
 | # | 动作 | 判据 |
 | --- | --- | --- |
@@ -165,7 +164,7 @@ grep -n caFingerprint /root/.nodeferry/nodeferry.yaml
 
 ### 5.2 `agent install` 清单含执行机自己（0.7.7）
 
-真机 2026-11-16：`agent install --from-file` 的清单里含执行机自己时，走进程内 hub 签发入网凭据，
+现场现象：`agent install --from-file` 的清单里含执行机自己时，走进程内 hub 签发入网凭据，
 而那条 CLI 路径没有建日志器——带类型的 nil（`*slog.Logger`）穿过 `hub.New` 的判空，签发成功那一刻
 直接 SIGSEGV（退出码 2 + 满屏栈）。判据：
 
@@ -179,7 +178,7 @@ grep -n caFingerprint /root/.nodeferry/nodeferry.yaml
 
 产品的同名清理按**注册名**去目标/源集群找对象。注册名与集群里的 Node 名不一致时它查不到对象、
 **静默跳过**（源集群留墓碑，把机器搬回去时 `kubeadm join` 以 `a Node with name … already exists` 失败）。
-反向证据（2026-11-16 真机）：注册名 = IP 时整轮搬运动作在 hub 日志里**一条清理记录都没有**；
+反向证据：注册名 = IP 时整轮搬运动作在 hub 日志里**一条清理记录都没有**；
 把环境改成按 `cn-…` 注册之后，同一条路径当场删掉两侧的旧登记（日志原话"删掉源集群里的旧登记"）。判据：
 
 | # | 动作 | 判据 |
@@ -194,7 +193,7 @@ grep -n caFingerprint /root/.nodeferry/nodeferry.yaml
   `minAgentVersion` 压到旧 agent 版本（否则节点一上线就被拒，视图里会"全空"），升完再收回成
   "跟随 hub"——收回是**人的决定**，不是升级的副作用（[运行手册 §0.1](../runbook.md)）。
 - **回滚靠 `.bak`，不靠重装**：升级时旧二进制会留在 `.bak`（产品行为，`hub init` / `agent upgrade` 同一约定）；回滚 = 换回旧二进制 + 重启对应
-  服务，凭据与名单不动。注意：P0 清零会删掉整个 `.nodeferry`，所以回滚只能在同一轮 P2 之内做。**回滚演练本轮不做（决定）**。注意：演练的真机结果（2026-11-16）表明，回滚 hub 时必须**同时**把已升级的 agent 降回旧版，否则旧 hub 会按"agent 高于 hub"拒绝全部连接（hub 日志原文：`先升 hub 再升 agent`）。手册目前没有 agent 降级命令，因此回滚不是可执行的判据，待补命令后再列入。
+  服务，凭据与名单不动。注意：P0 清零会删掉整个 `.nodeferry`，所以回滚只能在同一轮 P2 之内做。回滚 hub 时必须**同时**把已升级的 agent 降回旧版，否则旧 hub 会按"agent 高于 hub"拒绝全部连接（hub 日志原文：`先升 hub 再升 agent`）。手册目前没有 agent 降级命令，因此回滚暂不作为可执行判据。
 
 ## 附：脚本
 

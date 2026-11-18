@@ -2,7 +2,7 @@
 
 > 本文是**执行侧**的设计（执行机上的 `hub`、节点上的 `agent`、以及六个动作）。部署与操作步骤见
 > [runbook.md](runbook.md)，使用前提与门禁判据见 [requirements.md](requirements.md)，
-> 契约（身份与协议 / 提交面 / 动作 / CLI / 报告）在 `docs/refactor/`。
+> 契约（身份与协议 / 提交面 / 动作 / CLI / 报告）在 `docs/contracts/`。
 
 ## 1. 问题与约束
 
@@ -44,8 +44,8 @@ unix socket），并发、熔断、冷却、限速、批次锁都由它一侧说
 | `Node.spec.podCIDR` | kube-controller-manager（`--cluster-cidr` 顺序切分） | **不读** |
 | `CiliumNode.spec.ipam.podCIDRs` | cilium-agent（`ipam=cluster-pool`，自己分配） | 读，这才是生效值 |
 
-两套集群都是 `cluster-cidr=cluster-pool=10.244.0.0/13`、每节点掩码 24，真机绝大多数健康节点
-这两个值**并不相等**（真机上整批节点都不等，例：某台控制面是 `10.244.0.0/24` vs `10.244.3.0/24`）。
+两套集群都是 `cluster-cidr=cluster-pool=10.244.0.0/13`、每节点掩码 24，绝大多数健康节点
+这两个值**并不相等**（整批节点都不等，例：某台控制面是 `10.244.0.0/24` vs `10.244.3.0/24`）。
 所以**正确的**验收判据只能是"Cilium 分配的块属于目标集群的 IPAM 池（掩码一致 + 落在池内）+ cilium-agent 就绪"，
 **不能**拿这两个字段做相等比较（会导致健康节点被判故障）。这条判据**尚未接线**：`verify` 只判节点本地的
 八项，`cluster.CiliumPool` / `PoolContains` 没有调用点（见 [requirements.md](requirements.md) §I）。
@@ -89,7 +89,7 @@ registry/   集群注册表（集群身份的唯一来源）
 | 定位 | 用 CA 指纹 + `kubelet.conf` 在注册表里判定归属 | 判不了 → 该台**跳过** |
 | 裁剪动作 | 按归属与残留推出动作序列 | —— |
 
-裁剪规则（`completeMember(ca)` = CA 相等**且** `kubelet.conf` 存在）：
+裁剪规则（完整成员 = `kubelet.conf` 存在 **且** CA 指纹等于目标 **且**（客户端证书 CN 非空 或 kubelet 处于 active），判据见 `internal/contract/locate.go`）：
 
 | 现场 | 动作序列 |
 | --- | --- |
@@ -105,7 +105,7 @@ registry/   集群注册表（集群身份的唯一来源）
 记录方向（冷却判据要读源集群）。推断用的是 hub 侧那**同一份**归属判据（CA 指纹命中注册表），
 因此它比手抄一遍更不容易错；一批机器分属两套集群时推断不出来，那时必须显式写 `--from`。
 归属判据读的是节点**自报**的身份快照。自报的时机有三个：连接/重连时的 `Hello`、身份被动作改写后的
-`ReportIdentity`（`cutover` / `join` / `reset` 跑完就重报一次，见[身份契约](refactor/contract-identity-protocol.md) §3.2）、
+`ReportIdentity`（`cutover` / `join` / `reset` 跑完就重报一次，见[身份契约](contracts/contract-identity-protocol.md) §3.2）、
 以及 `facts` 回执。hub 按采集时刻**单调合并**这些摘要（旧的不采纳），所以一次成功的搬运不会在视图里
 留下"它还属于旧集群"的假象；`status` / `nodes` 的默认表格不再展示"归属采集"时刻（归属可以合法地陈旧很久，时间阈值只会制造噪声）；只有归属本身不可信时说明列才给原因，采集时刻在 `nodes --why` 与 `--report` 里。
 残留的边界只有一个：**人手动改过**节点身份（绕过 nodeferry）时，视图要等下一次自报——那时该显示的
@@ -128,10 +128,9 @@ registry/   集群注册表（集群身份的唯一来源）
 
 具体门禁（违反即串集群或错分配 IP）：
 
-- `cutover` 的**内部顺序**（写死在实现里）：**停 kubelet → 删源集群记录 → 销毁旧身份 → 代理指向目标**。
-  停 kubelet 在前，"源集群里不再有这台机器"才是终局事实（kubelet 还在运行时删掉的记录会被它自己
-  重新注册回来，节点重启尤其如此）；删记录排在销毁身份之前，失败时才留得出退路（旧身份还在，
-  重启 kubelet 即可回到源集群）；
+- `cutover` 的**动作内顺序**：**停 kubelet → 销毁旧身份 → 代理指向目标**（`internal/agent/actions/cutover.go`）。
+  源集群里的 `Node` 对象由 hub 在 `cutover` **成功之后**删除（`internal/hub/run.go`）：节点侧没有源集群凭据，
+  而删记录必须发生在 kubelet 已停之后，否则它会被自己重新注册回来。删除失败不改变本台结论，只留日志。
 - `cutover` 的**出口门禁**：kubelet 已停止、旧 `kubelet.conf` 不存在（否则拒绝下发代理）、
   源集群里没有这台机器的 `Node` 对象（`CiliumNode` 只告警）、节点 upstream 恰好等于目标集群
   控制面清单；
@@ -149,7 +148,8 @@ registry/   集群注册表（集群身份的唯一来源）
 | --- | --- | --- |
 | `facts` / `prep` | 完全未动（`prep` 可能重启过 containerd） | 重新采事实、重新选路，从头再来 |
 | `cutover`（kubelet 未停之前） | 完全未动 | 重新选路，从头再来 |
-| `cutover`（源集群对象已删、旧身份未销毁） | 源集群里已无这台机器，节点身份未动 | 删除已是空操作，继续销毁身份并转向目标 |
+| `cutover`（kubelet 已停、旧身份未销毁） | 源集群里仍有这台机器的 `Node`，节点身份未动 | 重跑时从 cutover 继续，销毁身份并转向目标 |
+| `cutover` 成功、源集群 `Node` 删除失败 | 节点已是目标集群成员，只留源集群的残留对象 | 不影响本台结论；残留对象需人工清理（hub 日志有记录） |
 | `cutover`（旧身份已销毁、代理未下发） | limbo（无身份、kubelet 已停） | 重跑时判为无源现场，`prep` 收敛代理后继续 `join` |
 | `join` | 只有 CA 没有 `kubelet.conf`（半成品） | 判为半成品，`prep → join → verify` 接着做完 |
 | `join`（已完成） | 已是目标集群的完整成员 | 只做验收（纯只读） |
@@ -199,7 +199,7 @@ hub 已经把每条路的"下一步命令"打在失败输出里，照着抄即�
 
 因此节点上不需要、也不应该留旧集群凭据副本。实现上就一句话：`cutover` **直接删除**旧身份文件
 （`kubelet.conf`、`ca.crt*`、`/var/lib/kubelet/pki/*`、`config.yaml`、`kubeadm-flags.env`），
-不留快照、不留归档、不需要 `BACKUP_ROOT`。join 会重新签发客户端证书，这样删没有代价；真正不可逆
+不做整体快照，也不需要 `BACKUP_ROOT`。代理配置会先备份（`cutover` 写入备份目录），join 时若遗留旧 `kubelet.conf` 会以 `.bak-<unix>` 保留。join 会重新签发客户端证书，删除旧身份没有代价；真正不可逆
 的只有误操作，防护全部前置：`prep` 先把 token 与代理准备好、`join` 前复核门禁、方向由批次的
 源/目标集群记录在案（`--from` 缺省时记的是 hub 推断出来的那个源集群）。
 
@@ -231,9 +231,9 @@ nodeferry 的所有日志**统一落在 `~/.nodeferry/logs/`**，运维只看这
 ## 7. 后续方向
 
 1. **目标集群版本判据**：与目标集群 apiserver 的版本比较、kubelet 版本 skew（≤3 个小版本）与 kubeadm
-   版本约束目前**没有**实现——旧实现是 SSH 读控制面 admin.conf 时顺带取的，那条通路已随 U5 删除。
+   版本约束目前**没有**实现——旧方式是 SSH 读控制面 admin.conf 时顺带取到，该通路已删除。
    补法是让 hub 从目标集群 API 读版本再传进门禁（不能在客户端留一条"自己连过去读"的近路）。
 2. **协调器层（`ferryctl`）**：谁来决策"什么时候搬、搬哪几台"仍是人的事；批次清单是唯一入口格式，
-   人工、定时任务与协调器三种触发方共用同一套（见 [工作流与运行示例](refactor/no-ssh-agent-gpu-batch-workflow.md)）。
+   人工、定时任务与协调器三种触发方共用同一套（批次清单格式见 [requirements.md](requirements.md) §I）。
 3. **动作的可观测**：`status` 目前给动作状态与原因；跨批次的统计口径（成功率、窗口耗时分布）
    仍要看日志。

@@ -3,14 +3,13 @@
 > 部署形态是两台机器、两份配置：**执行机**上跑 `hub`（唯一监听方与唯一决策者）与运维敲的 `move` /
 > `status`（连本机提交面）——三者读同一份 `nodeferry.yaml`；**节点**上跑 `agent`（只出站拨号），
 > 读 `agent.yaml`。设计与契约见 [design.md](design.md) 与
-> `docs/refactor/`；使用前提见 [requirements.md](requirements.md)。
+> `docs/contracts/`；使用前提见 [requirements.md](requirements.md)。
 
 ## 0. 一次性准备
 
-### 0.1 部署二进制（执行机与全部节点）
+### 0.1 部署二进制（执行机）
 
-**只有执行机需要这一步**：节点上的二进制由执行机经 SSH 推过去（`agent install`），节点侧不需要任何人
-登录。执行机与节点都没有 Go 工具链，所以在开发机构建，手工送到目标机的绝对路径并设为可执行：
+节点上的二进制由执行机经 SSH 推过去（`agent install`），节点侧不需要人工操作。执行机没有 Go 工具链，所以在开发机构建，手工送到执行机的绝对路径并设为可执行：
 
 ```bash
 make build-linux
@@ -24,7 +23,7 @@ ssh root@<主机> 'chmod +x /root/.nodeferry/bin/nodeferry && /root/.nodeferry/b
 （二进制、两份配置、PKI、状态、日志），所以它**不在 `PATH` 上**——命令、配置路径一律写绝对路径。
 **落一次就够**：此后执行机自己的升级走 `nodeferry hub init`（重跑即换二进制，旧版备份为 `nodeferry.bak`），
 节点的升级走 `nodeferry agent upgrade`——两个都幂等，都不再需要手工 `scp`
-（设计见[SSH 化的安装与生命周期管理](refactor/design-lifecycle-ssh.md)）。
+（命令与参数见 `nodeferry hub init --help`、`nodeferry agent upgrade --help`。）
 **首次初始化**如果直接用 `hub init` 一条命令（README 的快速开始），必须给它 `--listen <节点能连到的 IP>`：
 地址不推导（执行机常有多张网卡），且它同时是服务端证书的 SAN；重跑升级不必再给，沿用配置里已有的值。
 
@@ -99,7 +98,7 @@ LimitNOFILE=65536
 ```
 
 **`Environment=HOME=` 不是可有可无的一行**：两份配置默认从 `~/.nodeferry/` 下找，而
-systemd 交给进程的 `HOME` 未必是运行用户的家目录（真机 2026-11-14 踩过：单元里不写它，
+systemd 交给进程的 `HOME` 未必是运行用户的家目录（实际踩过：单元里不写它，
 `nodeferry.yaml` / `agent.yaml` / 凭据一个都找不到）。上面的例子以 root 跑；换成别的用户时，
 `HOME` 与 `ExecStart` 的路径都要跟着换成那个用户的家目录。
 
@@ -118,7 +117,7 @@ nodeferry hub token issue --machine-id <机器的 machine-id>   # 节点上 cat 
 
 ```bash
 nodeferry agent install --node 192.0.2.54                    # 一台
-nodeferry agent install --from-file gpu-nodes.txt            # 一批（清单可由 nodes --discover --plain 生成）
+nodeferry agent install --from-file gpu-nodes.txt            # 一批（清单可由 `nodes --discover --in <集群> --plain` 生成）
 nodeferry agent doctor  --node 192.0.2.54                    # 体检：身份/权限/配置/单元与服务/接入，只读
 ```
 
@@ -144,7 +143,7 @@ agent **不开任何入站监听**：它只拨到 hub。入网成功后凭据即
 ### 0.5.1 搬完之后源集群那边会怎样
 
 搬一台机器时，**源集群里那条 Node 登记会在 `cutover` 成功后由 hub 删掉**（连它的 `CiliumNode`
-与这台机器的 CSR 一起，见[动作契约](refactor/contract-actions.md) §2.3）。不删的话它是一条永远
+与这台机器的 CSR 一起，见[动作契约](contracts/contract-actions.md) §2.3）。不删的话它是一条永远
 `NotReady` 的僵尸：节点一直挂在源集群里，绑在它名下的 Pod 停在那里不再起作用（DaemonSet 的
 Pod 归 DaemonSet 所有，删 Node 对象不会删它们；只有 owner 为 Node 的镜像 Pod 会跟着消失），
 `CiliumNode` 还占着那台机器的 IPAM 声明，而且这台机器以后要搬回源集群时会撞上 `kubeadm join`
@@ -210,13 +209,13 @@ nodeferry move --to B --node 192.0.2.54                   # --from 可省：按�
   一个方向，请分批）；有机器归属未知/不完整/搬家中/未接入（`nodeferry nodes --why` 看得到）；清单里
   写的是在线视图不认识的 node 名（按 node 名解析要读源集群的 Node 对象，而源集群正是要推断的东西）。
   这三种场景**明确写出 `--from`** 即可继续（孤儿机器、窗口内中断、跨集群分批都靠它）。
-- 另有一种**刚搬完**的现场（真机 2026-11-15 遇到）：机器的归属摘要只在 agent 连接/重连时上报，
+- 另有一种**刚搬完**的现场：机器的归属摘要只在 agent 连接/重连时上报，
   所以它刚搬到 B、agent 还没重连时，hub（连 `nodes` 那列）仍然说它属于 A。此时不带 `--from`
   再搬它会整批**拒绝**（退 3），理由写明"推断出的源集群 A 里没有这台机器的 Node 登记 + 摘要采集时刻"：
   照它说的 `nodeferry nodes --why <机器>` 核实真实归属，再显式写 `--from B`。写对之后冷却判据才读得到
   "它在 B 里有多新"，那道"刚搬来的不马上再搬走"的护栏也就回来了（实测：`--from B` 时该台按冷却跳过）。
 
-- 正常耗时**约 40 秒**/台（0.4.0 真机实测 38.4–43.2 秒/台，含当时的 Ready 等待，非 GPU 环境，见[原始记录](archive/verification.md)。
+- 正常耗时**约 40 秒**/台（0.4.0 实测 38.4–43.2 秒/台，含 Ready 等待，非 GPU 环境，见[归档记录](archive/verification.md)。
   该数字来自身份平移本身，与客户端形态无关；当前实现的 `verify` 只等本机 API 入口，不等集群侧 Ready）；
 - 进度按事件流实时打印；`--detach` 时只给"已提交"的报告，之后用 `status` 看；
 - 中断（Ctrl-C）是安全的：**重跑同一条命令就是续跑**（hub 每次都按节点现状重新定位与裁剪动作）；
@@ -231,9 +230,9 @@ nodeferry move --from A --to B --nodes nodes.txt --report /root/.nodeferry/logs/
 ```
 
 报告（`nodeferry.report/v1`）给每台机器逐动作的状态与原因，受理阶段被跳过的机器在
-`batches[].skipped[]` 里单列。字段冻结在 [contract-report.md](refactor/contract-report.md)。
+`batches[].skipped[]` 里单列。字段定义见 [contract-report.md](contracts/contract-report.md)。
 
-退出码：**0 成功 · 1 有节点真的失败 · 2 用法错误 · 3 本次未执行（批次锁争用、整批被拒或全部跳过）· 4 连不上 hub**。
+退出码：**0 成功 · 1 有节点真的失败 · 2 用法错误 · 3 本次未执行（批次锁争用、整批被拒或全部跳过）· 4 连不上 hub · 5 连不上节点（SSH 不可达）**。
 3 与 1 刻意分开："没执行"不该计入成功率分母。
 
 ## 3. 失败处理
@@ -262,7 +261,7 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 （无身份）就走无源形态，无需先判断自己卡在哪一步。搬回去是重新接入（新客户端证书、新 Node 对象），
 不恢复源集群里被删掉的 Node 对象：重新 join 后会新建，但 podCIDR 会重新分配。
 
-> **例外：kubelet 已经被停掉时，先把节点站起来再重跑**（真机实测，2026-11-11）。`cutover` 的第一步
+> **例外：kubelet 已经被停掉时，先把节点站起来再重跑。**`cutover` 的第一步
 > 就是停 kubelet，所以中断落在这里会留下"kubelet inactive、身份文件还在、节点在源集群里 NotReady"
 > 的机器。此时两条自动路径都到不了终点：正向的 `join` 判"这台已经注册"时要求 kubelet active，
 > 反向走"只做验收"时 `verify` 的 `kubelet-active` 那条会判不通过。
@@ -300,13 +299,10 @@ nodeferry move --from A --to B --node <ip>  # 修好问题后：重跑同一条�
 | 本地 API 代理 | `/etc/kubernetes/manifests/nginx-proxy.yml` + `/etc/nginx/nginx.conf`（upstream 非空）；清单里要能读出 `image`，且该镜像最好已在本地（工具只沿用，不提供镜像） |
 | CNI | `/opt/cni/bin` 含 `cilium-cni/portmap/host-local/loopback/bridge`；`/etc/cni/net.d` 存在（不要手写配置） |
 
-上表每一行都是门禁的**硬失败**判据，例外只有两处、门禁只记一行 WARN 放行：containerd 版本读不到
-（运行时由 `prep` 负责，判不了不等于会坏）、代理镜像不在本地。另有几项属**形态偏离**（kubelet 二进制不在
-`/usr/local/bin`、缺 `/etc/kubernetes/kubelet.env`、没开 `protectKernelDefaults`、开了 `serverTLSBootstrap`），
-工具照样搬，只在门禁输出里提示一句——逐条见 `internal/gate`。
+上表每一行都是门禁的**硬失败**判据。代理镜像在清单里读不到时同样硬失败（工具不替你挑镜像）；镜像写明了但本地没有时只提示，join 时 kubelet 会联网去拉，离线环境会卡住。另有一批**形态偏离**（kubelet 二进制不在 `/usr/local/bin`、缺 `/etc/kubernetes/kubelet.env`、没开 `protectKernelDefaults`、开了 `serverTLSBootstrap`）只在门禁输出中提示，工具照样搬。逐条见 `internal/gate/gate.go`。
 
 准备途径：**用 kubespray 把这台机器部署成节点**（项目基线就是 kubespray v2.32.0 的产物）。
-搬运行时资产的老办法（`prepare` 子命令、staging 下发）已随 U5 的脚本面清理删除：`prep` 现在直接写
+搬运行时资产的老办法（`prepare` 子命令、staging 下发）已删除：`prep` 现在直接写
 `/etc/containerd/config.toml` 与 `/etc/containerd/certs.d/<前缀>/hosts.toml`（改前先备份，权限 0644），
 不在节点上留副本；`toolsDir/staging` 已无人写入（只有 `facts` 还在量它的占用），工具不承担"纳管裸机"。
 
@@ -345,8 +341,6 @@ tail -f /root/.nodeferry/logs/agent-$(date +%F).log  # 节点上
 - 启动失败、systemd 层面的报错仍在 `journalctl -u nodeferry-hub`（或 `-agent`）里，这是兜底出口。
 
 清理建议：`~/.nodeferry/logs/` 里运行日志（`agent-*.log`）按天轮转、默认保留 14 天，自动清理；join 日志（`kubeadm-join-<时间戳>.log`，以及升级时从旧位置归档到 `logs/archive/` 的）**不自动删除**，排障确认后人工清理；
-`toolsDir/join-spec.json` 是窗口内落盘的明文 bootstrap token（工具不主动删——它是窗口内"只能向前"的依据，
-要清就跑 `reset`，`join-credential` 排在清理列表最前）；`staging` 目录当前已无人写入。
+`toolsDir/join-spec.json` 是 join 用的明文 bootstrap token：join 成功后立即删除，失败时保留。`reset` 也会删除它。`staging` 目录当前已无人写入。
 `stateDir` 的进度账是**事实记录**，保留即可（很小）。
 `~` 指该主机自己的 `$HOME`（默认 root 即 `/root/.nodeferry`）。
-旧版本的 `/root/tools` 与 `/root/tools/jobs`（台账残留，当前版本不再写入）可以直接删除。

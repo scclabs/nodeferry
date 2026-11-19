@@ -20,6 +20,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **时间窗调度的评估循环（observe 模式）**：`schedule.enabled: true` 时 hub 每 `evaluateInterval` 评估一次——按日历与工作时段算出期望集群，逐台判定漂移、忙闲与截止，结论追加写入决策日志（JSON Lines，按 `decisionLogRetentionDays` 清理）。observe 只评估、不发起搬动；`mode: act` 暂未实现，配置后拒绝启动。
+
 ## [0.7.14] - 2026-11-19
 
 ### Added

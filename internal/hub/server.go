@@ -339,6 +339,11 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 	if err != nil {
 		return err
 	}
+	// 调度循环与服务同生命周期。启动失败直接让 hub 起不来：enabled 的人期望调度在跑，
+	// 悄悄不跑比报错更危险。
+	if _, err := s.startSchedule(ctx); err != nil {
+		return fmt.Errorf("schedule: %w", err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(lis) }()
 

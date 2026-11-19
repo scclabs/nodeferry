@@ -24,6 +24,8 @@
 
 - **时间窗调度的评估循环（observe 模式）**：`schedule.enabled: true` 时 hub 每 `evaluateInterval` 评估一次——按日历与工作时段算出期望集群，逐台判定漂移、忙闲与截止，结论追加写入决策日志（JSON Lines，按 `decisionLogRetentionDays` 清理）。observe 只评估、不发起搬动；`mode: act` 暂未实现，配置后拒绝启动。
 
+- **时间窗调度的 act 模式**（`schedule.mode: act`）：每个边界（07:00 与 20:00）之后、`deadlineWait` 之内，若存在漂移节点则发起一批搬动——07:00 为 mlops→maas，20:00 为 maas→mlops。每个边界至多发起一次，重启后仍生效（账本 `decisionLog` 同目录的 `.fired`）；截止之后不补跑；批次被拒（如批次锁冲突）则边界视为已消耗，交给人工。搬动与人工 `move` 走同一套校验（冷却、批次锁、就绪核对），审计中以 `scheduler` 身份记录。
+
 ### Fixed
 
 - **调度循环在生产入口启动**：`schedule.enabled: true` 时，`hub serve` 的生产路径 `Run` 现在会启动评估循环（此前只接在测试路径上，线上循环不会运行）。启动失败时 hub 直接报错退出，不留半个 hub。

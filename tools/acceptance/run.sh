@@ -636,8 +636,9 @@ try:
 except Exception:
     print("?"); raise SystemExit
 for n in doc.get("nodes", []) or []:
-    keys = {str(n.get(k, "")) for k in ("name", "machineId", "nodeName", "address")}
-    if name in keys or any(name and name in k for k in keys):
+    # 只按报告契约里的 node 字段（集群里的 node 名）精确匹配。不再用 address/machineId 的子串匹配：
+    # 子串匹配让 IP 与名字的结果不一致（真机 2026-11-18：IP 能查到，名字查成 ?）。
+    if str(n.get("node", "")) == name:
         print(n.get("cluster", "") or "?")
         raise SystemExit
 print("?")
@@ -699,8 +700,9 @@ best=''
 doc=json.load(open('$STATUS_JSON',encoding='utf-8'))
 for n in doc.get('nodes',[]) or []:
     addr=(n.get('address') or '').split(':')[0]
-    if want in (n.get('name') or '', n.get('machineId') or '', n.get('nodeName') or '') or addr==want:
-        best=n.get('name') or want
+    # 报告契约：名字在 node 字段；地址只允许精确 IP（去掉端口）匹配。
+    if want in (n.get('node') or '', n.get('machineId') or '') or addr==want:
+        best=n.get('node') or want
         break
 print(best or want)"
 }
@@ -758,6 +760,35 @@ current_in_cluster_list() {
 			printf '%s\n' "$_cic_name"
 		fi
 	done
+}
+
+# move_direction：P5/P6 的搬运方向，按**当下**归属决定，不按固定的 maas→mlops。
+#   - 源（A 侧）有在线机器 → A→B（默认）；
+#   - 否则 B 侧有 → B→A（测试环境初始全在 mlops，即此分支）；
+#   - 两侧都没有 → 空串（调用方记前置失败）。
+# 结果写进 $RUN_DIR/move-direction.txt，P6 复用同一方向，不重新推断。
+move_direction() {
+	# dry-run 不读 hub 视图（refresh_status 被跳过），没有依据判方向：固定用默认方向，只为打印计划。
+	if [ "$DRY_RUN" = 1 ]; then
+		_md_from=$(cluster_a); _md_to=$(cluster_b)
+	elif cluster_has_online "$(cluster_a)"; then
+		_md_from=$(cluster_a); _md_to=$(cluster_b)
+	elif cluster_has_online "$(cluster_b)"; then
+		_md_from=$(cluster_b); _md_to=$(cluster_a)
+	else
+		_md_from=""; _md_to=""
+	fi
+	[ "$DRY_RUN" = 1 ] || printf '%s %s\n' "$_md_from" "$_md_to" >"$RUN_DIR/move-direction.txt"
+	printf '%s %s\n' "$_md_from" "$_md_to"
+}
+
+# move_direction_read：读 P5 已经定下的方向（P6 复用）；没有记录则现场判定一次。
+move_direction_read() {
+	if [ -f "$RUN_DIR/move-direction.txt" ]; then
+		cat "$RUN_DIR/move-direction.txt"
+	else
+		move_direction
+	fi
 }
 
 # assert_source_registrations_gone <源集群> <机器...>：这几台在源集群里的 Node 登记都没了。
@@ -1062,7 +1093,7 @@ install_and_enroll() {
 	run_step "$_ie_phase" hub-init 0 -- hub_init
 	run_step "$_ie_phase" config-check-hub 0 -- run_nf config check --role hub
 	# 幂等复跑：内容一致时逐项回"已是最新（未改动）"，不重启在跑的 hub。
-	run_step "$_ie_phase" hub-init-idempotent 0 --want "already latest" -- hub_init
+	run_step "$_ie_phase" hub-init-idempotent 0 --want "已是最新" -- hub_init
 	# 装机候选来自**两台集群的 API Node 列表**（每个集群各发现一次，合并去重）：
 	# 只看一台会把起始归属在另一台的机器漏在门外——那台机器 hub 就永远看不见。
 	_ie_cand=$RUN_DIR/$_ie_phase-candidates.txt
@@ -1134,7 +1165,13 @@ phase_p2_upgrade() {
 	run_step p2 lower-min-agent-version 0 -- do_lower_min_agent_version "$_p2_old"
 	run_step p2 status-after-lowering 0 -- all_nodes_online
 
-	run_step p2 agent-upgrade-a 0 -- nf_ssh agent upgrade --in "$(cluster_a)" --report "$RUN_DIR/p2-upgrade-a.json"
+	if [ "$DRY_RUN" = 0 ] && ! cluster_has_online "$(cluster_a)"; then
+		# 与 B 侧同理：A 侧 hub 视图里确实没有在线节点，才算"该集群无机器"（不是漏了升级）。
+		run_step p2 agent-upgrade-a-empty-confirmed 0 -- sh -c '! cluster_has_online "'"$(cluster_a)"'"'
+		say "  p2/agent-upgrade-a: $(cluster_a) has no online node (verified mechanically), skipping upgrade"
+	else
+		run_step p2 agent-upgrade-a 0 -- nf_ssh agent upgrade --in "$(cluster_a)" --report "$RUN_DIR/p2-upgrade-a.json"
+	fi
 	# 某套集群里没有机器时，"该集群没有在线节点"是现场形态而不是失败：按"无机器"记。
 	if [ "$DRY_RUN" = 0 ] && ! cluster_has_online "$(cluster_b)"; then
 		# 机械核实：hub 视图里 $(cluster_b) 确实没有在线节点，才算"该集群无机器"（不是漏了升级）。
@@ -1213,19 +1250,22 @@ phase_p4_single() {
 # ---------------------------------------------------------------------------
 phase_p5_move() {
 	require_confirm p5
-	hdr "P5 full migration ($(cluster_a) → $(cluster_b))"
-	_p5_a=$(cluster_a)
-	_p5_b=$(cluster_b)
-	# 逐台/成批都在**起始归属在源集群**的机器里挑（现场可能不是 5 台全在一边）。
+	_p5_dir=$(move_direction)
+	_p5_a=${_p5_dir%% *}
+	_p5_b=${_p5_dir#* }
+	[ -n "$_p5_a" ] || { precondition_fail p5 move-one "neither $(cluster_a) nor $(cluster_b) has an online machine: nothing to move this round"; return 0; }
+	hdr "P5 full migration ($_p5_a → $_p5_b)"
+	# 逐台/成批都在**当下归属在源集群**的机器里挑（现场可能不是 5 台全在一边，且基线只描述清零前的起点，不能用来推现在）。
 	# 搬运一律带 --force-cooling：验收隔天连着跑时，"上一轮刚把这些机器搬回源集群"必然落在
 	# 2h 冷却期内，不带就会被整批拒（看着像搬运坏了，其实只是判据在正常工作）。
 	# 冷却"该拦就拦"这条判据归 P6：那里用刚搬进新集群的机器验，判据有证据、也不拦搬运本身。
-	_p5_n1=$(target_node_in "$_p5_a" 1)
-	_p5_n2=$(target_node_in "$_p5_a" 2)
+	_p5_src_list=$(current_in_cluster_list "$_p5_a")
+	_p5_n1=$(printf '%s\n' "$_p5_src_list" | grep -v '^$' | sed -n 1p)
+	_p5_n2=$(printf '%s\n' "$_p5_src_list" | grep -v '^$' | sed -n 2p)
 	_p5_list=$RUN_DIR/p5-batch-nodes.txt
 
 	if [ "$DRY_RUN" = 0 ]; then
-		baseline_nodes_in "$_p5_a" | sed -n '3,$p' >"$_p5_list"
+		printf '%s\n' "$_p5_src_list" | grep -v '^$' | sed -n '3,$p' >"$_p5_list"
 	fi
 	if [ -n "$_p5_n1" ]; then
 		run_step p5 move-one 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n1" --force-cooling --report "$RUN_DIR/p5-move-one.json"
@@ -1306,8 +1346,9 @@ phase_p6_guards() {
 	require_confirm p6
 	hdr "P6 guards and failure modes"
 	run_step p6 wait-batches-idle 0 -- wait_batches_idle 60
-	_p6_a=$(cluster_a)
-	_p6_b=$(cluster_b)
+	_p6_dir=$(move_direction_read)
+	_p6_a=${_p6_dir%% *}
+	_p6_b=${_p6_dir#* }
 	# 按**当前**归属挑（不按基线）：P5 已经把源集群搬空，按基线挑出来的机器其实已经在 b 了。
 	# 冷却要在"刚被搬进 b 的那台"上验：b 里现在有谁，就是谁。
 	_p6_n1=$(current_in_cluster_list "$_p6_b" | grep -v '^$' | head -1)
@@ -1518,20 +1559,29 @@ phase_p10_restore() {
 	# 决定（2026-11-16）：P10 不再把节点搬回起始归属。验收结束时节点停在最后一次搬运之后的集群；
 	# 这里只核对三方（hub 视图、kubectl、nodes --why）当前归属一致，不发起任何 move。
 	refresh_status
+	compare_out="$RUN_DIR/p10-compare.tsv"
+	[ "$DRY_RUN" = 0 ] && printf 'ip\tnode\thub\tkube\tverdict\n' >"$compare_out"
 	for _p10_n in $(node_list); do
-		_p10_got=$(hub_cluster_of "$_p10_n")
-		if [ "$_p10_got" = "?" ] || [ -z "$_p10_got" ]; then
-			say "  $_p10_n: not recognised in the hub view, recorded as inconsistent"
-			printf 'p10\tconsistent-%s\t0\t1\tFAIL\n' "$_p10_n" >>"$SUMMARY"
-			continue
-		fi
-		# kubectl 侧：该节点在哪套集群的 API 里有 Node 对象（target_baseline 返回 "IP\t集群"）。
-		_p10_kc=$(target_baseline "$_p10_n" | cut -f2)
-		if [ "$_p10_kc" = "$_p10_got" ]; then
-			printf 'p10\tconsistent-%s\t0\t0\tPASS\n' "$_p10_n" >>"$SUMMARY"
+		# IP 只用来连与换名；判定统一按 node 名（集群里的注册名）。
+		_p10_pair=$(target_baseline "$_p10_n")
+		_p10_name=$(printf '%s' "$_p10_pair" | cut -f1)
+		_p10_kc=$(printf '%s' "$_p10_pair" | cut -f2)
+		_p10_got=$(hub_cluster_of "${_p10_name:-$_p10_n}")
+		if [ -z "$_p10_name" ]; then
+			_p10_verdict=FAIL; _p10_why="not found in any cluster's node list"
+		elif [ "$_p10_got" = "?" ] || [ -z "$_p10_got" ]; then
+			_p10_verdict=FAIL; _p10_why="not recognised in the hub view"
+		elif [ "$_p10_kc" = "$_p10_got" ]; then
+			_p10_verdict=PASS; _p10_why="hub == kubectl"
 		else
-			say "  $_p10_n: hub=$_p10_got kubectl=${_p10_kc:-?} inconsistent"
-			printf 'p10\tconsistent-%s\t0\t1\tFAIL\n' "$_p10_n" >>"$SUMMARY"
+			_p10_verdict=FAIL; _p10_why="hub != kubectl"
+		fi
+		[ "$DRY_RUN" = 0 ] && printf '%s\t%s\t%s\t%s\t%s\n' "$_p10_n" "${_p10_name:--}" "$_p10_got" "${_p10_kc:--}" "$_p10_verdict" >>"$compare_out"
+		say "  $_p10_n (${_p10_name:--}): hub=$_p10_got kubectl=${_p10_kc:--} $_p10_why"
+		if [ "$_p10_verdict" = PASS ]; then
+			record_row p10 "consistent-$_p10_n" 0 0 PASS
+		else
+			record_row p10 "consistent-$_p10_n" 0 1 FAIL
 		fi
 	done
 

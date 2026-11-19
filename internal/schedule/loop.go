@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,20 @@ var errInterval = errors.New("schedule: evaluateInterval must be > 0")
 //
 // 循环不依赖 hub 包，因此可以独立测试。Source 的每个方法都必须是只读的：
 // observe 模式下循环不做任何写 hub 的事。
+// Mover 把一批搬动提交给 hub。只在 act 模式注入；observe 下为 nil，循环永不调用它。
+//
+// 返回的 error 表示"提交被拒绝或失败"（含批次锁冲突）。循环不重试：边界内只发一次，
+// 失败留给人工（与"不补跑"一致）。
+type Mover interface {
+	Move(nodes []string, target Target) error
+}
+
+// Ledger 是"边界已发起"账本。只在 act 模式注入。
+type Ledger interface {
+	Has(boundary time.Time) (bool, error)
+	Mark(boundary time.Time) error
+}
+
 type Source interface {
 	// Facts 返回此刻 hub 视图里的节点事实（只读快照）。
 	Facts() []NodeFact
@@ -39,6 +54,12 @@ type LoopConfig struct {
 	RetentionDay int
 	Deadline     time.Duration // deadlineWait，相对边界的截止
 	Boundary     func(now time.Time) time.Time
+
+	// 以下字段只在 act 模式使用；Mover 为 nil 即 observe，行为与之前完全一致。
+	Mover          Mover
+	Ledger         Ledger
+	BoundaryTarget func(boundary time.Time) Target // 该边界的方向：07:00→work，20:00→off
+	ActWait        time.Duration                   // 边界后允许发起的时长（与 Deadline 相同含义）
 }
 
 // Loop 按 Interval 周期评估，每次追加一行决策日志并清理过期行。observe 模式专用：
@@ -84,6 +105,9 @@ func tick(cfg LoopConfig, src Source, now func() time.Time, log ErrorLogger) {
 	}
 	res := Evaluate(plan)
 	entry := NewEntry(at, res)
+	if cfg.Mover != nil {
+		entry.Act = actStep(cfg, at, res, log)
+	}
 	if err := AppendEntry(cfg.DecisionLog, entry); err != nil {
 		log.Error("schedule: append decision log failed", "err", err)
 		return
@@ -91,4 +115,33 @@ func tick(cfg LoopConfig, src Source, now func() time.Time, log ErrorLogger) {
 	if _, err := PruneEntries(cfg.DecisionLog, at, cfg.RetentionDay); err != nil {
 		log.Error("schedule: prune decision log failed", "err", err)
 	}
+}
+
+// actStep 在 act 模式下决定并执行（至多一次）边界搬动，返回写入日志的说明。
+//
+// 顺序是"先记账、后提交"：提交途中崩溃，重启后也不会对同一边界重复发起。
+// 代价是提交被拒绝（如批次锁冲突）时，本边界不再重试，由人工处理。
+func actStep(cfg LoopConfig, at time.Time, res Result, log ErrorLogger) string {
+	if cfg.Boundary == nil || cfg.BoundaryTarget == nil || cfg.Ledger == nil {
+		return "act: loop misconfigured (boundary/ledger missing); not fired"
+	}
+	boundary := cfg.Boundary(at)
+	fired, err := cfg.Ledger.Has(boundary)
+	if err != nil {
+		log.Error("schedule: read fired ledger failed", "err", err)
+		return "act: fired ledger unreadable; not fired"
+	}
+	d := DecideAct(res, at, boundary, cfg.ActWait, cfg.BoundaryTarget(boundary), fired)
+	if !d.Fire {
+		return "act: " + d.Reason
+	}
+	if err := cfg.Ledger.Mark(boundary); err != nil {
+		log.Error("schedule: mark fired ledger failed; not fired", "err", err)
+		return "act: ledger write failed; not fired"
+	}
+	if err := cfg.Mover.Move(d.Nodes, d.Target); err != nil {
+		log.Error("schedule: move submission rejected", "err", err)
+		return "act: submitted and rejected (" + err.Error() + "); boundary consumed, left for human"
+	}
+	return "act: submitted " + string(d.Target) + " for " + strings.Join(d.Nodes, ",")
 }

@@ -18,6 +18,8 @@ type Entry struct {
 	Desired Target  `json:"desired"`
 	Verdict Verdict `json:"verdict"`
 	Rows    []Row   `json:"rows"`
+	// Act 记录 act 模式下这次评估的动作说明（发起、未发起的原因）。observe 下为空，不写出。
+	Act string `json:"act,omitempty"`
 }
 
 // NewEntry 把一次评估结果转成日志条目。

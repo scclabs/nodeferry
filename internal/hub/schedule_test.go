@@ -22,17 +22,25 @@ func TestStartScheduleDisabledIsNoop(t *testing.T) {
 	}
 }
 
-// act 模式尚未实现：必须拒绝启动，而不是静默降级成 observe。
-func TestStartScheduleRejectsActMode(t *testing.T) {
+// act 模式：配置不全（这里缺窗口）时拒绝启动，而不是静默降级或带病运行。
+func TestStartScheduleActRequiresValidConfig(t *testing.T) {
 	s := &Server{}
 	s.cfg.Schedule.Enabled = true
 	s.cfg.Schedule.Mode = "act"
 	_, err := s.startSchedule(context.Background())
 	if err == nil {
-		t.Fatal("act mode accepted, want error (act is not implemented)")
+		t.Fatal("act with incomplete config accepted, want error")
 	}
-	if !strings.Contains(err.Error(), "not implemented") {
-		t.Errorf("error=%v, want it to say act is not implemented", err)
+}
+
+// 未知模式直接拒绝。
+func TestStartScheduleRejectsUnknownMode(t *testing.T) {
+	s := &Server{}
+	s.cfg.Schedule.Enabled = true
+	s.cfg.Schedule.Mode = "turbo"
+	_, err := s.startSchedule(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("unknown mode: err=%v, want 'not supported'", err)
 	}
 }
 
@@ -69,4 +77,46 @@ func TestWindowStartBoundaryRespectsTimezone(t *testing.T) {
 	if !got.Equal(want) {
 		t.Fatalf("boundary=%s, want %s (local day must come from the configured timezone)", got, want)
 	}
+}
+
+// 最近已过去的边界：07:00–20:00 之间是当天 07:00；20:00 之后是当天 20:00；
+// 00:00–07:00 之间是前一天 20:00。两个边界都要被识别，否则 20:00 的 maas→mlops 无法发起。
+func TestNearestPastBoundary(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	win, _ := schedule.NewWindow("07:00", "20:00")
+	b := windowBoundaries(loc, win)
+	cases := []struct {
+		now, want string
+	}{
+		{"2026-11-20T07:02:00+08:00", "2026-11-20T07:00:00+08:00"},
+		{"2026-11-20T15:00:00+08:00", "2026-11-20T07:00:00+08:00"},
+		{"2026-11-20T20:01:00+08:00", "2026-11-20T20:00:00+08:00"},
+		{"2026-11-20T23:30:00+08:00", "2026-11-20T20:00:00+08:00"},
+		{"2026-11-21T03:00:00+08:00", "2026-11-20T20:00:00+08:00"},
+	}
+	for _, c := range cases {
+		got := b(rfc(c.now))
+		if !got.Equal(rfc(c.want)) {
+			t.Errorf("boundary(%s)=%s, want %s", c.now, got.Format(time.RFC3339), c.want)
+		}
+	}
+}
+
+// 边界方向：07:00 边界 → work；20:00 边界 → off。
+func TestBoundaryTargetByBoundaryTime(t *testing.T) {
+	if boundaryTargetOf(rfc("2026-11-20T07:00:00+08:00")) != schedule.TargetWork {
+		t.Fatal("07:00 boundary must target work (mlops->maas)")
+	}
+	if boundaryTargetOf(rfc("2026-11-20T20:00:00+08:00")) != schedule.TargetOff {
+		t.Fatal("20:00 boundary must target off (maas->mlops)")
+	}
+}
+
+// rfc 解析 RFC3339 时刻（测试辅助；schedule 包的同名辅助不跨包可见）。
+func rfc(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
 }

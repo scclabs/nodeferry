@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/schedule"
 )
 
@@ -48,8 +49,8 @@ func (s *Server) startSchedule(ctx context.Context) (<-chan struct{}, error) {
 	if !cfg.Enabled {
 		return nil, nil
 	}
-	if cfg.Mode != "observe" {
-		return nil, fmt.Errorf("schedule.mode %q is not implemented yet: only %q can run", cfg.Mode, "observe")
+	if cfg.Mode != rolecfg.ScheduleModeObserve && cfg.Mode != rolecfg.ScheduleModeAct {
+		return nil, fmt.Errorf("schedule.mode %q is not supported: use %q or %q", cfg.Mode, rolecfg.ScheduleModeObserve, rolecfg.ScheduleModeAct)
 	}
 	loc, err := cfg.Location()
 	if err != nil {
@@ -89,7 +90,14 @@ func (s *Server) startSchedule(ctx context.Context) (<-chan struct{}, error) {
 		DecisionLog:  cfg.DecisionLog,
 		RetentionDay: cfg.DecisionLogRetentionDays,
 		Deadline:     cfg.DeadlineWait.Std(),
-		Boundary:     windowStartBoundary(loc, win),
+		Boundary:     windowBoundaries(loc, win),
+		ActWait:      cfg.DeadlineWait.Std(),
+	}
+	if cfg.Mode == rolecfg.ScheduleModeAct {
+		// act：注入真实的搬动提交与账本。账本与决策日志同目录，重启后仍能记得已发起的边界。
+		lc.Mover = scheduleMover{s: s, workName: cfg.WorkCluster, offName: cfg.OffCluster}
+		lc.Ledger = schedule.NewFiredLedger(scheduleLedgerPath(cfg.DecisionLog))
+		lc.BoundaryTarget = boundaryTargetOf
 	}
 
 	done := make(chan struct{})
@@ -113,4 +121,37 @@ func windowStartBoundary(loc *time.Location, win schedule.Window) func(time.Time
 		h, m := win.StartMin/60, win.StartMin%60
 		return time.Date(local.Year(), local.Month(), local.Day(), h, m, 0, 0, loc)
 	}
+}
+
+// windowBoundaries 返回"最近已过去的边界"（07:00 与 20:00 都是边界）。
+//
+// 07:00–20:00 之间：当天 07:00（mlops→maas）；20:00 之后：当天 20:00（maas→mlops）；
+// 00:00–07:00 之间：前一天 20:00。截止与 act 发起窗口都以它为基准。
+func windowBoundaries(loc *time.Location, win schedule.Window) func(time.Time) time.Time {
+	startH, startM := win.StartMin/60, win.StartMin%60
+	endH, endM := win.EndMin/60, win.EndMin%60
+	return func(now time.Time) time.Time {
+		local := now.In(loc)
+		day := func(d int, h, m int) time.Time {
+			return time.Date(local.Year(), local.Month(), local.Day()+d, h, m, 0, 0, loc)
+		}
+		start := day(0, startH, startM)
+		end := day(0, endH, endM)
+		switch {
+		case !local.Before(end):
+			return end
+		case !local.Before(start):
+			return start
+		default:
+			return day(-1, endH, endM)
+		}
+	}
+}
+
+// boundaryTargetOf 给出某个边界的搬动方向：工作窗口开始（07:00）→ work，结束（20:00）→ off。
+func boundaryTargetOf(boundary time.Time) schedule.Target {
+	if boundary.Hour() == 7 {
+		return schedule.TargetWork
+	}
+	return schedule.TargetOff
 }

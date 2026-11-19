@@ -72,6 +72,11 @@ func (a unixAuthInfo) String() string { return "uid=" + strconv.Itoa(a.uid) + " 
 
 // peerUnixInfo 从 ctx 里取调用方 uid 与地址，用于审计留痕（契约 §3.3）。
 func peerUnixInfo(ctx context.Context) (uid, addr string) {
+	// 进程内的定时器提交没有 gRPC peer：审计里要能区分"人"与"定时器"，
+	// 不能都落成 unknown。
+	if isSchedulerCtx(ctx) {
+		return "scheduler", "in-process"
+	}
 	p, ok := peer.FromContext(ctx)
 	if !ok {
 		return "unknown", ""
@@ -87,4 +92,16 @@ func peerUnixInfo(ctx context.Context) (uid, addr string) {
 		return p.AuthInfo.AuthType(), addr
 	}
 	return "unknown", addr
+}
+
+type schedulerCtxKey struct{}
+
+// withScheduler 标记这次提交来自 hub 内部的定时器，而不是某个本地用户。
+func withScheduler(ctx context.Context) context.Context {
+	return context.WithValue(ctx, schedulerCtxKey{}, true)
+}
+
+func isSchedulerCtx(ctx context.Context) bool {
+	v, _ := ctx.Value(schedulerCtxKey{}).(bool)
+	return v
 }

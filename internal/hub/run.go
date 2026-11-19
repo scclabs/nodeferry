@@ -437,6 +437,14 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() { errs <- wrapServe("submit plane", submitSrv.Serve(submitLis)) }()
 	s.log.Info("hub ready", "listen", s.cfg.Listen.Addr(), "socket", mustPath(s))
 
+	// 调度循环与两个服务同生命周期（生产入口是这里，不是 ServeListener）。
+	// 启动失败直接收掉两个监听并返回：半个 hub 比没有 hub 更糟（见上面的注释）。
+	if _, err := s.startSchedule(ctx); err != nil {
+		cancel()
+		s.shutdown(srv, submitSrv)
+		return fmt.Errorf("schedule: %w", err)
+	}
+
 	select {
 	case <-ctx.Done():
 		// 与 ServeListener 同样的两步收尾：先温和、超时再强停。

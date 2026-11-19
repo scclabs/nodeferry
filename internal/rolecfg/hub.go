@@ -87,6 +87,8 @@ type Hub struct {
 	// Move 是本机客户端（move / status / hub dispatch）的设置：它们与 hub 同机，
 	// 读的就是这一份配置，所以不再有第二份文件去装这些键。
 	Move MoveClient `yaml:"move"`
+	// Schedule 是时间窗调度（定时收敛 GPU 节点归属）的配置。默认关闭；见 Schedule。
+	Schedule Schedule `yaml:"schedule"`
 }
 
 // MoveClient 是执行机上**本机客户端**的设置。
@@ -451,6 +453,7 @@ func DefaultHub() (Hub, error) {
 			APIQPS:             DefaultAPIQPS,
 			APIBurst:           DefaultAPIBurst,
 		},
+		Schedule: DefaultSchedule(),
 	}, nil
 }
 
@@ -478,6 +481,9 @@ func (h Hub) Validate() error {
 		errs = append(errs, err)
 	}
 	if err := h.Move.validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if err := h.Schedule.validate(h); err != nil {
 		errs = append(errs, err)
 	}
 	if _, err := h.Registry(); err != nil {
@@ -574,4 +580,5 @@ func (h *Hub) expandPaths() {
 	h.PKI.ServerKey = Expand(h.PKI.ServerKey)
 	h.KubeconfigDir = Expand(h.KubeconfigDir)
 	h.Socket = Expand(h.Socket)
+	h.Schedule.expandPaths()
 }

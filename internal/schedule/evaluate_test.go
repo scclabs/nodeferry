@@ -187,3 +187,20 @@ func rfc(s string) time.Time {
 	}
 	return t
 }
+
+// 清单里有节点不在视图中：结论不能是 converged（那是谎报）。应为 waiting：
+// 不搬动，等视图补齐后下一次评估再判。
+func TestEvaluateMissingNodeIsNotConverged(t *testing.T) {
+	facts := baseFacts()[:4] // 缺 n5，其余都已在期望集群 maas 或 mlops
+	p := basePlan("2026-11-19T10:00:00+08:00", facts)
+	r := Evaluate(p)
+	if r.Verdict == VerdictConverged {
+		t.Fatalf("verdict=converged with a node missing from view: that is a false convergence claim")
+	}
+	if r.Verdict == VerdictAct {
+		t.Fatalf("verdict=act with a node missing from view: must not move on incomplete facts")
+	}
+	if r.Verdict != VerdictWaiting {
+		t.Fatalf("verdict=%s, want waiting", r.Verdict)
+	}
+}

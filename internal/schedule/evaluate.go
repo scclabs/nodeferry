@@ -73,11 +73,13 @@ func Evaluate(p Plan) Result {
 
 	res := Result{Desired: desired}
 	drifted := false
+	incomplete := false
 	for _, name := range p.Nodes {
 		f, ok := byName[name]
 		row := Row{Node: name, Target: desired}
 		switch {
 		case !ok:
+			incomplete = true
 			row.Verdict = "unknown"
 			row.Reason = "node not in hub view: not judged as converged, not moved"
 		case f.Membership != "assigned":
@@ -98,13 +100,14 @@ func Evaluate(p Plan) Result {
 	}
 
 	res.Verdict = Decide(Input{
-		Enabled:  p.Enabled,
-		Held:     p.Held,
-		GuardErr: guard,
-		Busy:     p.Busy,
-		Drifted:  drifted,
-		Now:      p.Now,
-		Deadline: p.Deadline,
+		Enabled:    p.Enabled,
+		Held:       p.Held,
+		GuardErr:   guard,
+		Busy:       p.Busy,
+		Drifted:    drifted,
+		Incomplete: incomplete,
+		Now:        p.Now,
+		Deadline:   p.Deadline,
 	})
 	return res
 }

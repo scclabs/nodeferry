@@ -148,6 +148,10 @@ type Input struct {
 	// Drifted 表示至少有一个受控节点不在期望集群（且归属为 assigned，可搬）。
 	Drifted bool
 
+	// Incomplete 表示清单里有节点在视图中找不到。事实不全时不下结论：
+	// 既不能说 converged（那是谎报），也不能基于残缺事实发起 act。
+	Incomplete bool
+
 	// Now 与 Deadline 用于判定"有漂移且 busy 时是否已超截止"。
 	// Deadline 为零值表示无截止，此时 busy 永远是 waiting。
 	Now      time.Time
@@ -165,6 +169,10 @@ func Decide(in Input) Verdict {
 		return VerdictHeld
 	case in.GuardErr != nil:
 		return VerdictGuardFailed
+	}
+
+	if in.Incomplete {
+		return VerdictWaiting
 	}
 
 	if !in.Drifted {

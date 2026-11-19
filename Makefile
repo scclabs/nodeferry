@@ -186,7 +186,13 @@ badges: verify-version ## rewrite the static README header badges from VERSION /
 	else mv "$$tmp" README.md; echo "rewrote README header badges: v$(VERSION) / Go $(GOVER)"; fi
 
 .PHONY: ci
-ci: verify-version fmt-check vet test-race docs-check build ## run CI locally
+# 启用仓库自带的提交信息钩子（.githooks/）；make ci 会自动执行。
+.PHONY: hooks
+hooks:
+	@git config core.hooksPath .githooks
+
+.PHONY: ci
+ci: hooks verify-version fmt-check vet test-race docs-check build ## run CI locally
 	@echo "CI passed: $(VERSION) ($(COMMIT))"
 
 .PHONY: install

@@ -105,3 +105,17 @@ func TestActStepMisconfiguredDoesNotMove(t *testing.T) {
 		t.Fatal("moved with no ledger configured")
 	}
 }
+
+// 部署或重启发生在边界窗口已过（如 00:42 对应 20:00 边界）：账本无记录也不补发。
+// 这是"部署 act 不会误搬"的保证。
+func TestActStepDoesNotCatchUpAfterWindow(t *testing.T) {
+	o := &orderRec{fired: map[string]bool{}}
+	cfg := actCfg(t, o)
+	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-19T20:00:00+08:00") }
+	cfg.BoundaryTarget = func(time.Time) Target { return TargetOff }
+	res := actResult(TargetOff, VerdictAct, "n1")
+	msg := actStep(cfg, rfc("2026-11-20T00:42:00+08:00"), res, quietLog())
+	if len(o.moved) != 0 {
+		t.Fatalf("caught up a closed window: moved=%v (%s)", o.moved, msg)
+	}
+}

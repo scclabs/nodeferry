@@ -24,6 +24,11 @@
 
 - **时间窗调度的评估循环（observe 模式）**：`schedule.enabled: true` 时 hub 每 `evaluateInterval` 评估一次——按日历与工作时段算出期望集群，逐台判定漂移、忙闲与截止，结论追加写入决策日志（JSON Lines，按 `decisionLogRetentionDays` 清理）。observe 只评估、不发起搬动；`mode: act` 暂未实现，配置后拒绝启动。
 
+### Fixed
+
+- **调度循环在生产入口启动**：`schedule.enabled: true` 时，`hub serve` 的生产路径 `Run` 现在会启动评估循环（此前只接在测试路径上，线上循环不会运行）。启动失败时 hub 直接报错退出，不留半个 hub。
+- **视图不完整时不下结论**：清单里有节点不在 hub 视图中时，调度输出 `waiting`，不再谎报 `converged`，也不基于残缺事实判定 `act`。
+
 ## [0.7.14] - 2026-11-19
 
 ### Added

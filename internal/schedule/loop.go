@@ -3,6 +3,7 @@ package schedule
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"time"
 )
@@ -54,12 +55,14 @@ type LoopConfig struct {
 	RetentionDay int
 	Deadline     time.Duration // deadlineWait，相对边界的截止
 	Boundary     func(now time.Time) time.Time
+	// HoldFile 存在即冻结：每次评估结论为 held，act 模式不发起任何搬动。
+	HoldFile string
 
 	// 以下字段只在 act 模式使用；Mover 为 nil 即 observe，行为与之前完全一致。
 	Mover          Mover
 	Ledger         Ledger
-	BoundaryTarget func(boundary time.Time) Target // 该边界的方向：07:00→work，20:00→off
-	ActWait        time.Duration                   // 边界后允许发起的时长（与 Deadline 相同含义）
+	BoundaryTarget func(boundary time.Time) (Target, bool) // 该边界的方向：窗口起点→work，终点→off；false=方向不明，不得发起
+	ActWait        time.Duration                           // 边界后允许发起的时长（与 Deadline 相同含义）
 }
 
 // Loop 按 Interval 周期评估，每次追加一行决策日志并清理过期行。observe 模式专用：
@@ -103,6 +106,12 @@ func tick(cfg LoopConfig, src Source, now func() time.Time, log ErrorLogger) {
 	if cfg.Boundary != nil {
 		plan.Deadline = Deadline(cfg.Boundary(at), cfg.Deadline)
 	}
+	held, err := holdFileExists(cfg.HoldFile)
+	if err != nil {
+		// 探测失败只记录，不当作冻结：hold 文件被删的瞬间不该挡住调度。
+		log.Error("schedule: check hold file failed", "err", err)
+	}
+	plan.Held = held
 	res := Evaluate(plan)
 	entry := NewEntry(at, res)
 	if cfg.Mover != nil {
@@ -115,6 +124,23 @@ func tick(cfg LoopConfig, src Source, now func() time.Time, log ErrorLogger) {
 	if _, err := PruneEntries(cfg.DecisionLog, at, cfg.RetentionDay); err != nil {
 		log.Error("schedule: prune decision log failed", "err", err)
 	}
+}
+
+// holdFileExists 报告 hold 文件是否存在。路径为空（未配置）时恒为 false。
+// 文件不存在（含权限外的多数错误）都视为"未冻结"——hold 是运维主动放上去的开关，
+// 消失即恢复；只有明确探测到它存在才冻结。
+func holdFileExists(path string) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	_, err := os.Stat(path)
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
 }
 
 // actStep 在 act 模式下决定并执行（至多一次）边界搬动，返回写入日志的说明。
@@ -131,7 +157,12 @@ func actStep(cfg LoopConfig, at time.Time, res Result, log ErrorLogger) string {
 		log.Error("schedule: read fired ledger failed", "err", err)
 		return "act: fired ledger unreadable; not fired"
 	}
-	d := DecideAct(res, at, boundary, cfg.ActWait, cfg.BoundaryTarget(boundary), fired)
+	target, ok := cfg.BoundaryTarget(boundary)
+	if !ok {
+		// 方向不明（窗口与边界对不上）：不发起。宁可漏一次让人工补，不可猜方向。
+		return "act: boundary does not match either window edge; direction unknown, not fired"
+	}
+	d := DecideAct(res, at, boundary, cfg.ActWait, target, fired)
 	if !d.Fire {
 		return "act: " + d.Reason
 	}

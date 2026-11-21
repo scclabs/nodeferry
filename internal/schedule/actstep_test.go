@@ -41,11 +41,11 @@ func (o *orderRec) Move(nodes []string, target Target) error {
 func actCfg(t *testing.T, o *orderRec) LoopConfig {
 	cfg := loopCfg(t)
 	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-20T07:00:00+08:00") }
-	cfg.BoundaryTarget = func(b time.Time) Target {
+	cfg.BoundaryTarget = func(b time.Time) (Target, bool) {
 		if b.Hour() == 7 {
-			return TargetWork
+			return TargetWork, true
 		}
-		return TargetOff
+		return TargetOff, true
 	}
 	cfg.ActWait = 15 * time.Minute
 	cfg.Ledger = o
@@ -112,7 +112,7 @@ func TestActStepDoesNotCatchUpAfterWindow(t *testing.T) {
 	o := &orderRec{fired: map[string]bool{}}
 	cfg := actCfg(t, o)
 	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-19T20:00:00+08:00") }
-	cfg.BoundaryTarget = func(time.Time) Target { return TargetOff }
+	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetOff, true }
 	res := actResult(TargetOff, VerdictAct, "n1")
 	msg := actStep(cfg, rfc("2026-11-20T00:42:00+08:00"), res, quietLog())
 	if len(o.moved) != 0 {

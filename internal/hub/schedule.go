@@ -91,13 +91,14 @@ func (s *Server) startSchedule(ctx context.Context) (<-chan struct{}, error) {
 		RetentionDay: cfg.DecisionLogRetentionDays,
 		Deadline:     cfg.DeadlineWait.Std(),
 		Boundary:     windowBoundaries(loc, win),
+		HoldFile:     cfg.HoldFile,
 		ActWait:      cfg.DeadlineWait.Std(),
 	}
 	if cfg.Mode == rolecfg.ScheduleModeAct {
 		// act：注入真实的搬动提交与账本。账本与决策日志同目录，重启后仍能记得已发起的边界。
 		lc.Mover = scheduleMover{s: s, workName: cfg.WorkCluster, offName: cfg.OffCluster}
 		lc.Ledger = schedule.NewFiredLedger(scheduleLedgerPath(cfg.DecisionLog))
-		lc.BoundaryTarget = boundaryTargetOf
+		lc.BoundaryTarget = boundaryTargetOf(win)
 	}
 
 	done := make(chan struct{})
@@ -148,10 +149,19 @@ func windowBoundaries(loc *time.Location, win schedule.Window) func(time.Time) t
 	}
 }
 
-// boundaryTargetOf 给出某个边界的搬动方向：工作窗口开始（07:00）→ work，结束（20:00）→ off。
-func boundaryTargetOf(boundary time.Time) schedule.Target {
-	if boundary.Hour() == 7 {
-		return schedule.TargetWork
+// boundaryTargetOf 给出某个边界的搬动方向：工作窗口起点（配置值，非写死）→ work，
+// 终点 → off。边界必须是当天起点或终点之一；两者都不是（窗口被改、跨天）时
+// 第二个返回值为 false，调用方必须拒绝发起——方向不明时搬动等于猜。
+func boundaryTargetOf(win schedule.Window) func(boundary time.Time) (schedule.Target, bool) {
+	return func(boundary time.Time) (schedule.Target, bool) {
+		m := boundary.Hour()*60 + boundary.Minute()
+		switch m {
+		case win.StartMin:
+			return schedule.TargetWork, true
+		case win.EndMin:
+			return schedule.TargetOff, true
+		default:
+			return "", false
+		}
 	}
-	return schedule.TargetOff
 }

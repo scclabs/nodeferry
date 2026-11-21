@@ -102,13 +102,38 @@ func TestNearestPastBoundary(t *testing.T) {
 	}
 }
 
-// 边界方向：07:00 边界 → work；20:00 边界 → off。
+// 边界方向由窗口配置决定（不写死 7 点）：起点 → work，终点 → off，
+// 两者都不是的边界（窗口被改、跨天）方向不明，不得发起。
 func TestBoundaryTargetByBoundaryTime(t *testing.T) {
-	if boundaryTargetOf(rfc("2026-11-20T07:00:00+08:00")) != schedule.TargetWork {
-		t.Fatal("07:00 boundary must target work (mlops->maas)")
+	win, err := schedule.NewWindow("07:00", "20:00")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if boundaryTargetOf(rfc("2026-11-20T20:00:00+08:00")) != schedule.TargetOff {
-		t.Fatal("20:00 boundary must target off (maas->mlops)")
+	of := boundaryTargetOf(win)
+	if tgt, ok := of(rfc("2026-11-20T07:00:00+08:00")); !ok || tgt != schedule.TargetWork {
+		t.Fatalf("07:00 boundary -> %q,%v, want work (mlops->maas)", tgt, ok)
+	}
+	if tgt, ok := of(rfc("2026-11-20T20:00:00+08:00")); !ok || tgt != schedule.TargetOff {
+		t.Fatalf("20:00 boundary -> %q,%v, want off (maas->mlops)", tgt, ok)
+	}
+	if _, ok := of(rfc("2026-11-20T12:00:00+08:00")); ok {
+		t.Fatal("12:00 boundary is not a window edge, direction must be unknown")
+	}
+}
+
+// 窗口起点改成 06:00（配置项，不写死）：06:00 边界必须判为 work 方向，
+// 否则起点边界永远静默不发起（此前 boundaryTargetOf 写死 Hour()==7 的缺陷）。
+func TestBoundaryTargetNonDefaultWindowStart(t *testing.T) {
+	win, err := schedule.NewWindow("06:00", "20:00")
+	if err != nil {
+		t.Fatal(err)
+	}
+	of := boundaryTargetOf(win)
+	if tgt, ok := of(rfc("2026-11-20T06:00:00+08:00")); !ok || tgt != schedule.TargetWork {
+		t.Fatalf("06:00 boundary -> %q,%v, want work", tgt, ok)
+	}
+	if tgt, ok := of(rfc("2026-11-20T20:00:00+08:00")); !ok || tgt != schedule.TargetOff {
+		t.Fatalf("20:00 boundary -> %q,%v, want off", tgt, ok)
 	}
 }
 

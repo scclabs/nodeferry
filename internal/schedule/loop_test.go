@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -155,5 +156,59 @@ func TestLoopSurvivesDecisionLogWriteFailure(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("write failure stopped the loop: %v", err)
+	}
+}
+
+// hold 文件存在：每次评估结论为 held，act 模式下即使有漂移也不发起搬动。
+func TestLoopHeldWhenHoldFileExists(t *testing.T) {
+	cfg := loopCfg(t)
+	cfg.HoldFile = filepath.Join(t.TempDir(), "hold")
+	if err := os.WriteFile(cfg.HoldFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := &orderRec{fired: map[string]bool{}}
+	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-20T07:00:00+08:00") }
+	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetWork, true }
+	cfg.ActWait = 15 * time.Minute
+	cfg.Ledger = o
+	cfg.Mover = o
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true}, // 漂移
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Loop(ctx, cfg, src, fixedClock("2026-11-20T07:02:00+08:00"), quietLog()) }()
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	<-done
+	lines := readLines(t, cfg.DecisionLog)
+	if len(lines) == 0 || !strings.Contains(lines[0], `"verdict":"held"`) {
+		t.Fatalf("first line=%v, want held", lines)
+	}
+	if len(o.moved) != 0 {
+		t.Fatalf("held loop moved nodes: %v", o.moved)
+	}
+}
+
+// hold 文件删除后：下一次评估恢复（held 只在文件存在时生效）。
+func TestHoldFileExistsSemantics(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "hold")
+	if held, err := holdFileExists(""); held || err != nil {
+		t.Fatalf("empty path -> %v,%v, want false,nil", held, err)
+	}
+	if held, err := holdFileExists(p); held || err != nil {
+		t.Fatalf("missing file -> %v,%v, want false,nil", held, err)
+	}
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := holdFileExists(p); !held || err != nil {
+		t.Fatalf("existing file -> %v,%v, want true,nil", held, err)
+	}
+	// 目录也算"存在"：hold 是存在性开关，不校验类型（touch 出来的就是普通文件）。
+	if held, err := holdFileExists(dir); !held || err != nil {
+		t.Fatalf("directory -> %v,%v, want true,nil (existence is the switch)", held, err)
 	}
 }

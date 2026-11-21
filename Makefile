@@ -188,7 +188,7 @@ badges: verify-version ## rewrite the static README header badges from VERSION /
 .PHONY: ci
 # 启用仓库自带的提交信息钩子（.githooks/）；make ci 会自动执行。
 .PHONY: hooks
-hooks:
+hooks: ## enable the repo commit-msg hook (.githooks/); make ci runs this automatically
 	@git config core.hooksPath .githooks
 
 .PHONY: ci

@@ -130,11 +130,21 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 | `status [--batch ID]` | 在线视图与批次进度 |
 | `agent install / doctor / upgrade / uninstall` | 节点入网、体检、升级、卸载（经 SSH） |
 | `service status / logs` | 节点 agent 状态（`--node`），或本机 hub 日志 |
-| `hub init` / `hub dispatch` | 执行机部署；`dispatch` 为单台单动作排障，同样经过全部护栏 |
+| `hub init` / `hub dispatch` | 执行机部署；`dispatch` 为排障入口，可指定一台或多台节点与动作（`--action` / `--actions`），同样经过全部护栏 |
+| `completion <shell>` | 输出 shell 补全脚本（见下文） |
 | `config check` | 校验两侧配置 |
 | `version` | 打印版本 |
 
 `--report <file>` 输出机器可读的 JSON（schema `nodeferry.report/v1`）。低层命令（`ca init`、`config init`、`hub serve`）见 [runbook](docs/runbook.md)。
+
+**shell 补全**（可选）：
+
+```bash
+source <(nodeferry completion bash)                                 # 当前 shell 临时生效
+nodeferry completion bash > /etc/bash_completion.d/nodeferry        # 永久生效（需 bash-completion）
+```
+
+zsh、fish、PowerShell 同样支持，`nodeferry completion <shell> --help` 给出各自的安装方式。
 
 ## 风险操作
 
@@ -173,7 +183,7 @@ hub 侧护栏包括：窗口并发上限、源集群冷却期（默认 2 小时�
 
 | 文档 | 内容 |
 | --- | --- |
-| [runbook](docs/runbook.md) | 部署、入网、systemd、提交与观察、失败处理 |
+| [runbook](docs/runbook.md) | 部署、入网、systemd、提交与观察、定时调度（§4）、失败处理 |
 | [design](docs/design.md) | 分层、决策拍、护栏、不变量 |
 | [requirements](docs/requirements.md) | 前提条件与门禁判据 |
 | [compatibility](docs/compatibility.md) | 兼容范围与部署形态 |

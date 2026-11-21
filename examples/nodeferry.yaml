@@ -97,3 +97,24 @@ move:
   # 为什么默认不限：一次搬运可能跑十几分钟，客户端超时只会把"还在跑"误报成失败，
   # 而用户看到失败就会重跑——那才是真正的破坏。要看进度用 `nodeferry status`。
   timeout: 0
+
+# ——— 定时调度（可选，默认关闭）：工作时段内集群 A、其余时段集群 B ———
+# 说明与运维步骤见 docs/runbook.md §4（定时调度）。启用前先完成 observe 观察，再改为 act。
+
+schedule:
+  enabled: false                       # 总开关；false 时下面的必填项不校验
+  mode: observe                        # observe：只评估、写决策日志，不搬动；act：边界后发起搬动
+  timezone: Asia/Shanghai              # IANA 时区名
+  window:
+    start: "07:00"                     # 工作时段起点（HH:MM，左闭）；当前为暂用值，不写死
+    end: "20:00"                       # 工作时段终点（HH:MM，右开）；不支持跨午夜
+  calendar: ~/.nodeferry/schedule/calendar.tsv   # 节假日/调休；必须含 "# 覆盖至 YYYY-MM-DD"
+  nodes: ~/.nodeferry/schedule/nodes.txt         # 受控 GPU 节点清单，每行一个节点名
+  workCluster: cluster-a               # 工作时段的期望集群（必须在 clusters 中）
+  offCluster: cluster-b                # 其余时段的期望集群（必须在 clusters 中，且不同于 workCluster）
+  evaluateInterval: 60s                # 评估周期（至少 1s）
+  deadlineWait: 15m                    # 边界之后允许收敛的最长时长；超过即放弃本次，不补跑
+  protectLead: 15m                     # 边界之前多久开始拒绝新的人工批次
+  holdFile: ~/.nodeferry/schedule/hold # 文件存在即冻结：只评估，不搬动
+  decisionLog: ~/.nodeferry/schedule/decisions.jsonl   # 决策日志（JSON Lines，追加写）
+  decisionLogRetentionDays: 90         # 决策日志保留天数（至少 1）

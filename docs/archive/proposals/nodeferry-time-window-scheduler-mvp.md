@@ -1,6 +1,8 @@
 # MVP 初版框架方案：时间窗收敛调度
 
-> 状态：**设计草案（未实施、未定稿）**。本文件是讨论存档，不是规范；确认后的结论应回写到 `docs/requirements.md` 与 `docs/design.md`。
+> 状态：**已实施并归档**。现行规范见[时间窗调度契约](../../contracts/contract-schedule.md)与
+> [运行手册](../../runbook.md) §4。与草案的主要偏差：告警渠道（`notify_cmd`）未实现；
+> `busy` 拆分为 `waiting` / `deadline_miss`；边界保护期两侧都拦。本文件保留原始设计讨论，不再更新。
 
 ## 〇、背景与原始需求
 

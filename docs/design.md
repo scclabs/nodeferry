@@ -54,7 +54,7 @@ unix socket），并发、熔断、冷却、限速、批次锁都由它一侧说
 
 ```
 cli/        cobra 命令（hub/agent/move/status/ca/config/version）、参数覆盖、日志、退出码（唯一决定退出码的地方）
-hub/        唯一决策者与监听方：决策拍、批次编排、准入（并发/熔断/冷却/限速/批次锁）、两个契约面的服务端
+hub/        唯一决策者与监听方：决策拍、批次编排、准入（并发/熔断/冷却/限速/批次锁/边界保护期）、两个契约面的服务端、时间窗调度循环
 agent/      节点侧常驻：只出站拨号、ActionChannel 收动作、串行执行、结果先落本地账再回执
 agent/actions/ 六个动作的实现（facts/prep/cutover/join/verify/reset），agent 与排障入口共用同一份
 gate/       门禁判据：只读节点事实的纯函数（含版本区间），一处定义三处调用
@@ -64,6 +64,7 @@ cluster/    client-go（typed + dynamic）——唯一与 kube-apiserver 交互�
 identity/   证书签发与校验、machine-id 与准入名单
 wire/       protobuf 生成物与 protojson 编解码（两个契约面的消息都在这里）
 contract/   动作信封与节点事实的 Go 侧镜像（与 proto 由反射测试互锁）
+schedule/   时间窗调度的纯函数（期望/判定/截止/保护期）、评估循环、决策日志与已发起账本；不依赖 hub（hub 侧接线）
 rolecfg/    三个角色各自的配置（严格解析：未知键报错）+ 一次性收集全部错误
 setup/      从 kubeconfig 推导集群注册表（config init）：集群名/指纹/控制面列表全部由机器算
 registry/   集群注册表（集群身份的唯一来源）
@@ -233,7 +234,8 @@ nodeferry 的所有日志**统一落在 `~/.nodeferry/logs/`**，运维只看这
 1. **目标集群版本判据**：与目标集群 apiserver 的版本比较、kubelet 版本 skew（≤3 个小版本）与 kubeadm
    版本约束目前**没有**实现——旧方式是 SSH 读控制面 admin.conf 时顺带取到，该通路已删除。
    补法是让 hub 从目标集群 API 读版本再传进门禁（不能在客户端留一条"自己连过去读"的近路）。
-2. **协调器层（`ferryctl`）**：谁来决策"什么时候搬、搬哪几台"仍是人的事；批次清单是唯一入口格式，
-   人工、定时任务与协调器三种触发方共用同一套（批次清单格式见 [requirements.md](requirements.md) §I）。
+2. **协调器层（`ferryctl`）**：时间窗调度（[调度契约](contracts/contract-schedule.md)）已接管
+   "按昼夜周期收敛"这一类决策；更细的"什么时候搬、搬哪几台"仍是人的事，批次清单是唯一入口格式，
+   人工与协调器共用同一套（批次清单格式见 [requirements.md](requirements.md) §I）。
 3. **动作的可观测**：`status` 目前给动作状态与原因；跨批次的统计口径（成功率、窗口耗时分布）
    仍要看日志。

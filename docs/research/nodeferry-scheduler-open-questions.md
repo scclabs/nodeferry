@@ -1,6 +1,6 @@
 # 时间窗调度：待决策问题的代码现状与选项
 
-> 状态：**调研底稿**（非规范）。对应 [proposals/nodeferry-time-window-scheduler-mvp.md](../proposals/nodeferry-time-window-scheduler-mvp.md) §九。
+> 状态：**调研底稿**（非规范）。对应 [archive/proposals/nodeferry-time-window-scheduler-mvp.md](../archive/proposals/nodeferry-time-window-scheduler-mvp.md) §九（提案已实施，现行规范见[调度契约](../contracts/contract-schedule.md)）。
 > 结论落定后回写提案与 `requirements.md` / `design.md`。
 > 核对基线：`a303358`（v0.7.13）。下文的代码位置均指该提交。
 

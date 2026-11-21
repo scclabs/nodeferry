@@ -242,7 +242,7 @@ nodeferry move --from <目标集群> --to <源集群> --node <节点IP>
 
 hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workCluster`，其余时段在 `offCluster`。**默认关闭。**
 
-配置样例见 `examples/nodeferry.yaml` 末尾的 `schedule` 段。字段的权威定义在代码 `internal/rolecfg/schedule.go`；当前契约文档尚未收录该段。
+配置样例见 `examples/nodeferry.yaml` 末尾的 `schedule` 段。字段校验在 `internal/rolecfg/schedule.go`；行为契约见[时间窗调度契约](contracts/contract-schedule.md)。
 
 ### 4.1 准备
 

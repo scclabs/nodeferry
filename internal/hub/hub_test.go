@@ -631,6 +631,92 @@ func TestSubmitReadinessAndBatchRun(t *testing.T) {
 	_ = b2
 }
 
+// 调度边界保护（契约 §3.2 第 7 条）：schedule.enabled 且当前时刻落在某个窗口边界
+// 的保护期（前 protectLead 到后 deadlineWait）内时，人工批次整批拒绝——
+// 批次锁要留给定时任务。scheduler 自己的提交（isSchedulerCtx）不受此限。
+//
+// 断言用 skip 原因区分"被保护期拦下"与"走进了后续就绪核对"（节点未入网必然被
+// 就绪核对拒绝）：后者恰恰证明保护期未触发。这样不需要入网设施，三种时刻都确定性。
+//
+// schedule 配置经 mutate 在 New 之前注入（而不是启动后再改 f.srv.cfg）：
+// ServeListener 的 goroutine 会读 cfg.Schedule，启动后写它就是数据竞争。
+func TestSubmitBoundaryProtection(t *testing.T) {
+	protClock := time.Date(2026, 11, 17, 11, 50, 0, 0, time.UTC) // UTC 11:50 = 北京 19:50
+	f := newFixtureWith(t, func(cfg *rolecfg.Hub) {
+		// 以默认 schedule 为底补全启用所需项（日历/清单/日志都落在临时目录），
+		// 只改本测试关心的字段——默认 07:00–20:00、15m/15m 即测试要的窗口与保护期。
+		sdir := t.TempDir()
+		cal := filepath.Join(sdir, "calendar.tsv")
+		list := filepath.Join(sdir, "nodes.txt")
+		// 日历覆盖至须晚于 fixture 的固定时刻（2026-11-17，无需标记：周二按工作日算）；
+		// 清单放一台本测试不关心的机器名（observe 模式只评估，清单内容不影响提交面）。
+		os.WriteFile(cal, []byte("# 覆盖至 2026-12-31\n"), 0o600)
+		os.WriteFile(list, []byte("gpu-node-1\n"), 0o600)
+		s := rolecfg.DefaultSchedule()
+		s.Enabled = true
+		s.Mode = rolecfg.ScheduleModeObserve
+		s.Calendar, s.Nodes = cal, list
+		s.HoldFile = filepath.Join(sdir, "hold")
+		s.DecisionLog = filepath.Join(sdir, "decisions.jsonl")
+		s.WorkCluster = "cluster-a"
+		s.OffCluster = "cluster-b"
+		cfg.Schedule = s
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	submit := func(ctx context.Context) (*wire.SubmitResponse, error) {
+		return f.srv.Submit(ctx, &wire.SubmitRequest{
+			FromCluster: "cluster-a", ToCluster: "cluster-b", Nodes: []string{testName},
+			Actions:       []wire.Action{wire.Action_FACTS},
+			ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
+		})
+	}
+	protSkip := func(resp *wire.SubmitResponse) bool {
+		return strings.Contains(resp.GetSkipped()[0].GetReason(), "boundary protection")
+	}
+
+	// fixture 的 now 是 2026-11-17 10:00 UTC = 北京 18:00（窗口中段，不落保护期）：
+	// 不被保护期拦截（走到就绪核对）。
+	resp, err := submit(ctx)
+	if err != nil {
+		t.Fatalf("Submit must not fail with an RPC error: %v", err)
+	}
+	if len(resp.GetSkipped()) == 0 || protSkip(resp) {
+		t.Fatalf("mid-window submission hit boundary protection: %+v", resp)
+	}
+	if len(f.srv.batches.list()) != 0 {
+		t.Fatal("no batch may be registered by a rejected submission")
+	}
+
+	// 把时钟拨到保护期内：北京 19:50（20:00 边界前 15m 提前量）。窗口按配置时区
+	// 解释，fixture 的机器在 UTC 也无妨——boundaryProtect 用的是配置时区下的本地时刻。
+	// s.now 只被 Submit（同 goroutine）读，测试里替换无竞争。
+	f.srv.now = func() time.Time { return protClock }
+	resp, err = submit(ctx)
+	if err != nil {
+		t.Fatalf("protection must be a whole-batch rejection, not a RPC error: %v", err)
+	}
+	if resp.GetAccepted() != 0 || len(resp.GetSkipped()) != 1 || !protSkip(resp) {
+		t.Fatalf("protected submission = %+v, want accepted=0 and 1 protection skip", resp)
+	}
+	if resp.GetBatchId() != "" {
+		t.Fatal("protected submission must not produce a batch ID")
+	}
+	if len(f.srv.batches.list()) != 0 {
+		t.Fatal("protected submission must leave nothing in the batch registry")
+	}
+
+	// 调度器自己的提交：同一个保护期时刻，不受拦截（否则定时任务自我封锁）。
+	resp, err = submit(withScheduler(ctx))
+	if err != nil {
+		t.Fatalf("scheduler Submit must not fail with an RPC error: %v", err)
+	}
+	if len(resp.GetSkipped()) == 0 || protSkip(resp) {
+		t.Fatalf("scheduler submission inside protection hit boundary protection: %+v", resp)
+	}
+}
+
 func TestSubmitSocketPermissionsAndStaleDetection(t *testing.T) {
 	f := newFixture(t)
 	// 路径必须短：unix socket 的 sun_path 有长度上限（macOS 104 字节），

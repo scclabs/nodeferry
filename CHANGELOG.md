@@ -26,6 +26,8 @@
 
 - **时间窗调度的 act 模式**（`schedule.mode: act`）：每个边界（07:00 与 20:00）之后、`deadlineWait` 之内，若存在漂移节点则发起一批搬动——07:00 为 mlops→maas，20:00 为 maas→mlops。每个边界至多发起一次，重启后仍生效（账本 `decisionLog` 同目录的 `.fired`）；截止之后不补跑；批次被拒（如批次锁冲突）则边界视为已消耗，交给人工。搬动与人工 `move` 走同一套校验（冷却、批次锁、就绪核对），审计中以 `scheduler` 身份记录。
 
+- **调度边界保护期拦截人工批次**（`schedule.enabled: true` 即生效，含 observe）：窗口边界前 `protectLead` 到边界后 `deadlineWait` 之间，人工 `move` 整批拒绝（`skipped` 写明原因与重试时刻），批次锁留给定时任务；定时器自身的提交不受此限。时区/窗口配置非法时同样拒绝人工批次（fail closed）。
+
 ### Fixed
 
 - **调度循环在生产入口启动**：`schedule.enabled: true` 时，`hub serve` 的生产路径 `Run` 现在会启动评估循环（此前只接在测试路径上，线上循环不会运行）。启动失败时 hub 直接报错退出，不留半个 hub。

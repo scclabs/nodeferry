@@ -114,7 +114,7 @@ schedule:
   offCluster: cluster-b                # 其余时段的期望集群（必须在 clusters 中，且不同于 workCluster）
   evaluateInterval: 60s                # 评估周期（至少 1s）
   deadlineWait: 15m                    # 边界之后允许收敛的最长时长；超过即放弃本次，不补跑
-  protectLead: 15m                     # 边界之前多久开始拒绝新的人工批次
+  protectLead: 15m                     # 边界之前多久开始拒绝新的人工批次（边界之后拒绝到 deadlineWait 为止）
   holdFile: ~/.nodeferry/schedule/hold # 文件存在即冻结：只评估，不搬动
   decisionLog: ~/.nodeferry/schedule/decisions.jsonl   # 决策日志（JSON Lines，追加写）
   decisionLogRetentionDays: 90         # 决策日志保留天数（至少 1）

@@ -193,6 +193,17 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 	}
 	resp.FromCluster = fromCluster
 
+	// —— 调度边界保护：整批拒绝（契约 §3.2 第 7 条）——
+	//
+	// 放在就绪核对之前：保护期是"这一批根本不该开"的整批级判据，先答它
+	// 可以省掉保护窗口内每次重试的集群读取。scheduler 自己的提交不受此限
+	// （boundaryProtect 内部判 isSchedulerCtx）。
+	if reason := s.boundaryProtect(ctx); reason != "" {
+		resp.Skipped = []*wire.NodeSkip{{Reason: reason}}
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "schedule boundary protection; whole batch rejected (no action taken)")
+		return resp, nil
+	}
+
 	// —— 就绪核对：任一节点不通过即整批拒绝（契约 §3.2）——
 	//
 	// 为什么是"整批拒绝"而不是"能跑的先跑"：一次提交的退出码必须能回答"这次动了几台"。

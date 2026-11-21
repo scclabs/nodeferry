@@ -277,6 +277,9 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 - 07:00 边界只搬往 `workCluster`，20:00 边界只搬往 `offCluster`。
 - 超过 `deadlineWait` 不补跑。
 - 批次被拒（批次锁冲突、就绪核对不过）时，该边界视为已消耗，交给人工。
+- **边界保护期**：每个边界前后（前 `protectLead`、后 `deadlineWait`）人工 `move` 整批拒绝
+  （`skipped` 原因写明"boundary protection"与重试时刻），批次锁留给定时任务。观察
+  `status` 里上一批是否还在收敛后再动手。定时器自身的提交不受此限。
 - 搬运与人工 `move` 走同一套校验，审计中以 `scheduler` 身份记录。
 
 ### 4.3 上线步骤

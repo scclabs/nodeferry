@@ -58,7 +58,7 @@ func TestActStepMarksBeforeMove(t *testing.T) {
 	o := &orderRec{fired: map[string]bool{}}
 	cfg := actCfg(t, o)
 	res := actResult(TargetWork, VerdictAct, "n1", "n2")
-	msg := actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, quietLog())
+	msg := actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, &Entry{}, quietLog())
 	if len(o.calls) != 2 || o.calls[0] != "mark" || o.calls[1] != "move:work" {
 		t.Fatalf("calls=%v, want [mark move:work]", o.calls)
 	}
@@ -75,8 +75,8 @@ func TestActStepNoSecondMoveSameBoundary(t *testing.T) {
 	o := &orderRec{fired: map[string]bool{}}
 	cfg := actCfg(t, o)
 	res := actResult(TargetWork, VerdictAct, "n1")
-	actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, quietLog())
-	actStep(cfg, rfc("2026-11-20T07:03:00+08:00"), res, quietLog())
+	actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, &Entry{}, quietLog())
+	actStep(cfg, rfc("2026-11-20T07:03:00+08:00"), res, &Entry{}, quietLog())
 	if len(o.moved) != 1 {
 		t.Fatalf("move count=%d, want 1 across two evaluations of one boundary", len(o.moved))
 	}
@@ -87,8 +87,8 @@ func TestActStepRejectedMoveIsNotRetried(t *testing.T) {
 	o := &orderRec{fired: map[string]bool{}, moveErr: errors.New("another batch is running")}
 	cfg := actCfg(t, o)
 	res := actResult(TargetWork, VerdictAct, "n1")
-	actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, quietLog())
-	actStep(cfg, rfc("2026-11-20T07:04:00+08:00"), res, quietLog())
+	actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, &Entry{}, quietLog())
+	actStep(cfg, rfc("2026-11-20T07:04:00+08:00"), res, &Entry{}, quietLog())
 	if len(o.moved) != 1 {
 		t.Fatalf("retried after rejection: move count=%d", len(o.moved))
 	}
@@ -100,7 +100,7 @@ func TestActStepMisconfiguredDoesNotMove(t *testing.T) {
 	cfg := actCfg(t, o)
 	cfg.Ledger = nil
 	res := actResult(TargetWork, VerdictAct, "n1")
-	actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, quietLog())
+	actStep(cfg, rfc("2026-11-20T07:02:00+08:00"), res, &Entry{}, quietLog())
 	if len(o.moved) != 0 {
 		t.Fatal("moved with no ledger configured")
 	}
@@ -114,7 +114,7 @@ func TestActStepDoesNotCatchUpAfterWindow(t *testing.T) {
 	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-19T20:00:00+08:00") }
 	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetOff, true }
 	res := actResult(TargetOff, VerdictAct, "n1")
-	msg := actStep(cfg, rfc("2026-11-20T00:42:00+08:00"), res, quietLog())
+	msg := actStep(cfg, rfc("2026-11-20T00:42:00+08:00"), res, &Entry{}, quietLog())
 	if len(o.moved) != 0 {
 		t.Fatalf("caught up a closed window: moved=%v (%s)", o.moved, msg)
 	}

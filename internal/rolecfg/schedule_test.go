@@ -1,6 +1,7 @@
 package rolecfg_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -283,5 +284,69 @@ func TestScheduleModeValidation(t *testing.T) {
 		if err := h.Validate(); err != nil {
 			t.Errorf("mode %q should validate: %v", m, err)
 		}
+	}
+}
+
+// notifyCmd 的校验：启用时必须是绝对路径、普通文件、owner 有执行位。
+// 命令是 root 执行的，配置校验时就要把"不是能安全 exec 的东西"挡下来。
+func TestScheduleNotifyCmdValidation(t *testing.T) {
+	home(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "notify.sh")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noexec := filepath.Join(dir, "noexec.sh")
+	if err := os.WriteFile(noexec, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	base := func() rolecfg.Hub {
+		h := withClusters(t, validHub(t))
+		h.Schedule = enabledSchedule()
+		return h
+	}
+
+	// 合法：绝对路径 + 可执行文件。
+	h := base()
+	h.Schedule.NotifyCmd = exe
+	if err := h.Validate(); err != nil {
+		t.Fatalf("valid notifyCmd rejected: %v", err)
+	}
+
+	// 相对路径：拒绝（hub 以 root 运行，无 $PATH 查找）。
+	h = base()
+	h.Schedule.NotifyCmd = "notify.sh"
+	if err := h.Validate(); err == nil || !strings.Contains(err.Error(), "absolute path") {
+		t.Fatalf("relative notifyCmd accepted: %v", err)
+	}
+
+	// 无执行位：拒绝。
+	h = base()
+	h.Schedule.NotifyCmd = noexec
+	if err := h.Validate(); err == nil || !strings.Contains(err.Error(), "execute permission") {
+		t.Fatalf("non-executable notifyCmd accepted: %v", err)
+	}
+
+	// 目录：拒绝。
+	h = base()
+	h.Schedule.NotifyCmd = dir
+	if err := h.Validate(); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Fatalf("directory notifyCmd accepted: %v", err)
+	}
+
+	// 不存在：拒绝。
+	h = base()
+	h.Schedule.NotifyCmd = filepath.Join(dir, "missing.sh")
+	if err := h.Validate(); err == nil || !strings.Contains(err.Error(), "missing.sh") {
+		t.Fatalf("missing notifyCmd accepted: %v", err)
+	}
+
+	// 未启用时不校验（enabled: false 写了 notifyCmd 只是待命，不挡启动）。
+	h = base()
+	h.Schedule.Enabled = false
+	h.Schedule.NotifyCmd = "relative-while-disabled"
+	if err := h.Validate(); err != nil {
+		t.Fatalf("notifyCmd validated while disabled: %v", err)
 	}
 }

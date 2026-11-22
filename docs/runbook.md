@@ -322,11 +322,27 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 
 视图不完整时输出 `waiting`，不会谎报 `converged`。
 
-### 4.6 限制
+### 4.6 告警
+
+配置 `notifyCmd`（绝对路径的可执行文件）后，需要人处理的事件会告给这条命令：
+`guard_failed`（日历过期、配置错——调度停摆）、`deadline_miss`（本次收敛放弃）、
+`moved` / `move_failed`（act 发起的结果）。正常运行（`converged` / `waiting`）不告。
+
+命令收到的是一行 JSON（stdin），字段 `time` / `verdict` / `reason`：
+
+```json
+{"time":"2026-11-20T07:02:00+08:00","verdict":"guard_failed","reason":"guards failed: calendar does not cover this date"}
+```
+
+同一结论连续出现只告一次（verdict 翻转后才再告）；hub 重启会重新告一次。
+命令失败或超时（5 秒）只记 hub 日志，不影响调度。细节见[调度契约](contracts/contract-schedule.md) §6。
+
+### 4.7 限制
 
 - `window` 不支持跨午夜。
 - 调度只决定节点在哪个集群，**不检查节点上的业务负载**。
 - 日历需人工维护，过期即 `guard_failed`。
+- 告警是尽力而为：命令挂了只记日志，不会有第二次投递。
 
 ---
 

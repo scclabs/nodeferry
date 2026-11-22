@@ -2,6 +2,7 @@ package schedule
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,7 +168,7 @@ func TestLoopHeldWhenHoldFileExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := &orderRec{fired: map[string]bool{}}
-	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-20T07:00:00+08:00") }
+	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-19T07:00:00+08:00") }
 	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetWork, true }
 	cfg.ActWait = 15 * time.Minute
 	cfg.Ledger = o
@@ -178,7 +179,7 @@ func TestLoopHeldWhenHoldFileExists(t *testing.T) {
 	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Loop(ctx, cfg, src, fixedClock("2026-11-20T07:02:00+08:00"), quietLog()) }()
+	go func() { done <- Loop(ctx, cfg, src, fixedClock("2026-11-19T07:02:00+08:00"), quietLog()) }()
 	time.Sleep(25 * time.Millisecond)
 	cancel()
 	<-done
@@ -210,5 +211,112 @@ func TestHoldFileExistsSemantics(t *testing.T) {
 	// 目录也算"存在"：hold 是存在性开关，不校验类型（touch 出来的就是普通文件）。
 	if held, err := holdFileExists(dir); !held || err != nil {
 		t.Fatalf("directory -> %v,%v, want true,nil (existence is the switch)", held, err)
+	}
+}
+
+// fakeNotifier 记录收到的事件（线程安全：Notify 在循环 goroutine 里被调）。
+type fakeNotifier struct {
+	mu     sync.Mutex
+	events []Event
+}
+
+func (f *fakeNotifier) Notify(e Event) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, e)
+}
+
+func (f *fakeNotifier) snapshot() []Event {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Event(nil), f.events...)
+}
+
+// 循环告警 + 去重：guard_failed 在多个周期里只告一次；
+// 不告的结论（converged）不产生事件。
+func TestLoopNotifiesOncePerVerdict(t *testing.T) {
+	cfg := loopCfg(t)
+	// 日历过期制造 guard_failed：评估时刻晚于覆盖至（2026-12-31）。
+	cfg.Calendar = fakeCal{workdays: map[string]bool{}, coverUntil: at("2026-12-31 23:59")}
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+	src := &fakeSource{}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	// 时刻定在覆盖期之外：2027 年。
+	ts := time.Date(2027, 1, 5, 10, 0, 0, 0, mustLoc("Asia/Shanghai"))
+	go func() { done <- Loop(ctx, cfg, src, func() time.Time { return ts }, quietLog()) }()
+	time.Sleep(35 * time.Millisecond)
+	cancel()
+	<-done
+	events := nt.snapshot()
+	if len(events) == 0 {
+		t.Fatal("guard_failed never notified")
+	}
+	if len(events) > 1 {
+		t.Fatalf("guard_failed notified %d times over multiple ticks, want 1 (dedup)", len(events))
+	}
+	if events[0].Verdict != string(VerdictGuardFailed) {
+		t.Fatalf("event verdict = %q, want guard_failed", events[0].Verdict)
+	}
+}
+
+// act 发起被拒：move_failed 事件告出（边界已消耗，人工要接手）。
+func TestLoopNotifiesMoveFailed(t *testing.T) {
+	cfg := loopCfg(t)
+	o := &orderRec{fired: map[string]bool{}, moveErr: errors.New("another batch is running")}
+	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-19T07:00:00+08:00") }
+	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetWork, true }
+	cfg.ActWait = 15 * time.Minute
+	cfg.Ledger = o
+	cfg.Mover = o
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true}, // 漂移
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Loop(ctx, cfg, src, fixedClock("2026-11-19T07:02:00+08:00"), quietLog()) }()
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	<-done
+	events := nt.snapshot()
+	if len(events) == 0 || events[0].Verdict != string(VerdictMoveFailed) {
+		t.Fatalf("events = %+v, want one move_failed", events)
+	}
+	if !strings.Contains(events[0].Reason, "another batch is running") {
+		t.Fatalf("reason = %q, want the rejection cause inside", events[0].Reason)
+	}
+}
+
+// act 发起成功：moved 事件告出。
+func TestLoopNotifiesMoved(t *testing.T) {
+	cfg := loopCfg(t)
+	o := &orderRec{fired: map[string]bool{}}
+	cfg.Boundary = func(time.Time) time.Time { return rfc("2026-11-19T07:00:00+08:00") }
+	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetWork, true }
+	cfg.ActWait = 15 * time.Minute
+	cfg.Ledger = o
+	cfg.Mover = o
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true}, // 漂移
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Loop(ctx, cfg, src, fixedClock("2026-11-19T07:02:00+08:00"), quietLog()) }()
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	<-done
+	events := nt.snapshot()
+	if len(events) != 1 || events[0].Verdict != string(VerdictMoved) {
+		t.Fatalf("events = %+v, want exactly one moved", events)
+	}
+	if !strings.Contains(events[0].Reason, "n1") {
+		t.Fatalf("reason = %q, want the moved node inside", events[0].Reason)
 	}
 }

@@ -20,6 +20,9 @@ type Entry struct {
 	Rows    []Row   `json:"rows"`
 	// Act 记录 act 模式下这次评估的动作说明（发起、未发起的原因）。observe 下为空，不写出。
 	Act string `json:"act,omitempty"`
+	// Events 是本次评估产生的告警事件（moved / move_failed；评估级的在 NotifyFilter 里）。
+	// 与 Act 同源：文本给人读，事件给告警命令读。不落盘——告警是旁路，决策日志只记决策。
+	Events []Event `json:"-"`
 }
 
 // NewEntry 把一次评估结果转成日志条目。

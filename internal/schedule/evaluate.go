@@ -27,6 +27,9 @@ type Result struct {
 	Desired Target // 本次期望方向（窗口与日历决定）
 	Verdict Verdict
 	Rows    []Row
+	// Reason 是结论级别的原因说明：guard_failed 时是守卫错误本身
+	// （日历过期、时区非法……），告警据此可行动。其余结论为空。
+	Reason string
 }
 
 // Plan 是 Evaluate 的全部输入（纯数据，无 IO）。
@@ -72,6 +75,9 @@ func Evaluate(p Plan) Result {
 	}
 
 	res := Result{Desired: desired}
+	if guard != nil {
+		res.Reason = guard.Error()
+	}
 	drifted := false
 	incomplete := false
 	for _, name := range p.Nodes {

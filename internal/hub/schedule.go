@@ -99,6 +99,9 @@ func (s *Server) startSchedule(ctx context.Context) (<-chan struct{}, error) {
 		lc.Ledger = schedule.NewFiredLedger(scheduleLedgerPath(cfg.DecisionLog))
 		lc.BoundaryTarget = boundaryTargetOf(win)
 	}
+	// 告警两种模式都接：guard_failed / deadline_miss 与搬不搬动无关。
+	// notifyCmd 为空时 newCmdNotifier 返回 nil，循环不告警。
+	lc.Notifier = newCmdNotifier(cfg.NotifyCmd, s.log)
 
 	done := make(chan struct{})
 	go func() {

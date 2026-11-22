@@ -3,6 +3,8 @@ package rolecfg
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -70,6 +72,11 @@ type Schedule struct {
 	DecisionLog string `yaml:"decisionLog"`
 	// DecisionLogRetentionDays 是决策日志保留天数（研究底稿 §三：90 天，可配）。
 	DecisionLogRetentionDays int `yaml:"decisionLogRetentionDays"`
+
+	// NotifyCmd 是告警命令：hub 以 argv 形式 exec（不经 shell、无参数替换），
+	// 事件信息以一行 JSON 从 stdin 传入。空 = 不告警。
+	// 失败只记 hub 日志，不影响调度。同一事件连续出现只告警一次（状态翻转才再告）。
+	NotifyCmd string `yaml:"notifyCmd"`
 }
 
 // ScheduleWindow 是每日工作时段，HH:MM 形式，按 Schedule.Timezone 解释。
@@ -142,6 +149,20 @@ func (s Schedule) validate(h Hub) error {
 
 	if s.WorkCluster != "" && s.WorkCluster == s.OffCluster {
 		errs = append(errs, fmt.Errorf("schedule.workCluster and schedule.offCluster must differ (both are %q)", s.WorkCluster))
+	}
+
+	// 告警命令在启用时必须是"能被 root 安全 exec 的东西"：绝对路径、存在的普通文件、
+	// 至少 owner 有执行位。参数不在这里——命令是固定的，事件内容走 stdin 的 JSON。
+	if s.NotifyCmd != "" && s.Enabled {
+		if !filepath.IsAbs(s.NotifyCmd) {
+			errs = append(errs, fmt.Errorf("schedule.notifyCmd %q must be an absolute path (hub runs as root; no $PATH lookup)", s.NotifyCmd))
+		} else if info, err := os.Stat(s.NotifyCmd); err != nil {
+			errs = append(errs, fmt.Errorf("schedule.notifyCmd %q: %v", s.NotifyCmd, err))
+		} else if info.IsDir() {
+			errs = append(errs, fmt.Errorf("schedule.notifyCmd %q is a directory, not an executable", s.NotifyCmd))
+		} else if info.Mode().Perm()&0o100 == 0 {
+			errs = append(errs, fmt.Errorf("schedule.notifyCmd %q has no execute permission for the owner", s.NotifyCmd))
+		}
 	}
 
 	if s.Enabled {

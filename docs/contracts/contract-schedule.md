@@ -68,3 +68,22 @@
 | hold 文件 `holdFile` | 内容被忽略，存在即开关 | 存在 = 冻结（`held`）；删除即恢复 |
 
 写失败只记录到 hub 标准日志，不中止循环；下一个周期重试。
+
+## 6. 告警（`notifyCmd`）
+
+`schedule.notifyCmd` 是一条固定的外部命令（绝对路径、可执行文件，启用时配置校验把关）。
+hub 以 argv 形式 `exec` 它（不经 shell、无参数替换），事件以一行 JSON 从 stdin 传入：
+
+```json
+{"time":"2026-11-20T07:02:00+08:00","verdict":"guard_failed","reason":"guards failed: calendar does not cover this date"}
+```
+
+| 项 | 决定 |
+|---|---|
+| 告什么 | `guard_failed`（调度停摆，须修配置）、`deadline_miss`（本次收敛放弃）、`moved`、`move_failed`（act 发起的结果） |
+| 不告什么 | `converged` / `waiting` / `disabled` / `held`——它们是正常运行 |
+| 去重 | 同一 verdict 连续出现只告一次；verdict 翻转后才再告。去重状态不持久化：hub 重启会再告一次（多告比漏告安全） |
+| 失败语义 | 命令非零退出、超时（5s）都只记 hub 日志，不影响评估与搬动 |
+| 原因字段 | `reason` 必须可行动：守卫错误本身、被拒原因、发起的节点与方向 |
+
+告警在 `schedule.enabled: true` 时生效（含 observe——`guard_failed` 与搬不搬动无关）。

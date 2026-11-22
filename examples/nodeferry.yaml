@@ -118,3 +118,6 @@ schedule:
   holdFile: ~/.nodeferry/schedule/hold # 文件存在即冻结：只评估，不搬动
   decisionLog: ~/.nodeferry/schedule/decisions.jsonl   # 决策日志（JSON Lines，追加写）
   decisionLogRetentionDays: 90         # 决策日志保留天数（至少 1）
+  notifyCmd: ""                        # 告警命令（绝对路径、可执行；空 = 不告警）。
+                                        # hub 以 argv 形式 exec，事件为一行 JSON 从 stdin 传入；
+                                        # 同一结论连续出现只告一次，失败只记日志不影响调度

@@ -28,6 +28,8 @@
 
 - **调度边界保护期拦截人工批次**（`schedule.enabled: true` 即生效，含 observe）：窗口边界前 `protectLead` 到边界后 `deadlineWait` 之间，人工 `move` 整批拒绝（`skipped` 写明原因与重试时刻），批次锁留给定时任务；定时器自身的提交不受此限。时区/窗口配置非法时同样拒绝人工批次（fail closed）。
 
+- **调度告警 `notifyCmd`**：配置一条外部命令（绝对路径、可执行，启用时配置校验把关），`guard_failed` / `deadline_miss` / `moved` / `move_failed` 以一行 JSON（`time`/`verdict`/`reason`）从 stdin 告给它；同一结论连续出现只告一次。命令失败或超时（5 秒）只记 hub 日志，不影响评估与搬动。
+
 ### Fixed
 
 - **调度循环在生产入口启动**：`schedule.enabled: true` 时，`hub serve` 的生产路径 `Run` 现在会启动评估循环（此前只接在测试路径上，线上循环不会运行）。启动失败时 hub 直接报错退出，不留半个 hub。

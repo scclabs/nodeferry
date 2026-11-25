@@ -104,7 +104,7 @@ vm.panic_on_oom                        0
 | 前提 | 判据 | 说明 |
 | --- | --- | --- |
 | 源与目标集群的控制面都可用 | 源集群读 `Node`（冷却年龄、node 名 → IP）；目标集群写引导 token Secret、读/删同名 `Node`/`CiliumNode`/CSR | hub **不**主动探 `/readyz`：判据就是这些 API 调用成不成功（见下面"判据的边界"） |
-| 源节点上没有业务负载 | 源集群里调度到该节点的 Pod，排除 DaemonSet 与已结束的（hub 决策拍，`PodsOnNode`） | 有负载则**跳过**该台并列出 Pod；`move --allow-workloads` 可放行，定时调度不可放行；读不到即失败（不猜） |
+| 源节点上没有业务负载 | 源集群里调度到该节点的 Pod，排除 DaemonSet、静态 Pod 与已结束的（hub 决策拍，`PodsOnNode`） | 有负载则**跳过**该台并列出 Pod；`move --allow-workloads` 可放行，定时调度不可放行；读不到即失败（不猜） |
 | 执行机能读集群 | 用 kubeconfig 列出 `Node`、取控制面角色节点（`control-plane`／`master` 标签）的 `InternalIP` | `config init` 登记时的一次性动作，落 `~/.nodeferry/kubeconfig/<集群名>.conf`（0600） |
 | hub 能经 API 签发引导 token | 写 `bootstrap.kubernetes.io/token` Secret（`prep` 动作） | 不再需要"SSH 上控制面跑 `kubeadm token create`" |
 | 目标 apiserver 从节点可达 | 没有独立探测：靠 `join` 自己失败并留日志（`verify` 只探节点本机的 `127.0.0.1:6443/healthz`） | join 必然失败 |

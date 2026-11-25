@@ -47,6 +47,17 @@ func TestWorkloadPodsFiltersDaemonSetAndEnded(t *testing.T) {
 	}
 }
 
+func TestWorkloadPodsSkipsStaticMirrorPods(t *testing.T) {
+	// 真机形态：nginx-proxy-<节点> 是静态 Pod，owner 为 Node，并带镜像注解。
+	mirror := podNamed("kube-system", "nginx-proxy-cn-52", corev1.PodRunning, "Node")
+	mirror.Annotations = map[string]string{"kubernetes.io/config.mirror": "01ddcad2081043f3fb0e9cb2168b329f"}
+	web := podNamed("kueue-system", "kueue-controller-manager", corev1.PodRunning, "ReplicaSet")
+	got := workloadPods([]corev1.Pod{mirror, web})
+	if len(got) != 1 || got[0] != "kueue-system/kueue-controller-manager" {
+		t.Fatalf("static pod must not count as workload; got %v", got)
+	}
+}
+
 func TestWorkloadStopCases(t *testing.T) {
 	ctx := context.Background()
 	cutoverBatch := func(allow bool) *batch {

@@ -222,12 +222,26 @@ func workloadPods(pods []corev1.Pod) []string {
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
 		}
-		if ownedByDaemonSet(p) {
+		if ownedByDaemonSet(p) || isStaticPod(p) {
 			continue
 		}
 		out = append(out, p.Namespace+"/"+p.Name)
 	}
 	return out
+}
+
+// isStaticPod 报告 Pod 是否是节点上的静态 Pod（kubelet 从本地清单启动，镜像 Pod 的 owner 是 Node）。
+// 它们随节点的 kubelet 配置存在、搬走后由新集群的 kubelet 重建，不是业务负载（真机上的 nginx-proxy-<节点> 即如此）。
+func isStaticPod(p corev1.Pod) bool {
+	if _, ok := p.Annotations["kubernetes.io/config.mirror"]; ok {
+		return true
+	}
+	for _, ref := range p.OwnerReferences {
+		if ref.Kind == "Node" {
+			return true
+		}
+	}
+	return false
 }
 
 // ownedByDaemonSet 报告 Pod 是否由 DaemonSet 管理（DaemonSet 的 Pod 会随节点一起消失，不算负载）。

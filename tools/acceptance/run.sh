@@ -1365,9 +1365,21 @@ phase_p6_guards() {
 	[ -n "$_p6_back" ] || _p6_back=$_p6_n1
 
 	# 刚搬进 b 的机器：b 里那个 Node 是新的 → 冷却应当拦下再搬。
+	# nodes 与 move 同判（见下）必须趁冷却还在时做：force-cooling-passes 会把这台搬回 a，之后 b 里再没有"判否"的候选。
+	_p6_judged=0
 	if [ -n "$_p6_n1" ] && [ "$(hub_cluster_of "$_p6_n1")" = "$_p6_b" ]; then
 		run_step p6 cooldown-blocks 3 --want "cooldown" -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1"
 		run_step p6 nodes-says-not-movable 0 -- run_nf nodes --in "$_p6_b" --movable "$_p6_n1"
+		# nodes 与 move 同判：nodes --movable 判"否"的机器，move 必须拒绝（退 3）。
+		# 判"否"的候选行形如 "  cn-…  冷却中…"（真机核对过）。取不到候选 = 判据没有证据，记 FAIL，不假装过。
+		_p6_nm=$(run_nf nodes --in "$_p6_b" --movable 2>/dev/null | awk '/^  cn-/{print $1; exit}')
+		if [ -n "$_p6_nm" ]; then
+			run_step p6 nodes-vs-move-same-judgment 3 -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_nm"
+		else
+			printf 'p6\tnodes-vs-move-same-judgment\t3\t-\tFAIL\n' >>"$SUMMARY"
+			say "  [FAIL] p6/nodes-vs-move-same-judgment: $_p6_b has no candidate judged \"no\", no evidence to compare"
+		fi
+		_p6_judged=1
 		run_step p6 force-cooling-passes 0 -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1" --force-cooling
 		run_step p6 back-in-a 0 -- run_nf nodes --in "$_p6_a" "$_p6_n1"
 	else
@@ -1387,12 +1399,7 @@ phase_p6_guards() {
 	run_any p6 bad-cluster-name run_nf move --from "$_p6_a" --to no-such-cluster --node "$_p6_probe"
 	run_any p6 same-node-twice run_nf move --from "$_p6_a" --to "$_p6_b" --node "$_p6_probe" --node "$_p6_probe"
 	# 契约（contract-cli-errors.md）：move 的"整批被就绪核对拒绝"统一退 3；上面三条已逐条断言码。
-	# nodes 与 move 同判：nodes --movable 判"否"的机器，move 必须拒绝（退 3）。
-	# 判"否"的候选行形如 "  cn-…  冷却中…"（真机核对过）。取不到候选 = 判据没有证据，记 FAIL，不假装过。
-	_p6_nm=$(run_nf nodes --in "$_p6_b" --movable 2>/dev/null | awk '/^  cn-/{print $1; exit}')
-	if [ -n "$_p6_nm" ]; then
-		run_step p6 nodes-vs-move-same-judgment 3 -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_nm"
-	else
+	if [ "$_p6_judged" = 0 ]; then
 		printf 'p6\tnodes-vs-move-same-judgment\t3\t-\tFAIL\n' >>"$SUMMARY"
 		say "  [FAIL] p6/nodes-vs-move-same-judgment: $_p6_b has no candidate judged \"no\", no evidence to compare"
 	fi

@@ -1371,8 +1371,9 @@ phase_p6_guards() {
 		run_step p6 cooldown-blocks 3 --want "cooldown" -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_n1"
 		run_step p6 nodes-says-not-movable 0 -- run_nf nodes --in "$_p6_b" --movable "$_p6_n1"
 		# nodes 与 move 同判：nodes --movable 判"否"的机器，move 必须拒绝（退 3）。
-		# 判"否"的候选行形如 "  cn-…  冷却中…"（真机核对过）。取不到候选 = 判据没有证据，记 FAIL，不假装过。
-		_p6_nm=$(run_nf nodes --in "$_p6_b" --movable 2>/dev/null | awk '/^  cn-/{print $1; exit}')
+		# 点名查冷却中的那台：--movable 只列能搬的，判"否"的会以 "  cn-…  冷却中…" 行给出（真机核对过）。
+		# 取不到候选 = 判据没有证据，记 FAIL，不假装过。
+		_p6_nm=$(run_nf nodes --in "$_p6_b" --movable "$_p6_n1" 2>/dev/null | awk '/^  cn-/{print $1; exit}')
 		if [ -n "$_p6_nm" ]; then
 			run_step p6 nodes-vs-move-same-judgment 3 -- run_nf move --from "$_p6_b" --to "$_p6_a" --node "$_p6_nm"
 		else

@@ -15,7 +15,8 @@ func healthyEnv() nodefacts.Facts {
 		sysctl[kv.Key] = kv.Value
 	}
 	return nodefacts.Facts{
-		Hostname: "gpu-node-01",
+		Hostname:   "gpu-node-01",
+		DiskFreeMB: 40960,
 		// 版本类事实属于"前提"，健康节点必须有：读不到 kubelet 版本本身就是硬失败。
 		KubeletVersion:    "v1.36.4",
 		ContainerdVersion: "2.1.4",
@@ -98,6 +99,9 @@ func TestPreconditionsHardFailures(t *testing.T) {
 		{"upstream empty", func(f *nodefacts.Facts) { f.ProxyUpstreams = nil }, "upstream is empty"},
 		{"proxy image unreadable", func(f *nodefacts.Facts) { f.Env.ProxyImage = "" }, "cannot read image"},
 		{"missing kubelet config", func(f *nodefacts.Facts) { f.Env.KubeletConfig = false }, kubeletConfigPath},
+		{"root disk low", func(f *nodefacts.Facts) { f.DiskFreeMB = 2047 }, "below the required 2048 MB"},
+		{"root disk unreadable", func(f *nodefacts.Facts) { f.DiskFreeMB = -1 }, "cannot read free space"},
+		{"identities not empty", func(f *nodefacts.Facts) { f.IdentityStores = []string{"old-cluster"} }, "/etc/kubernetes-identities is not empty"},
 		{"kubelet cgroupDriver is not systemd", func(f *nodefacts.Facts) { f.Env.KubeletCgroupDriver = "cgroupfs" }, "cgroupDriver"},
 	}
 	for _, tc := range cases {

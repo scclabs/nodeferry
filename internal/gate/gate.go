@@ -23,6 +23,8 @@ const (
 	// 于是 5.4 会被误判通过——这里按 5.13 正确比较。
 	minKernelMajor = 5
 	minKernelMinor = 13
+	// minRootFreeMB 是根分区的最小空闲量（requirements §E：≥ 2048MB）。
+	minRootFreeMB = 2048
 	// kubeletConfigPath 是 kubespray 渲染的 kubelet 配置（不是 /var/lib/kubelet/config.yaml）。
 	kubeletConfigPath = "/etc/kubernetes/kubelet-config.yaml"
 	// containerdCertsDir 是 kubespray 的镜像加速目录，也是 containerd 的 config_path。
@@ -102,6 +104,16 @@ func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) 
 	}
 	if !env.HostResolvable {
 		a.failf("hostname %s cannot be resolved by getent hosts", dashIfEmpty(f.Hostname))
+	}
+	// 根分区余量与身份残留（requirements §E）：读不到就判不过，不猜。
+	switch {
+	case f.DiskFreeMB < 0:
+		a.failf("cannot read free space of / (df): cannot confirm at least %d MB is available", minRootFreeMB)
+	case f.DiskFreeMB < minRootFreeMB:
+		a.failf("root filesystem has %d MB free, below the required %d MB", f.DiskFreeMB, minRootFreeMB)
+	}
+	if len(f.IdentityStores) > 0 {
+		a.failf("/etc/kubernetes-identities is not empty (%s): it must be empty before the window opens", strings.Join(f.IdentityStores, ", "))
 	}
 	var badSysctl []string
 	for _, want := range expectedSysctl {

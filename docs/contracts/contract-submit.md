@@ -60,6 +60,7 @@
 | `actions` | 动作子序列，按给定顺序执行；**空 = 流水线默认 `prep` / `cutover` / `join` / `verify`** |
 | `concurrency` | 0 = 取 hub 配置默认；只改 B 段信号量宽度，不动 `prep` 的写入拍上限 |
 | `force_cooling` | 一次性放行被冷却拦下的节点；**只放宽冷却**，不绕过并发与熔断 |
+| `allow_workloads` | **默认关** = 源节点上仍有业务负载（调度到该节点、非 DaemonSet、未结束的 Pod）时**跳过**该台并列出 Pod。打开它 = 放行搬走（Pod 不会被驱逐，会随节点对象删除而失去节点）。定时调度不得设置它，hub 会整批拒绝 |
 | `keep_source_node` | **默认关** = 搬完就清源集群里这台机器的集群侧记录（`Node` / `CiliumNode` / CSR，见[动作契约](contract-actions.md) §2.3）。打开它 = 留着那些记录（审计痕迹、或马上要搬回去），并接受"搬回去前要手工删同名对象" |
 | `client_version` / `protocol_version` | 见 §2 |
 

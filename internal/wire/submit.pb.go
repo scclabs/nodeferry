@@ -67,6 +67,9 @@ type SubmitRequest struct {
 	//（只在对象被删时才清理）；清掉它，搬回去时才不会撞上"同名对象已存在"。
 	// 想留审计痕迹、或准备马上搬回去的人显式打开它，并接受"搬回去前要手动删同名对象"。
 	KeepSourceNode bool `protobuf:"varint,10,opt,name=keep_source_node,json=keepSourceNode,proto3" json:"keep_source_node,omitempty"`
+	// 允许搬走源集群上仍有业务负载（非 DaemonSet、未结束）的节点。默认不允许：有负载时该台跳过并列出 Pod。
+	// 定时调度不设此项，它遇到有负载的节点只跳过并告警。
+	AllowWorkloads bool `protobuf:"varint,11,opt,name=allow_workloads,json=allowWorkloads,proto3" json:"allow_workloads,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -167,6 +170,13 @@ func (x *SubmitRequest) GetProtocolVersion() string {
 func (x *SubmitRequest) GetKeepSourceNode() bool {
 	if x != nil {
 		return x.KeepSourceNode
+	}
+	return false
+}
+
+func (x *SubmitRequest) GetAllowWorkloads() bool {
+	if x != nil {
+		return x.AllowWorkloads
 	}
 	return false
 }
@@ -888,7 +898,7 @@ var File_nodeferry_v1_submit_proto protoreflect.FileDescriptor
 
 const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"\n" +
-	"\x19nodeferry/v1/submit.proto\x12\fnodeferry.v1\x1a\x18nodeferry/v1/agent.proto\x1a\x19nodeferry/v1/common.proto\"\xf5\x02\n" +
+	"\x19nodeferry/v1/submit.proto\x12\fnodeferry.v1\x1a\x18nodeferry/v1/agent.proto\x1a\x19nodeferry/v1/common.proto\"\x9e\x03\n" +
 	"\rSubmitRequest\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12!\n" +
 	"\ffrom_cluster\x18\x02 \x01(\tR\vfromCluster\x12\x1d\n" +
@@ -901,7 +911,8 @@ const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"\x0eclient_version\x18\b \x01(\tR\rclientVersion\x12)\n" +
 	"\x10protocol_version\x18\t \x01(\tR\x0fprotocolVersion\x12(\n" +
 	"\x10keep_source_node\x18\n" +
-	" \x01(\bR\x0ekeepSourceNode\"\xbd\x01\n" +
+	" \x01(\bR\x0ekeepSourceNode\x12'\n" +
+	"\x0fallow_workloads\x18\v \x01(\bR\x0eallowWorkloads\"\xbd\x01\n" +
 	"\x0eSubmitResponse\x12\x19\n" +
 	"\bbatch_id\x18\x01 \x01(\tR\abatchId\x12\x1a\n" +
 	"\baccepted\x18\x02 \x01(\x05R\baccepted\x120\n" +

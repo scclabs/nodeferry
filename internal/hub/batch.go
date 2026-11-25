@@ -238,6 +238,9 @@ type BatchSpec struct {
 	//（只在对象被删时才清理）。要留着它的人（例如想留一份"这台机器曾经在源集群里"的
 	// 审计痕迹，或准备马上搬回去）显式打开这个开关，并接受"搬回去时要先手工删同名对象"。
 	KeepSourceNode bool
+	// AllowWorkloads 为真时，源节点上仍有业务负载（非 DaemonSet、未结束的 Pod）也放行搬走（`--allow-workloads`）。
+	// 默认假：有负载的节点跳过并列出 Pod。定时调度永远不设它（见 submit.go 的拒绝）。
+	AllowWorkloads bool
 }
 
 // batches 是批次注册表（内存）。

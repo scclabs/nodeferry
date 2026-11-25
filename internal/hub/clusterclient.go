@@ -162,6 +162,20 @@ func (s *Server) cachedNodePruner(name string) (nodePruneClient, error) {
 	return cli, nil
 }
 
+// podReader 是"列出调度到某节点上的 Pod"的能力（业务负载判据）。
+type podReader interface {
+	PodsOnNode(ctx context.Context, nodeName string) ([]corev1.Pod, error)
+}
+
+// cachedSourcePods 是生产路径：同一份集群客户端缓存，收窄到"列 Pod"。同样必须先判错再返回。
+func (s *Server) cachedSourcePods(name string) (podReader, error) {
+	cli, err := s.clusters.client(s.cfg, name)
+	if err != nil {
+		return nil, err
+	}
+	return cli, nil
+}
+
 // cachedSourceNodes 是生产路径：按集群名从缓存里取客户端。
 //
 // 注意这里**必须显式判错再返回**，不能写成 `return s.clusters.client(...)`：

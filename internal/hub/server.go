@@ -99,6 +99,8 @@ type Server struct {
 	// sourceNodes 是"按集群名取读节点能力"的接缝：生产路径是缓存里的 cluster.Client，
 	// 测试可以替掉它（集群 API 没法在单测里真起来，而判据必须能测）。
 	sourceNodes func(cluster string) (nodeReader, error)
+	// sourcePods 是"按集群名取读 Pod 列表能力"的接缝（业务负载判据用；生产路径是缓存里的 cluster.Client）。
+	sourcePods func(cluster string) (podReader, error)
 	// tokenWriter 是"按集群名取签发/删除引导 token 能力"的接缝（同上：集群 API 在单测里
 	// 起不来，而"凭据怎么装进参数里"必须能测——它是窗口里唯一一份真凭据）。
 	tokenWriter func(cluster string) (clusterTokenWriter, error)
@@ -219,6 +221,7 @@ func New(opts Options) (*Server, error) {
 		startedAt:   opts.Now(),
 	}
 	srv.sourceNodes = srv.cachedSourceNodes
+	srv.sourcePods = srv.cachedSourcePods
 	srv.tokenWriter = srv.cachedTokenWriter
 	srv.nodePruner = srv.cachedNodePruner
 	srv.runtimeFetch = srv.fetchRuntimeConfig

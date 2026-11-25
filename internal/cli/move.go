@@ -41,6 +41,7 @@ func (a *App) newMoveCmd() *cobra.Command {
 		concurrency    int32
 		forceCooling   bool
 		keepSourceNode bool
+		allowWorkloads bool
 		detach         bool
 		reportFile     string
 		// nodes 由 Args 解析一次（那里是"校验参数"的位置），RunE 直接用解析结果。
@@ -71,6 +72,7 @@ Switches that change this run (the rest lives on the hub side, above all the gua
   --concurrency N     narrow the window (0 = the hub config value)
   --force-cooling     relax the cooldown for a planned window (not a bypass of the window or the circuit breaker)
   --keep-source-node  keep the old Node registration in the source cluster (cleared by default after the move)
+  --allow-workloads   move a node that still runs workload pods (default: skip it and list the pods; not drained)
   --detach            submit and return; follow it later with nodeferry status --batch <batch-id>
   --report <file|->   write the machine-readable result as JSON (- = stdout, progress then moves to stderr)
 
@@ -115,8 +117,8 @@ Examples:
 			return a.runMove(cmd.Context(), moveRequest{
 				nodes: nodes, from: strings.TrimSpace(from), to: strings.TrimSpace(to),
 				concurrency: concurrency, forceCooling: forceCooling, detach: detach,
-				keepSourceNode: keepSourceNode,
-				reportFile:     reportFile,
+				keepSourceNode: keepSourceNode, allowWorkloads: allowWorkloads,
+				reportFile: reportFile,
 			})
 		},
 	}
@@ -129,6 +131,8 @@ Examples:
 	f.BoolVar(&forceCooling, "force-cooling", false, "relax cooldown (does not bypass concurrency and the circuit breaker)")
 	f.BoolVar(&keepSourceNode, "keep-source-node", false,
 		"keep the old Node registration in the source cluster (cleared after the move by default; leaving it stalls that node's DaemonSet and mirror Pods)")
+	f.BoolVar(&allowWorkloads, "allow-workloads", false,
+		"move a node even if it still runs workload pods on the source cluster (default: skip such a node and list its pods)")
 	f.BoolVar(&detach, "detach", false, "return after submitting without following progress (view it with nodeferry status --batch <id>)")
 	f.StringVar(&reportFile, "report", "", "write the machine-readable result as JSON to this file; - writes to stdout (progress then goes to stderr)")
 	return cmd
@@ -142,6 +146,7 @@ type moveRequest struct {
 	concurrency    int32
 	forceCooling   bool
 	keepSourceNode bool
+	allowWorkloads bool
 	detach         bool
 	reportFile     string
 }
@@ -238,6 +243,7 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 		Concurrency:     req.concurrency,
 		ForceCooling:    req.forceCooling,
 		KeepSourceNode:  req.keepSourceNode,
+		AllowWorkloads:  req.allowWorkloads,
 		ClientVersion:   version.Version,
 		ProtocolVersion: version.CurrentProtocol().String(),
 	})

@@ -190,6 +190,7 @@ func (a *App) newHubDispatchCmd() *cobra.Command {
 		concurrency    int32
 		forceCooling   bool
 		keepSourceNode bool
+		allowWorkloads bool
 		wait           bool
 		waitTimeout    time.Duration
 	)
@@ -210,7 +211,7 @@ Exit codes: 0 accepted (with --wait, the batch must also succeed); 1 failure; 2 
 				from:         from,
 				to:           to,
 				concurrency:  concurrency,
-				forceCooling: forceCooling, keepSourceNode: keepSourceNode,
+				forceCooling: forceCooling, keepSourceNode: keepSourceNode, allowWorkloads: allowWorkloads,
 				wait:        wait,
 				waitTimeout: waitTimeout,
 			})
@@ -224,6 +225,7 @@ Exit codes: 0 accepted (with --wait, the batch must also succeed); 1 failure; 2 
 	cmd.Flags().StringVar(&to, "to", "", "target cluster name (short name from the registry) (required)")
 	cmd.Flags().Int32Var(&concurrency, "concurrency", 0, "window width (affects cutover only; 0 = use the hub config value, can only narrow)")
 	cmd.Flags().BoolVar(&forceCooling, "force-cooling", false, "one-time override to let through nodes blocked by cooldown (the measured age is recorded in the audit)")
+	cmd.Flags().BoolVar(&allowWorkloads, "allow-workloads", false, "move a node even if it still runs workload pods on the source cluster (default: skip it and list the pods)")
 	cmd.Flags().BoolVar(&keepSourceNode, "keep-source-node", false,
 		"keep the old Node registration in the source cluster (cleaned up after the move by default)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "stay in the foreground until the batch ends (polling Status), and print per-machine action progress")
@@ -241,6 +243,7 @@ type dispatchRequest struct {
 	concurrency    int32
 	forceCooling   bool
 	keepSourceNode bool
+	allowWorkloads bool
 	wait           bool
 	waitTimeout    time.Duration
 }
@@ -296,6 +299,7 @@ func (a *App) runHubDispatch(ctx context.Context, req dispatchRequest) error {
 		Concurrency:     req.concurrency,
 		ForceCooling:    req.forceCooling,
 		KeepSourceNode:  req.keepSourceNode,
+		AllowWorkloads:  req.allowWorkloads,
 		ClientVersion:   version.Version,
 		ProtocolVersion: version.CurrentProtocol().String(),
 	})

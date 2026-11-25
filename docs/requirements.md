@@ -95,8 +95,8 @@ vm.panic_on_oom                        0
 | --- | --- | --- |
 | 节点身份能定位到某套注册集群 | 比 CA 指纹（`openssl x509 -pubkey \| pkey -pubin -outform der \| sha256sum`）+ `kubelet.conf` 是否存在 | 判不了就**整台跳过**（不猜、也不碰它） |
 | 半成品身份（只有 CA 没有 `kubelet.conf`） | 不满足完整成员判据（见 `internal/contract/locate.go`） | 判为半成品：`prep → join → verify` 接着做完 |
-| 根分区余量 ≥ 2048MB | `df -Pm /` | **未实现**：采集已有（`nodefacts`），门禁尚未判据化，当前不拦截 |
-| `/etc/kubernetes-identities` 为空 | `ls /etc/kubernetes-identities` | **未实现**：采集已有，门禁尚未接线 |
+| 根分区余量 ≥ 2048MB | `df -Pm /`（`nodefacts` 采集，`gate.Check` 判） | 读不到或不足即**阻断**（决策拍与 agent 动手前复核都判） |
+| `/etc/kubernetes-identities` 为空 | `ls /etc/kubernetes-identities`（`nodefacts` 采集，`gate.Check` 判；目录不存在视为空） | 非空即**阻断** |
 | `/var/lib/kubelet/pki` 无旧客户端证书 | `ls /var/lib/kubelet/pki` | 由工具自身保证：`cutover` 摘除旧身份时直接删除 |
 
 ## F 集群侧前提与访问（硬门禁）
@@ -104,13 +104,14 @@ vm.panic_on_oom                        0
 | 前提 | 判据 | 说明 |
 | --- | --- | --- |
 | 源与目标集群的控制面都可用 | 源集群读 `Node`（冷却年龄、node 名 → IP）；目标集群写引导 token Secret、读/删同名 `Node`/`CiliumNode`/CSR | hub **不**主动探 `/readyz`：判据就是这些 API 调用成不成功（见下面"判据的边界"） |
+| 源节点上没有业务负载 | 源集群里调度到该节点的 Pod，排除 DaemonSet 与已结束的（hub 决策拍，`PodsOnNode`） | 有负载则**跳过**该台并列出 Pod；`move --allow-workloads` 可放行，定时调度不可放行；读不到即失败（不猜） |
 | 执行机能读集群 | 用 kubeconfig 列出 `Node`、取控制面角色节点（`control-plane`／`master` 标签）的 `InternalIP` | `config init` 登记时的一次性动作，落 `~/.nodeferry/kubeconfig/<集群名>.conf`（0600） |
 | hub 能经 API 签发引导 token | 写 `bootstrap.kubernetes.io/token` Secret（`prep` 动作） | 不再需要"SSH 上控制面跑 `kubeadm token create`" |
 | 目标 apiserver 从节点可达 | 没有独立探测：靠 `join` 自己失败并留日志（`verify` 只探节点本机的 `127.0.0.1:6443/healthz`） | join 必然失败 |
 | 节点能连到 hub | 节点到 `nodeferry.yaml` 的 `listen.address:port`（默认 27443）通 | agent 只出站；连不上就没有任何动作 |
 | hub 与 move 同机 | 提交面是本机 unix socket：`move`/`status` 与 hub 读同一份 `nodeferry.yaml`，地址只有一处 | 不做 TCP 转发，因此不存在"客户端在别的机器上"这种部署形态 |
 
-**判据的边界**：hub 不主动探集群健康——`/readyz` 没有调用点（`internal/cluster.ReadyZ` 已实现但未接线，
+**判据的边界**：hub 不主动探集群健康（源节点的业务负载是例外，见上表）——`/readyz` 没有调用点（`internal/cluster.ReadyZ` 已实现但未接线，
 见 §I）。每次搬运真正被判的是"这次要用到的那几个 API 调用成不成功"（源集群读 `Node`、目标集群写 token
 Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在线体现（不在线按跳过或整批拒绝处理）；提交面
 能不能连上由 `move` 自己退 4；目标 apiserver 从节点可达没有独立探测，靠 `join` 自己失败留日志。
@@ -176,6 +177,6 @@ Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在�
 3. **内核模块判据**只在人工核对清单里（加载模块会改内核状态，不进只读采集）。
 4. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
    批次清单（每行一个 IP/node 名，`#` 注释）是唯一入口格式，由 `move --nodes` 读取。
-5. **集群侧判据未接线**：`/readyz`（`internal/cluster.ReadyZ`）、节点上的非 DaemonSet 负载
-   （`PodsOnNode`）、`CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）三处实现都在，
-   但没有调用点——所以"源集群还有没有在跑的负载""地址块归谁"目前全靠人工核对（§F/§H 已按实际行为改写）。
+5. **集群侧判据部分未接线**：节点上的非 DaemonSet 负载（`PodsOnNode`）已接入决策拍（有负载默认跳过，`--allow-workloads` 放行）；
+   `/readyz`（`internal/cluster.ReadyZ`）与 `CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）
+   仍只有实现、没有调用点，"地址块归谁"目前靠人工核对（§F/§H 已按实际行为改写）。

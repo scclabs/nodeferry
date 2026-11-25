@@ -3,6 +3,9 @@ package hub
 import (
 	"context"
 	"fmt"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/gate"
@@ -46,6 +49,8 @@ type decision struct {
 	RanFacts bool
 	// drop 是被裁掉的动作（值给原因，供审计）。
 	drop map[contract.Action]string
+	// Workloads 是源节点上仍有业务负载、且因 allow_workloads 被放行的 Pod（`ns/name`），供审计。
+	Workloads []string
 }
 
 // dropped 报告某个动作是否被决策裁掉，并给出原因。
@@ -146,7 +151,93 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 		return d, &nodeStop{Outcome: outcomeSkipped, Action: blame, Reason: loc.Reason}
 	}
 	d.drop = dropForDecision(loc, actions)
+	// 四、业务负载。只有这一拍会把节点从源集群拿走（cutover 未被裁掉）时才判：
+	// 删除源 Node 对象后，节点上的 Pod 会随之失去节点，而工具不做 drain。
+	if loc.Path == contract.PathSource && containsAction(actions, contract.ActionCutover) {
+		if _, cut := d.dropped(contract.ActionCutover); !cut {
+			stop, busy := s.workloadStop(ctx, b, n, contract.ActionCutover)
+			d.Workloads = busy
+			if stop != nil {
+				return d, stop
+			}
+		}
+	}
 	return d, nil
+}
+
+// containsAction 报告动作序列里是否有某个动作。
+func containsAction(actions []contract.Action, want contract.Action) bool {
+	for _, a := range actions {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
+// workloadStop 判源节点上有没有会被搬走的业务负载。
+//
+// 判据：源集群里调度到该节点上的 Pod，排除 DaemonSet 管理的与已结束的（runbook §3 的口径）。
+// 有则默认跳过并列出前若干个 Pod；`allow_workloads` 放行时返回这些 Pod 供审计，但不拦截。
+// 读不到（取不到客户端、列 Pod 报错、节点名为空）一律失败关闭：不能因为"没查到"就当没有负载。
+func (s *Server) workloadStop(ctx context.Context, b *batch, n batchNode, blame contract.Action) (*nodeStop, []string) {
+	if n.Name == "" {
+		return &nodeStop{Outcome: outcomeFailed, Action: blame,
+			Reason: "cannot tell this machine's node name in the source cluster: workload check refused (fail closed)"}, nil
+	}
+	cli, err := s.sourcePods(b.spec.FromCluster)
+	if err != nil {
+		return &nodeStop{Outcome: outcomeFailed, Action: blame,
+			Reason: "cannot read workloads on the source node (fail closed): " + err.Error()}, nil
+	}
+	pods, err := cli.PodsOnNode(ctx, n.Name)
+	if err != nil {
+		return &nodeStop{Outcome: outcomeFailed, Action: blame,
+			Reason: "cannot read workloads on the source node (fail closed): " + err.Error()}, nil
+	}
+	busy := workloadPods(pods)
+	if len(busy) == 0 {
+		return nil, nil
+	}
+	if b.spec.AllowWorkloads {
+		return nil, busy
+	}
+	const show = 10
+	listed := busy
+	more := ""
+	if len(listed) > show {
+		listed = listed[:show]
+		more = fmt.Sprintf(" and %d more", len(busy)-show)
+	}
+	return &nodeStop{Outcome: outcomeSkipped, Action: blame,
+		Reason: fmt.Sprintf("node still runs %d workload pod(s) on the source cluster (not DaemonSet): %s%s; "+
+			"drain or move them first, or pass --allow-workloads to move the node anyway",
+			len(busy), strings.Join(listed, ", "), more)}, busy
+}
+
+// workloadPods 返回需要判为业务负载的 Pod（`ns/name`）：排除 DaemonSet 管理的与已结束的。
+func workloadPods(pods []corev1.Pod) []string {
+	var out []string
+	for _, p := range pods {
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if ownedByDaemonSet(p) {
+			continue
+		}
+		out = append(out, p.Namespace+"/"+p.Name)
+	}
+	return out
+}
+
+// ownedByDaemonSet 报告 Pod 是否由 DaemonSet 管理（DaemonSet 的 Pod 会随节点一起消失，不算负载）。
+func ownedByDaemonSet(p corev1.Pod) bool {
+	for _, ref := range p.OwnerReferences {
+		if ref.Kind == "DaemonSet" {
+			return true
+		}
+	}
+	return false
 }
 
 // firstWindowAction 是这批动作里第一个 B 段动作（决策拍要开窗口的那个）。
@@ -243,6 +334,7 @@ func (s *Server) auditDecision(b *batch, n batchNode, d *decision, actions []con
 		"effectiveActions", formatActions(d.effectiveActions(actions)),
 		"droppedCutover", dropped,
 		"droppedJoin", droppedJoin,
+		"allowedWorkloads", strings.Join(d.Workloads, ","),
 		"reason", d.Locate.Reason,
 	)
 }

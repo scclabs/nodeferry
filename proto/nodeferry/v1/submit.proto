@@ -69,6 +69,9 @@ message SubmitRequest {
   //（只在对象被删时才清理）；清掉它，搬回去时才不会撞上"同名对象已存在"。
   // 想留审计痕迹、或准备马上搬回去的人显式打开它，并接受"搬回去前要手动删同名对象"。
   bool keep_source_node = 10;
+  // 允许搬走源集群上仍有业务负载（非 DaemonSet、未结束）的节点。默认不允许：有负载时该台跳过并列出 Pod。
+  // 定时调度不设此项，它遇到有负载的节点只跳过并告警。
+  bool allow_workloads = 11;
 }
 
 message SubmitResponse {

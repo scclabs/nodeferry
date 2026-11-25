@@ -232,6 +232,11 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		return resp, nil
 	}
 
+	if req.GetAllowWorkloads() && isSchedulerCtx(ctx) {
+		resp.Skipped = []*wire.NodeSkip{{Reason: "the scheduler may not pass allow_workloads: a scheduled move skips nodes that still carry workloads"}}
+		s.auditSubmit(req, uid, addr, fromCluster, fromInferred, 0, resp.Skipped, "scheduler asked for allow_workloads; whole batch rejected (no action taken)")
+		return resp, nil
+	}
 	batchID := strings.TrimSpace(req.GetBatchId())
 	if batchID == "" {
 		batchID = newBatchID(s.now())
@@ -246,6 +251,7 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		ForceCooling: req.GetForceCooling(),
 		// 源集群旧登记默认清（见 nodeprune.go）：不清就只剩僵尸，还挂着该节点的 Pod。
 		KeepSourceNode: req.GetKeepSourceNode(),
+		AllowWorkloads: req.GetAllowWorkloads(),
 	}
 	b, err := s.batches.create(spec)
 	if err != nil {

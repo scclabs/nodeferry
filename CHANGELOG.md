@@ -30,6 +30,15 @@
 
 - **调度告警 `notifyCmd`**：配置一条外部命令（绝对路径、可执行，启用时配置校验把关），`guard_failed` / `deadline_miss` / `moved` / `move_failed` 以一行 JSON（`time`/`verdict`/`reason`）从 stdin 告给它；同一结论连续出现只告一次。命令失败或超时（5 秒）只记 hub 日志，不影响评估与搬动。
 
+### Changed
+
+- **搬运前检查源节点的业务负载**：源集群里调度到待搬节点上的 Pod（排除 DaemonSet 与已结束的）仍在时，该台**跳过**并列出 Pod，不再静默搬走（删除源 Node 对象后这些 Pod 会失去节点，工具不 drain）。
+  - 放行方式：`move --allow-workloads`（`hub dispatch` 同）。放行时实际放行的 Pod 记入审计。
+  - 定时调度不能放行：提交里带 `allow_workloads` 的定时搬动整批拒绝。
+  - 读不到源集群的 Pod 列表时按失败处理（失败关闭），不当作没有负载。
+- **门禁新增根分区与身份残留两条判据**：`/` 空闲不足 2048MB 或读不到，`/etc/kubernetes-identities` 非空，都判为阻断（决策拍与 agent 动手前复核同一份判据）。
+  - 测试节点实测（5 台）均远超阈值，且该目录不存在，本次变更不会拦下它们。
+
 ### Fixed
 
 - **调度循环在生产入口启动**：`schedule.enabled: true` 时，`hub serve` 的生产路径 `Run` 现在会启动评估循环（此前只接在测试路径上，线上循环不会运行）。启动失败时 hub 直接报错退出，不留半个 hub。

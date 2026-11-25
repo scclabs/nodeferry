@@ -1092,8 +1092,8 @@ install_and_enroll() {
 	run_step "$_ie_phase" version 0 -- "$NF" version
 	run_step "$_ie_phase" hub-init 0 -- hub_init
 	run_step "$_ie_phase" config-check-hub 0 -- run_nf config check --role hub
-	# 幂等复跑：内容一致时逐项回"已是最新（未改动）"，不重启在跑的 hub。
-	run_step "$_ie_phase" hub-init-idempotent 0 --want "已是最新" -- hub_init
+	# 幂等复跑：内容一致时逐项回"already latest, unchanged"，不重启在跑的 hub。
+	run_step "$_ie_phase" hub-init-idempotent 0 --want "already latest" -- hub_init
 	# 装机候选来自**两台集群的 API Node 列表**（每个集群各发现一次，合并去重）：
 	# 只看一台会把起始归属在另一台的机器漏在门外——那台机器 hub 就永远看不见。
 	_ie_cand=$RUN_DIR/$_ie_phase-candidates.txt

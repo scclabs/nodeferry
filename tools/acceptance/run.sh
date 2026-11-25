@@ -1300,9 +1300,17 @@ phase_p5_move() {
 			continue
 		fi
 		_p5_got=$(hub_cluster_of "$_p5_n")
+		# 带业务负载的节点按门禁跳过、留在源集群：这是预期结果，判 PASS（需状态里有负载跳过原因）。
+		_p5_skip=0
+		if [ "$_p5_got" = "$_p5_a" ] && run_nf status 2>&1 | grep -q "$_p5_n .*still runs .* workload pod"; then
+			_p5_skip=1
+		fi
 		if [ "$_p5_got" = "$_p5_b" ]; then
 			printf 'p5\tmembership-immediate-%s\t-\t-\tPASS\n' "$_p5_n" >>"$SUMMARY"
 			say "  [PASS] p5/membership follows to $_p5_b immediately: $_p5_n"
+		elif [ "$_p5_skip" = 1 ]; then
+			printf 'p5\tmembership-immediate-%s\t-\t-\tPASS\n' "$_p5_n" >>"$SUMMARY"
+			say "  [PASS] p5/membership stays on $_p5_a: $_p5_n was skipped by the workload gate (expected)"
 		else
 			printf 'p5\tmembership-immediate-%s\t-\t-\tFAIL\n' "$_p5_n" >>"$SUMMARY"
 			say "  [FAIL] p5/membership did not follow: $_p5_n is $_p5_got in the hub view (expected $_p5_b)"

@@ -49,7 +49,7 @@ type decision struct {
 	RanFacts bool
 	// drop 是被裁掉的动作（值给原因，供审计）。
 	drop map[contract.Action]string
-	// Workloads 是源节点上仍有业务负载、且因 allow_workloads 被放行的 Pod（`ns/name`），供审计。
+	// Workloads 是源节点上仍有业务负载的 Pod（`ns/name`）：放行时供审计，跳过时也在日志里列出。
 	Workloads []string
 	// Warnings 是风险告知（GPU 等）：不阻断，但必须进报告。
 	Warnings []string
@@ -371,7 +371,8 @@ func (s *Server) auditDecision(b *batch, n batchNode, d *decision, actions []con
 		"effectiveActions", formatActions(d.effectiveActions(actions)),
 		"droppedCutover", dropped,
 		"droppedJoin", droppedJoin,
-		"allowedWorkloads", strings.Join(d.Workloads, ","),
+		"workloads", strings.Join(d.Workloads, ","),
+		"allowWorkloads", b.spec.AllowWorkloads,
 		"reason", d.Locate.Reason,
 	)
 }

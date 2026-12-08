@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"strings"
 
 	"github.com/scclabs/nodeferry/internal/contract"
@@ -125,4 +126,33 @@ func batchIDOfActionID(actionID string) (string, bool) {
 		return "", false
 	}
 	return parts[0], true
+}
+
+// pruneOrphansAfterReconcile 在 agent 补报之后补删源集群里这台机器的旧登记。
+//
+// 为什么需要它（F-4）：正常路径 hub 在 cutover 成功后立刻删源集群 Node；但如果 hub
+// 在那一刻断连/崩溃，删除没发生，源集群留下孤儿。agent 重连补报"cutover 其实成功了"
+// 时，hub 必须把这条补删补上——否则搬回时 kubeadm join 会撞同名对象。
+//
+// 判据只认 cutover 成功：cutover 一旦成功，节点已经越过不可逆点，源集群登记只剩墓碑。
+// 重复补报是幂等的（Node 已不存在时 prune 直接返回）。
+func (s *Server) pruneOrphansAfterReconcile(ctx context.Context, machineID string, states []contract.ActionState) {
+	for _, st := range states {
+		if st.Action != contract.ActionCutover || st.State != contract.StateSucceeded {
+			continue
+		}
+		batchID, ok := batchIDOfActionID(st.ActionID)
+		if !ok {
+			continue
+		}
+		b, ok := s.batches.get(batchID)
+		if !ok {
+			continue
+		}
+		n, ok := b.nodeByMachineID(machineID)
+		if !ok {
+			continue
+		}
+		s.pruneSourceNodeAfterCutover(ctx, b, n)
+	}
 }

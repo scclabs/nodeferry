@@ -481,3 +481,15 @@ func (b *batch) snapshot() *wire.BatchStatus {
 	}
 	return out
 }
+
+// nodeByMachineID 在批次进度里找这台机器（补报对账后的补删要用它）。
+func (b *batch) nodeByMachineID(machineID string) (batchNode, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, p := range b.progress {
+		if p.node.MachineID == machineID {
+			return p.node, true
+		}
+	}
+	return batchNode{}, false
+}

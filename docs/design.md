@@ -150,7 +150,7 @@ registry/   集群注册表（集群身份的唯一来源）
 | `facts` / `prep` | 完全未动（`prep` 可能重启过 containerd） | 重新采事实、重新选路，从头再来 |
 | `cutover`（kubelet 未停之前） | 完全未动 | 重新选路，从头再来 |
 | `cutover`（kubelet 已停、旧身份未销毁） | 源集群里仍有这台机器的 `Node`，节点身份未动 | 重跑时从 cutover 继续，销毁身份并转向目标 |
-| `cutover` 成功、源集群 `Node` 删除失败 | 节点已是目标集群成员，只留源集群的残留对象 | 不影响本台结论；残留对象需人工清理（hub 日志有记录） |
+| `cutover` 成功、源集群 `Node` 删除失败 | 节点已是目标集群成员，只留源集群的残留对象 | 不影响本台结论；agent 重连补报 cutover 成功时 hub 会补删。hub 进程重启后批次不在内存时，残留对象仍需人工清理（hub 日志有记录） |
 | `cutover`（旧身份已销毁、代理未下发） | limbo（无身份、kubelet 已停） | 重跑时判为无源现场，`prep` 收敛代理后继续 `join` |
 | `join` | 只有 CA 没有 `kubelet.conf`（半成品） | 判为半成品，`prep → join → verify` 接着做完 |
 | `join`（已完成） | 已是目标集群的完整成员 | 只做验收（纯只读） |

@@ -112,6 +112,8 @@ type Server struct {
 	runtimeFetch runtimeFetchFunc
 	// gateFails 是门禁判据的接缝（同上；生产路径 = gate.Fails）。
 	gateFails gateFailsFunc
+	// targetVersion 是"读目标集群 apiserver 版本"的接缝（生产路径 = 缓存里的 cluster.Client）。
+	targetVersion targetVersionFunc
 
 	// batchMu / batchRunning 是批次锁（契约 contract-submit.md §3.2 第 6 条）。
 	// 用"锁 + 标志"而不是信号量：允许并行批次就等于允许两次迁移同时动机器。
@@ -226,6 +228,7 @@ func New(opts Options) (*Server, error) {
 	srv.nodePruner = srv.cachedNodePruner
 	srv.runtimeFetch = srv.fetchRuntimeConfig
 	srv.gateFails = gate.Fails
+	srv.targetVersion = srv.cachedTargetVersion
 	return srv, nil
 }
 

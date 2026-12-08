@@ -132,14 +132,20 @@ Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在�
 | containerd 版本读不到 | 只提示（版本串在部分发行版里格式不稳定，判不了就不判死） |
 | containerd < 2.0.0 | 阻断 |
 | 同 minor、patch 不同 | 提示（正常差异） |
+| 目标 apiserver 版本读不到 | 阻断（hub 失败关闭） |
+| 目标 apiserver 不在支持区间 1.34–1.36 | 阻断 |
+| 节点 kubelet 比目标 apiserver 新 | 阻断 |
+| 节点 kubelet 落后目标超过 3 个 minor | 阻断 |
+| 节点 kubeadm 旧于目标集群 | 阻断 |
+| 节点 kubeadm 版本读不到 | 阻断（join 需要它，判不了即失败） |
 
 "支持区间"只有一处定义（`internal/gate`），`nodeferry version` 直接复用它，
 `TestSupportedRangeMatchesDoc` 还会拿本文与 [compatibility.md](compatibility.md) 对账。
 
-**已知缺口**：与**目标集群 apiserver** 的版本比较、kubelet 版本的 skew 规则（≤3 个 minor）、
-以及"节点 kubeadm 旧于目标集群 kubeadm"这条约束**目前没有实现**——旧实现是 SSH 读控制面
-`admin.conf` 时顺带取到目标版本的，该通路已删除。补法是让 hub 从目标集群 API 读版本后
-传进门禁（不能在客户端留一条"自己连过去读"的近路）。
+**目标集群版本判据（已实现）**：hub 从目标集群 API 读 apiserver 版本，再传进门禁；
+判 kubelet 不得比 apiserver 新、最多落后 3 个 minor，节点 kubeadm 不得旧于目标集群，
+目标 apiserver 自身也必须落在支持区间内。读不到目标版本即失败关闭（不猜）。
+agent 侧本地复核拿不到目标版本（它没有集群 API），只记一条提示，不阻断。
 
 ## H GPU 计算节点（风险告知，不阻断）
 
@@ -172,11 +178,10 @@ Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在�
 
 ## I 已知缺口（不影响机制成立）
 
-1. **目标集群版本类判据**（§G 末条）：需要 hub 先读到目标 apiserver 版本。
-2. **GPU 风险未接进报告**（§H 末条）。
-3. **内核模块判据**只在人工核对清单里（加载模块会改内核状态，不进只读采集）。
-4. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
+1. **GPU 风险未接进报告**（§H 末条）。
+2. **内核模块判据**只在人工核对清单里（加载模块会改内核状态，不进只读采集）。
+3. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
    批次清单（每行一个 IP/node 名，`#` 注释）是唯一入口格式，由 `move --nodes` 读取。
-5. **集群侧判据部分未接线**：节点上的非 DaemonSet 负载（`PodsOnNode`）已接入决策拍（有负载默认跳过，`--allow-workloads` 放行）；
+4. **集群侧判据部分未接线**：节点上的非 DaemonSet 负载（`PodsOnNode`）已接入决策拍（有负载默认跳过，`--allow-workloads` 放行）；
    `/readyz`（`internal/cluster.ReadyZ`）与 `CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）
    仍只有实现、没有调用点，"地址块归谁"目前靠人工核对（§F/§H 已按实际行为改写）。

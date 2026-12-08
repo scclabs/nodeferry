@@ -14,10 +14,9 @@ import (
 // 支持区间、containerd 基线、以及"读不到版本就不放行"。搬到 gate 之后它与其他判据
 // 一样参与决策拍——不满足就不开窗口（contract-actions.md §2）。
 //
-// 没搬过来的那一半（与**目标集群** apiserver 的版本比较、kubelet skew、kubeadm 版本约束）
-// 需要目标控制面版本作为输入：旧实现是 SSH 到目标控制面读 admin.conf 时顺带取回来的，
-// 那条通路在 U5 已经不存在。**这是已知缺口**（见 dev-plan-by-boundary.md 的 U5 落进展）：
-// 补法是让 hub 从目标集群 API 读版本再传进来，而不是把 SSH 读法留着。
+// 目标集群那一半（与**目标集群** apiserver 的版本比较、kubelet skew、kubeadm 版本约束）
+// 需要目标控制面版本作为输入：hub 从目标集群 API 读 `ServerVersion` 再传进来，
+// 不再走 SSH 读 admin.conf 的旧通路。agent 侧本地复核拿不到目标版本时只记提示。
 //
 // 支持区间与 docs/compatibility.md 一致：kubespray v2.32.0 支持 1.34–1.36。
 // 改这里必须同步改文档——versions_test.go 会读文档的支持矩阵核对，锁住两者不许各说各话。
@@ -119,6 +118,55 @@ func (g *gate) checkVersions(f nodefacts.Facts) (notes []string) {
 	case !cd.atLeast(minContainerdMajor, 0):
 		g.failf("node containerd %s is below %d.0.0: target cluster 1.34+ requires the CRI RuntimeConfig RPC",
 			cd.Raw, minContainerdMajor)
+	}
+	return notes
+}
+
+// checkTargetSkew 判节点版本与目标集群 apiserver 版本的 skew（compatibility.md 的版本门禁规则）：
+//   - kubelet 不得比 apiserver 新，最多落后 3 个 minor；
+//   - 节点 kubeadm 不得比目标集群旧（kubeadm 的 KubernetesVersionCheck 会直接报错）；
+//   - 目标 apiserver 自身也必须落在声明支持的区间里。
+//
+// targetVersion 为空表示调用方拿不到目标版本（agent 侧本地复核没有集群 API），
+// 这时只记 note，不阻断——hub 侧读不到目标版本会自己判失败。
+func (g *gate) checkTargetSkew(f nodefacts.Facts, targetVersion string) (notes []string) {
+	if strings.TrimSpace(targetVersion) == "" {
+		notes = append(notes, "target cluster version is not available: kubelet/apiserver skew and kubeadm version checks were skipped")
+		return notes
+	}
+	tv, ok := parseVersion(targetVersion)
+	if !ok {
+		g.failf("cannot read target cluster apiserver version (%q): cannot confirm kubelet/apiserver skew or kubeadm version", targetVersion)
+		return notes
+	}
+	if !tv.inSupportedRange() {
+		g.failf("target cluster apiserver %s is not within the supported k8s range %s (see docs/compatibility.md)",
+			tv.Raw, supportedRangeText())
+	}
+
+	kv, ok := parseVersion(f.KubeletVersion)
+	if !ok {
+		// checkVersions 已经判过"读不到 kubelet 版本"，这里不重复报。
+		return notes
+	}
+	if kv.Major > tv.Major || (kv.Major == tv.Major && kv.Minor > tv.Minor) {
+		g.failf("node kubelet %s is newer than target apiserver %s: kubelet must not be newer than the apiserver",
+			kv.Raw, tv.Raw)
+	}
+	if tv.Major == kv.Major && tv.Minor-kv.Minor > 3 {
+		g.failf("node kubelet %s is more than 3 minors behind target apiserver %s",
+			kv.Raw, tv.Raw)
+	}
+
+	kadm, ok := parseVersion(f.Env.KubeadmVersion)
+	if !ok {
+		g.failf("cannot read node kubeadm version (%q): cannot confirm it is not older than target cluster %s",
+			f.Env.KubeadmVersion, tv.Raw)
+		return notes
+	}
+	if kadm.Major < tv.Major || (kadm.Major == tv.Major && kadm.Minor < tv.Minor) {
+		g.failf("node kubeadm %s is older than target cluster %s: kubeadm join will reject it",
+			kadm.Raw, tv.Raw)
 	}
 	return notes
 }

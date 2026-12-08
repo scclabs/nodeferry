@@ -189,3 +189,13 @@ func (s *Server) cachedSourceNodes(name string) (nodeReader, error) {
 	}
 	return cli, nil
 }
+
+// cachedTargetVersion 是生产路径：从缓存里的集群客户端读目标 apiserver 版本。
+// 读不到就返回错误，调用方（决策拍）失败关闭——版本门禁不能拿空值当通过。
+func (s *Server) cachedTargetVersion(name string) (string, error) {
+	cli, err := s.clusters.client(s.cfg, name)
+	if err != nil {
+		return "", err
+	}
+	return cli.ServerVersion()
+}

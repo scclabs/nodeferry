@@ -529,7 +529,7 @@ func stubTokenWriter(f *fixture) *fakeTokenWriter {
 // 门禁本身（20 多条形态判据）在 internal/gate 里有自己的测试；这一层要测的是
 // "门禁说有问题的机器不许往前"，那条用一个假的问题清单来测（见 decide_test.go）。
 func stubGatePasses(f *fixture) {
-	f.srv.gateFails = func(nodefacts.Facts, string) []string { return nil }
+	f.srv.gateFails = func(nodefacts.Facts, string, string) []string { return nil }
 }
 
 // stubRuntimeFetch 把"现取运行时配置"换成"控制面上没有 certs.d"这一种结果。

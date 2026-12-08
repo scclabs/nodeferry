@@ -11,7 +11,7 @@ import (
 // TestFailsOnHealthyNodeIsEmpty 锁住"通过时不返回任何东西"：agent 把空切片理解成"可以动手"，
 // 一旦这里返回了 notes 之类的非硬失败内容，agent 会拒绝一个本该执行的动作。
 func TestFailsOnHealthyNodeIsEmpty(t *testing.T) {
-	if fails := Fails(healthyEnv(), "192.0.2.21"); len(fails) != 0 {
+	if fails := Fails(healthyEnv(), "192.0.2.21", "v1.36.4"); len(fails) != 0 {
 		t.Fatalf("a node with all prerequisites should have no hard failures, got: %v", fails)
 	}
 }
@@ -25,10 +25,10 @@ func TestFailsMatchesCheckOnBareNode(t *testing.T) {
 	bare := nodefacts.Facts{DiskFreeMB: 40960, Env: nodefacts.EnvFacts{SwapOn: -1}}
 
 	var viaCheck []string
-	Check(bare, "", func(string, ...any) {}, func(format string, args ...any) {
+	Check(bare, "", "v1.36.4", func(string, ...any) {}, func(format string, args ...any) {
 		viaCheck = append(viaCheck, fmt.Sprintf(format, args...))
 	})
-	viaFails := Fails(bare, "")
+	viaFails := Fails(bare, "", "v1.36.4")
 
 	if len(viaFails) == 0 {
 		t.Fatal("bare metal must be judged a hard failure")

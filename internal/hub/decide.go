@@ -94,7 +94,11 @@ func needsDecision(actions []contract.Action) bool {
 //
 // 抽成函数值是为了能测**这一层**的判断："有问题就别往前"与"没问题就继续"是两件事，
 // 而门禁本身那 20 多条判据有自己的测试（internal/gate）。
-type gateFailsFunc func(nodefacts.Facts, string) []string
+type gateFailsFunc func(nodefacts.Facts, string, string) []string
+
+// targetVersionFunc 是"读目标集群 apiserver 版本"的接缝（生产路径 = cluster.Client.ServerVersion）。
+// 抽成函数值是为了在单测里不依赖真集群 API；版本判据本身在 internal/gate 里有测试。
+type targetVersionFunc func(cluster string) (string, error)
 
 // nodeStop 是"这台不往前走了"的结论：失败或跳过，以及**归因到哪个动作**。
 //
@@ -118,6 +122,12 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 	if err != nil {
 		return nil, &nodeStop{Outcome: outcomeFailed, Action: blame, Reason: err.Error()}
 	}
+	// 目标集群版本是版本门禁的输入：读不到就失败关闭（不猜）。
+	targetVersion, err := s.targetVersion(b.spec.ToCluster)
+	if err != nil {
+		return nil, &nodeStop{Outcome: outcomeFailed, Action: blame,
+			Reason: "cannot read target cluster apiserver version (fail closed): " + err.Error()}
+	}
 
 	// 一、采事实。即使动作序列里已经有 facts，也用这一拍的结果——同一个动作 ID，
 	// 节点侧会回放上一次的结果，因此"重复派发"在节点上不产生第二次采集。
@@ -137,7 +147,7 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 	if fromOK {
 		srcAPIHost = gate.HostOf(from.APIServer)
 	}
-	problems := s.gateFails(facts, srcAPIHost)
+	problems := s.gateFails(facts, srcAPIHost, targetVersion)
 	if len(problems) > 0 {
 		return nil, &nodeStop{Outcome: outcomeFailed, Action: blame,
 			Reason: "gate failed (shape drift; resolve manually and re-run): " + joinProblems(problems)}

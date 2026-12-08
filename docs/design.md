@@ -47,8 +47,8 @@ unix socket），并发、熔断、冷却、限速、批次锁都由它一侧说
 两套集群都是 `cluster-cidr=cluster-pool=10.244.0.0/13`、每节点掩码 24，绝大多数健康节点
 这两个值**并不相等**（整批节点都不等，例：某台控制面是 `10.244.0.0/24` vs `10.244.3.0/24`）。
 所以**正确的**验收判据只能是"Cilium 分配的块属于目标集群的 IPAM 池（掩码一致 + 落在池内）+ cilium-agent 就绪"，
-**不能**拿这两个字段做相等比较（会导致健康节点被判故障）。这条判据**尚未接线**：`verify` 只判节点本地的
-八项，`cluster.CiliumPool` / `PoolContains` 没有调用点（见 [requirements.md](requirements.md) §I）。
+**不能**拿这两个字段做相等比较（会导致健康节点被判故障）。这条判据**已接线**：`verify` 在节点本地八项
+通过之后，hub 再读目标集群的 `CiliumNode` 与 IPAM 池，逐块判掩码一致且落在池内；失败即验收失败。
 
 ## 3. 分层
 
@@ -139,7 +139,7 @@ registry/   集群注册表（集群身份的唯一来源）
   （凭空挑镜像会让 kubelet 在 join 那一刻联网拉取），本地没有该镜像时给出明确提示；
 - `join` 后节点 CA 指纹必须等于目标集群 CA；
 - 地址块"Cilium 的块落在目标集群 IPAM 池内（掩码一致 + 池内）且 cilium-agent 就绪"是**应有**的判据，
-  但它**尚未接线**（`verify` 不查 IPAM）；无论谁判，都**不**比较 `Node.spec.podCIDR` 与 `CiliumNode`
+  现在由 hub 在 `verify` 之后接线（`CiliumNode` + `CiliumPool` / `PoolContains`）；无论谁判，都**不**比较 `Node.spec.podCIDR` 与 `CiliumNode`
   的 IPAM（§2：两者不相等是正常现象）。
 
 失败模式与恢复：恢复只有两个动作，都由节点现状决定，不需要用户先判断自己卡在哪一步——
@@ -150,7 +150,7 @@ registry/   集群注册表（集群身份的唯一来源）
 | `facts` / `prep` | 完全未动（`prep` 可能重启过 containerd） | 重新采事实、重新选路，从头再来 |
 | `cutover`（kubelet 未停之前） | 完全未动 | 重新选路，从头再来 |
 | `cutover`（kubelet 已停、旧身份未销毁） | 源集群里仍有这台机器的 `Node`，节点身份未动 | 重跑时从 cutover 继续，销毁身份并转向目标 |
-| `cutover` 成功、源集群 `Node` 删除失败 | 节点已是目标集群成员，只留源集群的残留对象 | 不影响本台结论；残留对象需人工清理（hub 日志有记录） |
+| `cutover` 成功、源集群 `Node` 删除失败 | 节点已是目标集群成员，只留源集群的残留对象 | 不影响本台结论；agent 重连补报 cutover 成功时 hub 会补删。hub 进程重启后批次不在内存时，残留对象仍需人工清理（hub 日志有记录） |
 | `cutover`（旧身份已销毁、代理未下发） | limbo（无身份、kubelet 已停） | 重跑时判为无源现场，`prep` 收敛代理后继续 `join` |
 | `join` | 只有 CA 没有 `kubelet.conf`（半成品） | 判为半成品，`prep → join → verify` 接着做完 |
 | `join`（已完成） | 已是目标集群的完整成员 | 只做验收（纯只读） |
@@ -231,11 +231,8 @@ nodeferry 的所有日志**统一落在 `~/.nodeferry/logs/`**，运维只看这
 
 ## 7. 后续方向
 
-1. **目标集群版本判据**：与目标集群 apiserver 的版本比较、kubelet 版本 skew（≤3 个小版本）与 kubeadm
-   版本约束目前**没有**实现——旧方式是 SSH 读控制面 admin.conf 时顺带取到，该通路已删除。
-   补法是让 hub 从目标集群 API 读版本再传进门禁（不能在客户端留一条"自己连过去读"的近路）。
-2. **协调器层（`ferryctl`）**：时间窗调度（[调度契约](contracts/contract-schedule.md)）已接管
+1. **协调器层（`ferryctl`）**：时间窗调度（[调度契约](contracts/contract-schedule.md)）已接管
    "按昼夜周期收敛"这一类决策；更细的"什么时候搬、搬哪几台"仍是人的事，批次清单是唯一入口格式，
    人工与协调器共用同一套（批次清单格式见 [requirements.md](requirements.md) §I）。
-3. **动作的可观测**：`status` 目前给动作状态与原因；跨批次的统计口径（成功率、窗口耗时分布）
+2. **动作的可观测**：`status` 目前给动作状态与原因；跨批次的统计口径（成功率、窗口耗时分布）
    仍要看日志。

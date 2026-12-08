@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
@@ -200,5 +202,36 @@ func TestWindowClosesAtJoinNotAtVerify(t *testing.T) {
 	}
 	if got := agent.callCount(contract.ActionVerify); got != 1 {
 		t.Fatalf("verify should run once, got %d times", got)
+	}
+}
+
+// TestReconcilePrunesSourceOrphanAfterCutover：断连后 agent 补报"cutover 其实成功了"，
+// hub 必须补删源集群里这台机器的旧登记。否则搬回时 kubeadm join 会撞同名对象。
+func TestReconcilePrunesSourceOrphanAfterCutover(t *testing.T) {
+	f := newFixture(t)
+	b, err := f.srv.batches.create(BatchSpec{
+		ID: "b-rec-prune", FromCluster: "cluster-a", ToCluster: "cluster-b", Concurrency: 1,
+		Nodes: []batchNode{{Entry: testName, MachineID: testMachineID, Name: testName}},
+	})
+	if err != nil {
+		t.Fatalf("failed to create batch: %v", err)
+	}
+	pruner := &fakePruner{objs: map[string]*corev1.Node{
+		testName: pruneNodeObj(testName, testMachineID, true),
+	}}
+	f.srv.nodePruner = func(string) (nodePruneClient, error) { return pruner, nil }
+
+	actionID := contract.ActionID("b-rec-prune", contract.Node{Name: testName, MachineID: testMachineID}, contract.ActionCutover)
+	b.recordAction(f.srv.batches, TaskResult{
+		BatchID: "b-rec-prune", MachineID: testMachineID, Name: testName, Action: contract.ActionCutover,
+		State: contract.StateUnknown, Reason: "action stream broke while awaiting receipt", Started: f.now, Finished: f.now,
+	})
+	states := []contract.ActionState{
+		contract.NewActionState(actionID, contract.ActionCutover, f.now).Succeeded([]byte{}, f.now),
+	}
+	f.srv.batches.reconcile(testMachineID, states)
+	f.srv.pruneOrphansAfterReconcile(context.Background(), testMachineID, states)
+	if len(pruner.deleted) != 1 || pruner.deleted[0] != testName {
+		t.Fatalf("source cluster orphan must be deleted after a late cutover success, deleted=%v", pruner.deleted)
 	}
 }

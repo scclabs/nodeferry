@@ -14,9 +14,9 @@ import (
 //
 // 返回空切片表示本机复核通过；**不要**把它当"没有输出就是成功"的日志函数用：
 // 正式报告仍应走 Check 的 ok/fail，逐项可见。
-func Fails(f nodefacts.Facts, srcAPIHost string) []string {
+func Fails(f nodefacts.Facts, srcAPIHost, targetVersion string) []string {
 	var fails []string
-	Check(f, srcAPIHost, func(string, ...any) {}, func(format string, args ...any) {
+	Check(f, srcAPIHost, targetVersion, func(string, ...any) {}, func(format string, args ...any) {
 		fails = append(fails, fmt.Sprintf(format, args...))
 	})
 	return fails

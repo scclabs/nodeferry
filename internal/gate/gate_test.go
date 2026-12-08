@@ -42,6 +42,7 @@ func healthyEnv() nodefacts.Facts {
 			ProxyImageLocal:         "1",
 			KubeletConfig:           true,
 			KubeletClientCAFile:     "/etc/kubernetes/ssl/ca.crt",
+			KubeadmVersion:          "v1.36.4",
 			KubeletCgroupDriver:     "systemd",
 			ProtectKernelDefaults:   true,
 			PkiLayout:               kubesprayCertDir,
@@ -52,15 +53,15 @@ func healthyEnv() nodefacts.Facts {
 }
 
 // runGates 跑一遍门禁，返回 problems / notes / 打过的 ok 行数。
-func runGates(f nodefacts.Facts, srcHost string) (problems, notes []string, oks int) {
+func runGates(f nodefacts.Facts, srcHost, targetVersion string) (problems, notes []string, oks int) {
 	ok := func(string, ...any) { oks++ }
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	notes = Check(f, srcHost, ok, fail)
+	notes = Check(f, srcHost, targetVersion, ok, fail)
 	return problems, notes, oks
 }
 
 func TestPreconditionsHealthyNodePasses(t *testing.T) {
-	problems, notes, oks := runGates(healthyEnv(), "192.0.2.21")
+	problems, notes, oks := runGates(healthyEnv(), "192.0.2.21", "v1.36.4")
 	if len(problems) != 0 {
 		t.Fatalf("a healthy node should have no hard failures, got: %#v", problems)
 	}
@@ -108,7 +109,7 @@ func TestPreconditionsHardFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := healthyEnv()
 			tc.mutate(&f)
-			problems, _, _ := runGates(f, "192.0.2.21")
+			problems, _, _ := runGates(f, "192.0.2.21", "v1.36.4")
 			if len(problems) == 0 {
 				t.Fatalf("should have been blocked, but produced no hard failure")
 			}
@@ -141,7 +142,7 @@ func TestPreconditionsShapeDeviationsAreNotes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := healthyEnv()
 			tc.mutate(&f)
-			problems, notes, _ := runGates(f, "192.0.2.21")
+			problems, notes, _ := runGates(f, "192.0.2.21", "v1.36.4")
 			if len(problems) != 0 {
 				t.Fatalf("shape deviation must not block, got hard failures: %#v", problems)
 			}
@@ -157,7 +158,7 @@ func TestPreconditionsShapeDeviationsAreNotes(t *testing.T) {
 func TestPreconditionsClientCAFileMissingIsNote(t *testing.T) {
 	f := healthyEnv()
 	f.Env.KubeletClientCAFile = ""
-	problems, notes, _ := runGates(f, "")
+	problems, notes, _ := runGates(f, "", "v1.36.4")
 	if len(problems) != 0 {
 		t.Fatalf("missing clientCAFile must not block, got: %#v", problems)
 	}
@@ -223,7 +224,7 @@ func TestBareOSNodeIsRejectedWithFullList(t *testing.T) {
 	var problems []string
 	ok := func(string, ...any) {}
 	fail := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
-	_ = Check(f, "", ok, fail)
+	_ = Check(f, "", "v1.36.4", ok, fail)
 
 	for _, want := range []string{
 		"cgroup", "kernel", "swap", "nft", "kernel parameters", "hostname",

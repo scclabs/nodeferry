@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -123,7 +124,7 @@ func TestGateProblemsStopBeforeAnyWindow(t *testing.T) {
 	agent := newRecordingAgent()
 	f.connectAgent(t, ctx, agent)
 	// 门禁给出两条问题：这台机器的形态不合格，必须失败并说清问题，且不许开窗口。
-	f.srv.gateFails = func(nodefacts.Facts, string) []string {
+	f.srv.gateFails = func(nodefacts.Facts, string, string) []string {
 		return []string{"containerd on the node is not active", "missing /etc/cni/net.d"}
 	}
 	stubSourceCluster(f)
@@ -182,7 +183,7 @@ func TestReadOnlyBatchSkipsTheDecisionPass(t *testing.T) {
 	agent := newRecordingAgent()
 	f.connectAgent(t, ctx, agent)
 	// 门禁**故意**判不合格：只读批次不做决策拍，因此这道门禁根本不该被问到。
-	f.srv.gateFails = func(nodefacts.Facts, string) []string { return []string{"should not be asked"} }
+	f.srv.gateFails = func(nodefacts.Facts, string, string) []string { return []string{"should not be asked"} }
 
 	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
 		FromCluster: "cluster-a", ToCluster: "cluster-b",
@@ -281,4 +282,36 @@ func nodeFactsTargetMember() nodefacts.Facts {
 // Locate 的 PathAmbiguous（判不了就不许猜）。
 func nodeFactsAmbiguous() nodefacts.Facts {
 	return nodefacts.Facts{CAFingerprint: strings.Repeat("c", 64), KubeletConf: true}
+}
+
+// TestTargetVersionReadFailureStopsBeforeWindow：hub 读不到目标集群版本时失败关闭，
+// 不许开窗口。这是"取不到值 = 失败"的底线，不能拿空值当通过。
+func TestTargetVersionReadFailureStopsBeforeWindow(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := newRecordingAgent()
+	f.connectAgent(t, ctx, agent)
+	stubGatePasses(f)
+	stubSourceCluster(f)
+	f.srv.targetVersion = func(string) (string, error) {
+		return "", errors.New("apiserver version request failed")
+	}
+	agent.facts = nodeFactsTargetMember()
+
+	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_CUTOVER, wire.Action_JOIN},
+	})
+	if snap.GetState() != "failed" {
+		t.Fatalf("batch must fail when the target version cannot be read, got %q", snap.GetState())
+	}
+	n := snap.GetNodes()[0]
+	if !contains(n.GetReason(), "cannot read target cluster apiserver version") {
+		t.Fatalf("failure reason must name the target-version read failure: %q", n.GetReason())
+	}
+	if got := agent.callCount(contract.ActionCutover); got != 0 {
+		t.Fatalf("do not dispatch cutover when the target version cannot be read, got %d times", got)
+	}
 }

@@ -143,7 +143,7 @@ func Cutover(ctx context.Context, d Deps, args contract.CutoverArgs) (contract.C
 	if err != nil {
 		return contract.CutoverResult{}, fmt.Errorf("cutover local gate failed to collect node facts (no files changed): %w", err)
 	}
-	if fails := gate.Fails(facts, args.OldCP); len(fails) > 0 {
+	if fails := gate.Fails(facts, args.OldCP, ""); len(fails) > 0 {
 		// gate.Fails 只收硬失败（形态偏离的 notes 被丢弃），返回空切片即放行。
 		// 注意：这里刻意用返回结论的 Fails，而不是 CLI 那份逐行打印的 Check——
 		// 动作只需要一个"能不能动手"，不该把报告逻辑搬进节点。

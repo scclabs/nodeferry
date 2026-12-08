@@ -529,7 +529,7 @@ func stubTokenWriter(f *fixture) *fakeTokenWriter {
 // 门禁本身（20 多条形态判据）在 internal/gate 里有自己的测试；这一层要测的是
 // "门禁说有问题的机器不许往前"，那条用一个假的问题清单来测（见 decide_test.go）。
 func stubGatePasses(f *fixture) {
-	f.srv.gateFails = func(nodefacts.Facts, string) []string { return nil }
+	f.srv.gateFails = func(nodefacts.Facts, string, string) []string { return nil }
 }
 
 // stubRuntimeFetch 把"现取运行时配置"换成"控制面上没有 certs.d"这一种结果。
@@ -577,5 +577,63 @@ func TestBatchBreakerSkipsInsteadOfFailing(t *testing.T) {
 		if n.GetNode() == "node-c" && len(n.GetActions()) != 0 {
 			t.Fatalf("skipping must not create action records: %+v", n.GetActions())
 		}
+	}
+}
+
+// TestCiliumIPAMFailureMarksVerifyFailed：verify 动作本身通过之后，hub 还要判目标集群侧
+// 的 Cilium IPAM 归属。地址块不在目标池内时，验收必须失败，而不是报"全部成功"。
+func TestCiliumIPAMFailureMarksVerifyFailed(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := newRecordingAgent()
+	f.connectAgent(t, ctx, agent)
+	stubGatePasses(f)
+	stubSourceCluster(f)
+	agent.facts = nodeFactsTargetMember()
+	agent.verify = contract.VerifyResult{Checks: []contract.CheckResult{
+		{Name: "ca-fingerprint", OK: true, Detail: "matches"},
+	}}
+	f.srv.ciliumCheck = func(context.Context, string, string) []string {
+		return []string{"Cilium IPAM block 10.244.11.0/24 is not inside cluster pool 10.244.0.0/13"}
+	}
+
+	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_VERIFY},
+	})
+	if snap.GetState() != "failed" {
+		t.Fatalf("batch must fail when the Cilium IPAM check fails, got %q", snap.GetState())
+	}
+	n := snap.GetNodes()[0]
+	if !contains(n.GetReason(), "Cilium IPAM") {
+		t.Fatalf("failure reason must name the Cilium IPAM problem: %q", n.GetReason())
+	}
+}
+
+// TestGPUWarningAppearsInBatchReport：GPU 风险必须进报告，而不是只留在日志里。
+// 目标集群没有 GPU 供给方时，搬完节点会静默降级为无 GPU——这条警告要让读报告的人看见。
+func TestGPUWarningAppearsInBatchReport(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := newRecordingAgent()
+	f.connectAgent(t, ctx, agent)
+	stubGatePasses(f)
+	stubSourceCluster(f)
+	agent.facts = nodeFactsTargetMember()
+	f.srv.gpuWarnings = func(context.Context, string, nodefacts.Facts) []string {
+		return []string{"target cluster has no GPU provider: nvidia.com/gpu will not return after the move"}
+	}
+
+	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_CUTOVER, wire.Action_JOIN, wire.Action_VERIFY},
+	})
+	n := snap.GetNodes()[0]
+	if !contains(strings.Join(n.GetWarnings(), "; "), "no GPU provider") {
+		t.Fatalf("GPU warning must be in the batch report, got: %v", n.GetWarnings())
 	}
 }

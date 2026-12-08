@@ -62,7 +62,7 @@ func TestCheckVersionsBlocksOutOfRange(t *testing.T) {
 			f := healthyEnv()
 			f.KubeletVersion = tc.kubelet
 			f.ContainerdVersion = tc.contain
-			problems, _, _ := runGates(f, "192.0.2.21")
+			problems, _, _ := runGates(f, "192.0.2.21", "v1.36.4")
 			if !containsSub(problems, tc.wantSub) {
 				t.Fatalf("blocking message should contain %q, got: %#v", tc.wantSub, problems)
 			}
@@ -75,7 +75,7 @@ func TestCheckVersionsMissingContainerdIsOnlyANote(t *testing.T) {
 	// 与 kubelet 不同——后者是"这台机器能不能进这个集群"的前提，读不到就硬失败。
 	f := healthyEnv()
 	f.ContainerdVersion = ""
-	problems, notes, _ := runGates(f, "192.0.2.21")
+	problems, notes, _ := runGates(f, "192.0.2.21", "v1.36.4")
 	if len(problems) != 0 {
 		t.Fatalf("unreadable containerd version must not block, got: %#v", problems)
 	}
@@ -147,5 +147,62 @@ func TestSupportedRangeMatchesDoc(t *testing.T) {
 		if !rejected[m] {
 			t.Errorf("doc should list 1.%d as rejected (current code range %s)", m, supportedRangeText())
 		}
+	}
+}
+
+// TestTargetSkewBlocksMismatch 锁住"目标集群版本类判据"：这些是 hub 在开窗口前
+// 必须判死的条件，不是提示。目标版本由 hub 从目标集群 API 读，节点版本来自 facts。
+func TestTargetSkewBlocksMismatch(t *testing.T) {
+	cases := []struct {
+		name    string
+		target  string
+		kubelet string
+		kubeadm string
+		wantSub string
+	}{
+		{"target version malformed", "unknown", "v1.36.4", "v1.36.4", "cannot read target cluster apiserver version"},
+		{"target outside supported range", "v1.37.0", "v1.36.4", "v1.36.4", "target cluster apiserver"},
+		{"node kubelet newer than target", "v1.35.0", "v1.36.4", "v1.36.4", "newer than target apiserver"},
+		{"node kubelet more than 3 minors behind", "v1.36.4", "v1.32.0", "v1.36.4", "more than 3 minors behind"},
+		{"node kubeadm older than target", "v1.36.4", "v1.36.4", "v1.35.0", "older than target cluster"},
+		{"node kubeadm unreadable", "v1.36.4", "v1.36.4", "", "cannot read node kubeadm version"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := healthyEnv()
+			f.KubeletVersion = tc.kubelet
+			f.Env.KubeadmVersion = tc.kubeadm
+			problems, _, _ := runGates(f, "192.0.2.21", tc.target)
+			if !containsSub(problems, tc.wantSub) {
+				t.Fatalf("blocking message should contain %q, got: %#v", tc.wantSub, problems)
+			}
+		})
+	}
+}
+
+// TestTargetSkewHealthyPasses 锁住"版本匹配时不产生硬失败"。
+func TestTargetSkewHealthyPasses(t *testing.T) {
+	f := healthyEnv()
+	f.Env.KubeadmVersion = "v1.36.4"
+	problems, notes, _ := runGates(f, "192.0.2.21", "v1.36.4")
+	if len(problems) != 0 {
+		t.Fatalf("matching versions should have no hard failures, got: %#v", problems)
+	}
+	if containsSub(notes, "target cluster") {
+		t.Fatalf("matching versions should not produce a target-version note, got: %#v", notes)
+	}
+}
+
+// TestTargetVersionUnavailableIsNote：agent 侧本地复核拿不到目标版本（它没有集群 API），
+// 这时只记 note，不阻断；hub 侧读不到目标版本则自己判失败（见 hub 的 targetVersion 接缝）。
+func TestTargetVersionUnavailableIsNote(t *testing.T) {
+	f := healthyEnv()
+	f.Env.KubeadmVersion = "v1.36.4"
+	problems, notes, _ := runGates(f, "192.0.2.21", "")
+	if len(problems) != 0 {
+		t.Fatalf("unavailable target version must not block the agent-side recheck, got: %#v", problems)
+	}
+	if !containsSub(notes, "target cluster version") {
+		t.Fatalf("should notice that target-version checks were skipped, got: %#v", notes)
 	}
 }

@@ -44,6 +44,7 @@
 | `lastHeartbeat` | string | 最后一次心跳时刻（RFC3339）；从没心跳过则省略（**不印 1970**） |
 | `agentVersion` | string | 节点上报的 agent 版本 |
 | `address` | string | 连接的对端地址 `host:port` |
+| `warnings` | array | 风险告知（GPU 等）：不阻断搬运，但读报告的人必须看见；没有风险时省略 |
 
 ### 2.1 `actions[]`
 

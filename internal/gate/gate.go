@@ -75,8 +75,10 @@ func (g *gate) failf(format string, args ...any) {
 // ok/fail 是"判定的呈现方式"：CLI 逐行打印，agent 传一个空 ok、把 fail 收进错误里。
 // 判定与呈现分开，是为了让同一个结论在两处都不必重写一遍。
 // srcAPIHost 是节点当前所属集群的 apiserver 主机（取自注册表），可为空。
+// targetVersion 是目标集群 apiserver 的版本（如 v1.36.4）。hub 从目标集群 API 读；
+// agent 侧本地复核拿不到它，传空串时只记 note，不阻断。
 // 返回的 notes 是形态偏离（未验证形态）；problems 由 fail 收集，非空即应当拒绝执行。
-func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) []string {
+func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(string, ...any)) []string {
 	env := f.Env
 	var notes []string
 
@@ -93,6 +95,9 @@ func Check(f nodefacts.Facts, srcAPIHost string, ok, fail func(string, ...any)) 
 	// 版本类判据（节点 kubelet 的支持区间、containerd 基线）与内核同属"前提"，放在这一节：
 	// 它们的输入全在节点本地，不需要目标集群，因此**决策拍之前**就能判死。
 	notes = append(notes, a.checkVersions(f)...)
+	// 目标集群版本类判据：kubelet ↔ apiserver 的 skew 与 kubeadm 版本约束。
+	// targetVersion 为空时（agent 本地复核）只记 note；hub 侧读不到目标版本会自己判失败。
+	notes = append(notes, a.checkTargetSkew(f, targetVersion)...)
 	switch {
 	case env.SwapOn < 0:
 		a.failf("cannot read swap state (swapon is not on the node): cannot confirm swap is off")

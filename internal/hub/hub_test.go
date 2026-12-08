@@ -129,6 +129,10 @@ func newFixtureWith(t *testing.T, mutate func(*rolecfg.Hub)) *fixture {
 		t.Fatalf("failed to build hub: %v", err)
 	}
 	f := &fixture{t: t, srv: srv, ca: ca, caPEM: caPEM, tokensDir: filepath.Join(dir, "enroll-tokens"), now: now}
+	// 单测没有真集群 API：目标版本接缝给一个确定的、与夹具节点版本匹配的值。
+	// 需要测"读不到目标版本"的用例可以覆盖它。
+	f.srv.targetVersion = func(string) (string, error) { return "v1.36.4", nil }
+	f.srv.ciliumCheck = func(context.Context, string, string) []string { return nil }
 	f.lis = bufconn.Listen(1 << 20)
 	go func() { _ = srv.ServeListener(context.Background(), f.lis) }()
 	t.Cleanup(func() { _ = f.lis.Close() })

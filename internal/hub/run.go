@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,6 +132,9 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 	if needsDecision(actions) {
 		got, stop := s.decideNode(ctx, b, n, actions)
 		d = got
+		if d != nil && len(d.Warnings) > 0 {
+			b.setNodeWarnings(s.batches, n, d.Warnings)
+		}
 		if stop != nil {
 			s.auditDecision(b, n, d, actions)
 			switch {
@@ -214,6 +218,15 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 			Action:    a,
 			Args:      args,
 		})
+		// verify 的节点侧检查通过之后，还要判目标集群侧的 Cilium IPAM 归属：
+		// 节点本地八项只证明"它信的是目标集群"，不证明"它拿到的地址块属于目标池"。
+		// 这一步在 hub 侧做，因为节点没有集群 API；失败即验收失败。
+		if a == contract.ActionVerify && res.State == contract.StateSucceeded {
+			if problems := s.ciliumCheck(ctx, b.spec.ToCluster, n.Name); len(problems) > 0 {
+				res.State = contract.StateFailed
+				res.Reason = "acceptance did not pass: " + strings.Join(problems, "; ")
+			}
+		}
 		release()
 		b.recordAction(s.batches, res)
 		if res.State != contract.StateSucceeded {

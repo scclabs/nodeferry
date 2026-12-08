@@ -194,6 +194,8 @@ func (s *Server) ReportState(ctx context.Context, req *wire.ReportStateRequest) 
 	// 对账：把补报当成"这台机器自己动没动手"的权威，覆盖 hub 记的 unknown
 	//（断连时唯一能拿到的真相，见 reconcile.go）。
 	updated, mismatched, orphan := s.batches.reconcile(certID, states)
+	// 断连补删：补报里若 cutover 成功而源集群登记还在，补上正常路径漏掉的删除。
+	s.pruneOrphansAfterReconcile(ctx, certID, states)
 	if mismatched > 0 {
 		// 两侧都是终态而不一致：以节点为准，但这是一条必须被看到的线索
 		//（重放、或是两侧对动作归属的理解不同）。

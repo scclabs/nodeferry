@@ -24,6 +24,8 @@
 
 - **目标集群版本门禁**：hub 从目标集群 API 读 apiserver 版本，判 kubelet 不得比 apiserver 新、最多落后 3 个 minor，节点 kubeadm 不得旧于目标集群，目标 apiserver 自身也必须落在支持区间内。读不到目标版本即失败关闭；agent 侧本地复核拿不到目标版本时只记提示。
 
+- **Cilium IPAM 验收**：`verify` 的节点本地八项通过之后，hub 读目标集群的 `CiliumNode` 与 IPAM 池，逐块判掩码一致且落在池内；`CiliumNode` 缺失、地址块读不到或不在池内都判验收失败。
+
 ## [0.8.0] - 2026-11-25
 
 ### Added

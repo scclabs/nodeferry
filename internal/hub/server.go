@@ -114,6 +114,8 @@ type Server struct {
 	gateFails gateFailsFunc
 	// targetVersion 是"读目标集群 apiserver 版本"的接缝（生产路径 = 缓存里的 cluster.Client）。
 	targetVersion targetVersionFunc
+	// ciliumCheck 是"判目标集群侧 Cilium IPAM 归属"的接缝（生产路径 = 缓存里的 cluster.Client）。
+	ciliumCheck ciliumCheckFunc
 
 	// batchMu / batchRunning 是批次锁（契约 contract-submit.md §3.2 第 6 条）。
 	// 用"锁 + 标志"而不是信号量：允许并行批次就等于允许两次迁移同时动机器。
@@ -229,6 +231,7 @@ func New(opts Options) (*Server, error) {
 	srv.runtimeFetch = srv.fetchRuntimeConfig
 	srv.gateFails = gate.Fails
 	srv.targetVersion = srv.cachedTargetVersion
+	srv.ciliumCheck = srv.cachedCiliumCheck
 	return srv, nil
 }
 

@@ -579,3 +579,35 @@ func TestBatchBreakerSkipsInsteadOfFailing(t *testing.T) {
 		}
 	}
 }
+
+// TestCiliumIPAMFailureMarksVerifyFailed：verify 动作本身通过之后，hub 还要判目标集群侧
+// 的 Cilium IPAM 归属。地址块不在目标池内时，验收必须失败，而不是报"全部成功"。
+func TestCiliumIPAMFailureMarksVerifyFailed(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := newRecordingAgent()
+	f.connectAgent(t, ctx, agent)
+	stubGatePasses(f)
+	stubSourceCluster(f)
+	agent.facts = nodeFactsTargetMember()
+	agent.verify = contract.VerifyResult{Checks: []contract.CheckResult{
+		{Name: "ca-fingerprint", OK: true, Detail: "matches"},
+	}}
+	f.srv.ciliumCheck = func(context.Context, string, string) []string {
+		return []string{"Cilium IPAM block 10.244.11.0/24 is not inside cluster pool 10.244.0.0/13"}
+	}
+
+	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_VERIFY},
+	})
+	if snap.GetState() != "failed" {
+		t.Fatalf("batch must fail when the Cilium IPAM check fails, got %q", snap.GetState())
+	}
+	n := snap.GetNodes()[0]
+	if !contains(n.GetReason(), "Cilium IPAM") {
+		t.Fatalf("failure reason must name the Cilium IPAM problem: %q", n.GetReason())
+	}
+}

@@ -100,6 +100,10 @@ type gateFailsFunc func(nodefacts.Facts, string, string) []string
 // 抽成函数值是为了在单测里不依赖真集群 API；版本判据本身在 internal/gate 里有测试。
 type targetVersionFunc func(cluster string) (string, error)
 
+// ciliumCheckFunc 是"判目标集群侧 Cilium IPAM 归属"的接缝（生产路径 = 缓存里的 cluster.Client）。
+// 它返回问题清单；空 = 通过。抽成函数值是为了在单测里不依赖真集群 API。
+type ciliumCheckFunc func(ctx context.Context, cluster, nodeName string) []string
+
 // nodeStop 是"这台不往前走了"的结论：失败或跳过，以及**归因到哪个动作**。
 //
 // Recorded 表示这次不通过已经作为一条动作记录进了进度（例如 facts 自己失败了），

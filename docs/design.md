@@ -47,8 +47,8 @@ unix socket），并发、熔断、冷却、限速、批次锁都由它一侧说
 两套集群都是 `cluster-cidr=cluster-pool=10.244.0.0/13`、每节点掩码 24，绝大多数健康节点
 这两个值**并不相等**（整批节点都不等，例：某台控制面是 `10.244.0.0/24` vs `10.244.3.0/24`）。
 所以**正确的**验收判据只能是"Cilium 分配的块属于目标集群的 IPAM 池（掩码一致 + 落在池内）+ cilium-agent 就绪"，
-**不能**拿这两个字段做相等比较（会导致健康节点被判故障）。这条判据**尚未接线**：`verify` 只判节点本地的
-八项，`cluster.CiliumPool` / `PoolContains` 没有调用点（见 [requirements.md](requirements.md) §I）。
+**不能**拿这两个字段做相等比较（会导致健康节点被判故障）。这条判据**已接线**：`verify` 在节点本地八项
+通过之后，hub 再读目标集群的 `CiliumNode` 与 IPAM 池，逐块判掩码一致且落在池内；失败即验收失败。
 
 ## 3. 分层
 
@@ -139,7 +139,7 @@ registry/   集群注册表（集群身份的唯一来源）
   （凭空挑镜像会让 kubelet 在 join 那一刻联网拉取），本地没有该镜像时给出明确提示；
 - `join` 后节点 CA 指纹必须等于目标集群 CA；
 - 地址块"Cilium 的块落在目标集群 IPAM 池内（掩码一致 + 池内）且 cilium-agent 就绪"是**应有**的判据，
-  但它**尚未接线**（`verify` 不查 IPAM）；无论谁判，都**不**比较 `Node.spec.podCIDR` 与 `CiliumNode`
+  现在由 hub 在 `verify` 之后接线（`CiliumNode` + `CiliumPool` / `PoolContains`）；无论谁判，都**不**比较 `Node.spec.podCIDR` 与 `CiliumNode`
   的 IPAM（§2：两者不相等是正常现象）。
 
 失败模式与恢复：恢复只有两个动作，都由节点现状决定，不需要用户先判断自己卡在哪一步——

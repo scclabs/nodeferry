@@ -183,5 +183,5 @@ agent 侧本地复核拿不到目标版本（它没有集群 API），只记一�
 3. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
    批次清单（每行一个 IP/node 名，`#` 注释）是唯一入口格式，由 `move --nodes` 读取。
 4. **集群侧判据部分未接线**：节点上的非 DaemonSet 负载（`PodsOnNode`）已接入决策拍（有负载默认跳过，`--allow-workloads` 放行）；
-   `/readyz`（`internal/cluster.ReadyZ`）与 `CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）
-   仍只有实现、没有调用点，"地址块归谁"目前靠人工核对（§F/§H 已按实际行为改写）。
+   `CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）已接入 `verify` 之后的 hub 侧验收；
+   `/readyz`（`internal/cluster.ReadyZ`）仍只有实现、没有调用点（§F 已按实际行为改写）。

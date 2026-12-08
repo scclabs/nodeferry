@@ -199,3 +199,32 @@ func (s *Server) cachedTargetVersion(name string) (string, error) {
 	}
 	return cli.ServerVersion()
 }
+
+// cachedCiliumCheck 是生产路径：读目标集群的 CiliumNode 与 IPAM 池，判节点地址块归属。
+// 返回问题清单；空 = 通过。读不到一律失败关闭，不猜"没有地址块"。
+func (s *Server) cachedCiliumCheck(ctx context.Context, clusterName, nodeName string) []string {
+	cli, err := s.clusters.client(s.cfg, clusterName)
+	if err != nil {
+		return []string{"cannot read target cluster for Cilium IPAM check: " + err.Error()}
+	}
+	info, err := cli.CiliumNode(ctx, nodeName)
+	if err != nil {
+		return []string{"cannot read CiliumNode " + nodeName + " in the target cluster: " + err.Error()}
+	}
+	if !info.Exists {
+		return []string{"CiliumNode " + nodeName + " not found in the target cluster: cilium-agent has not registered the node"}
+	}
+	if len(info.IPAMPodCIDRs) == 0 {
+		return []string{"CiliumNode " + nodeName + " has no ipam.podCIDRs: cannot verify the node address block"}
+	}
+	pool, err := cli.CiliumPool(ctx)
+	if err != nil {
+		return []string{"cannot read target cluster Cilium IPAM pool: " + err.Error()}
+	}
+	for _, cidr := range info.IPAMPodCIDRs {
+		if err := cluster.PoolContains(pool.CIDR, pool.MaskSize, cidr); err != nil {
+			return []string{fmt.Sprintf("Cilium IPAM block %s does not belong to target pool %s: %v", cidr, pool.CIDR, err)}
+		}
+	}
+	return nil
+}

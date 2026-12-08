@@ -1311,6 +1311,18 @@ phase_p5_move() {
 		elif [ "$_p5_skip" = 1 ]; then
 			printf 'p5\tmembership-immediate-%s\t-\t-\tPASS\n' "$_p5_n" >>"$SUMMARY"
 			say "  [PASS] p5/membership stays on $_p5_a: $_p5_n was skipped by the workload gate (expected)"
+			# 放行路径：同一台带业务负载的节点加 --allow-workloads 必须被搬走。
+			if [ "$DRY_RUN" = 0 ]; then
+				run_step p5 allow-workloads-moves 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n" --force-cooling --allow-workloads --report "$RUN_DIR/p5-allow-workloads.json"
+				_p5_got2=$(hub_cluster_of "$_p5_n")
+				if [ "$_p5_got2" = "$_p5_b" ]; then
+					printf 'p5\tallow-workloads-moves-%s\t-\t-\tPASS\n' "$_p5_n" >>"$SUMMARY"
+					say "  [PASS] p5/allow-workloads moves $_p5_n despite workload pods"
+				else
+					printf 'p5\tallow-workloads-moves-%s\t-\t-\tFAIL\n' "$_p5_n" >>"$SUMMARY"
+					say "  [FAIL] p5/allow-workloads did not move $_p5_n (still $_p5_got2)"
+				fi
+			fi
 		else
 			printf 'p5\tmembership-immediate-%s\t-\t-\tFAIL\n' "$_p5_n" >>"$SUMMARY"
 			say "  [FAIL] p5/membership did not follow: $_p5_n is $_p5_got in the hub view (expected $_p5_b)"
@@ -1337,13 +1349,29 @@ phase_p5_move() {
 	if [ -n "$_p5_grep" ]; then
 		run_step p5 kubectl-b-has-nodes 0 -- sh -c "'$KUBECTL' --kubeconfig '$(kcfg "$_p5_b")' get nodes -o wide | grep -E '$_p5_grep'"
 	fi
-	# 源集群的旧登记必须被清掉（正常搬运这一半；窗口内崩溃那一半见 P7，产品尚未实现 F-4）。
+	# 源集群的旧登记必须被清掉（正常搬运这一半；窗口内断连那一半由 agent 重连补报后补删，见 P7）。
 	#
 	# 核的是"现在真在目标集群里的那些"：冷却期与就绪核对会把个别机器留在源集群
 	#（本轮 54 就因为刚被搬回来、源集群登记太新而整台被冷却跳过），拿"打算搬的清单"去核会误报。
 	run_step p5 source-registration-pruned 0 -- assert_source_registrations_gone "$_p5_a" $(current_in_cluster_list "$_p5_b")
 	run_step p5 nodes-movable-after-move 0 -- run_nf nodes --in "$_p5_b" --movable
 	run_step p5 report-parses 0 -- python3 -c "import json;json.load(open('$RUN_DIR/p5-move-one.json',encoding='utf-8'))"
+	# GPU 风险告知：本轮搬的这台如果有 GPU 且现场有风险，move --report 的 warnings 必须出现。
+	# 没有 GPU 的节点记"仅记录"，不计入通过（GPU 环境验收单独一轮）。
+	if [ -n "$_p5_n1" ] && [ "$DRY_RUN" = 0 ]; then
+		_p5_gpu=$(ssh_node "$_p5_n1" "command -v nvidia-smi >/dev/null && nvidia-smi -L 2>/dev/null | grep -c 'GPU' || true")
+		if [ "${_p5_gpu:-0}" -gt 0 ]; then
+			_p5_gpu_risk=$(ssh_node "$_p5_n1" "if ! command -v nvidia-smi >/dev/null; then echo no-smi; fi; if [ -e /run/nvidia/nvidia-driver.state ]; then echo driver-state; fi; if nvidia-smi -L 2>/dev/null | grep -q MIG; then echo mig; fi")
+			_p5_provider=$("$KUBECTL" --kubeconfig "$(kcfg "$_p5_b")" get ds -A -o name 2>/dev/null | grep -Ei 'nvidia|gpu' | head -1)
+			if [ -n "$_p5_gpu_risk" ] || [ -z "$_p5_provider" ]; then
+				run_step p5 gpu-warnings 0 -- python3 -c "import json; d=json.load(open('$RUN_DIR/p5-move-one.json',encoding='utf-8')); ns=d.get('nodes',[]); assert ns and ns[0].get('warnings'), 'GPU node with detected risk must carry warnings'"
+			else
+				note_step p5 gpu-warnings "GPU node has no detected risk; warnings may be empty"
+			fi
+		else
+			note_step p5 gpu-warnings "no GPU on $_p5_n1; GPU warning path not exercised this round"
+		fi
+	fi
 	run_step p5 batch-recorded 0 --want "batch" -- python3 -c "import json;print(json.load(open('$RUN_DIR/p5-move-one.json',encoding='utf-8')).get('batches',''))"
 }
 
@@ -1445,7 +1473,7 @@ phase_p7_recovery() {
 	run_step p7 hub-start 0 -- systemctl start nodeferry-hub
 	sleep 5
 	run_step p7 status-after-window 0 -- all_nodes_online
-	note_step p7 disconnect-reconcile "known gap F-4 (product does not implement orphan cleanup): not judged this round, record only"
+	note_step p7 disconnect-reconcile "F-4 orphan cleanup is implemented for in-memory batches (agent reconnect reports cutover success -> hub prunes source registration); this round does not create a mid-window disconnect scene, record only"
 }
 
 # ---------------------------------------------------------------------------

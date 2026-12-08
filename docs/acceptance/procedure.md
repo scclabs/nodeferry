@@ -126,11 +126,11 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 | **P2 升级（默认路径）** | 待测版落到 `/root/.nodeferry/bin/nodeferry`（旧版留 `.bak`）→ `hub init --kubeconfig ~/.kube/maas.yaml --kubeconfig ~/.kube/mlops.yaml`（升级不必再给 `--listen`：配置里已有就沿用；换二进制 + 重启 hub）→ 观察"最低支持版本"门禁 → `agent upgrade --in maas` / `--in mlops`（该集群里没机器就按"无机器"记，不算失败）→ `status` 全绿 → 收回 `minAgentVersion: ""` 再重启 hub | 升级期间不丢在线视图、不重发凭据、不重写 `agent.yaml`；节点二进制换新且内容一致时不动；旧版留 `.bak`；升级完 `status` 里 5 台都报新版本；`agent doctor` 每台 FAIL 0；门禁行为与[运行手册 §0.1](../runbook.md) 写的一致 |
 | **P3 视图与只读** | `status`、`nodes`、`nodes --why`、`nodes --in maas`、`--movable`、`--plain`、`--discover`、`--report`；逐台核**归属可读**（kubelet CA 指纹 == 集群登记的那一枚，命令见下） | 目标机器一台不缺、心跳新鲜；归属与 `kubectl get no` 逐台一致；`--report` JSON 过结构断言；点查不存在的名字退 1（不是 0） |
 | **P4 单动作下发** | `hub dispatch --node <一台> --action facts\|prep`；重复下发同一批次；`--action` 与 `--actions` 混用等用法错（`verify` 是"住进目标集群了吗"的验收动作，放在 P5 搬完之后跑） | 受理→成功；幂等回放不重复动手；用法错退 2；`facts` 回执里的身份能把归属刷成节点现状 |
-| **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群（带业务负载而被门禁跳过的节点，留在源集群、状态里有"workload pod"跳过原因，判过）；目标集群 Node Ready、代理指向正确；源集群旧登记被清（`source-registration-pruned` 自动判） |
+| **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑；带业务负载的节点先用默认路径判跳过，再加 `--allow-workloads` 判放行 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群（带业务负载而被门禁跳过的节点，留在源集群、状态里有"workload pod"跳过原因，判过）；`--allow-workloads` 放行后该台搬到目标集群（判过）；目标集群 Node Ready、代理指向正确；源集群旧登记被清（`source-registration-pruned` 自动判） |
 | **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](../contracts/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
-| **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次；**窗口内中断 cutover（人工项，见下）** | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；重连退避有上界。**窗口内中断的补删不计入通过**：它是已知产品缺口（[验收记录 F-4](../archive/records/2026-11-16-0.7.7.md)），本轮按人工清理，记为"已知缺口"，不作为判据 |
+| **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次；**窗口内中断 cutover（人工项，见下）** | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；重连退避有上界。**窗口内断连的补删**：F-4 已实现（agent 重连补报 `cutover` 成功时 hub 补删源集群旧登记）；本轮不造窗口内断连现场，仍记为"仅记录"，不作为判据 |
 
-**窗口内中断 cutover（已知不自动化，仅记录）**：在 cutover 中途打断 hub 需要人在跟前盯着制造半途状态，本流程不做，简报里标 `仅记录`。这是已知边界，不是缺陷；对应的 F-4（孤儿补删）同样不判。
+**窗口内中断 cutover（已知不自动化，仅记录）**：在 cutover 中途打断 hub 需要人在跟前盯着制造半途状态，本流程不做，简报里标 `仅记录`。这是已知边界，不是缺陷；对应的 F-4（孤儿补删）已实现，但仍不造现场，只记录。
 | **P8 生命周期子命令** | `agent doctor --from-file f`；`service status\|logs --node`、`--in maas`；`agent upgrade --in maas`（已是最新）；`agent uninstall --node <一台>`（含 `--keep-registry`）；重新 `agent install` | doctor 只读且"没装"退 1；`restart` 轮询到 active 才算成功；升级/重装幂等；uninstall 清干净并（默认）撤预登记；重装后回到在线 |
 | **P9 版本专项** | 见 §5（按版本列出的回归判据），每轮把当轮修复的判据补进来 | 逐条见 §5 |
 | **P10 复位与结论** | **不再搬回起始归属**（决定：验收结束时节点停在最后一次搬运之后的集群，不做复位搬运）；`nodes`/`status`/`kubectl` 三方复核当前归属一致；脚本生成 `REPORT.md` 简报 | 三方（hub 视图、kubectl、`nodes --why` 的归属）逐台一致；简报每项一行，失败项附一句原因；`baseline.tsv` 仅作留痕，不作为验收判据 |
@@ -186,6 +186,18 @@ grep -n caFingerprint /root/.nodeferry/nodeferry.yaml
 | 1 | 装机清单（`candidates-as-node-names` 之后） | 条目就是集群里的 node 名，且执行机解析得了（`candidates-resolvable`）；否则注册名会退回成地址 |
 | 2 | 搬运之后（P5/P9 尾部的 `source-registration-pruned`，自动判） | 集群 API 里查不到那台机器在**源**集群里的 Node 对象；有残留即红（把 F-1 的现场表现变成可见判据，不再靠人） |
 | 3 | 反方向演练（`--force-cooling` 搬回来） | 目标集群里同名登记先退 `Ready`（搬走后 ~40 秒内它还是 `Ready`）；否则 join 必被 kubeadm 拒 |
+
+### 5.4 GPU 风险告知（0.8.x）
+
+`move --report` 的逐台报告新增 `warnings` 字段。判据：
+
+| # | 动作 | 判据 |
+| --- | --- | --- |
+| 1 | 在 GPU 节点上搬一台并读 `move --report` | 若现场有风险（宿主无 `nvidia-smi`、`/run/nvidia/nvidia-driver.state` 存在、有 MIG、目标集群无 GPU 供给方），`nodes[].warnings` 必须出现对应条目 |
+| 2 | 非 GPU 节点 | `warnings` 为空（普通节点属正常） |
+| 3 | 目标集群无 GPU 供给方 | `warnings` 必须含 "no GPU provider DaemonSet" |
+
+本轮环境没有 GPU 节点时，`p5/gpu-warnings` 记"仅记录"，不计入通过；GPU 环境验收单独一轮，按本条逐项判。
 
 ## 6. 升级路径的两条纪律
 

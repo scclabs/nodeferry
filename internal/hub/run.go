@@ -132,6 +132,9 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 	if needsDecision(actions) {
 		got, stop := s.decideNode(ctx, b, n, actions)
 		d = got
+		if d != nil && len(d.Warnings) > 0 {
+			b.setNodeWarnings(s.batches, n, d.Warnings)
+		}
 		if stop != nil {
 			s.auditDecision(b, n, d, actions)
 			switch {

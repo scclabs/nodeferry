@@ -738,7 +738,9 @@ type NodeProgress struct {
 	State   string         `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
 	Actions []*ActionState `protobuf:"bytes,4,rep,name=actions,proto3" json:"actions,omitempty"`
 	// 非正常出口的原因（跳过 / 失败 / 未知）
-	Reason        string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	Reason string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	// 风险告知（GPU 等）：不阻断，但必须让读报告的人看见。
+	Warnings      []string `protobuf:"bytes,6,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -806,6 +808,13 @@ func (x *NodeProgress) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *NodeProgress) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
 }
 
 // Event 是进度流的一帧：只报「谁、哪个动作、到了什么状态」，不重复传结果体
@@ -966,14 +975,15 @@ const file_nodeferry_v1_submit_proto_rawDesc = "" +
 	"to_cluster\x18\x03 \x01(\tR\ttoCluster\x12\x14\n" +
 	"\x05state\x18\x04 \x01(\tR\x05state\x12!\n" +
 	"\fstarted_unix\x18\x05 \x01(\x03R\vstartedUnix\x120\n" +
-	"\x05nodes\x18\x06 \x03(\v2\x1a.nodeferry.v1.NodeProgressR\x05nodes\"\xa4\x01\n" +
+	"\x05nodes\x18\x06 \x03(\v2\x1a.nodeferry.v1.NodeProgressR\x05nodes\"\xc0\x01\n" +
 	"\fNodeProgress\x12\x12\n" +
 	"\x04node\x18\x01 \x01(\tR\x04node\x12\x1d\n" +
 	"\n" +
 	"machine_id\x18\x02 \x01(\tR\tmachineId\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x123\n" +
 	"\aactions\x18\x04 \x03(\v2\x19.nodeferry.v1.ActionStateR\aactions\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\"\x92\x01\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x1a\n" +
+	"\bwarnings\x18\x06 \x03(\tR\bwarnings\"\x92\x01\n" +
 	"\x05Event\x12\x12\n" +
 	"\x04unix\x18\x01 \x01(\x03R\x04unix\x12\x19\n" +
 	"\bbatch_id\x18\x02 \x01(\tR\abatchId\x12\x12\n" +

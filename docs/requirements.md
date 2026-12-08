@@ -171,17 +171,15 @@ agent 侧本地复核拿不到目标版本（它没有集群 API），只记一�
 为什么这一类不阻断：后果取决于目标集群那一侧的配置（是否重装驱动、有没有 device plugin），
 拦住平移并不能解决那些问题，只会把可用路径堵死。**风险必须人工看过并确认**。
 
-**已知缺口**：节点事实与集群侧的两条查询都已实现，但**尚未接进决策拍的报告**——也就是说
-`move` 现在不会自动打印这些 GPU 风险，需要人工按上表核对。接线时要一并给出"WARN 落在哪一条
-报告字段"的契约（当前 `ReportNode` 没有 warnings 字段，见
-[contract-report.md](contracts/contract-report.md) 的变更规则）。
+**已接线**：节点 GPU 事实与目标集群的 GPU 供给方查询（`GPUProviderDaemonSets`）已接进决策拍；
+风险以 `warnings` 字段写进 `move --report` 的逐台报告（见
+[contract-report.md](contracts/contract-report.md) §2）。不阻断搬运，但读报告的人必须看见。
 
 ## I 已知缺口（不影响机制成立）
 
-1. **GPU 风险未接进报告**（§H 末条）。
-2. **内核模块判据**只在人工核对清单里（加载模块会改内核状态，不进只读采集）。
-3. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
+1. **内核模块判据**只在人工核对清单里（加载模块会改内核状态，不进只读采集）。
+2. **协调器层（`ferryctl`）尚未实现**：现在"什么时候搬、搬哪几台"由人决定，
    批次清单（每行一个 IP/node 名，`#` 注释）是唯一入口格式，由 `move --nodes` 读取。
-4. **集群侧判据部分未接线**：节点上的非 DaemonSet 负载（`PodsOnNode`）已接入决策拍（有负载默认跳过，`--allow-workloads` 放行）；
+3. **集群侧判据部分未接线**：节点上的非 DaemonSet 负载（`PodsOnNode`）已接入决策拍（有负载默认跳过，`--allow-workloads` 放行）；
    `CiliumNode` 地址块是否落在目标 IPAM 池内（`CiliumPool`/`PoolContains`）已接入 `verify` 之后的 hub 侧验收；
    `/readyz`（`internal/cluster.ReadyZ`）仍只有实现、没有调用点（§F 已按实际行为改写）。

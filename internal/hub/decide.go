@@ -51,6 +51,8 @@ type decision struct {
 	drop map[contract.Action]string
 	// Workloads 是源节点上仍有业务负载、且因 allow_workloads 被放行的 Pod（`ns/name`），供审计。
 	Workloads []string
+	// Warnings 是风险告知（GPU 等）：不阻断，但必须进报告。
+	Warnings []string
 }
 
 // dropped 报告某个动作是否被决策裁掉，并给出原因。
@@ -103,6 +105,10 @@ type targetVersionFunc func(cluster string) (string, error)
 // ciliumCheckFunc 是"判目标集群侧 Cilium IPAM 归属"的接缝（生产路径 = 缓存里的 cluster.Client）。
 // 它返回问题清单；空 = 通过。抽成函数值是为了在单测里不依赖真集群 API。
 type ciliumCheckFunc func(ctx context.Context, cluster, nodeName string) []string
+
+// gpuWarningsFunc 是"判 GPU 风险告知"的接缝（生产路径 = 缓存里的 cluster.Client）。
+// 返回警告清单；空 = 没有需要告知的风险。GPU 是风险告知，不阻断。
+type gpuWarningsFunc func(ctx context.Context, cluster string, facts nodefacts.Facts) []string
 
 // nodeStop 是"这台不往前走了"的结论：失败或跳过，以及**归因到哪个动作**。
 //
@@ -157,9 +163,12 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 			Reason: "gate failed (shape drift; resolve manually and re-run): " + joinProblems(problems)}
 	}
 
-	// 三、定位。
+	// 三、GPU 风险告知（不阻断，但必须进报告）。
+	warnings := s.gpuWarnings(ctx, b.spec.ToCluster, facts)
+
+	// 四、定位。
 	loc := contract.Locate(facts, s.reg, to)
-	d := &decision{Node: n, Facts: facts, Locate: loc, GateProblems: problems, RanFacts: true}
+	d := &decision{Node: n, Facts: facts, Locate: loc, GateProblems: problems, RanFacts: true, Warnings: warnings}
 	if loc.Path == contract.PathAmbiguous {
 		// 判不了就不猜：跳过并留痕（契约 §5 的 PathAmbiguous 就是为这一条存在的）。
 		return d, &nodeStop{Outcome: outcomeSkipped, Action: blame, Reason: loc.Reason}

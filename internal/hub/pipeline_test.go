@@ -611,3 +611,29 @@ func TestCiliumIPAMFailureMarksVerifyFailed(t *testing.T) {
 		t.Fatalf("failure reason must name the Cilium IPAM problem: %q", n.GetReason())
 	}
 }
+
+// TestGPUWarningAppearsInBatchReport：GPU 风险必须进报告，而不是只留在日志里。
+// 目标集群没有 GPU 供给方时，搬完节点会静默降级为无 GPU——这条警告要让读报告的人看见。
+func TestGPUWarningAppearsInBatchReport(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	agent := newRecordingAgent()
+	f.connectAgent(t, ctx, agent)
+	stubGatePasses(f)
+	stubSourceCluster(f)
+	agent.facts = nodeFactsTargetMember()
+	f.srv.gpuWarnings = func(context.Context, string, nodefacts.Facts) []string {
+		return []string{"target cluster has no GPU provider: nvidia.com/gpu will not return after the move"}
+	}
+
+	snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_CUTOVER, wire.Action_JOIN, wire.Action_VERIFY},
+	})
+	n := snap.GetNodes()[0]
+	if !contains(strings.Join(n.GetWarnings(), "; "), "no GPU provider") {
+		t.Fatalf("GPU warning must be in the batch report, got: %v", n.GetWarnings())
+	}
+}

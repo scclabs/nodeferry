@@ -133,6 +133,8 @@ type ReportNode struct {
 	LastHeartbeat string `json:"lastHeartbeat,omitempty"`
 	AgentVersion  string `json:"agentVersion,omitempty"`
 	Address       string `json:"address,omitempty"`
+	// Warnings 是风险告知（GPU 等）：不阻断，但读报告的人必须看见。
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ReportAction 是一个动作在节点上的落地状态。
@@ -261,6 +263,7 @@ func reportNodeOf(n *wire.NodeProgress) ReportNode {
 		MachineID: n.GetMachineId(),
 		State:     n.GetState(),
 		Reason:    n.GetReason(),
+		Warnings:  n.GetWarnings(),
 	}
 	for _, a := range n.GetActions() {
 		// 成功时**不写 reason**（契约 §2.1）：成败看 state，reason 是给人照做的那句话。

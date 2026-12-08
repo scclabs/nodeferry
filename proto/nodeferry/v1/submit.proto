@@ -178,6 +178,8 @@ message NodeProgress {
   repeated ActionState actions = 4;
   // 非正常出口的原因（跳过 / 失败 / 未知）
   string reason = 5;
+  // 风险告知（GPU 等）：不阻断，但必须让读报告的人看见。
+  repeated string warnings = 6;
 }
 
 // Event 是进度流的一帧：只报「谁、哪个动作、到了什么状态」，不重复传结果体

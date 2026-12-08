@@ -26,6 +26,8 @@
 
 - **Cilium IPAM 验收**：`verify` 的节点本地八项通过之后，hub 读目标集群的 `CiliumNode` 与 IPAM 池，逐块判掩码一致且落在池内；`CiliumNode` 缺失、地址块读不到或不在池内都判验收失败。
 
+- **GPU 风险告知进报告**：决策拍把节点 GPU 事实与目标集群 GPU 供给方合成 `warnings`，写进 `move --report` 的逐台报告；不阻断搬运，但驱动重装、GPU 容量丢失、MIG 配置丢失等风险可见。
+
 ## [0.8.0] - 2026-11-25
 
 ### Added

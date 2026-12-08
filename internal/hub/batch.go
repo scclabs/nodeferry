@@ -188,10 +188,11 @@ type batchNode struct {
 
 // nodeProgress 是批次里一台机器的进度。
 type nodeProgress struct {
-	node    batchNode
-	state   string // pending / running / done / failed / unknown / skipped
-	reason  string
-	actions []contract.ActionState
+	node     batchNode
+	state    string // pending / running / done / failed / unknown / skipped
+	reason   string
+	actions  []contract.ActionState
+	warnings []string
 }
 
 // batch 是一个批次的运行态。
@@ -386,6 +387,17 @@ func (b *batch) setNodeState(bs *batches, node batchNode, state, reason string) 
 	})
 }
 
+// setNodeWarnings 把决策拍的风险告知记进这台机器的进度（报告可见，不阻断）。
+func (b *batch) setNodeWarnings(bs *batches, node batchNode, warnings []string) {
+	b.mu.Lock()
+	for i := range b.progress {
+		if b.progress[i].node.MachineID == node.MachineID {
+			b.progress[i].warnings = warnings
+		}
+	}
+	b.mu.Unlock()
+}
+
 // recordAction 把一次动作结果记进批次进度并发事件。
 func (b *batch) recordAction(bs *batches, res TaskResult) {
 	node := contract.Node{Name: res.Name, MachineID: res.MachineID}
@@ -453,6 +465,7 @@ func (b *batch) snapshot() *wire.BatchStatus {
 			MachineId: p.node.MachineID,
 			State:     p.state,
 			Reason:    p.reason,
+			Warnings:  p.warnings,
 		}
 		if len(p.actions) > 0 {
 			ws, err := contract.EncodeStates(p.actions)

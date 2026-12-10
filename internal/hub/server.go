@@ -257,8 +257,9 @@ func (s *Server) NodeView(machineID string) (NodeView, bool) { return s.sessions
 //     在应用层是**显式可判**的）。若改成 RequireAnyClientCert，握手层就放弃了链校验，
 //     链校验必须在应用层再写第二份，而任何一个漏检的 RPC 都会静默放行。
 //   - `MinVersion: TLS 1.3`——契约 §1 定死的传输要求。
+//   - 服务端证书由 GetCertificate 热加载（见 certReloader），续期后不重启。
 func (s *Server) TLSConfig() (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey)
+	rl, err := newCertReloader(s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey, s)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load hub server certificate %s / key %s: %w (run `nodeferry ca init` first; the two must be a matching pair)",
 			s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey, err)
@@ -268,11 +269,89 @@ func (s *Server) TLSConfig() (*tls.Config, error) {
 		return nil, fmt.Errorf("hub CA certificate %s yields no certificates: client chain validation would degrade into rejecting every agent", s.cfg.PKI.CACert)
 	}
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.VerifyClientCertIfGiven,
-		ClientCAs:    pool,
+		MinVersion:     tls.VersionTLS13,
+		GetCertificate: rl.get,
+		ClientAuth:     tls.VerifyClientCertIfGiven,
+		ClientCAs:      pool,
 	}, nil
+}
+
+// certCheckInterval 是服务端证书文件的重查间隔（包内变量，只为测试缩短；不是配置项）。
+var certCheckInterval = 5 * time.Second
+
+// certReloader 是 tls.Config.GetCertificate：到期才比对证书与私钥文件的 size+mtime，变了才重新配对加载。
+// 配对失败（如两次 rename 之间的中间态）时沿用上一份证书、握手照常成功，并且只在"好→坏"时记一条 warn。
+// 日志口用到时才从 srv 取：测试会在服务起来后替换 s.log，构造时读它就是数据竞争。
+type certReloader struct {
+	certPath, keyPath string
+	srv               *Server
+
+	mu   sync.Mutex
+	cur  *tls.Certificate
+	sig  string
+	next time.Time
+	bad  bool
+}
+
+func newCertReloader(certPath, keyPath string, s *Server) (*certReloader, error) {
+	sig := fileSig(certPath, keyPath) // 先取签名、后加载：加载期间被 rename 的话下次会再看到变化
+	cert, err := loadServerPair(certPath, keyPath)
+	if err != nil {
+		return nil, err
+	}
+	return &certReloader{certPath: certPath, keyPath: keyPath, srv: s, cur: cert, sig: sig}, nil
+}
+
+// get 是 GetCertificate 的实现。
+func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if now.Before(r.next) {
+		return r.cur, nil
+	}
+	r.next = now.Add(certCheckInterval)
+	sig := fileSig(r.certPath, r.keyPath)
+	if sig == r.sig {
+		return r.cur, nil
+	}
+	r.sig = sig
+	cert, err := loadServerPair(r.certPath, r.keyPath)
+	if err != nil {
+		if !r.bad {
+			r.bad = true
+			r.srv.log.Warn("hub server certificate reload failed; keep serving the previous certificate", "certificate", r.certPath, "err", err)
+		}
+		return r.cur, nil
+	}
+	r.cur, r.bad = cert, false
+	r.srv.log.Info("hub server certificate reloaded", "serial", cert.Leaf.SerialNumber.String(), "notAfter", cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
+	return cert, nil
+}
+
+// loadServerPair 读一对证书/私钥并解析叶子（日志要用 Leaf）。
+func loadServerPair(certPath, keyPath string) (*tls.Certificate, error) {
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, err
+	}
+	if cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
+		return nil, err
+	}
+	return &cert, nil
+}
+
+// fileSig 用 size+mtime 判断文件是否变过；续期落盘用 rename，必然改 mtime。读不到的文件记作 missing。
+func fileSig(paths ...string) string {
+	var sig strings.Builder
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&sig, "%d:%d;", fi.Size(), fi.ModTime().UnixNano())
+		} else {
+			sig.WriteString("missing;")
+		}
+	}
+	return sig.String()
 }
 
 // AgentKeepaliveMinTime 是 agent 通道允许的客户端探活最小间隔（服务端 EnforcementPolicy.MinTime）。

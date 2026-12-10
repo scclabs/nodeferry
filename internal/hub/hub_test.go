@@ -1180,3 +1180,197 @@ func TestExpiryWatchRechecksAndStopsBeforeReturn(t *testing.T) {
 		t.Fatalf("expiry check logged after stop: %d -> %d", after, n)
 	}
 }
+
+// setCertCheckInterval 把服务端证书的重查间隔压到测试值（0 = 每次握手都查），用例结束时还原。
+func setCertCheckInterval(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := certCheckInterval
+	certCheckInterval = d
+	t.Cleanup(func() { certCheckInterval = old })
+}
+
+// servedSerial 开一条全新的 TLS 连接（新 grpc 连接即新握手），返回服务端叶子证书的序列号。
+// 握手没成功就直接失败：本函数只回答"这次握手拿到的是哪张证书"。
+func (f *fixture) servedSerial(t *testing.T) *big.Int {
+	t.Helper()
+	cfg := f.hubTLSConfig()
+	var serial *big.Int
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		serial = cs.PeerCertificates[0].SerialNumber
+		return nil
+	}
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return f.lis.DialContext(ctx)
+		}),
+		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
+	)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn.Connect()
+	for st := conn.GetState(); st != connectivity.Ready; st = conn.GetState() {
+		if st == connectivity.TransientFailure || !conn.WaitForStateChange(ctx, st) {
+			t.Fatalf("handshake did not succeed (state %s)", st)
+		}
+	}
+	return serial
+}
+
+// TestServerPicksUpRenewedCertWithoutRestart 续期后不重启 hub，新握手就拿到新证书。
+func TestServerPicksUpRenewedCertWithoutRestart(t *testing.T) {
+	f := newFixture(t)
+	setCertCheckInterval(t, 0)
+	pki := f.srv.cfg.PKI
+
+	first := f.servedSerial(t)
+	renewed, err := identity.RenewServerCert(identity.CAFiles{
+		CACert: pki.CACert, CAKey: pki.CAKey, ServerCert: pki.ServerCert, ServerKey: pki.ServerKey,
+	})
+	if err != nil {
+		t.Fatalf("RenewServerCert failed: %v", err)
+	}
+	second := f.servedSerial(t)
+	if first.Cmp(renewed.SerialNumber) == 0 {
+		t.Fatal("test setup: the renewed certificate must differ from the first one")
+	}
+	if second.Cmp(renewed.SerialNumber) != 0 {
+		t.Fatalf("the next handshake must present the renewed certificate: got serial %v, want %v", second, renewed.SerialNumber)
+	}
+}
+
+// TestServerKeepsServingWhenCertFilesAreMidSwap 复现"两次 rename 之间"的不配对状态：
+// 握手继续用上一份可用证书并成功；文件配对恢复后，下一次握手拿到新证书。
+func TestServerKeepsServingWhenCertFilesAreMidSwap(t *testing.T) {
+	f := newFixture(t)
+	setCertCheckInterval(t, 0)
+	pki := f.srv.cfg.PKI
+	files := identity.CAFiles{CACert: pki.CACert, CAKey: pki.CAKey, ServerCert: pki.ServerCert, ServerKey: pki.ServerKey}
+
+	oldCertPEM := readFileOrFail(t, pki.ServerCert)
+	oldSerial := f.servedSerial(t)
+
+	renewed, err := identity.RenewServerCert(files)
+	if err != nil {
+		t.Fatalf("RenewServerCert failed: %v", err)
+	}
+	newCertPEM := readFileOrFail(t, pki.ServerCert)
+	newKeyPEM := readFileOrFail(t, pki.ServerKey)
+
+	// 中间态：私钥已换成新的，证书还是旧的（不配对）。
+	if err := os.WriteFile(pki.ServerCert, oldCertPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pki.ServerKey, newKeyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.servedSerial(t); got.Cmp(oldSerial) != 0 {
+		t.Fatalf("while the pair is broken the hub must keep serving the previous certificate: got serial %v, want %v", got, oldSerial)
+	}
+
+	// 配对恢复：证书换成新的（私钥已经是新的）。
+	if err := os.WriteFile(pki.ServerCert, newCertPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.servedSerial(t); got.Cmp(renewed.SerialNumber) != 0 {
+		t.Fatalf("after the pair is restored the next handshake must present the renewed certificate: got %v, want %v", got, renewed.SerialNumber)
+	}
+}
+
+// certLog 记下每条日志的级别（levelLog 只收 warn/error，而这里要数的恰恰是 info）。
+type certLog struct {
+	mu   sync.Mutex
+	recs []string
+}
+
+func (l *certLog) Debug(string, ...any) {}
+func (l *certLog) Info(string, ...any)  { l.add("info") }
+func (l *certLog) Warn(string, ...any)  { l.add("warn") }
+func (l *certLog) Error(string, ...any) { l.add("error") }
+
+func (l *certLog) add(level string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = append(l.recs, level)
+}
+
+func (l *certLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.recs...)
+}
+
+// TestCertReloaderLogsOnlyOnTransitions 坏了记一次 warn，持续坏着不刷屏，恢复记一次 info。
+func TestCertReloaderLogsOnlyOnTransitions(t *testing.T) {
+	setCertCheckInterval(t, 0)
+	dir := t.TempDir()
+	files := identity.CAFiles{
+		CACert: filepath.Join(dir, "ca.crt"), CAKey: filepath.Join(dir, "ca.key"),
+		ServerCert: filepath.Join(dir, "server.crt"), ServerKey: filepath.Join(dir, "server.key"),
+	}
+	if _, err := identity.InitHubCA(files, "nodeferry-test-ca", []string{testHubIP}); err != nil {
+		t.Fatalf("InitHubCA failed: %v", err)
+	}
+	goodKey := readFileOrFail(t, files.ServerKey)
+	lg := &certLog{}
+	r, err := newCertReloader(files.ServerCert, files.ServerKey, &Server{log: lg})
+	if err != nil {
+		t.Fatalf("newCertReloader failed: %v", err)
+	}
+
+	if err := os.WriteFile(files.ServerKey, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := r.get(nil); err != nil {
+			t.Fatalf("a broken pair must not fail the handshake: %v", err)
+		}
+	}
+	if recs := lg.snapshot(); len(recs) != 1 || recs[0] != "warn" {
+		t.Fatalf("a persistently broken pair must warn exactly once, got %v", recs)
+	}
+
+	if err := os.WriteFile(files.ServerKey, goodKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.get(nil); err != nil {
+		t.Fatal(err)
+	}
+	if recs := lg.snapshot(); len(recs) != 2 || recs[1] != "info" {
+		t.Fatalf("recovery must be logged once as info, got %v", recs)
+	}
+}
+
+func readFileOrFail(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s failed: %v", path, err)
+	}
+	return data
+}
+
+// TestServerTLSConfigKeepsItsSettings 钉住热加载改造时不许动的那几项：TLS 1.3、
+// VerifyClientCertIfGiven（首跳不带证书）、ClientCAs 是 CA 池；证书只经 GetCertificate 给出。
+func TestServerTLSConfigKeepsItsSettings(t *testing.T) {
+	f := newFixture(t)
+	cfg, err := f.srv.TLSConfig()
+	if err != nil {
+		t.Fatalf("TLSConfig failed: %v", err)
+	}
+	if cfg.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.3", cfg.MinVersion)
+	}
+	if cfg.ClientAuth != tls.VerifyClientCertIfGiven {
+		t.Fatalf("ClientAuth = %v, want VerifyClientCertIfGiven", cfg.ClientAuth)
+	}
+	if cfg.ClientCAs == nil || len(cfg.ClientCAs.Subjects()) == 0 {
+		t.Fatal("ClientCAs must be the hub CA pool")
+	}
+	if cfg.GetCertificate == nil || len(cfg.Certificates) != 0 {
+		t.Fatal("the server certificate must come from GetCertificate (hot reload), not a static Certificates list")
+	}
+}

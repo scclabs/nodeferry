@@ -20,9 +20,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -102,7 +104,7 @@ func Resolve(ctx context.Context, opts Options, kubeconfigPaths []string) ([]Res
 		if len(cfg.Clusters) == 0 {
 			return nil, fmt.Errorf("kubeconfig %s contains no clusters", path)
 		}
-		for _, clusterName := range sortedKeys(cfg.Clusters) {
+		for _, clusterName := range slices.Sorted(maps.Keys(cfg.Clusters)) {
 			name, how := names.take(clusterName, path)
 			c, err := clientFor(cfg, clusterName, name, opts.Timeout)
 			if err != nil {
@@ -180,7 +182,7 @@ func clientFor(cfg *clientcmdapi.Config, clusterName, displayName string, timeou
 // authInfoFor 找出这套集群该用哪份凭据：优先"指向它的 context"，退而求其次用 current-context
 // 的凭据（合并过的 kubeconfig 里常见），两者都没有就只能报错——没有凭据列不出节点列表。
 func authInfoFor(cfg *clientcmdapi.Config, clusterName string) (string, error) {
-	for _, ctxName := range sortedKeys(cfg.Contexts) {
+	for _, ctxName := range slices.Sorted(maps.Keys(cfg.Contexts)) {
 		if ctx := cfg.Contexts[ctxName]; ctx.Cluster == clusterName && ctx.AuthInfo != "" {
 			return ctx.AuthInfo, nil
 		}
@@ -205,7 +207,7 @@ func controlPlanesOf(ctx context.Context, c *cluster.Client) ([]string, error) {
 		if !isControlPlane(n) {
 			continue
 		}
-		if ip := internalIP(n); ip != "" && !contains(planes, ip) {
+		if ip := internalIP(n); ip != "" && !slices.Contains(planes, ip) {
 			planes = append(planes, ip)
 		}
 	}
@@ -330,15 +332,6 @@ func stripExt(name string) string {
 	return name
 }
 
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
 func sortIPs(ips []string) {
 	sort.SliceStable(ips, func(i, j int) bool {
 		a, errA := netip.ParseAddr(ips[i])
@@ -348,15 +341,6 @@ func sortIPs(ips []string) {
 		}
 		return a.Less(b)
 	})
-}
-
-func contains(list []string, want string) bool {
-	for _, v := range list {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
 
 // short 把 64 位指纹缩成首尾各 4 位，只用于日志；配置里始终写全长。

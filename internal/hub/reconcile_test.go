@@ -2,13 +2,18 @@ package hub
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
+	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
@@ -209,6 +214,7 @@ func TestWindowClosesAtJoinNotAtVerify(t *testing.T) {
 // hub 必须补删源集群里这台机器的旧登记。否则搬回时 kubeadm join 会撞同名对象。
 func TestReconcilePrunesSourceOrphanAfterCutover(t *testing.T) {
 	f := newFixture(t)
+	f.onlineWithIdentity(t, clusterBMember) // 会话前提：机器已在 cluster-b（正常搬走之后的样子）
 	b, err := f.srv.batches.create(BatchSpec{
 		ID: "b-rec-prune", FromCluster: "cluster-a", ToCluster: "cluster-b", Concurrency: 1,
 		Nodes: []batchNode{{Entry: testName, MachineID: testMachineID, Name: testName}},
@@ -441,4 +447,150 @@ func TestReconcileAfterHubRestartOnlyOrphans(t *testing.T) {
 	if got := actionStateOf(acts, reconcileActionID("b-t3b", contract.ActionCutover)); got != contract.StateUnknown {
 		t.Fatalf("the detached old batch must not be touched, got %q", got)
 	}
+}
+
+// ---- P11：补删前核对机器当前归属（R8）----
+//
+// 核心回归：A→B 搬完后机器又搬回 A，之后重连补报旧的 A→B cutover 成功。源集群 A 上这台机器的
+// Node 是现役的，补删必须跳过（Node、CiliumNode、CSR 一样不许碰）。
+
+// moveCutoverFixture 建一个 cluster-a → cluster-b 的单节点批次，hub 侧 cutover 记为 unknown
+// （断连时的典型记录），并造出源集群 A 上这台机器的三样墓碑：Node、CiliumNode、CSR。
+func moveCutoverFixture(t *testing.T, f *fixture, id string) *fakePruner {
+	t.Helper()
+	b, err := f.srv.batches.create(BatchSpec{
+		ID: id, FromCluster: "cluster-a", ToCluster: "cluster-b", Concurrency: 1,
+		Nodes: []batchNode{{Entry: testName, MachineID: testMachineID, Name: testName}},
+	})
+	if err != nil {
+		t.Fatalf("failed to create batch: %v", err)
+	}
+	b.recordAction(f.srv.batches, TaskResult{
+		BatchID: id, MachineID: testMachineID, Name: testName, Action: contract.ActionCutover,
+		State: contract.StateUnknown, Reason: "action stream broke while awaiting receipt", Started: f.now, Finished: f.now,
+	})
+	pruner := &fakePruner{
+		objs:   map[string]*corev1.Node{testName: pruneNodeObj(testName, testMachineID, true)},
+		cilium: map[string]bool{testName: true},
+		csrs: []certv1.CertificateSigningRequest{{
+			ObjectMeta: metav1.ObjectMeta{Name: "csr-" + testName},
+			Spec:       certv1.CertificateSigningRequestSpec{Username: "system:node:" + testName},
+		}},
+	}
+	f.srv.nodePruner = func(string) (nodePruneClient, error) { return pruner, nil }
+	return pruner
+}
+
+// reportLateCutover 走与 ReportState 相同的两步：对账，再补删。补报内容是"cutover 其实成功了"。
+func reportLateCutover(f *fixture, batchID string) {
+	states := []contract.ActionState{
+		contract.NewActionState(reconcileActionID(batchID, contract.ActionCutover), contract.ActionCutover, f.now).Succeeded([]byte{}, f.now),
+	}
+	f.srv.batches.reconcile(testMachineID, states)
+	f.srv.pruneOrphansAfterReconcile(context.Background(), testMachineID, states)
+}
+
+// assertSourceKept 断言源集群那三样一样都没被删。
+func assertSourceKept(t *testing.T, p *fakePruner) {
+	t.Helper()
+	if len(p.deleted) != 0 || len(p.deletedCilium) != 0 || len(p.deletedCSRs) != 0 {
+		t.Fatalf("source registration must be kept: Node=%v CiliumNode=%v CSR=%v", p.deleted, p.deletedCilium, p.deletedCSRs)
+	}
+}
+
+// assertSourceDeleted 断言源集群那三样都被删了（正路径）。
+func assertSourceDeleted(t *testing.T, p *fakePruner) {
+	t.Helper()
+	if len(p.deleted) != 1 || p.deleted[0] != testName || len(p.deletedCilium) != 1 || len(p.deletedCSRs) != 1 {
+		t.Fatalf("source registration must be deleted: Node=%v CiliumNode=%v CSR=%v", p.deleted, p.deletedCilium, p.deletedCSRs)
+	}
+}
+
+// TestReconcileSkipsPruneAfterCrossBackMove：机器已搬回 A（现身份是 A 的完整成员），补报旧的 A→B cutover。
+func TestReconcileSkipsPruneAfterCrossBackMove(t *testing.T) {
+	f := newFixture(t)
+	pruner := moveCutoverFixture(t, f, "b-cross")
+	f.onlineWithIdentity(t, nil) // 默认成员 = cluster-a 的完整成员
+	reportLateCutover(f, "b-cross")
+	assertSourceKept(t, pruner)
+}
+
+// TestReconcilePrunesWhenMachineIsInTarget：机器现在在 B，A 上的墓碑照删（F-4 正路径）。
+func TestReconcilePrunesWhenMachineIsInTarget(t *testing.T) {
+	f := newFixture(t)
+	pruner := moveCutoverFixture(t, f, "b-target")
+	f.onlineWithIdentity(t, clusterBMember)
+	reportLateCutover(f, "b-target")
+	assertSourceDeleted(t, pruner)
+}
+
+// TestReconcileGuardTable：归属判据的边界。"删"只在机器明确不在源集群时发生；拿不准一律不删。
+func TestReconcileGuardTable(t *testing.T) {
+	cases := []struct {
+		name       string
+		noSession  bool
+		member     func(*nodefacts.Identity) // nil = cluster-a 的完整成员
+		wantPruned bool
+	}{
+		{name: "unassigned：全新机器或搬离后已清身份", member: func(id *nodefacts.Identity) {
+			*id = nodefacts.Identity{CollectedAt: id.CollectedAt}
+		}, wantPruned: true},
+		{name: "migrating 且无归属：窗口内、身份已抹、join 未装", member: func(id *nodefacts.Identity) {
+			*id = nodefacts.Identity{CollectedAt: id.CollectedAt, JoinSpecPresent: true}
+		}, wantPruned: true},
+		{name: "assigned 在 cluster-b（正路径）", member: clusterBMember, wantPruned: true},
+		{name: "incomplete 在第三个集群 C", member: func(id *nodefacts.Identity) {
+			id.CAFingerprint = strings.Repeat("c", 64)
+			id.ClientCertCN = ""
+		}, wantPruned: true},
+		{name: "assigned 在 cluster-a：机器就在源集群（现役）", member: nil},
+		{name: "incomplete 在 cluster-a：join 半途，CA 仍是源集群", member: func(id *nodefacts.Identity) {
+			id.ClientCertCN = ""
+		}},
+		{name: "migrating 在 cluster-a：身份仍在源、代理已指向 B", member: func(id *nodefacts.Identity) {
+			id.ProxyUpstreams = []string{"192.0.2.2"}
+		}},
+		{name: "unknown：没有身份摘要（Cluster 为空，不能靠 Cluster≠源 放行）", member: func(id *nodefacts.Identity) {
+			*id = nodefacts.Identity{}
+		}},
+		{name: "unconfirmed：完整身份但 CA 不在注册表（Cluster 为空）", member: func(id *nodefacts.Identity) {
+			id.CAFingerprint = strings.Repeat("d", 64)
+		}},
+		{name: "没有在线会话", noSession: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			reg, err := registry.New([]registry.Cluster{
+				{Name: "cluster-a", ControlPlanes: []string{"192.0.2.1"}, CAFingerprint: strings.Repeat("a", 64)},
+				{Name: "cluster-b", ControlPlanes: []string{"192.0.2.2"}, CAFingerprint: strings.Repeat("b", 64)},
+				{Name: "cluster-c", ControlPlanes: []string{"192.0.2.3"}, CAFingerprint: strings.Repeat("c", 64)},
+			})
+			if err != nil {
+				t.Fatalf("failed to build registry: %v", err)
+			}
+			f.srv.reg = reg
+			pruner := moveCutoverFixture(t, f, "b-guard")
+			if !c.noSession {
+				f.onlineWithIdentity(t, c.member)
+			}
+			reportLateCutover(f, "b-guard")
+			if c.wantPruned {
+				assertSourceDeleted(t, pruner)
+			} else {
+				assertSourceKept(t, pruner)
+			}
+		})
+	}
+}
+
+// TestReconcileRepeatedCutoverReportIsSafe：同一条补报发两次。第一次删完，第二次 Node 已不在，
+// nodeprune 直接返回：不再 Delete，不报错。
+func TestReconcileRepeatedCutoverReportIsSafe(t *testing.T) {
+	f := newFixture(t)
+	pruner := moveCutoverFixture(t, f, "b-repeat")
+	f.onlineWithIdentity(t, clusterBMember)
+	reportLateCutover(f, "b-repeat")
+	reportLateCutover(f, "b-repeat")
+	assertSourceDeleted(t, pruner)
 }

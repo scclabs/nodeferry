@@ -3,6 +3,7 @@ package contract
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -454,4 +455,95 @@ func TestFakeChannelBehaviour(t *testing.T) {
 			t.Errorf("still waited %v after timeout, meaning it did not follow the context", elapsed)
 		}
 	})
+}
+
+// scriptedStream 是 agent 侧的假动作流：按序交出预置帧，并记录所有回写的回执。
+type scriptedStream struct {
+	in   []*wire.Envelope
+	sent []*wire.Envelope
+}
+
+func (s *scriptedStream) Recv() (*wire.Envelope, error) {
+	if len(s.in) == 0 {
+		return nil, io.EOF
+	}
+	f := s.in[0]
+	s.in = s.in[1:]
+	return f, nil
+}
+
+func (s *scriptedStream) Send(env *wire.Envelope) error {
+	s.sent = append(s.sent, env)
+	return nil
+}
+
+// handlerFunc 让一个函数直接充当 ActionHandler。
+type handlerFunc func(ctx context.Context, req Envelope) ([]byte, error)
+
+func (f handlerFunc) RunAction(ctx context.Context, req Envelope) ([]byte, error) {
+	return f(ctx, req)
+}
+
+// TestGRPCChannelInterruptedActionIsUnknown 断言：动作因会话取消被中断时，agent 不回执，而是让流结束。
+//
+// 为什么不能回 error：回执里的 error 会被 hub 记成 failed（"动作真的执行并失败了"），而被中断的动作
+// 可能已经动过手——契约 §3.5 要的是"未知"。断流才让 hub 走 ErrChannelClosed → unknown，再由重连对账收口。
+// 对照用例（ctx 未取消的失败）见 TestServeActionChannelFailureReceiptUnchanged。
+func TestGRPCChannelInterruptedActionIsUnknown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	id := ActionID(testBatchID, sampleNode(), ActionPrep)
+	stream := &scriptedStream{in: []*wire.Envelope{
+		prepFrame(t, id),
+		prepFrame(t, "second-action-must-not-run"),
+	}}
+	calls := 0
+	h := handlerFunc(func(context.Context, Envelope) ([]byte, error) {
+		calls++
+		cancel() // 模拟会话收尾：动作执行途中 ctx 被取消。
+		return nil, errors.New("interrupted by session shutdown")
+	})
+
+	err := ServeActionChannel(ctx, stream, h)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("an interrupted stream should end with the cancellation as its cause, got %v", err)
+	}
+	if len(stream.sent) != 0 {
+		t.Errorf("an interrupted action must not send a receipt (hub would record failed), sent %d: %+v", len(stream.sent), stream.sent)
+	}
+	if calls != 1 {
+		t.Errorf("the stream should end after the interrupted action, but the handler ran %d times", calls)
+	}
+}
+
+// TestServeActionChannelFailureReceiptUnchanged 是 TestGRPCChannelInterruptedActionIsUnknown 的对照：
+// ctx 未取消时，动作失败仍照旧回一条 error 回执（不带 payload），流继续。
+func TestServeActionChannelFailureReceiptUnchanged(t *testing.T) {
+	id := ActionID(testBatchID, sampleNode(), ActionPrep)
+	stream := &scriptedStream{in: []*wire.Envelope{prepFrame(t, id)}}
+	h := handlerFunc(func(context.Context, Envelope) ([]byte, error) {
+		return nil, errors.New("boom: containerd failed to start")
+	})
+
+	if err := ServeActionChannel(context.Background(), stream, h); err != nil {
+		t.Fatalf("stream end should return nil, got %v", err)
+	}
+	if len(stream.sent) != 1 {
+		t.Fatalf("a failed action should send exactly one receipt, sent %d", len(stream.sent))
+	}
+	got := stream.sent[0]
+	if got.GetActionId() != id || got.GetError() != "boom: containerd failed to start" || len(got.GetPayload()) != 0 {
+		t.Errorf("failure receipt changed: actionId=%q error=%q payload=%d bytes", got.GetActionId(), got.GetError(), len(got.GetPayload()))
+	}
+}
+
+// prepFrame 构造一帧合法的 prep 指令（参数按契约编码）。
+func prepFrame(t *testing.T, id string) *wire.Envelope {
+	t.Helper()
+	payload, err := EncodeArgs(ActionPrep, PrepArgs{})
+	if err != nil {
+		t.Fatalf("encode prep args: %v", err)
+	}
+	return &wire.Envelope{ActionId: id, Action: wire.Action_PREP, Payload: payload}
 }

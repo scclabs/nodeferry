@@ -77,6 +77,11 @@ func ServeActionChannel(ctx context.Context, stream Stream, h ActionHandler) err
 		}
 
 		payload, runErr := h.RunAction(ctx, req)
+		if runErr != nil && ctx.Err() != nil {
+			// 会话被取消时中断的动作：可能已经动过手，回执会被记成 failed。不回执、让流结束，
+			// hub 侧据流关闭记为 unknown，重连后由补报对账收口（契约 §3.5）。
+			return fmt.Errorf("action %s/%s was interrupted before its receipt, result left unknown: %w", req.ActionID, req.Action, ctx.Err())
+		}
 
 		reply := &wire.Envelope{ActionId: req.ActionID, Action: frame.GetAction()}
 		if runErr != nil {

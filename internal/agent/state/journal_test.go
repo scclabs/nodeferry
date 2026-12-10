@@ -176,6 +176,70 @@ func TestJournalToleratesTruncatedLastLine(t *testing.T) {
 	if err := j.Record(context.Background(), st("b/n/join", contract.ActionJoin, contract.StateRunning, 8, nil)); err != nil {
 		t.Fatalf("recording should still work after a corrupt line: %v", err)
 	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after recording failed: %v", err)
+	}
+	defer again.Close()
+	if got, ok, _ := again.Lookup(context.Background(), "b/n/join"); !ok || got.State != contract.StateRunning {
+		t.Fatalf("the record appended after the truncated line must be readable after reopen: ok=%v state=%q", ok, got.State)
+	}
+}
+
+// TestJournalAppendAfterTornTailSurvivesReopen 是 P1 缺陷的回归：崩溃留下的半行（或缺结尾换行的整行）
+// 之后追加的新记录，重开后必须仍然可见。否则新记录会与尾部拼成一行被判坏，Record 已回执的动作
+// 在重启后查无此单，重发时被再次执行（破坏 I5：重跑=续跑）。
+func TestJournalAppendAfterTornTailSurvivesReopen(t *testing.T) {
+	good := `{"actionId":"b/n/prep","action":"prep","state":"succeeded","updatedAtUnix":7}` + "\n"
+	cases := []struct {
+		name, tail  string
+		wantCorrupt int
+	}{
+		{"half line", `{"actionId":"b/n/join","action":"jo`, 1},
+		{"complete record missing its newline", `{"actionId":"b/n/join","action":"join","state":"running","updatedAtUnix":7}`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.MkdirAll(dir, dirMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, journalFileName), []byte(good+tc.tail), fileMode); err != nil {
+				t.Fatal(err)
+			}
+
+			j, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.Record(ctx, st("b/n/join", contract.ActionJoin, contract.StateSucceeded, 8, []byte("ok"))); err != nil {
+				t.Fatalf("record failed: %v", err)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			again, err := Open(dir)
+			if err != nil {
+				t.Fatalf("reopen failed: %v", err)
+			}
+			defer again.Close()
+			got, ok, _ := again.Lookup(ctx, "b/n/join")
+			if !ok || got.State != contract.StateSucceeded || string(got.Result) != "ok" {
+				t.Fatalf("a record appended after a torn tail must survive reopen: ok=%v state=%q result=%q", ok, got.State, got.Result)
+			}
+			if _, ok, _ := again.Lookup(ctx, "b/n/prep"); !ok {
+				t.Fatal("complete records before the torn tail must still be there")
+			}
+			if again.Corrupt() != tc.wantCorrupt {
+				t.Fatalf("the new record must not be merged into the torn line: corrupt want %d, got %d", tc.wantCorrupt, again.Corrupt())
+			}
+		})
+	}
 }
 
 func TestJournalRejectsBadRecords(t *testing.T) {

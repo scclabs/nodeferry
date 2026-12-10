@@ -393,9 +393,11 @@ func loadIssuedIdentity(certPath, keyPath, machineID string) (certInspection, er
 	if err != nil {
 		return certInspection{}, fmt.Errorf("read back the just-written certificate %s failed: %w", certPath, err)
 	}
-	if _, err := os.ReadFile(keyPath); err != nil {
+	keyFile, err := os.Open(keyPath) // 只验证可读，不把私钥整读进内存
+	if err != nil {
 		return certInspection{}, fmt.Errorf("read back the just-written private key %s failed: %w", keyPath, err)
 	}
+	_ = keyFile.Close()
 	leaf, err := identity.ParseCertPEM(certPEM)
 	if err != nil {
 		return certInspection{}, err

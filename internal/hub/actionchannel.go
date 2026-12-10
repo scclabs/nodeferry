@@ -72,6 +72,9 @@ func identityOf(in *wire.NodeIdentity) nodefacts.Identity {
 	}
 }
 
+// maxLogUpstreams 是日志里 upstreams 列表的上限（字节）：故障或恶意 agent 上报的长列表不许撑大日志行。
+const maxLogUpstreams = 512
+
 // identityLogText 把摘要压成一行日志（排障时要能一眼看出"它自报的是谁"）。
 func identityLogText(in *wire.NodeIdentity) string {
 	if in == nil {
@@ -79,7 +82,18 @@ func identityLogText(in *wire.NodeIdentity) string {
 	}
 	return fmt.Sprintf("ca=%s kubeletConf=%t clientCert=%t upstreams=%s joinSpec=%t",
 		shortFingerprint(in.GetCaFingerprint()), in.GetKubeletConf(), in.GetClientCertCn() != "",
-		strings.Join(in.GetProxyUpstreams(), ","), in.GetJoinSpecPresent())
+		capLogList(in.GetProxyUpstreams(), maxLogUpstreams), in.GetJoinSpecPresent())
+}
+
+// capLogList 用 "," 拼接列表；超过 limit 字节时截断，并以 …(+N more) 标明未显示的元素个数。
+// 截断可能落在多字节字符中间；这条值会被属性引号规则转义（strconv.Quote），不会破坏行。
+func capLogList(items []string, limit int) string {
+	joined := strings.Join(items, ",")
+	if len(joined) <= limit {
+		return joined
+	}
+	shown := strings.TrimSuffix(joined[:limit], ",")
+	return fmt.Sprintf("%s…(+%d more)", shown, len(items)-(strings.Count(shown, ",")+1))
 }
 
 // shortFingerprint 把长指纹截短，便于日志里人眼核对（空值原样返回）。

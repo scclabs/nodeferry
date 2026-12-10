@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,47 @@ func TestCmdNotifierTimesOut(t *testing.T) {
 	n.Notify(schedule.NewEvent(time.Now(), schedule.VerdictDeadlineMiss, "busy"))
 	if elapsed := time.Since(start); elapsed > 15*time.Second {
 		t.Fatalf("hung notify command blocked for %s; the 5s timeout + WaitDelay did not fire", elapsed)
+	}
+}
+
+// recordLog 记下 Error 的属性，用来断言写进日志的 output 内容。
+type recordLog struct {
+	silentLog
+	attrs map[string]any
+}
+
+func (r *recordLog) Error(_ string, args ...any) {
+	r.attrs = map[string]any{}
+	for i := 0; i+1 < len(args); i += 2 {
+		r.attrs[fmt.Sprint(args[i])] = args[i+1]
+	}
+}
+
+// 通知命令输出超过 1 KiB 时日志里只留前 1 KiB，并标注总长；短输出原样保留。
+func TestCmdNotifierCapsLoggedOutput(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.sh")
+	if err := os.WriteFile(big, []byte("#!/bin/sh\nhead -c 5000 /dev/zero | tr '\\0' a\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := &recordLog{}
+	newCmdNotifier(big, log).Notify(schedule.NewEvent(time.Now(), schedule.VerdictDeadlineMiss, "busy"))
+	got, _ := log.attrs["output"].(string)
+	if len(got) > 1024+len("\u2026(truncated, 5000 bytes total)") {
+		t.Fatalf("logged output is %d bytes, want <= 1 KiB plus the marker", len(got))
+	}
+	if !strings.HasSuffix(got, "\u2026(truncated, 5000 bytes total)") {
+		t.Fatalf("truncated output lacks the total-length marker: %q", got[len(got)-min(len(got), 80):])
+	}
+
+	short := filepath.Join(dir, "short.sh")
+	if err := os.WriteFile(short, []byte("#!/bin/sh\necho short\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log = &recordLog{}
+	newCmdNotifier(short, log).Notify(schedule.NewEvent(time.Now(), schedule.VerdictDeadlineMiss, "busy"))
+	if got, _ := log.attrs["output"].(string); got != "short\n" {
+		t.Fatalf("short output = %q, want it verbatim", got)
 	}
 }
 

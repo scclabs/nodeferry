@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os/exec"
 	"time"
 
@@ -45,6 +46,18 @@ func (n cmdNotifier) Notify(e schedule.Event) {
 	// 给等待也戴上期限——超时后强制断开，读到的部分输出照常返回。
 	c.WaitDelay = 5 * time.Second
 	if out, err := c.CombinedOutput(); err != nil {
-		n.log.Error("schedule: notify command failed (scheduling continues)", "cmd", n.cmd, "err", err, "output", string(out))
+		n.log.Error("schedule: notify command failed (scheduling continues)", "cmd", n.cmd, "err", err, "output", capOutput(out))
 	}
+}
+
+// maxNotifyOutputLog 是通知命令输出写入日志的上限（字节）：命令可能吐出任意多的文本。
+const maxNotifyOutputLog = 1024
+
+// capOutput 返回写入日志的输出：不超过 maxNotifyOutputLog 时原样；超出则截断并附上总字节数。
+// 截断可能切开多字节字符；这条值会被属性引号规则转义（strconv.Quote），不会破坏行。
+func capOutput(out []byte) string {
+	if len(out) <= maxNotifyOutputLog {
+		return string(out)
+	}
+	return fmt.Sprintf("%s…(truncated, %d bytes total)", out[:maxNotifyOutputLog], len(out))
 }

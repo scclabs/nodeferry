@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,51 @@ func TestFactsReceiptRefreshesTheOnlineView(t *testing.T) {
 
 	if got := f.status(t, false).GetNodes()[0].GetCluster(); got != "cluster-b" {
 		t.Fatalf("identity in the facts receipt should move membership to cluster-b, got %q", got)
+	}
+}
+
+// identityLogText 的短列表输出锁定为改动前的格式（逐字节）。
+func TestIdentityLogTextShortListUnchanged(t *testing.T) {
+	in := &wire.NodeIdentity{
+		CaFingerprint:   "abc",
+		KubeletConf:     true,
+		ClientCertCn:    "system:node:n1",
+		ProxyUpstreams:  []string{"192.0.2.1", "192.0.2.2"},
+		JoinSpecPresent: true,
+	}
+	want := "ca=abc kubeletConf=true clientCert=true upstreams=192.0.2.1,192.0.2.2 joinSpec=true"
+	if got := identityLogText(in); got != want {
+		t.Fatalf("identityLogText =\n %q\nwant\n %q", got, want)
+	}
+}
+
+// 1000 个上游的列表不许整条写进日志：upstreams 段有上限（512 字节），超出以 …(+N more) 标明。
+// N 必须与省略的元素个数一致（已显示 + N == 1000）。
+func TestIdentityLogTextCapsLongUpstreamList(t *testing.T) {
+	ups := make([]string, 1000)
+	for i := range ups {
+		ups[i] = fmt.Sprintf("10.%d.%d.%d", i/65536%256, i/256%256, i%256)
+	}
+	got := identityLogText(&wire.NodeIdentity{ProxyUpstreams: ups})
+	const head, tail = "upstreams=", " joinSpec="
+	i, j := strings.Index(got, head), strings.Index(got, tail)
+	if i < 0 || j < i {
+		t.Fatalf("log text lost its upstreams/joinSpec fields: %q", got)
+	}
+	list := got[i+len(head) : j]
+	if len(list) > 512+len("\u2026(+1000 more)") {
+		t.Fatalf("upstreams segment is %d bytes, want <= 512 plus the marker", len(list))
+	}
+	k := strings.Index(list, "\u2026(+")
+	if k < 0 {
+		t.Fatalf("truncated list has no …(+N more) marker: %q", list)
+	}
+	shown := strings.Count(list[:k], ",") + 1
+	var more int
+	if _, err := fmt.Sscanf(list[k:], "\u2026(+%d more)", &more); err != nil {
+		t.Fatalf("marker unparsable in %q: %v", list[k:], err)
+	}
+	if shown+more != len(ups) {
+		t.Fatalf("shown %d + marker %d != %d upstreams", shown, more, len(ups))
 	}
 }

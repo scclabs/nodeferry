@@ -113,16 +113,3 @@ func Install(exe, dest string) (changed bool, err error) {
 	}
 	return true, nil
 }
-
-// Same 报告两个文件内容是否一致（读不到就是不一致——"读不到"不能当成"一样"）。
-func Same(a, b string) bool {
-	fa, err := Fingerprint(a)
-	if err != nil {
-		return false
-	}
-	fb, err := Fingerprint(b)
-	if err != nil {
-		return false
-	}
-	return fa == fb
-}

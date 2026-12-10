@@ -23,14 +23,6 @@ import (
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
-// renewalThreshold 是续期触发的比例（契约 §2.3：有效期用到约 70% 时自动续期）。
-//
-// 按"已过时间 / 总时长"算，而不是"剩余时间 < 30%"：这两者在证书刚签发时给出的答案不同
-// （前者是"用了 70% 才换"，后者在总时长的 70% 处同样触发，但有效期被改短时前者的判据更稳）。
-// 70% 触发意味着还剩 30% 寿命去完成一次续期——即使这次连不上 hub、退避重试几小时，
-// 也远在到期之前，因此"续期失败"不会直接变成"节点证书过期集体下线"。
-const renewalThreshold = 0.7
-
 // certInspection 是"本地身份现状"的一次快照，供 agent 决定走哪条路。
 type certInspection struct {
 	// Enrolled 表示证书与私钥都在本地、且能读、且 SAN 与本机 machine-id 一致、且配对、且未过期，
@@ -412,7 +404,12 @@ func loadIssuedIdentity(certPath, keyPath, machineID string) (certInspection, er
 	return certInspection{Enrolled: true, CertPEM: certPEM, Leaf: leaf}, nil
 }
 
-// renewalDue 判断本地证书是否已经用到 70%（契约 §2.3）。
+// renewalDue 判断本地证书是否已经用到 70%（契约 §2.3：有效期用到约 70% 时自动续期）。
+//
+// 按"已过时间 / 总时长"算，而不是"剩余时间 < 30%"：这两者在证书刚签发时给出的答案不同
+// （前者是"用了 70% 才换"，后者在总时长的 70% 处同样触发，但有效期被改短时前者的判据更稳）。
+// 70% 触发意味着还剩 30% 寿命去完成一次续期——即使这次连不上 hub、退避重试几小时，
+// 也远在到期之前，因此"续期失败"不会直接变成"节点证书过期集体下线"。
 //
 // 时间基准取 NotBefore → NotAfter，而不是"签发时刻 + 有效期"：NotBefore 有 5 分钟的时钟容差
 // （identity.clockSkew），用它能保证判据与证书自己声明的时间一致，不依赖任何本地记录。

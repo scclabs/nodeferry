@@ -137,8 +137,8 @@ func batchIDOfActionID(actionID string) (string, bool) {
 // 判据只认 cutover 成功：cutover 一旦成功，节点已经越过不可逆点，源集群登记只剩墓碑。
 // 重复补报是幂等的（Node 已不存在时 prune 直接返回）。
 //
-// 护栏（P11）：补报的是**历史**上的 cutover，机器可能已经搬回过源集群。补删前先核对它**现在**的归属
-// （见 orphanPruneAllowed），拿不准就不删。正常路径（run.go cutover 成功后立即补删）不经过这里。
+// 护栏：补报的是**历史**上的 cutover，机器可能已经搬回过源集群。补删前先核对它**现在**的归属
+// （见 orphanPruneAllowed），避免误删搬回源集群的现役 Node；拿不准就不删。正常路径（run.go cutover 成功后立即补删）不经过这里。
 func (s *Server) pruneOrphansAfterReconcile(ctx context.Context, machineID string, states []contract.ActionState) {
 	for _, st := range states {
 		if st.Action != contract.ActionCutover || st.State != contract.StateSucceeded {

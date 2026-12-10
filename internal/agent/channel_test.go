@@ -513,7 +513,7 @@ func TestReportStateBoundedByCutoverCap(t *testing.T) {
 
 // TestReportStateOnlyAfterHelloOnReconnect 验证补报的时机（契约 §3.5）：
 // 每次（重）连恰好补报一次，且顺序是 Hello → ReportState → 动作流。
-// 补报若被挪到 Hello 之前或动作流之后，hub 会在身份未知时收到进度，P11 的归属核对就失去依据。
+// 补报若被挪到 Hello 之前或动作流之后，hub 会在身份未知时收到进度，hub 的归属核对就失去依据。
 func TestReportStateOnlyAfterHelloOnReconnect(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.trustHubCA(t)

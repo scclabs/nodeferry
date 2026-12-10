@@ -34,7 +34,7 @@ import (
 type Journal interface {
 	// Record 写一条进度。返回 nil 表示已经落地（磁盘版的语义是 fsync 过）。
 	Record(ctx context.Context, st contract.ActionState) error
-	// Pending 返回所有还没到终态的动作记录（重连后补报用）。
+	// Pending 返回所有还没到终态的动作记录（仅 recover 使用；断连补报改用 ToReport）。
 	Pending(ctx context.Context) ([]contract.ActionState, error)
 	// ToReport 返回断连补报要上报的记录：全部非终态 + 更新时间最近的 contract.ReportCutoverCap 条成功的 cutover
 	// （规则见 contract.SelectReportable）。它是 Pending 的超集，且不改变 Pending 的语义。

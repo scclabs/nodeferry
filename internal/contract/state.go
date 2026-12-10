@@ -192,9 +192,9 @@ func DecodeStates(ws []*wire.ActionState) ([]ActionState, error) {
 
 // ReportCutoverCap 是断连补报时最多补报的"成功的 cutover"条数（取更新时间最近的几条）。
 //
-// 为什么只补 cutover、且有上限：hub 靠它识别"断连期间已完成的搬迁"，进而补删源端孤儿 Node（F-4）；
-// 其它终态（reset/join/prep/verify，失败与 unknown）不补报，因为 hub 的验收可能否决 agent 侧的成功，
-// 补报会覆盖 hub 的判断。上限只为有界：最近的几条已足以覆盖断连窗口内的搬迁。
+// 为什么只补成功的 cutover、且有上限：hub 靠它识别"断连期间已完成的搬迁"，进而补删源端孤儿 Node（F-4）；
+// 其它终态（reset/join/prep/verify 的结果，以及失败的 cutover）不补报：契约 §3.3.2 规定两侧终态不同时以节点为准并 Warn，
+// 补报面越大，节点侧就越可能改写 hub 已作出的验收结论，所以只开 cutover 成功这一口。上限只为有界：最近的几条已足以覆盖断连窗口内的搬迁。
 const ReportCutoverCap = 8
 
 // SelectReportable 选出断连补报要上报的记录：全部非终态，加上更新时间最近的 maxCutover 条"成功的 cutover"。

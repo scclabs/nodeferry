@@ -509,7 +509,7 @@ func (a *Agent) declareIdentity(ctx context.Context) {
 // reportState 把本地进度补报给 hub（契约 §3.5：重连即报）。
 //
 // 补报的内容（选择规则见 contract.SelectReportable）：全部非终态，加上最近成功的 cutover（至多 contract.ReportCutoverCap 条）。
-// 为什么终态里只补 cutover：hub 据它补删断连期间已完成搬迁留下的孤儿源 Node（F-4），且 hub 会先核对机器当前归属（P11），
+// 为什么终态里只补 cutover：hub 据它补删断连期间已完成搬迁留下的孤儿源 Node（F-4），且 hub 会先核对机器当前归属（见 internal/hub/reconcile.go 的 orphanPruneAllowed），
 // 所以补报的成功结果不会误删现役 Node；其它终态不报，以免覆盖 hub 的验收判断。
 // 时机不变：每次（重）连 Hello 之后、打开动作流之前补报一次。
 func (a *Agent) reportState(ctx context.Context, pipe Pipe, machineID string) {

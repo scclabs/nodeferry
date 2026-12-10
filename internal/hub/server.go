@@ -245,9 +245,6 @@ func (s *Server) Config() rolecfg.Hub { return s.cfg }
 // Registry 返回集群注册表。
 func (s *Server) Registry() *registry.Registry { return s.reg }
 
-// Views 返回在线视图快照（供提交面的 Status 与就绪核对）。
-func (s *Server) Views() []NodeView { return s.sessions.views() }
-
 // NodeView 取一台机器的在线视图快照。
 func (s *Server) NodeView(machineID string) (NodeView, bool) { return s.sessions.view(machineID) }
 

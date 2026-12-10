@@ -9,7 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/nodeferry/internal/contract"
-	"github.com/scclabs/nodeferry/internal/wire"
 )
 
 // 本文件回答一个只读问题：**这台机器现在能不能被搬动**。
@@ -211,12 +210,4 @@ func (s *Server) batchOccupancy() map[string]bool {
 		}
 	}
 	return out
-}
-
-// nodeSkipOf 是给测试与日志用的小工具：把 wire.NodeSkip 的原因摘出来。
-func nodeSkipReason(skip *wire.NodeSkip) string {
-	if skip == nil {
-		return ""
-	}
-	return skip.GetReason()
 }

@@ -134,13 +134,6 @@ func (s *Server) sourceClient(name string) (nodeReader, error) {
 	return s.sourceNodes(name)
 }
 
-// clusterClientFor 取任意集群的**完整客户端**（读写都用它：读节点、签发引导 token、
-// 删源集群记录）。与 sourceClient 的区别只是类型：就绪核对只需要"读节点"这一个能力，
-// 而窗口凭据要写。两者共用同一个缓存，因此不会出现"两个客户端看的是同一集群不同配置"。
-func (s *Server) clusterClientFor(name string) (*cluster.Client, error) {
-	return s.clusters.client(s.cfg, name)
-}
-
 // cachedTokenWriter 是生产路径：真实客户端同时满足 nodeReader 与 clusterTokenWriter。
 //
 // 同样要显式判错再返回（nil 指针塞进接口会得到"非 nil 的接口"，见 cachedSourceNodes）。

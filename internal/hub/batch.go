@@ -20,12 +20,6 @@ import (
 // 而 hub 那份一定更旧。hub 重启后：批次没了 → 人重提交（actionId 变 → 节点按新幂等键
 // 重新判断），agent 重连 → ReportState 把本地进度补回来（契约 §3.5）。
 
-// ErrBatchRunning 表示已有批次在跑（契约 contract-submit.md §3.2 第 6 条：批次锁）。
-//
-// 为什么整批拒绝而不是排队：一次迁移必须能从退出码判断"这次到底动了几台"。
-// 排队会让第二次提交在**别的时间**开始执行，而人以为它是立刻开始的。
-var ErrBatchRunning = errors.New("a batch is already running")
-
 // Task 是一次单动作派发。
 //
 // 单动作是**最小**单位而不是特例：一台机器的整个批次也是由一串 Task 组成的，

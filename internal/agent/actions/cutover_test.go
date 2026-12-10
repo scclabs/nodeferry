@@ -931,7 +931,7 @@ func TestCutoverPurgeFailureConvergesOnRerun(t *testing.T) {
 	join := cutoverJoinSpec()
 	cases := []struct{ name, path string }{
 		{"first removal (ca.key)", filepath.Join(cutoverCertDir, "ca.key")},
-		{"last pre-marker removal (/var/lib/kubelet/bootstrap-kubelet.conf)", filepath.Join(cutoverKubeletDir, "bootstrap-kubelet.conf")},
+		{"end of first removal batch (/var/lib/kubelet/bootstrap-kubelet.conf)", filepath.Join(cutoverKubeletDir, "bootstrap-kubelet.conf")},
 		{"marker removal (kubelet.conf)", cutoverKubeletConfPath},
 		{"marker removal (/etc/kubernetes/bootstrap-kubelet.conf)", cutoverBootstrapConfPath},
 		{"marker removal (/etc/kubernetes/ssl/ca.crt)", cutoverCACertPath},

@@ -242,7 +242,7 @@ func TestReconcilePrunesSourceOrphanAfterCutover(t *testing.T) {
 	}
 }
 
-// 以下 T2/T3 场景。契约明确规定的只有两条（contract-submit §3.3.2）：补报覆盖 unknown；
+// 以下几条是对账的现状测试。契约明确规定的只有两条（contract-submit §3.3.2）：补报覆盖 unknown；
 // 两侧都是终态且不同则以节点为准并 Warn。凡契约没写的分支，只锁现状（注释写"锁定现状，契约未规定"）。
 
 // reconcileBatch 走 batches.create 建单节点批次，再把 hub 侧记录按 recordAction 落下。
@@ -449,7 +449,7 @@ func TestReconcileAfterHubRestartOnlyOrphans(t *testing.T) {
 	}
 }
 
-// ---- P11：补删前核对机器当前归属（R8）----
+// ---- 补删前核对机器当前归属 ----
 //
 // 核心回归：A→B 搬完后机器又搬回 A，之后重连补报旧的 A→B cutover 成功。源集群 A 上这台机器的
 // Node 是现役的，补删必须跳过（Node、CiliumNode、CSR 一样不许碰）。
@@ -557,6 +557,18 @@ func TestReconcileGuardTable(t *testing.T) {
 			id.CAFingerprint = strings.Repeat("d", 64)
 		}},
 		{name: "没有在线会话", noSession: true},
+		{name: "migrating 且归属在 cluster-b：本地窗口凭据未收尾，归属已是 B", member: func(id *nodefacts.Identity) {
+			clusterBMember(id)
+			id.JoinSpecPresent = true
+		}, wantPruned: true},
+		{name: "migrating 且归属在 cluster-c：本地窗口凭据未收尾，归属已是 C", member: func(id *nodefacts.Identity) {
+			id.CAFingerprint = strings.Repeat("c", 64)
+			id.JoinSpecPresent = true
+		}, wantPruned: true},
+		{name: "assigned 在第三个集群 C（完整成员，代理指向 C）", member: func(id *nodefacts.Identity) {
+			id.CAFingerprint = strings.Repeat("c", 64)
+			id.ProxyUpstreams = []string{"192.0.2.3"}
+		}, wantPruned: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

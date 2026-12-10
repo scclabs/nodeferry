@@ -393,3 +393,101 @@ func TestJournalEmptyStateDirRejected(t *testing.T) {
 		t.Fatal("empty StateDir must return an error: guessing a directory to write the progress ledger is the worse choice")
 	}
 }
+
+// writeLedgerFile 在新目录里写入一份给定内容的进度账。
+func writeLedgerFile(t *testing.T, content string) (string, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, dirMode); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, journalFileName)
+	if err := os.WriteFile(path, []byte(content), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	return dir, path
+}
+
+func readLedgerFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// 只读打开遇到半行尾也不写：Close 前后文件内容都与打开前一致。
+func TestJournalReadOnlyOpenLeavesTornTailUntouched(t *testing.T) {
+	want := `{"actionId":"b/n/prep","action":"prep","state":"succeeded","updatedAtUnix":7}` + "\n" + `{"actionId":"b/n/join","action":"jo`
+	dir, path := writeLedgerFile(t, want)
+	ro, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatalf("read-only open of a torn ledger failed: %v", err)
+	}
+	if _, ok, _ := ro.Lookup(context.Background(), "b/n/prep"); !ok {
+		t.Fatal("read-only open should see the complete record")
+	}
+	beforeClose := readLedgerFile(t, path)
+	_ = ro.Close()
+	if afterClose := readLedgerFile(t, path); beforeClose != want || afterClose != want {
+		t.Fatalf("read-only open must not modify the file: before Close %q, after Close %q", beforeClose, afterClose)
+	}
+}
+
+// 空账上记第一条：文件只有这一行（无空行），重开可读。
+func TestJournalFirstRecordInEmptyFileHasNoBlankLines(t *testing.T) {
+	ctx := context.Background()
+	dir, path := writeLedgerFile(t, "")
+	j, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open of an empty ledger failed: %v", err)
+	}
+	if err := j.Record(ctx, st("b/n/prep", contract.ActionPrep, contract.StateRunning, 1, nil)); err != nil {
+		t.Fatalf("record failed: %v", err)
+	}
+	_ = j.Close()
+	if data := readLedgerFile(t, path); strings.Count(data, "\n") != 1 {
+		t.Fatalf("one record should be exactly one line: %q", data)
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer again.Close()
+	if got, ok, _ := again.Lookup(ctx, "b/n/prep"); !ok || got.State != contract.StateRunning {
+		t.Fatalf("the record must be readable after reopen: ok=%v state=%q", ok, got.State)
+	}
+}
+
+// 半行账被整理后：碎片被丢弃，重开 Corrupt 为 0，完整记录都在。
+func TestJournalCompactDropsTornTail(t *testing.T) {
+	ctx := context.Background()
+	prep := `{"actionId":"b/n/prep","action":"prep","state":"succeeded","updatedAtUnix":7}` + "\n"
+	cutover := `{"actionId":"b/n/cutover","action":"cutover","state":"running","updatedAtUnix":9}` + "\n"
+	dir, path := writeLedgerFile(t, prep+cutover+`{"actionId":"b/n/join","action":"jo`)
+	j, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open of a torn ledger failed: %v", err)
+	}
+	if err := j.Compact(ctx); err != nil {
+		t.Fatalf("compaction of a torn ledger failed: %v", err)
+	}
+	_ = j.Close()
+	if strings.Contains(readLedgerFile(t, path), "b/n/join") {
+		t.Fatal("compaction should drop the torn fragment")
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after compaction failed: %v", err)
+	}
+	defer again.Close()
+	if again.Corrupt() != 0 || again.Len() != 2 {
+		t.Fatalf("after compaction: want corrupt 0 and 2 records, got corrupt %d and %d", again.Corrupt(), again.Len())
+	}
+	for _, id := range []string{"b/n/prep", "b/n/cutover"} {
+		if _, ok, _ := again.Lookup(ctx, id); !ok {
+			t.Fatalf("complete record %s must survive compaction", id)
+		}
+	}
+}

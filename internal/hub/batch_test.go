@@ -34,4 +34,23 @@ func TestBatchesPublishRacesCancel(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+
+	// 并发结束后订阅语义仍须成立：收得到事件、cancel 关闭通道、重复 cancel 安全。
+	ch, cancel := bs.subscribe("b")
+	bs.publish(&wire.Event{BatchId: "b", Message: "after"})
+	select {
+	case <-ch:
+	case <-time.After(time.Second):
+		t.Fatal("subscriber got no event within 1s")
+	}
+	cancel()
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("channel should be closed by cancel")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("channel was not closed by cancel within 1s")
+	}
+	cancel() // 重复 cancel 必须是无操作
 }

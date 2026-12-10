@@ -328,9 +328,14 @@ type upgradeNode struct {
 	pushed   []string
 }
 
+// upgradeTestDir 是假节点的 mktemp -d 回答（形态与真机一致：/tmp/<前缀>.<随机>）。
+const upgradeTestDir = "/tmp/nodeferry-upgrade.Hq3vL0"
+
 func (n *upgradeNode) Run(_ context.Context, argv []string) (string, error) {
 	n.ran = append(n.ran, append([]string(nil), argv...))
 	switch {
+	case argv[0] == "mktemp":
+		return upgradeTestDir + "\n", nil
 	case len(argv) > 1 && argv[1] == "agent" && len(argv) > 2 && argv[2] == "install":
 		if n.probeErr != nil {
 			return "", n.probeErr
@@ -350,13 +355,13 @@ func (n *upgradeNode) RunStdin(ctx context.Context, argv []string, _ []byte) (st
 	return n.Run(ctx, argv)
 }
 
+// Push 只记账：远端路径在执行机上并不存在，不能去写（旧实现会写进执行机真的 /tmp）。
 func (n *upgradeNode) Push(_ context.Context, local, remote string) error {
-	body, err := os.ReadFile(local)
-	if err != nil {
+	if _, err := os.Stat(local); err != nil {
 		return err
 	}
 	n.pushed = append(n.pushed, remote)
-	return os.WriteFile(remote, body, 0o600)
+	return nil
 }
 
 func (n *upgradeNode) did(prefix ...string) bool {
@@ -406,11 +411,11 @@ func TestAgentUpgradePushesAndParses(t *testing.T) {
 	if n.Err != nil || !n.Changed || n.Backup == "" {
 		t.Fatalf("result wrong：%+v", n)
 	}
-	if len(node.pushed) != 1 || !strings.HasPrefix(node.pushed[0], "/tmp/nodeferry-upgrade-") {
-		t.Errorf("the binary must be pushed to a temporary path on the node：%v", node.pushed)
+	if len(node.pushed) != 1 || filepath.Dir(node.pushed[0]) != upgradeTestDir || filepath.Base(node.pushed[0]) != "nodeferry" {
+		t.Errorf("the binary must be pushed inside the private mktemp directory on the node：%v", node.pushed)
 	}
-	if !node.did("rm", "-f") {
-		t.Error("the temporary binary must be deleted after use")
+	if !node.did("rm", "-rf", upgradeTestDir) {
+		t.Error("the private temporary directory must be deleted after use (rm -rf <mktemp dir>)")
 	}
 	if !node.did(node.pushed[0], "agent", "upgrade", "--local") {
 		t.Errorf("must run the pushed copy's upgrade --local：%v", node.ran)
@@ -435,7 +440,7 @@ func TestAgentUpgradeRefusesNodeWithoutInstall(t *testing.T) {
 	if !strings.Contains(res.Nodes[0].Err.Error(), "agent install") {
 		t.Errorf("must say the next step：%v", res.Nodes[0].Err)
 	}
-	if node.did("/tmp/nodeferry-upgrade", "agent", "upgrade") {
+	if node.did(upgradeTestDir+"/nodeferry", "agent", "upgrade") {
 		t.Error("when refused, must not actually upgrade")
 	}
 }

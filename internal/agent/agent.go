@@ -508,10 +508,12 @@ func (a *Agent) declareIdentity(ctx context.Context) {
 
 // reportState 把本地进度补报给 hub（契约 §3.5：重连即报）。
 //
-// Pending 是"没到终态"的动作：已经落地的结果由 Lookup 在重复下发时幂等回放，
-// 没必要在每次重连时重复上报（hub 要的是"这台做到哪了"，不是一本流水账）。
+// 补报的内容（选择规则见 contract.SelectReportable）：全部非终态，加上最近成功的 cutover（至多 contract.ReportCutoverCap 条）。
+// 为什么终态里只补 cutover：hub 据它补删断连期间已完成搬迁留下的孤儿源 Node（F-4），且 hub 会先核对机器当前归属（P11），
+// 所以补报的成功结果不会误删现役 Node；其它终态不报，以免覆盖 hub 的验收判断。
+// 时机不变：每次（重）连 Hello 之后、打开动作流之前补报一次。
 func (a *Agent) reportState(ctx context.Context, pipe Pipe, machineID string) {
-	states, err := a.journal.Pending(ctx)
+	states, err := a.journal.ToReport(ctx)
 	if err != nil {
 		a.log().Warn("failed to read local progress: not reporting this time, retried on next reconnect", "err", err)
 		return
@@ -534,7 +536,7 @@ func (a *Agent) reportState(ctx context.Context, pipe Pipe, machineID string) {
 		a.log().Warn("hub did not accept local progress report", "count", len(states))
 		return
 	}
-	a.log().Info("reported unfinished local actions", "count", len(states))
+	a.log().Info("reported local progress (unfinished actions and recent cutovers)", "count", len(states))
 }
 
 // runHeartbeat 周期心跳（契约 §3.2）：每隔 cfg.Heartbeat 发一次，hub 据此维护在线视图。

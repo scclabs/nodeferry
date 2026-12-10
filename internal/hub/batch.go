@@ -348,22 +348,20 @@ func (bs *batches) subscribe(batchID string) (<-chan *wire.Event, func()) {
 }
 
 // publish 把一个事件推给所有相关订阅者。
+//
+// 发送必须与 cancel 的 close 互斥：发送在 bs.mu 内完成（非阻塞，不会卡住持锁者），
+// 这样订阅者要么已被摘除、要么通道仍开着，不会出现 send on closed channel。
 func (bs *batches) publish(ev *wire.Event) {
 	bs.mu.Lock()
-	targets := make([]chan *wire.Event, 0, len(bs.subs[""])+len(bs.subs[ev.GetBatchId()]))
-	for _, c := range bs.subs[""] {
-		targets = append(targets, c)
-	}
-	for _, c := range bs.subs[ev.GetBatchId()] {
-		targets = append(targets, c)
-	}
-	bs.mu.Unlock()
-	for _, c := range targets {
-		select {
-		case c <- ev:
-		default:
-			// 丢事件是**有意**的：事件只是展示，事实在 Status 里，重新查一次就有。
-			// 反过来（阻塞）会让一个卡住的终端决定节点什么时候开始搬。
+	defer bs.mu.Unlock()
+	for _, subs := range []map[int]chan *wire.Event{bs.subs[""], bs.subs[ev.GetBatchId()]} {
+		for _, c := range subs {
+			select {
+			case c <- ev:
+			default:
+				// 丢事件是**有意**的：事件只是展示，事实在 Status 里，重新查一次就有。
+				// 反过来（阻塞）会让一个卡住的终端决定节点什么时候开始搬。
+			}
 		}
 	}
 }

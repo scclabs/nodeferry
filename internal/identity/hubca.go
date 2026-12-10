@@ -12,7 +12,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -106,6 +110,94 @@ func VerifyHubCA(files CAFiles) error {
 		return fmt.Errorf("server certificate and private key do not match (%s / %s): %w", files.ServerCert, files.ServerKey, err)
 	}
 	return nil
+}
+
+// RenewServerCert 用现有 CA 重签 hub 的服务端证书（新私钥、新序列号，有效期 DefaultLeafValidity）。
+// SAN 继承现有证书，extraHosts 追加新名字。CA 不动：agent 的信任锚是 CA 指纹，所以已入网节点无需重新入网。
+// 落盘：新私钥与新证书先写进同目录的临时文件并自检，全部成功后才 rename，先私钥后证书——证书是提交点，读到新证书时它的私钥必已就位。
+// 两次 rename 之间崩溃会留下不配对的文件；hub 启动时 LoadX509KeyPair 会明确报错，再跑一次续期即可。
+func RenewServerCert(files CAFiles, extraHosts ...string) (*x509.Certificate, error) {
+	ca, err := LoadCA(files.CACert, files.CAKey)
+	if err != nil {
+		return nil, err
+	}
+	oldPEM, err := os.ReadFile(files.ServerCert)
+	if err != nil {
+		return nil, fmt.Errorf("read server certificate %s: %w", files.ServerCert, err)
+	}
+	old, err := ParseCertPEM(oldPEM)
+	if err != nil {
+		return nil, fmt.Errorf("parse server certificate %s: %w", files.ServerCert, err)
+	}
+	names := map[string]bool{}
+	for _, ip := range old.IPAddresses {
+		names[ip.String()] = true
+	}
+	for _, d := range old.DNSNames {
+		names[d] = true
+	}
+	if len(extraHosts) > 0 {
+		extra, err := cleanHosts(extraHosts)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range extra {
+			names[h] = true
+		}
+	}
+	certPEM, keyPEM, err := ca.IssueServer(slices.Sorted(maps.Keys(names)), DefaultLeafValidity)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
+		return nil, fmt.Errorf("renewed certificate and key do not pair: %w", err)
+	}
+	leaf, err := ParseCertPEM(certPEM)
+	if err != nil {
+		return nil, err
+	}
+	keyTmp, err := stageFile(files.ServerKey, keyPEM, fileModeKey)
+	if err != nil {
+		return nil, err
+	}
+	certTmp, err := stageFile(files.ServerCert, certPEM, fileModeCert)
+	if err != nil {
+		_ = os.Remove(keyTmp)
+		return nil, err
+	}
+	if err := os.Rename(keyTmp, files.ServerKey); err != nil {
+		_ = os.Remove(keyTmp)
+		_ = os.Remove(certTmp)
+		return nil, fmt.Errorf("replace server private key %s: %w", files.ServerKey, err)
+	}
+	if err := os.Rename(certTmp, files.ServerCert); err != nil {
+		_ = os.Remove(certTmp)
+		return nil, fmt.Errorf("replace server certificate %s after its key was replaced: %w (the two files no longer pair; rerun the renewal)", files.ServerCert, err)
+	}
+	return leaf, nil
+}
+
+// stageFile 把数据写进目标同目录的临时文件，并把权限显式设为 mode（不受 umask 影响）；rename 由调用方做。
+func stageFile(target string, data []byte, mode fs.FileMode) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".*.tmp")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // VerifyServerCoversHost 检查服务端证书的 SAN 是否覆盖 host，不覆盖就报错。

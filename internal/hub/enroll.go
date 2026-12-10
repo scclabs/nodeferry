@@ -87,7 +87,7 @@ func (t *tokenStore) Verify(machineID, tokenStr string) error {
 		return fmt.Errorf("the token format in the request is invalid: %w", err)
 	}
 	if !want.Equal(got) {
-		return fmt.Errorf("token does not match this machine's enrollment credential (credential ID %s): check whether the %s delivered to the node is this one", want.ID, path)
+		return fmt.Errorf("token does not match this machine's enrollment credential: check whether the %s delivered to the node is this one", path)
 	}
 
 	t.mu.Lock()

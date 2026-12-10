@@ -86,7 +86,8 @@ func identityLogText(in *wire.NodeIdentity) string {
 }
 
 // capLogList 用 "," 拼接列表；超过 limit 字节时截断，并以 …(+N more) 标明未显示的元素个数。
-// 截断可能落在多字节字符中间；这条值会被属性引号规则转义（strconv.Quote），不会破坏行。
+// 截断可能切开多字节字符：残缺字节不是合法 UTF-8，needsQuoting 对它不触发引号转义，因此原样写出；
+// 它不含换行，行结构仍不被破坏。
 func capLogList(items []string, limit int) string {
 	joined := strings.Join(items, ",")
 	if len(joined) <= limit {

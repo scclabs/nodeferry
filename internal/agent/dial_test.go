@@ -453,7 +453,7 @@ func verifiedIDOf(ctx context.Context) string {
 //
 // 只改其中一边就会在这里变红：客户端 Time 低于服务端 EnforcementPolicy.MinTime 时，
 // 服务端以 too_many_pings 断开连接，节点会反复断连。这里留 5s 余量，避免将来微调时踩线。
-// 运行时的相容性由 hub 侧的 TestKeepaliveAllowsIdleChannelAndRejectsTooFrequentPings 验证。
+// 运行时的相容性由 hub 侧的 TestKeepaliveAllowsIdleChannel 验证。
 func TestClientKeepaliveRespectsServerPolicy(t *testing.T) {
 	margin := 5 * time.Second
 	if clientKeepaliveTime < nodehub.AgentKeepaliveMinTime+margin {

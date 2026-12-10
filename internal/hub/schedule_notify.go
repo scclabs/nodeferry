@@ -54,7 +54,8 @@ func (n cmdNotifier) Notify(e schedule.Event) {
 const maxNotifyOutputLog = 1024
 
 // capOutput 返回写入日志的输出：不超过 maxNotifyOutputLog 时原样；超出则截断并附上总字节数。
-// 截断可能切开多字节字符；这条值会被属性引号规则转义（strconv.Quote），不会破坏行。
+// 截断可能切开多字节字符：残缺字节不是合法 UTF-8，needsQuoting 对它不触发引号转义，因此原样写出；
+// 它不含换行，行结构仍不被破坏（输出里的换行会让整个值被引号转义）。
 func capOutput(out []byte) string {
 	if len(out) <= maxNotifyOutputLog {
 		return string(out)

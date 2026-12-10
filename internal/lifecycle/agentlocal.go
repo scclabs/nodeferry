@@ -427,17 +427,24 @@ func unitState(ctx context.Context, run Runner, unitPath, unit string) string {
 // 更不该有 enroll-tokens（那是 hub 侧的入网凭据原件目录——一台节点持有别的机器的令牌，
 // 等于把"每人一枚"这条规矩作废）。
 func ensureNodeLayout(root string) error {
-	dirs := []struct {
-		path string
-		mode fs.FileMode
-	}{
+	return ensureDirs([]dirSpec{
 		{root, 0o700},
 		{filepath.Join(root, "bin"), 0o755},
 		{filepath.Join(root, "pki"), 0o700},
 		{filepath.Join(root, "state"), 0o700},
 		{filepath.Join(root, "tools"), 0o700},
 		{filepath.Join(root, "logs"), 0o700},
-	}
+	})
+}
+
+// dirSpec 是一个要建好并钉住权限的目录。
+type dirSpec struct {
+	path string
+	mode fs.FileMode
+}
+
+// ensureDirs 逐个建目录并 chmod：MkdirAll 受 umask 影响，权限必须再钉一次。
+func ensureDirs(dirs []dirSpec) error {
 	for _, d := range dirs {
 		if err := os.MkdirAll(d.path, d.mode); err != nil {
 			return fmt.Errorf("create directory %s: %w", d.path, err)

@@ -179,6 +179,39 @@ func TestTextWithAttrsAndGroup(t *testing.T) {
 	}
 }
 
+// TestTextEscapesControlCharsInMessage 消息体里的其它控制字符（不止换行）必须转义成可见形式：
+// 原样输出的 \t、\x00、DEL、C1 控制码、U+2028/2029 会污染终端或被日志解析器当成行/段分隔。
+// ANSI 序列沿用既有策略整段剥离（见 TestNewStripsANSIFromMessageAndAttrs），不转义成可见形式。
+func TestTextEscapesControlCharsInMessage(t *testing.T) {
+	var buf bytes.Buffer
+	l := New(&buf, "text", slog.LevelInfo)
+	l.Info("a\tb\x00c\x7fd\u0085e\u2028f\u2029g\x1b[31mred\x1b[0m\rh\nz")
+
+	out := buf.String()
+	if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+		t.Fatalf("should occupy exactly one line: %q", out)
+	}
+	want := `msg=a\tb\x00c\x7fd\u0085e\u2028f\u2029gred\rh\nz` + "\n"
+	if !strings.HasSuffix(out, want) {
+		t.Errorf("control characters in msg not escaped:\n got %q\nwant suffix %q", out, want)
+	}
+}
+
+// TestTextPlainMessageBytesUnchanged 普通可打印 ASCII 与中文的消息逐字节不变（转义只动控制字符）。
+func TestTextPlainMessageBytesUnchanged(t *testing.T) {
+	for _, msg := range []string{
+		`kubeadm join: "Connecting to runtime service" endpoint="unix:///run/containerd/containerd.sock"`,
+		"节点 cn-192-168-3-54 已入网，等待 kubelet 就绪 (30s) [OK] 100% ✓",
+		"a=b, c/d; e:f ~!@#$%^&*()_+-={}[]|<>?,.",
+	} {
+		var buf bytes.Buffer
+		New(&buf, "text", slog.LevelInfo).Info(msg)
+		if want := msgSep + msg + "\n"; !strings.HasSuffix(buf.String(), want) {
+			t.Errorf("plain message changed:\n got %q\nwant suffix %q", buf.String(), want)
+		}
+	}
+}
+
 // TestTextEmptyMessage 空消息渲染成结尾的 `msg=`，不写 `msg=""`。
 func TestTextEmptyMessage(t *testing.T) {
 	var buf bytes.Buffer

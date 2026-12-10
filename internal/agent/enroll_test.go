@@ -344,3 +344,136 @@ func mustCSR(t *testing.T, machineID string) certificateRequest {
 	}
 	return req
 }
+
+// TestInspectIdentityRejectsMismatchedPair 证书与私钥来自两把不同的密钥：两个文件都在、
+// 都能读、SAN 也是本机，但 TLS 握手必然失败。这种状态必须判为"未入网"，走重新入网。
+func TestInspectIdentityRejectsMismatchedPair(t *testing.T) {
+	ca, err := identity.NewCA("nodeferry-mismatch-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := rolecfg.Agent{PKI: rolecfg.AgentPKI{
+		Cert: filepath.Join(t.TempDir(), "agent.crt"),
+		Key:  filepath.Join(t.TempDir(), "agent.key"),
+	}}
+	certPEM, _ := makeLeaf(t, ca, testMachine, 0)
+	_, otherKeyPEM := makeLeaf(t, ca, testMachine, 0) // 另一把私钥
+	if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, otherKeyPEM); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectIdentity(cfg, testMachine); got.Enrolled {
+		t.Fatal("a certificate whose private key does not pair with it must not be judged enrolled: mTLS would fail on every dial and the agent would never recover")
+	}
+}
+
+// TestInspectIdentityRejectsExpiredCertificate 证书已过 NotAfter：握手一定失败，
+// 而续期又需要先有 mTLS，因此必须判为未入网，由入网流程换一张新证书。
+func TestInspectIdentityRejectsExpiredCertificate(t *testing.T) {
+	ca, err := identity.NewCA("nodeferry-expired-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := rolecfg.Agent{PKI: rolecfg.AgentPKI{
+		Cert: filepath.Join(t.TempDir(), "agent.crt"),
+		Key:  filepath.Join(t.TempDir(), "agent.key"),
+	}}
+	certPEM, keyPEM := makeLeaf(t, ca, testMachine, 1.5) // 已用掉 150%：NotAfter 在过去
+	if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	if got := inspectIdentity(cfg, testMachine); got.Enrolled {
+		t.Fatal("an expired certificate must not be judged enrolled: the hub rejects it at the TLS layer and renewal cannot run without mTLS")
+	}
+}
+
+// TestReplaceCertKeySecondStepFailureLeavesDetectableState 验证 replaceCertKey 的崩溃窗口：
+// 第一步（证书）成功、第二步（私钥）失败后，磁盘上是"新证书 + 旧私钥"，
+// 且下一次 inspectIdentity 必须能识别出这是坏状态（否则窗口会变成永久故障）。
+//
+// 第二步的失败用只读目录制造（私钥与证书放在不同目录）。root 不受目录权限约束，故跳过。
+func TestReplaceCertKeySecondStepFailureLeavesDetectableState(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: directory permissions do not block writes, so the second step cannot be made to fail")
+	}
+	ca, err := identity.NewCA("nodeferry-replace-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDir, keyDir := t.TempDir(), t.TempDir()
+	cfg := rolecfg.Agent{PKI: rolecfg.AgentPKI{
+		Cert: filepath.Join(certDir, "agent.crt"),
+		Key:  filepath.Join(keyDir, "agent.key"),
+	}}
+	oldCertPEM, oldKeyPEM := makeLeaf(t, ca, testMachine, 0)
+	if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, oldCertPEM, oldKeyPEM); err != nil {
+		t.Fatal(err)
+	}
+	newCertPEM, newKeyPEM := makeLeaf(t, ca, testMachine, 0)
+
+	if err := os.Chmod(keyDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(keyDir, 0o700) })
+	if err := replaceCertKey(cfg.PKI.Cert, cfg.PKI.Key, newCertPEM, newKeyPEM); err == nil {
+		t.Fatal("replaceCertKey must fail when the private key cannot be written")
+	}
+
+	gotCert, err := os.ReadFile(cfg.PKI.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotCert) != string(newCertPEM) {
+		t.Fatal("after the first step the certificate on disk should already be the new one (the comment documents this window)")
+	}
+	gotKey, err := os.ReadFile(cfg.PKI.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotKey) != string(oldKeyPEM) {
+		t.Fatal("the private key on disk should still be the old one after the second step failed")
+	}
+	if got := inspectIdentity(cfg, testMachine); got.Enrolled {
+		t.Fatal("a new certificate with the old private key must be detected as unusable on the next start, not judged enrolled")
+	}
+}
+
+// TestSelfHealStaleIdentityReenrolls 端到端：磁盘上是坏凭据（配对不上 / 已过期），
+// 启动后应当走一次入网、换上一套能用的凭据，并且之后判为已入网。
+func TestSelfHealStaleIdentityReenrolls(t *testing.T) {
+	cases := []struct {
+		name  string
+		stage func(t *testing.T, env *testEnv)
+	}{
+		{"mismatched pair", func(t *testing.T, env *testEnv) {
+			certPEM, _ := makeLeaf(t, env.hub.ca, testMachine, 0)
+			_, otherKeyPEM := makeLeaf(t, env.hub.ca, testMachine, 0)
+			pki := filepath.Join(env.root, "pki")
+			if err := identity.SaveCertKey(filepath.Join(pki, "agent.crt"), filepath.Join(pki, "agent.key"), certPEM, otherKeyPEM); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"expired certificate", func(t *testing.T, env *testEnv) {
+			env.writeEnrolledCert(t, 1.5)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, nil)
+			env.writeTokenFile(t, env.hub.ca.CertPEM, "", "")
+			tc.stage(t, env)
+
+			opts := env.defaults()
+			_, cancel, done := startAgent(t, opts)
+			env.hub.waitStream(t)
+			cancel()
+			_ = waitRun(t, done)
+
+			if _, _, enrolls, _, _ := env.hub.counters(); enrolls != 1 {
+				t.Fatalf("a stale identity should trigger exactly one re-enrollment, got %d", enrolls)
+			}
+			if got := inspectIdentity(opts.Config, testMachine); !got.Enrolled {
+				t.Fatal("after re-enrollment the local identity must be usable (paired and unexpired)")
+			}
+		})
+	}
+}

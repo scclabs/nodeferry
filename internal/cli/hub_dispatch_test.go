@@ -174,3 +174,35 @@ func TestWaitBatchTerminalStates(t *testing.T) {
 		}
 	})
 }
+
+// 缺陷：批次 skipped（全部节点被熔断/冷却拦下）必须立即以未执行退出 3，不等超时（修复前会轮询到超时后退 1）。
+// 契约：contract-cli-errors.md §1 纪律 2、§6；contract-submit.md §3.4。
+func TestWaitBatchSkippedIsNotExecutedAndDoesNotWait(t *testing.T) {
+	app, out, errOut := moveApp()
+	h := &dispatchPollHub{
+		states: []string{"skipped"},
+		nodes: []*wire.NodeProgress{
+			nodeStatus("cn-1", "skipped", "circuit breaker tripped: first check why the previous batch failed"),
+		},
+	}
+	start := time.Now()
+	err := app.waitBatch(context.Background(), h, "b-d", time.Second)
+	elapsed := time.Since(start)
+
+	if code := exitCodeFor(err); code != exitcode.NotRun {
+		t.Fatalf("skipped batch should exit %d (not executed), got %d (err=%v, polls=%d, elapsed=%s)",
+			exitcode.NotRun, code, err, h.polls, elapsed)
+	}
+	if elapsed >= time.Second || h.polls > 1 {
+		t.Fatalf("skipped batch must return at once, not wait for the timeout: polls=%d elapsed=%s", h.polls, elapsed)
+	}
+	if !strings.Contains(err.Error(), "未执行") {
+		t.Errorf("message should say 未执行 (not executed): %v", err)
+	}
+	if !strings.Contains(errOut.String(), "circuit breaker tripped") {
+		t.Errorf("per-node reasons must be printed to stderr, got:\n%s", errOut.String())
+	}
+	if !strings.Contains(out.String(), "skipped") {
+		t.Errorf("the batch table should show skipped, got:\n%s", out.String())
+	}
+}

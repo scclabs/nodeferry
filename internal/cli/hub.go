@@ -418,6 +418,13 @@ func (a *App) waitBatch(ctx context.Context, client wire.HubSubmitClient, batchI
 			return nil
 		case "failed":
 			return exitcode.Wrap(exitcode.Failure, fmt.Errorf("batch %s failed: per-machine reasons are in the table above", batchID))
+		case "skipped":
+			// 全部节点被熔断/冷却拦下：什么都没执行，立即返回未执行（退 3），不等超时。
+			// 文案与格式同 move（move.go reportMoveResult 的 skipped 分支）。
+			for _, n := range batch.GetNodes() {
+				fmt.Fprintf(a.ErrOut, "%s %s：%s\n", dashIfEmpty(n.GetNode()), nodeStateText(n.GetState()), n.GetReason())
+			}
+			return skipf(fmt.Errorf("not executed (未执行): batch %s, all %d node(s) were skipped (circuit breaker / cooldown): no action was executed (reasons above)", batchID, len(batch.GetNodes())))
 		}
 		if time.Now().After(deadline) {
 			return exitcode.Wrap(exitcode.Failure, fmt.Errorf(

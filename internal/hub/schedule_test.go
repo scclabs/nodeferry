@@ -1,7 +1,10 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +16,46 @@ import (
 	"github.com/scclabs/nodeferry/internal/version"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
+
+// 关停后调度循环已退出：ServeListener 返回时，决策日志不再变化，目录可被整体清空。
+//
+// 循环在服务返回前必须结束（stopServe 等的是 ServeListener 返回）；否则返回后循环仍可能
+// 写日志（真机上是进程退出前写到一半，测试里是清理目录时报 directory not empty）。
+// 不以固定 sleep 等待：返回后每 5ms 检查一次、共 20 次（约 100ms 的观察窗口）。
+func TestScheduleStopsWritingBeforeServeReturns(t *testing.T) {
+	sdir := t.TempDir()
+	logPath := filepath.Join(sdir, "decisions.jsonl")
+	cal := filepath.Join(sdir, "calendar.tsv")
+	list := filepath.Join(sdir, "nodes.txt")
+	os.WriteFile(cal, []byte("# 覆盖至 2026-12-31\n"), 0o600)
+	os.WriteFile(list, []byte("gpu-node-1\n"), 0o600)
+	f := newFixtureWith(t, func(cfg *rolecfg.Hub) {
+		s := rolecfg.DefaultSchedule()
+		s.Enabled = true
+		s.Mode = rolecfg.ScheduleModeObserve
+		s.EvaluateInterval = rolecfg.Duration(time.Second) // 配置下限即 1s；循环启动时还会立即评估一次
+		s.Calendar, s.Nodes = cal, list
+		s.HoldFile = filepath.Join(sdir, "hold")
+		s.DecisionLog = logPath
+		s.WorkCluster = "cluster-a"
+		s.OffCluster = "cluster-b"
+		cfg.Schedule = s
+	})
+
+	// 取消并等待 ServeListener 返回。文件可能尚未写出（启动即关停），读不到按空处理。
+	f.stopServe()
+	before, _ := os.ReadFile(logPath)
+	for i := 0; i < 20; i++ {
+		time.Sleep(5 * time.Millisecond)
+		now, _ := os.ReadFile(logPath)
+		if !bytes.Equal(now, before) {
+			t.Fatalf("decision log changed %s after ServeListener returned: the schedule loop is still writing after shutdown", time.Duration(i+1)*5*time.Millisecond)
+		}
+	}
+	if err := os.RemoveAll(sdir); err != nil {
+		t.Fatalf("schedule dir not removable after shutdown (loop still writing?): %v", err)
+	}
+}
 
 // 未启用：startSchedule 什么都不做，返回 nil done（调用方可无条件 select）。
 func TestStartScheduleDisabledIsNoop(t *testing.T) {

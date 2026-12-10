@@ -452,11 +452,14 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// 调度循环与两个服务同生命周期（生产入口是这里，不是 ServeListener）。
 	// 启动失败直接收掉两个监听并返回：半个 hub 比没有 hub 更糟（见上面的注释）。
-	if _, err := s.startSchedule(ctx); err != nil {
+	schedDone, err := s.startSchedule(ctx)
+	if err != nil {
 		cancel()
 		s.shutdown(srv, submitSrv)
 		return fmt.Errorf("schedule: %w", err)
 	}
+	// 收尾顺序：服务先停（shutdown），再取消并等待调度循环退出；defer 保证任一返回路径都执行。
+	defer s.stopSchedule(cancel, schedDone)
 
 	select {
 	case <-ctx.Done():

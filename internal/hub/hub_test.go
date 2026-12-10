@@ -59,6 +59,15 @@ type fixture struct {
 	tokensDir string
 	lis       *bufconn.Listener
 	now       time.Time
+	// cancelServe 与 serveDone 控制 ServeListener 的生命周期（见 newFixtureWith）。
+	cancelServe context.CancelFunc
+	serveDone   chan struct{}
+}
+
+// stopServe 取消服务并等 ServeListener 返回（含调度循环退出）。可重复调用。
+func (f *fixture) stopServe() {
+	f.cancelServe()
+	<-f.serveDone
 }
 
 func newFixture(t *testing.T) *fixture { return newFixtureWith(t, nil) }
@@ -134,8 +143,16 @@ func newFixtureWith(t *testing.T, mutate func(*rolecfg.Hub)) *fixture {
 	f.srv.targetVersion = func(string) (string, error) { return "v1.36.4", nil }
 	f.srv.ciliumCheck = func(context.Context, string, string) []string { return nil }
 	f.lis = bufconn.Listen(1 << 20)
-	go func() { _ = srv.ServeListener(context.Background(), f.lis) }()
-	t.Cleanup(func() { _ = f.lis.Close() })
+	// 服务（含调度循环）必须在测试结束前完全退出：否则循环会继续写 t.TempDir() 里的决策日志，
+	// 清理目录时报 "directory not empty"（偶发）。本 Cleanup 注册在 TempDir 之后，按后进先出先于目录清理执行。
+	serveCtx, cancel := context.WithCancel(context.Background())
+	f.cancelServe = cancel
+	f.serveDone = make(chan struct{})
+	go func() { defer close(f.serveDone); _ = srv.ServeListener(serveCtx, f.lis) }()
+	t.Cleanup(func() {
+		f.stopServe()
+		_ = f.lis.Close()
+	})
 	return f
 }
 

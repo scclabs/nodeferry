@@ -353,9 +353,15 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 	}
 	// 调度循环与服务同生命周期。启动失败直接让 hub 起不来：enabled 的人期望调度在跑，
 	// 悄悄不跑比报错更危险。
-	if _, err := s.startSchedule(ctx); err != nil {
+	// 派生 ctx 由本函数持有：调用方的 ctx 可能永不取消（如测试夹具的 Background），
+	// 因此不能只靠它等循环退出；返回前（含 Serve 出错路径）由 defer 取消并等待。
+	schedCtx, cancelSched := context.WithCancel(ctx)
+	schedDone, err := s.startSchedule(schedCtx)
+	if err != nil {
+		cancelSched()
 		return fmt.Errorf("schedule: %w", err)
 	}
+	defer s.stopSchedule(cancelSched, schedDone)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(lis) }()
 
@@ -380,6 +386,19 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 			<-stopped
 		}
 		return nil
+	}
+}
+
+// stopSchedule 取消调度循环并等它退出（done 为 nil 表示未启用，只取消）。
+// 等待有上限：循环的一次评估可能卡在外部告警命令上，不能让关停无限期阻塞。
+func (s *Server) stopSchedule(cancel context.CancelFunc, done <-chan struct{}) {
+	cancel()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(gracefulStopTimeout):
+			s.log.Warn("schedule loop did not exit within the shutdown timeout; returning anyway")
+		}
 	}
 }
 

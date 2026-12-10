@@ -516,13 +516,21 @@ func remoteBinary(dir string) string {
 	return path.Join(dir, systemd.BinaryName)
 }
 
+// remoteCleanupTimeout 是清理动作自己的上限（与调用方的取消无关，见 cleanupRemote）。
+const remoteCleanupTimeout = 30 * time.Second
+
 // cleanupRemote 删掉节点上的私有目录（best effort：清不掉不该让一次成功的安装变成失败，但要留日志，让人知道目录还在）。
 // dir 只能是 makeRemoteWorkDir 校验过的路径；空串 = 没有目录可删。logger 为 nil 时用 slog.Default()。
+//
+// 清理跑在脱离调用方取消的 ctx 上：调用方被取消（Ctrl-C、上层超时）时，私有目录里的二进制仍要删，
+// 否则它留在节点上。清理自己有超时，不会因此无限期阻塞。
 func cleanupRemote(ctx context.Context, sess NodeSession, logger *slog.Logger, host, dir string) {
 	if dir == "" {
 		return
 	}
-	if _, err := sess.Run(ctx, []string{"rm", "-rf", shellQuote(dir)}); err != nil {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteCleanupTimeout)
+	defer cancel()
+	if _, err := sess.Run(cctx, []string{"rm", "-rf", shellQuote(dir)}); err != nil {
 		if logger == nil {
 			logger = slog.Default()
 		}

@@ -138,6 +138,31 @@ func TestSSHSessionRunKeepsRemoteFailureAsOne(t *testing.T) {
 	}
 }
 
+// Push 是通用 API，远端路径必须自己校验：含安全字符集之外字符的路径直接拒绝，scp 一次都不启动。
+func TestSSHSessionPushRefusesUnsafeRemotePath(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "scp-ran")
+	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{SCP: fakeSSH(t, 0, "touch "+marker)}}
+	for _, bad := range []string{"/tmp/a b", "/tmp/a;touch /x", "/tmp/a$(id)", "/tmp/a'b"} {
+		if err := sess.Push(context.Background(), "/etc/hosts", bad); err == nil {
+			t.Errorf("remote path %q must be refused", bad)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("scp must not be started for an unsafe remote path")
+	}
+}
+
+func TestSSHSessionPushAcceptsSafeRemotePath(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "scp-ran")
+	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{SCP: fakeSSH(t, 0, "touch "+marker)}}
+	if err := sess.Push(context.Background(), "/etc/hosts", "/tmp/nodeferry-install.AbC9/nodeferry"); err != nil {
+		t.Fatalf("a path inside the safe set must be pushed: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("scp was not started for a safe path")
+	}
+}
+
 func TestSSHSessionPushClassifiesUnreachableAsFive(t *testing.T) {
 	sess := &SSHSession{
 		Host:       "cn-dead",

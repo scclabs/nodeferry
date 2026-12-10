@@ -174,6 +174,16 @@ func shellQuote(s string) string {
 	return s
 }
 
+// validScpRemotePath 判断 scp 的远端路径是否全部落在安全字符集内（与 isShellSafeByte 同一集合）。
+func validScpRemotePath(p string) bool {
+	for i := 0; i < len(p); i++ {
+		if !isShellSafeByte(p[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func isShellSafeByte(c byte) bool {
 	switch {
 	case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9':
@@ -260,6 +270,11 @@ func (s *SSHSession) run(ctx context.Context, argv []string, stdin []byte) (stri
 func (s *SSHSession) Push(ctx context.Context, local, remote string) error {
 	if err := s.SSHOptions.Validate(s.Host); err != nil {
 		return err
+	}
+	// remote 只能含安全字符集：scp 目标是 `user@host:path` 整体，不能像远端命令那样加引号，
+	// 所以这里拒绝，而不是转义。
+	if !validScpRemotePath(remote) {
+		return fmt.Errorf("remote path %q has characters outside the safe set (letters, digits, and _@%%+=:,./-): refusing to push", remote)
 	}
 	argv := SCPArgv(local, remoteArg(s.Host, remote, s.SSHOptions), s.SSHOptions)
 	// 推送成功的输出是进度条（`\r` 刷新的那一行），不进错误、也不进报告（见下）。

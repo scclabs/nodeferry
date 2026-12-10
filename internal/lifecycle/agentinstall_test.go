@@ -40,6 +40,8 @@ type fakeNode struct {
 	// workDir 是 mktemp -d 在节点上返回的私有目录（真机上由远端决定，这里由测试指定）。
 	workDir string
 
+	// onPush 在推送记账之后调用（测试用它模拟"推送之后调用方的 ctx 被取消"）。
+	onPush   func()
 	mu       sync.Mutex
 	commands [][]string
 	pushed   []string
@@ -48,7 +50,11 @@ type fakeNode struct {
 	events []string
 }
 
-func (n *fakeNode) Run(_ context.Context, argv []string) (string, error) {
+func (n *fakeNode) Run(ctx context.Context, argv []string) (string, error) {
+	// 与 exec.CommandContext 一致：ctx 已取消时命令不会启动，既不执行也不记账。
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	n.mu.Lock()
 	n.commands = append(n.commands, append([]string(nil), argv...))
 	n.events = append(n.events, strings.Join(argv, " "))
@@ -73,6 +79,9 @@ func (n *fakeNode) Run(_ context.Context, argv []string) (string, error) {
 }
 
 func (n *fakeNode) RunStdin(ctx context.Context, argv []string, stdin []byte) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	n.mu.Lock()
 	n.commands = append(n.commands, append([]string(nil), argv...))
 	n.events = append(n.events, strings.Join(argv, " "))
@@ -92,6 +101,9 @@ func (n *fakeNode) Push(_ context.Context, local, remote string) error {
 	n.pushed = append(n.pushed, local+"→"+remote)
 	n.events = append(n.events, "push "+remote)
 	n.mu.Unlock()
+	if n.onPush != nil {
+		n.onPush()
+	}
 	return n.unreachable
 }
 
@@ -456,6 +468,26 @@ func eventIndex(events []string, prefix string) int {
 		}
 	}
 	return -1
+}
+
+// TestAgentInstallCleansRemoteDirWhenCallerCancelsAfterPush 钉住：推送之后调用方的 ctx 被取消（Ctrl-C、上层超时），
+// 节点上装有二进制的私有目录仍必须被删。清理若沿用调用方的 ctx，rm -rf 就根本不会执行。
+func TestAgentInstallCleansRemoteDirWhenCallerCancelsAfterPush(t *testing.T) {
+	f := newInstallFixture(t, "cn-1")
+	node := f.nodes[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node.onPush = cancel
+	res, err := AgentInstall(ctx, f.opts())
+	if err != nil {
+		t.Fatalf("a per-node failure should be recorded in the result: %v", err)
+	}
+	if res.Nodes[0].Err == nil {
+		t.Fatal("the probe runs after cancel and must fail")
+	}
+	if !node.ran("rm", "-rf", node.workDir) {
+		t.Errorf("the private directory must still be removed after the caller cancelled：events %q", node.eventLog())
+	}
 }
 
 // TestAgentInstallStagesInPrivateMktempDir 钉住临时文件形态（R2-F4）：先 mktemp -d（路径由远端返回），

@@ -326,12 +326,18 @@ type upgradeNode struct {
 	probeErr error
 	ran      [][]string
 	pushed   []string
+	// onPush 在推送记账之后调用（测试用它模拟"推送之后调用方的 ctx 被取消"）。
+	onPush func()
 }
 
 // upgradeTestDir 是假节点的 mktemp -d 回答（形态与真机一致：/tmp/<前缀>.<随机>）。
 const upgradeTestDir = "/tmp/nodeferry-upgrade.Hq3vL0"
 
-func (n *upgradeNode) Run(_ context.Context, argv []string) (string, error) {
+func (n *upgradeNode) Run(ctx context.Context, argv []string) (string, error) {
+	// 与 exec.CommandContext 一致：ctx 已取消时命令不会启动，既不执行也不记账。
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	n.ran = append(n.ran, append([]string(nil), argv...))
 	switch {
 	case argv[0] == "mktemp":
@@ -361,6 +367,9 @@ func (n *upgradeNode) Push(_ context.Context, local, remote string) error {
 		return err
 	}
 	n.pushed = append(n.pushed, remote)
+	if n.onPush != nil {
+		n.onPush()
+	}
 	return nil
 }
 
@@ -419,6 +428,30 @@ func TestAgentUpgradePushesAndParses(t *testing.T) {
 	}
 	if !node.did(node.pushed[0], "agent", "upgrade", "--local") {
 		t.Errorf("must run the pushed copy's upgrade --local：%v", node.ran)
+	}
+}
+
+// TestAgentUpgradeCleansRemoteDirWhenCallerCancelsAfterPush 与 install 同一条判据：推送之后 ctx 被取消，
+// 探测失败，私有目录仍必须被删。
+func TestAgentUpgradeCleansRemoteDirWhenCallerCancelsAfterPush(t *testing.T) {
+	self := newBin(t, "#!/bin/sh\n# the running executor copy\n")
+	fp, _ := payload.Fingerprint(self)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node := &upgradeNode{sha: fp, probe: Probe{MachineID: machineIDFor(0), Installed: true, Unit: UnitActive}, onPush: cancel}
+	res, err := AgentUpgrade(ctx, UpgradeRunOptions{
+		Targets:  []string{"cn-1"},
+		SelfPath: self,
+		OpenNode: func(string) NodeSession { return node },
+	})
+	if err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	if res.Nodes[0].Err == nil {
+		t.Fatal("the probe runs after cancel and must fail")
+	}
+	if !node.did("rm", "-rf", upgradeTestDir) {
+		t.Errorf("the private directory must still be removed after the caller cancelled：%v", node.ran)
 	}
 }
 

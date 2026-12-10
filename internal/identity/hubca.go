@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // CAFiles 是 hub 侧四件套的落点。
@@ -145,6 +146,43 @@ func sanList(cert *x509.Certificate) string {
 		return "(none)"
 	}
 	return strings.Join(items, ", ")
+}
+
+// 到期预警阈值：服务端 30 天留出续期排期的时间；CA 180 天，因为 CA 到期等于全网重新入网。
+const (
+	ExpiryWarnLeaf = 30 * 24 * time.Hour
+	ExpiryWarnCA   = 180 * 24 * time.Hour
+)
+
+// NamedCert 是待检查的证书：Role 为 "ca" 或 "server"，Path 只用于指明文件。
+type NamedCert struct {
+	Role, Path string
+	Cert       *x509.Certificate
+}
+
+// ExpiryWarning 是一条预警：Expired 为真表示已过期，否则是剩余不足阈值。
+type ExpiryWarning struct {
+	Expired    bool
+	Role, Path string
+	NotAfter   time.Time
+	Remaining  time.Duration
+}
+
+// ExpiryWarnings 按输入顺序返回需要预警的证书（纯函数：不读文件、不写日志）。
+func ExpiryWarnings(now time.Time, certs []NamedCert) []ExpiryWarning {
+	var out []ExpiryWarning
+	for _, c := range certs {
+		window := ExpiryWarnLeaf
+		if c.Role == "ca" {
+			window = ExpiryWarnCA
+		}
+		left := c.Cert.NotAfter.Sub(now)
+		if left >= window {
+			continue
+		}
+		out = append(out, ExpiryWarning{Expired: left < 0, Role: c.Role, Path: c.Path, NotAfter: c.Cert.NotAfter, Remaining: left})
+	}
+	return out
 }
 
 // CAFingerprintFile 读 ca.crt 算指纹。

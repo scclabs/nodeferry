@@ -11,11 +11,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1030,4 +1032,151 @@ func waitState(ctx context.Context, conn *grpc.ClientConn, want connectivity.Sta
 		}
 	}
 	return nil
+}
+
+// expiryCert 签一张只供到期检查用的证书（只看 NotAfter 与 IsCA），返回解析结果与 PEM。
+func expiryCert(t *testing.T, notAfter time.Time, isCA bool) (*x509.Certificate, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "expiry-test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter, BasicConstraintsValid: true, IsCA: isCA,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// logRecord 是一条被捕获的 Warn/Error。
+type logRecord struct {
+	level, msg string
+	kv         map[string]any
+}
+
+// levelLog 捕获 Warn/Error。delay 让每次写日志变慢，使"关停时 goroutine 仍在写"能被逮到。
+type levelLog struct {
+	mu    sync.Mutex
+	delay time.Duration
+	recs  []logRecord
+}
+
+func (l *levelLog) Debug(string, ...any) {}
+func (l *levelLog) Info(string, ...any)  {}
+func (l *levelLog) Warn(msg string, args ...any) {
+	l.add("warn", msg, args)
+}
+func (l *levelLog) Error(msg string, args ...any) {
+	l.add("error", msg, args)
+}
+
+func (l *levelLog) add(level, msg string, args []any) {
+	time.Sleep(l.delay)
+	kv := map[string]any{}
+	for i := 0; i+1 < len(args); i += 2 {
+		kv[fmt.Sprint(args[i])] = args[i+1]
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = append(l.recs, logRecord{level, msg, kv})
+}
+
+func (l *levelLog) snapshot() []logRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]logRecord(nil), l.recs...)
+}
+
+// expiryServer 造只够跑到期检查的 Server：CA 解析结果直接给，服务端证书写成 PEM 文件（与生产一致）。
+func expiryServer(t *testing.T, caNotAfter, serverNotAfter time.Time) (*Server, *levelLog) {
+	t.Helper()
+	dir := t.TempDir()
+	caCert, _ := expiryCert(t, caNotAfter, true)
+	_, serverPEM := expiryCert(t, serverNotAfter, false)
+	serverPath := filepath.Join(dir, "hub.crt")
+	if err := os.WriteFile(serverPath, serverPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lg := &levelLog{}
+	srv := &Server{
+		cfg: rolecfg.Hub{PKI: rolecfg.HubPKI{CACert: filepath.Join(dir, "ca.crt"), ServerCert: serverPath}},
+		ca:  &identity.CA{Cert: caCert},
+		log: lg,
+	}
+	return srv, lg
+}
+
+// runExpiryOnce 走 Run 实际调用的启动段（startExpiryWatch）并立刻按 Run 的方式收尾。
+// Run 本身要绑定 listen.address，测试里是文档地址段，绑不上，所以测它调用的这一段。
+func runExpiryOnce(srv *Server) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv.stopExpiryWatch(cancel, srv.startExpiryWatch(ctx))
+}
+
+// TestCertExpiryAtStartup 启动段的首次检查：10 天后到期的服务端证书出一条 warn（用途、到期时间、剩余天数）；
+// 远未到期不出；CA 将到期与服务端已过期分别出 warn 与 error。
+func TestCertExpiryAtStartup(t *testing.T) {
+	day := 24 * time.Hour
+	now := time.Now()
+	notAfter := now.Add(10*day + 12*time.Hour)
+	srv, lg := expiryServer(t, now.Add(10*365*day), notAfter)
+	runExpiryOnce(srv)
+	recs := lg.snapshot()
+	if len(recs) != 1 || recs[0].level != "warn" || recs[0].kv["certificate"] != "server" ||
+		recs[0].kv["remainingDays"] != 10 || recs[0].kv["notAfter"] != notAfter.UTC().Format(time.RFC3339) {
+		t.Fatalf("want one server warn with 10 remaining days, got %+v", recs)
+	}
+
+	srv, lg = expiryServer(t, now.Add(10*365*day), now.Add(365*day))
+	runExpiryOnce(srv)
+	if recs := lg.snapshot(); len(recs) != 0 {
+		t.Fatalf("healthy certificates must not log: %+v", recs)
+	}
+
+	srv, lg = expiryServer(t, now.Add(100*day), now.Add(-time.Hour))
+	runExpiryOnce(srv)
+	recs = lg.snapshot()
+	if len(recs) != 2 || recs[0].level != "warn" || recs[0].kv["certificate"] != "ca" ||
+		recs[1].level != "error" || recs[1].kv["certificate"] != "server" {
+		t.Fatalf("want a CA warn then a server error, got %+v", recs)
+	}
+}
+
+// TestExpiryWatchRechecksAndStopsBeforeReturn 验证每日重查（测试里缩短间隔）以及
+// stopExpiryWatch 返回时 goroutine 已退出、之后不再写日志。
+func TestExpiryWatchRechecksAndStopsBeforeReturn(t *testing.T) {
+	old := expiryCheckInterval
+	expiryCheckInterval = 5 * time.Millisecond
+	t.Cleanup(func() { expiryCheckInterval = old })
+
+	srv, lg := expiryServer(t, time.Now().Add(10*365*24*time.Hour), time.Now().Add(10*24*time.Hour))
+	lg.delay = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := srv.startExpiryWatch(ctx)
+	for deadline := time.Now().Add(5 * time.Second); len(lg.snapshot()) < 3; {
+		if time.Now().After(deadline) {
+			t.Fatalf("expiry was not rechecked repeatedly: %d records", len(lg.snapshot()))
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	srv.stopExpiryWatch(cancel, done)
+	select {
+	case <-done:
+	default:
+		t.Fatal("stopExpiryWatch returned while the recheck goroutine was still running")
+	}
+	after := len(lg.snapshot())
+	time.Sleep(60 * time.Millisecond)
+	if n := len(lg.snapshot()); n != after {
+		t.Fatalf("expiry check logged after stop: %d -> %d", after, n)
+	}
 }

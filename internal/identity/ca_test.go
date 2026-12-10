@@ -643,3 +643,41 @@ func readFile(t *testing.T, path string) []byte {
 	}
 	return data
 }
+
+func TestExpiryWarnings(t *testing.T) {
+	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	cert := func(role string, left time.Duration) NamedCert {
+		return NamedCert{Role: role, Path: role, Cert: &x509.Certificate{NotAfter: now.Add(left)}}
+	}
+	cases := []struct {
+		name  string
+		certs []NamedCert
+		want  string // "role:level"，逗号分隔，顺序与输入一致
+	}{
+		{"server expired", []NamedCert{cert("server", -time.Hour)}, "server:error"},
+		{"server 29 days left", []NamedCert{cert("server", 29*day)}, "server:warn"},
+		{"server 31 days left", []NamedCert{cert("server", 31*day)}, ""},
+		{"CA 179 days left", []NamedCert{cert("ca", 179*day)}, "ca:warn"},
+		{"CA 181 days left", []NamedCert{cert("ca", 181*day)}, ""},
+		{"mixed", []NamedCert{
+			cert("ca", 3650*day), cert("server", 10*day),
+			cert("ca", 100*day), cert("server", -day),
+		}, "server:warn,ca:warn,server:error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, w := range ExpiryWarnings(now, tc.certs) {
+				level := "warn"
+				if w.Expired {
+					level = "error"
+				}
+				got = append(got, w.Role+":"+level)
+			}
+			if strings.Join(got, ",") != tc.want {
+				t.Fatalf("got %v, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/identity"
@@ -277,6 +278,44 @@ func (s *Server) TLSConfig() (*tls.Config, error) {
 	}, nil
 }
 
+// AgentKeepaliveMinTime 是 agent 通道允许的客户端探活最小间隔（服务端 EnforcementPolicy.MinTime）。
+//
+// 为什么公开：agent 侧 keepalive 的 Time 必须不小于它，否则服务端以 too_many_pings 断开连接，
+// 节点会反复断连。internal/agent 的测试断言这一点，只改其中一边会让那条测试变红。
+const AgentKeepaliveMinTime = 30 * time.Second
+
+// channelTiming 是 hub 两个 gRPC 服务端（agent 通道与提交面）的连接层参数。
+//
+// 为什么要显式设置：grpc 默认值对这里都不合适——服务端探活默认 2h 才发一次，半开连接只能等
+// 操作系统的 TCP 超时才被发现；握手默认 120s 才超时，未完成握手的连接可以长时间占用资源；
+// 单连接并发流默认不设上限。
+//
+// 取值依据：
+//   - KeepaliveTime 60s / KeepaliveTimeout 20s：空闲 60s 探一次，20s 无应答即断开。agent 侧
+//     Time 为 45s，比它短，所以探活实际由客户端发起，服务端只兜底。
+//   - KeepaliveMinTime = AgentKeepaliveMinTime（30s）：客户端探活间隔下界，见上。
+//   - MaxConcurrentStreams 32：agent 一条连接上只有一条动作流加少量 unary RPC，32 留足余量。
+//   - ConnectionTimeout 15s：握手（含 TLS）超时。agent 侧拨号超时是 10s，服务端取略长的值，
+//     只回收真正卡住的握手，不抢在客户端之前切断。
+//
+// 测试通过包级变量 serverTiming 缩短这些值；生产路径只用下面这组默认值。
+type channelTiming struct {
+	KeepaliveTime        time.Duration
+	KeepaliveTimeout     time.Duration
+	KeepaliveMinTime     time.Duration
+	MaxConcurrentStreams uint32
+	ConnectionTimeout    time.Duration
+}
+
+// serverTiming 是生产取值。
+var serverTiming = channelTiming{
+	KeepaliveTime:        60 * time.Second,
+	KeepaliveTimeout:     20 * time.Second,
+	KeepaliveMinTime:     AgentKeepaliveMinTime,
+	MaxConcurrentStreams: 32,
+	ConnectionTimeout:    15 * time.Second,
+}
+
 // GRPCServer 构造（并缓存）节点侧的 gRPC 服务端：mTLS + 准入拦截器 + 六个 RPC。
 func (s *Server) GRPCServer() (*grpc.Server, error) {
 	s.mu.Lock()
@@ -288,10 +327,15 @@ func (s *Server) GRPCServer() (*grpc.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	tm := serverTiming
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(tlsCfg)),
 		grpc.ChainUnaryInterceptor(s.admitUnary),
 		grpc.ChainStreamInterceptor(s.admitStream),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: tm.KeepaliveTime, Timeout: tm.KeepaliveTimeout}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: tm.KeepaliveMinTime, PermitWithoutStream: true}),
+		grpc.MaxConcurrentStreams(tm.MaxConcurrentStreams),
+		grpc.ConnectionTimeout(tm.ConnectionTimeout),
 	)
 	wire.RegisterNodeAgentServer(srv, s)
 	s.grpcSrv = srv

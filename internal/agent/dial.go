@@ -13,8 +13,24 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/scclabs/nodeferry/internal/identity"
+)
+
+// 拨号保活参数。与 hub 侧服务端策略相容（hub.AgentKeepaliveMinTime 与此处的约束见 internal/hub/server.go）。
+//
+//   - clientKeepaliveTime 45s：必须不小于服务端 MinTime（30s），否则服务端以 too_many_pings 断开；
+//     余量 15s。同时比常见 NAT / 负载均衡的空闲超时（通常 60s 起）短，让空闲连接在被中间设备
+//     静默丢弃之前就有探活流量。
+//   - clientKeepaliveTimeout 20s：探活无应答即断开。半开连接的检出时长约为 Time + Timeout（65s），
+//     远快于操作系统默认的 TCP 超时。
+//   - PermitWithoutStream：心跳是 unary、动作流可能暂不存在，空闲时也要探活。
+//
+// 保活只是传输层探活，不改变心跳语义：心跳间隔仍由 agent 配置的 heartbeat 决定。
+const (
+	clientKeepaliveTime    = 45 * time.Second
+	clientKeepaliveTimeout = 20 * time.Second
 )
 
 // dialConfig 是一次拨号所需的全部输入。
@@ -88,6 +104,7 @@ func Dial(ctx context.Context, cfg dialConfig) (Pipe, error) {
 	// waitReady 用连接状态显式判定（连 TLS 握手一起算在内，也受 dialCtx 控制）。
 	conn, err := grpc.NewClient(cfg.Hub,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: clientKeepaliveTime, Timeout: clientKeepaliveTimeout, PermitWithoutStream: true}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to hub %s: %w", cfg.Hub, err)

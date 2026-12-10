@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -20,7 +21,9 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -881,4 +884,150 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting: %s", what)
+}
+
+// useServerTiming 临时缩短 hub 连接层参数；必须在 newFixture 之前调用（GRPCServer 构造时读一次）。
+func useServerTiming(t *testing.T, mutate func(*channelTiming)) {
+	t.Helper()
+	saved := serverTiming
+	mutate(&serverTiming)
+	t.Cleanup(func() { serverTiming = saved })
+}
+
+// assertClosedWithin 断言对端在 within 内关闭连接（EOF / 重置）；期限内读超时即没有兜底，失败。
+func assertClosedWithin(t *testing.T, conn net.Conn, within time.Duration) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(within)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	buf := make([]byte, 512)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatalf("connection still open %s after connecting without a handshake: no handshake timeout", within)
+			}
+			return
+		}
+	}
+}
+
+// TestHandshakeTimeoutClosesSilentConnections 验证：连上却不完成握手的连接会被及时回收
+// （审计 R1-M4：TLS 握手先于准入，未认证对端可无限期占着连接）。ConnectionTimeout 缩到 300ms，
+// 断言 3s 内关闭。修复前本用例红。agent 通道与提交面（unix socket）都验。
+func TestHandshakeTimeoutClosesSilentConnections(t *testing.T) {
+	useServerTiming(t, func(tm *channelTiming) { tm.ConnectionTimeout = 300 * time.Millisecond })
+	f := newFixture(t)
+
+	agentSrv, err := f.srv.GRPCServer()
+	if err != nil {
+		t.Fatalf("build agent gRPC server: %v", err)
+	}
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	go func() { _ = agentSrv.Serve(tcp) }()
+	t.Cleanup(func() { agentSrv.Stop(); _ = tcp.Close() })
+	c, err := net.Dial("tcp", tcp.Addr().String())
+	if err != nil {
+		t.Fatalf("dial agent channel: %v", err)
+	}
+	defer c.Close()
+	assertClosedWithin(t, c, 3*time.Second)
+
+	// 提交面：路径须短（sun_path 上限），同 TestSubmitSocketPermissionsAndStaleDetection。
+	shortDir, err := os.MkdirTemp("/tmp", "nf-hub")
+	if err != nil {
+		t.Fatalf("create temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+	f.srv.submitPath = filepath.Join(shortDir, "hub.sock")
+	ul, err := f.srv.ListenSubmit()
+	if err != nil {
+		t.Fatalf("listen submit surface: %v", err)
+	}
+	submitSrv, err := f.srv.SubmitGRPCServer()
+	if err != nil {
+		t.Fatalf("build submit gRPC server: %v", err)
+	}
+	go func() { _ = submitSrv.Serve(ul) }()
+	t.Cleanup(submitSrv.Stop)
+	uc, err := net.Dial("unix", f.srv.submitPath)
+	if err != nil {
+		t.Fatalf("dial submit surface: %v", err)
+	}
+	defer uc.Close()
+	assertClosedWithin(t, uc, 3*time.Second)
+}
+
+// TestKeepaliveAllowsIdleChannel 验证保活参数相容性（运行时）：合规的客户端探活不误杀空闲连接。
+//
+// grpc-go 把客户端 keepalive Time 夹到不小于 10s（internal.KeepaliveMinPingTime），所以这里用
+// 10s 下限，空闲 11s 必然跨过一次客户端探活；服务端 MinTime 缩到 5s（仍小于 10s），其余取生产值。
+// 误配（客户端 Time < 服务端 MinTime）的拒绝需要真发出多次过密探活（10s 量级），单测跑不起来，
+// 由 internal/agent 的 TestClientKeepaliveRespectsServerPolicy 守住常量关系。
+func TestKeepaliveAllowsIdleChannel(t *testing.T) {
+	useServerTiming(t, func(tm *channelTiming) { tm.KeepaliveMinTime = 5 * time.Second })
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	kp, certPEM := f.enrolled(t, ctx)
+
+	srv, err := f.srv.GRPCServer()
+	if err != nil {
+		t.Fatalf("build agent gRPC server: %v", err)
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { srv.Stop(); _ = lis.Close() })
+
+	// 经 TCP 拨入（bufconn 没有半开状态可探）；客户端保活取 agent 侧的形态。
+	cert, err := tls.X509KeyPair(certPEM, kp.keyPEM)
+	if err != nil {
+		t.Fatalf("pair cert and key: %v", err)
+	}
+	cfg := f.hubTLSConfig()
+	cfg.Certificates = []tls.Certificate{cert}
+	addr := lis.Addr().String()
+	conn, err := grpc.NewClient("passthrough:///"+addr,
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		}),
+		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 10 * time.Second, Timeout: 20 * time.Second, PermitWithoutStream: true}),
+	)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer conn.Close()
+
+	conn.Connect()
+	if err := waitState(ctx, conn, connectivity.Ready, 5*time.Second); err != nil {
+		t.Fatalf("connection not READY: %v", err)
+	}
+	wctx, wcancel := context.WithTimeout(ctx, 11*time.Second)
+	defer wcancel()
+	if conn.WaitForStateChange(wctx, connectivity.Ready) {
+		t.Fatalf("idle connection left READY across a client keepalive period (now %s)", conn.GetState())
+	}
+	if _, err := wire.NewNodeAgentClient(conn).Heartbeat(ctx, &wire.HeartbeatRequest{MachineId: testMachineID}); err != nil {
+		t.Fatalf("heartbeat after an idle keepalive period failed: %v", err)
+	}
+}
+
+// waitState 等连接进入 want（有上限）。
+func waitState(ctx context.Context, conn *grpc.ClientConn, want connectivity.State, d time.Duration) error {
+	wctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	for conn.GetState() != want {
+		if !conn.WaitForStateChange(wctx, conn.GetState()) {
+			return fmt.Errorf("state %s after %s, want %s", conn.GetState(), d, want)
+		}
+	}
+	return nil
 }

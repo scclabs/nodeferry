@@ -51,7 +51,12 @@ func (s *Server) SubmitGRPCServer() (*grpc.Server, error) {
 	if s.submitSrv != nil {
 		return s.submitSrv, nil
 	}
-	srv := grpc.NewServer(grpc.Creds(unixCreds{}))
+	tm := serverTiming
+	srv := grpc.NewServer(
+		grpc.Creds(unixCreds{}),
+		grpc.MaxConcurrentStreams(tm.MaxConcurrentStreams),
+		grpc.ConnectionTimeout(tm.ConnectionTimeout),
+	)
 	wire.RegisterHubSubmitServer(srv, s)
 	s.submitSrv = srv
 	return srv, nil

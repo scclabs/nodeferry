@@ -227,6 +227,18 @@ func (j *Journal) Pending(_ context.Context) ([]contract.ActionState, error) {
 	return out, nil
 }
 
+// ToReport 返回断连补报要上报的记录（选择规则见 contract.SelectReportable）。
+// 它与 Pending 并存：Pending 的语义不变，补报改用这里。
+func (j *Journal) ToReport(_ context.Context) ([]contract.ActionState, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	all := make([]contract.ActionState, 0, len(j.order))
+	for _, id := range j.order {
+		all = append(all, j.states[id])
+	}
+	return contract.SelectReportable(all, contract.ReportCutoverCap), nil
+}
+
 // Lookup 按 actionId 查最新记录。
 func (j *Journal) Lookup(_ context.Context, actionID string) (contract.ActionState, bool, error) {
 	j.mu.Lock()

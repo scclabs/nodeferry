@@ -2,8 +2,10 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -489,5 +491,124 @@ func TestJournalCompactDropsTornTail(t *testing.T) {
 		if _, ok, _ := again.Lookup(ctx, id); !ok {
 			t.Fatalf("complete record %s must survive compaction", id)
 		}
+	}
+}
+
+// 断连补报（ToReport）的口径：全部非终态 + 更新时间最近的 8 条成功 cutover；其它终态不报。
+
+func idsOfStates(list []contract.ActionState) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		out = append(out, s.ActionID)
+	}
+	return out
+}
+
+func mustRecordState(t *testing.T, j *Journal, s contract.ActionState) {
+	t.Helper()
+	if err := j.Record(context.Background(), s); err != nil {
+		t.Fatalf("Record(%s/%s) failed: %v", s.ActionID, s.State, err)
+	}
+}
+
+// TestToReportKeepsLatestCutoverOnly：12 条成功 cutover（更新时间乱序）只报最近的 8 条。
+func TestToReportKeepsLatestCutoverOnly(t *testing.T) {
+	j := newJournal(t)
+	for _, n := range []int{5, 11, 0, 8, 3, 10, 1, 7, 9, 2, 6, 4} {
+		mustRecordState(t, j, st(fmt.Sprintf("b/n/cut-%02d", n), contract.ActionCutover, contract.StateSucceeded, 100+n, []byte("ok")))
+	}
+	got, err := j.ToReport(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 更新时间 104..111 是最近的 8 条（n=4..11），按账上插入顺序输出。
+	want := []string{"b/n/cut-05", "b/n/cut-11", "b/n/cut-08", "b/n/cut-10", "b/n/cut-07", "b/n/cut-09", "b/n/cut-06", "b/n/cut-04"}
+	if g := strings.Join(idsOfStates(got), ","); g != strings.Join(want, ",") {
+		t.Fatalf("ToReport selected %q, want %q", g, strings.Join(want, ","))
+	}
+}
+
+// TestToReportExcludesOtherTerminal：成功 reset、失败 cutover、unknown cutover 不报；running join 报。
+func TestToReportExcludesOtherTerminal(t *testing.T) {
+	j := newJournal(t)
+	mustRecordState(t, j, st("b/n/join-run", contract.ActionJoin, contract.StateRunning, 10, nil))
+	mustRecordState(t, j, st("b/n/reset-ok", contract.ActionReset, contract.StateSucceeded, 20, []byte("r")))
+	mustRecordState(t, j, st("b/n/cut-fail", contract.ActionCutover, contract.StateFailed, 50, []byte("boom")))
+	mustRecordState(t, j, st("b/n/cut-unknown", contract.ActionCutover, contract.StateUnknown, 50, []byte("?")))
+	mustRecordState(t, j, st("b/n/cut-ok", contract.ActionCutover, contract.StateSucceeded, 40, []byte("ok")))
+	mustRecordState(t, j, st("b/n/prep-pend", contract.ActionPrep, contract.StatePending, 5, nil))
+
+	got, err := j.ToReport(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "b/n/join-run,b/n/cut-ok,b/n/prep-pend"
+	if g := strings.Join(idsOfStates(got), ","); g != want {
+		t.Fatalf("ToReport gave %q, want %q", g, want)
+	}
+}
+
+// TestToReportSurvivesReopenAndCompact：Close→Open 与 Compact 后 ToReport 不变，Pending 也与原先一致。
+func TestToReportSurvivesReopenAndCompact(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "state")
+	j, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRecordState(t, j, st("b/n/join-run", contract.ActionJoin, contract.StateRunning, 10, nil))
+	mustRecordState(t, j, st("b/n/prep-pend", contract.ActionPrep, contract.StatePending, 11, nil))
+	for n := 0; n < 12; n++ {
+		id := fmt.Sprintf("b/n/cut-%02d", n)
+		// 每条 cutover 写两次（running → succeeded），让账上有历史行可整理。
+		mustRecordState(t, j, st(id, contract.ActionCutover, contract.StateRunning, 100+n, nil))
+		mustRecordState(t, j, st(id, contract.ActionCutover, contract.StateSucceeded, 200+n, []byte("ok")))
+	}
+	mustRecordState(t, j, st("b/n/reset-fail", contract.ActionReset, contract.StateFailed, 300, []byte("x")))
+
+	wantReport := []string{"b/n/join-run", "b/n/prep-pend", "b/n/cut-04", "b/n/cut-05", "b/n/cut-06", "b/n/cut-07", "b/n/cut-08", "b/n/cut-09", "b/n/cut-10", "b/n/cut-11"}
+	wantPending := []string{"b/n/join-run", "b/n/prep-pend"}
+
+	check := func(stage string, jn *Journal) []contract.ActionState {
+		t.Helper()
+		report, err := jn.ToReport(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := strings.Join(idsOfStates(report), ","); g != strings.Join(wantReport, ",") {
+			t.Fatalf("%s: ToReport gave %q, want %q", stage, g, strings.Join(wantReport, ","))
+		}
+		pending, err := jn.Pending(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := strings.Join(idsOfStates(pending), ","); g != strings.Join(wantPending, ",") {
+			t.Fatalf("%s: Pending changed to %q, want %q", stage, g, strings.Join(wantPending, ","))
+		}
+		return report
+	}
+
+	before := check("before close", j)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterReopen := check("after reopen", reopened)
+	if !reflect.DeepEqual(before, afterReopen) {
+		t.Fatalf("ToReport content changed across reopen:\nbefore %+v\nafter  %+v", before, afterReopen)
+	}
+	if err := reopened.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	afterCompact := check("after compact", reopened)
+	if !reflect.DeepEqual(before, afterCompact) {
+		t.Fatalf("ToReport content changed across compaction:\nbefore %+v\nafter  %+v", before, afterCompact)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -119,4 +120,106 @@ func TestEncodeStatesReportsWhichRecordFailed(t *testing.T) {
 	if !strings.Contains(err.Error(), "batch-1/exec-01/") {
 		t.Errorf("the error should include the broken entry to aid diagnosis: %v", err)
 	}
+}
+
+// 断连补报的选择口径：全部非终态 + 更新时间最近的 k 条「成功的 cutover」；其它终态一律不报。
+func TestSelectReportable(t *testing.T) {
+	cut := func(id string, s State, updated int) ActionState {
+		return ActionState{ActionID: id, Action: ActionCutover, State: s, UpdatedAtUnix: updated}
+	}
+	other := func(id string, a Action, s State, updated int) ActionState {
+		return ActionState{ActionID: id, Action: a, State: s, UpdatedAtUnix: updated}
+	}
+
+	var mixed []ActionState
+	mixed = append(mixed, other("pend", ActionPrep, StatePending, 1), other("run-join", ActionJoin, StateRunning, 2))
+	// 12 条成功 cutover，更新时间乱序。
+	for i, u := range []int{1105, 1100, 1111, 1102, 1108, 1101, 1110, 1103, 1107, 1104, 1109, 1106} {
+		mixed = append(mixed, cut(fmt.Sprintf("cut-%02d", i), StateSucceeded, u))
+	}
+	mixed = append(mixed,
+		other("ok-reset", ActionReset, StateSucceeded, 1200),
+		other("ok-join", ActionJoin, StateSucceeded, 1201),
+		other("ok-prep", ActionPrep, StateSucceeded, 1202),
+		other("ok-verify", ActionVerify, StateSucceeded, 1203),
+		cut("fail-cut", StateFailed, 1300),
+		cut("unknown-cut", StateUnknown, 1301),
+		other("fail-reset", ActionReset, StateFailed, 1302),
+		cut("run-cut", StateRunning, 1303),
+	)
+
+	// 同一更新时间：按 ActionID 升序截断，与输入顺序无关。
+	var ties []ActionState
+	for _, n := range []int{9, 0, 5, 2, 7, 1, 8, 3, 6, 4} {
+		ties = append(ties, cut(fmt.Sprintf("t-%02d", n), StateSucceeded, 500))
+	}
+
+	cases := []struct {
+		name string
+		in   []ActionState
+		k    int
+		want []string
+	}{
+		{"空输入返回空", nil, 8, nil},
+		{"混合输入 k=8：非终态全留，只留最近 8 条成功 cutover，其它终态全部剔除", mixed, 8,
+			[]string{"pend", "run-join", "cut-00", "cut-02", "cut-04", "cut-06", "cut-08", "cut-09", "cut-10", "cut-11", "run-cut"}},
+		{"k=0 只剩非终态", mixed, 0, []string{"pend", "run-join", "run-cut"}},
+		{"成功 cutover 不足 k 条则全部保留", []ActionState{cut("a", StateSucceeded, 5), cut("b", StateSucceeded, 7), cut("c", StateFailed, 9)}, 8,
+			[]string{"a", "b"}},
+		{"同一更新时间按 ActionID 升序截断", ties, 8,
+			[]string{"t-00", "t-05", "t-02", "t-07", "t-01", "t-03", "t-06", "t-04"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SelectReportable(tc.in, tc.k)
+			if g, w := strings.Join(actionIDs(got), ","), strings.Join(tc.want, ","); g != w {
+				t.Fatalf("selected %q, want %q", g, w)
+			}
+		})
+	}
+}
+
+// 截断必须只依赖记录本身：逆序输入选出的集合不变（上报顺序可以不同，但不能选错人）。
+func TestSelectReportableIsOrderIndependent(t *testing.T) {
+	var in []ActionState
+	for i := 0; i < 10; i++ {
+		in = append(in, ActionState{ActionID: fmt.Sprintf("c-%02d", i), Action: ActionCutover, State: StateSucceeded, UpdatedAtUnix: 500})
+	}
+	rev := make([]ActionState, len(in))
+	for i := range in {
+		rev[len(in)-1-i] = in[i]
+	}
+	if g, w := strings.Join(sortedIDs(SelectReportable(rev, 8)), ","), strings.Join(sortedIDs(SelectReportable(in, 8)), ","); g != w {
+		t.Fatalf("reversed input selected %q, original selected %q", g, w)
+	}
+}
+
+// 返回的 Result 必须是副本：调用方改了它，输入（即日志里的记录）不能跟着变。
+func TestSelectReportableCopiesResult(t *testing.T) {
+	in := []ActionState{{ActionID: "a", Action: ActionCutover, State: StateSucceeded, Result: []byte("x"), UpdatedAtUnix: 5}}
+	out := SelectReportable(in, 8)
+	out[0].Result[0] = 'y'
+	if string(in[0].Result) != "x" {
+		t.Fatalf("input record was changed through the selected copy: %q", in[0].Result)
+	}
+}
+
+func actionIDs(list []ActionState) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		out = append(out, s.ActionID)
+	}
+	return out
+}
+
+func sortedIDs(list []ActionState) []string {
+	ids := actionIDs(list)
+	for i := range ids {
+		for j := i + 1; j < len(ids); j++ {
+			if ids[j] < ids[i] {
+				ids[i], ids[j] = ids[j], ids[i]
+			}
+		}
+	}
+	return ids
 }

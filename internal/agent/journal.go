@@ -36,6 +36,9 @@ type Journal interface {
 	Record(ctx context.Context, st contract.ActionState) error
 	// Pending 返回所有还没到终态的动作记录（重连后补报用）。
 	Pending(ctx context.Context) ([]contract.ActionState, error)
+	// ToReport 返回断连补报要上报的记录：全部非终态 + 更新时间最近的 contract.ReportCutoverCap 条成功的 cutover
+	// （规则见 contract.SelectReportable）。它是 Pending 的超集，且不改变 Pending 的语义。
+	ToReport(ctx context.Context) ([]contract.ActionState, error)
 	// Lookup 按 actionId 查一条记录；没有就返回 false。用于重复下发的幂等回放。
 	Lookup(ctx context.Context, actionID string) (contract.ActionState, bool, error)
 }
@@ -91,6 +94,17 @@ func (j *MemoryJournal) Pending(_ context.Context) ([]contract.ActionState, erro
 		out = append(out, cloneState(st))
 	}
 	return out, nil
+}
+
+// ToReport 返回断连补报的记录（选择规则见 contract.SelectReportable）。
+func (j *MemoryJournal) ToReport(_ context.Context) ([]contract.ActionState, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	all := make([]contract.ActionState, 0, len(j.order))
+	for _, id := range j.order {
+		all = append(all, j.states[id])
+	}
+	return contract.SelectReportable(all, contract.ReportCutoverCap), nil
 }
 
 // Lookup 按 actionId 查一条记录。

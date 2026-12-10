@@ -315,3 +315,63 @@ func TestEveryDurationFieldRejectsOverflow(t *testing.T) {
 		t.Error("heartbeat overflow must be an error")
 	}
 }
+
+// 第二份 YAML 文档此前会被整段静默忽略（只解码了一次），与"严格解析"的承诺不符。
+// 只有一份文档、以及末尾单独的 `---`（空文档，不含内容）必须仍然合法。
+func TestConfigFileRejectsSecondDocument(t *testing.T) {
+	home(t)
+	path := mustPath(t, rolecfg.HubPath)
+	const first = "move:\n  timeout: 30m\n"
+
+	for _, second := range []string{"---\nextra: true\n", "---\nmove:\n  timeout: 1h\n", "---\n: [\n"} {
+		writeFile(t, path, first+second)
+		if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err == nil {
+			t.Errorf("a second document %q must be an error: it would be silently ignored", second)
+		} else if !strings.Contains(err.Error(), "exactly one YAML document") {
+			t.Errorf("the error should say only one YAML document is allowed, got: %v", err)
+		}
+	}
+
+	for _, doc := range []string{first, first + "---\n", first + "---", first + "# 注释\n", first + "---\n# 只有注释\n", "---\n" + first} {
+		writeFile(t, path, doc)
+		got, err := rolecfg.LoadHubClient(rolecfg.Options{})
+		if err != nil {
+			t.Errorf("%q must still load: %v", doc, err)
+			continue
+		}
+		if got.Config.Move.Timeout.Std() != 30*time.Minute {
+			t.Errorf("%q: move.timeout = %s, want 30m", doc, got.Config.Move.Timeout)
+		}
+	}
+
+	// agent 角色走同一条读取路径，也要守住。
+	writeFile(t, mustPath(t, rolecfg.AgentPath), "heartbeat: 30s\n---\nhub: 192.0.2.10:27443\n")
+	if _, err := rolecfg.LoadAgent(rolecfg.Options{SkipValidate: true}); err == nil {
+		t.Error("a second document in agent.yaml must be an error")
+	}
+}
+
+// 配置文件超过 1 MiB 必须拒绝（此前 os.ReadFile 没有上限）；恰好 1 MiB 仍然合法。
+func TestConfigFileSizeLimit(t *testing.T) {
+	home(t)
+	path := mustPath(t, rolecfg.HubPath)
+	const (
+		limit = 1 << 20
+		body  = "move:\n  timeout: 30m\n#"
+	)
+	padTo := func(n int) string { return body + strings.Repeat("x", n-len(body)-1) + "\n" }
+
+	writeFile(t, path, padTo(limit))
+	if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err != nil {
+		t.Fatalf("a file of exactly the limit must still load: %v", err)
+	}
+
+	writeFile(t, path, padTo(limit+1))
+	_, err := rolecfg.LoadHubClient(rolecfg.Options{})
+	if err == nil {
+		t.Fatal("a config file larger than 1 MiB must be rejected")
+	}
+	if !strings.Contains(err.Error(), "1048576") {
+		t.Errorf("the error should state the limit in bytes, got: %v", err)
+	}
+}

@@ -263,6 +263,8 @@ func applyLogEnv(l *Log, env func(string) string) {
 	}
 }
 
+const maxConfigFileBytes = 1 << 20 // 配置文件上限：正常配置只有几 KB，超过 1 MiB 几乎必是误投的文件
+
 // readConfig 读取并严格解析某个角色的配置，返回文件路径与"文件是否存在"。
 //
 // 两条规则：
@@ -280,6 +282,9 @@ func readConfig(opts Options, defaultPath func() (string, error), out any, role 
 		path = p
 	}
 
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxConfigFileBytes {
+		return path, true, fmt.Errorf("failed to read config file %s for the %s role: %d bytes is over the %d-byte limit (a config file is a few KB; this is likely the wrong file)", path, role, fi.Size(), maxConfigFileBytes)
+	}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -289,6 +294,11 @@ func readConfig(opts Options, defaultPath func() (string, error), out any, role 
 			return path, true, fmt.Errorf("failed to parse config file %s for the %s role: %w"+
 				"(each role's file only accepts its own keys: misspelled keys and keys of other roles are rejected, see the package comment in internal/rolecfg)",
 				role, path, err)
+		}
+		// 只解码第一份会把后面的文档静默丢掉；末尾单独的 `---` 是空文档，不含内容，允许。
+		var extra any
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) && (err != nil || extra != nil) {
+			return path, true, fmt.Errorf("config file %s for the %s role must contain exactly one YAML document (content after a `---` separator would be silently ignored)", path, role)
 		}
 		return path, true, nil
 	case explicit || !os.IsNotExist(err):

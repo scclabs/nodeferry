@@ -129,6 +129,11 @@ func ParseTokenFile(data []byte) (TokenFile, error) {
 		}
 		return TokenFile{}, fmt.Errorf("parse token file failed (strict mode: unknown keys and wrong types are rejected): %w", err)
 	}
+	// 只解码第一份会把后面的文档静默丢掉；末尾单独的 `---` 是空文档，允许。错误文案不回显内容（它可能含 token）。
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) && (err != nil || extra != nil) {
+		return TokenFile{}, errors.New("token file must contain exactly one YAML document: content after a `---` separator would be silently ignored")
+	}
 	return tf, nil
 }
 
@@ -146,11 +151,16 @@ func redactYAMLTypeError(e string) string {
 	return e[:i] + ": value has the wrong YAML type" + e[j:]
 }
 
+const maxTokenFileBytes = 1 << 20 // token 文件上限：只有几行，超过 1 MiB 几乎必是误投的文件
+
 // LoadTokenFile 读文件、严格解析并校验内容。
 //
 // 解析与校验一步做完，是因为这个文件的用途只有"拿它入网"：内容不全的文件读出来
 // 也没有别的用处，早一点把错误指到具体字段（而不是等 agent 发起连接时才失败）更好。
 func LoadTokenFile(path string) (TokenFile, error) {
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxTokenFileBytes {
+		return TokenFile{}, fmt.Errorf("token file %s is %d bytes, over the %d-byte limit (a token file is a few lines; this is likely the wrong file)", path, fi.Size(), maxTokenFileBytes)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return TokenFile{}, fmt.Errorf("read token file %s failed: %w (this file is delivered by cloud-init / platform metadata; check the path and this process's read permission)", path, err)

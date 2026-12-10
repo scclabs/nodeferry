@@ -424,3 +424,48 @@ func mustTokenString(t *testing.T) string {
 	}
 	return tok.String()
 }
+
+// 入网凭据文件的第二份 YAML 文档此前会被静默忽略：其中的 caCert 或 token 不生效，却不报错。
+// 末尾单独的 `---` 是空文档，不含内容，必须仍然合法。
+func TestParseTokenFileRejectsSecondDocument(t *testing.T) {
+	ca := testCA(t)
+	good := TokenFile{Hub: "192.0.2.10:27443", Token: mustTokenString(t), CACertPEM: string(ca.CertPEM)}
+	data, err := yaml.Marshal(good)
+	if err != nil {
+		t.Fatalf("failed to build test YAML: %v", err)
+	}
+
+	if _, err := ParseTokenFile(append(append([]byte{}, data...), []byte("---\ncaCert: x\n")...)); err == nil {
+		t.Fatal("a second YAML document must be an error: it would be silently ignored")
+	}
+	if _, err := ParseTokenFile(append(append([]byte{}, data...), []byte("---\n")...)); err != nil {
+		t.Errorf("a trailing separator with nothing after it must still parse: %v", err)
+	}
+}
+
+// 超过 1 MiB 的 token 文件必须拒绝（此前 os.ReadFile 没有上限）；恰好 1 MiB 仍然合法。
+func TestLoadTokenFileSizeLimit(t *testing.T) {
+	ca := testCA(t)
+	data, err := yaml.Marshal(TokenFile{Hub: "192.0.2.10:27443", Token: mustTokenString(t), CACertPEM: string(ca.CertPEM)})
+	if err != nil {
+		t.Fatalf("failed to build test YAML: %v", err)
+	}
+	body := string(data)
+	const limit = 1 << 20
+	padTo := func(n int) string { return body + "#" + strings.Repeat("x", n-len(body)-2) + "\n" }
+	path := filepath.Join(t.TempDir(), "token.yaml")
+
+	writeTestFile(t, path, padTo(limit))
+	if _, err := LoadTokenFile(path); err != nil {
+		t.Fatalf("a token file of exactly the limit must still load: %v", err)
+	}
+
+	writeTestFile(t, path, padTo(limit+1))
+	_, err = LoadTokenFile(path)
+	if err == nil {
+		t.Fatal("a token file larger than 1 MiB must be rejected")
+	}
+	if !strings.Contains(err.Error(), "1048576") {
+		t.Errorf("the error should state the limit in bytes, got: %v", err)
+	}
+}

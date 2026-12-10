@@ -423,12 +423,12 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 	if err := sess.Push(ctx, self, tmp); err != nil {
 		return Probe{}, err
 	}
-	if _, err := sess.Run(ctx, []string{"chmod", "0755", tmp}); err != nil {
+	if _, err := sess.Run(ctx, []string{"chmod", "0755", shellQuote(tmp)}); err != nil {
 		return Probe{}, err
 	}
 	// 校验 sha256 之后才允许执行：传过去的半个二进制如果被执行，报出来的错误会离真相很远
 	// （"exec format error" 或莫名其妙的段错误），而"传坏了"这件事本身是可以一句话说清的。
-	out, err := sess.Run(ctx, []string{"sha256sum", tmp})
+	out, err := sess.Run(ctx, []string{"sha256sum", shellQuote(tmp)})
 	if err != nil {
 		return Probe{}, err
 	}
@@ -438,7 +438,7 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 			n.Host, strings.TrimSpace(got), localFP)
 	}
 	n.Steps = append(n.Steps, Step{Name: "push binary and verify sha256", State: StepDone, Reason: tmp})
-	out, err = sess.Run(ctx, []string{tmp, "agent", "install", "--local", "--dry-run"})
+	out, err = sess.Run(ctx, []string{shellQuote(tmp), "agent", "install", "--local", "--dry-run"})
 	if err != nil {
 		return Probe{}, err
 	}
@@ -453,7 +453,7 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 
 // installNodeRemote 把凭据喂给节点上的二进制，让它在本机完成安装。
 func installNodeRemote(ctx context.Context, sess NodeSession, tmp string, token []byte) (*LocalResult, error) {
-	out, err := sess.RunStdin(ctx, []string{tmp, "agent", "install", "--local"}, token)
+	out, err := sess.RunStdin(ctx, []string{shellQuote(tmp), "agent", "install", "--local"}, token)
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +522,7 @@ func cleanupRemote(ctx context.Context, sess NodeSession, logger *slog.Logger, h
 	if dir == "" {
 		return
 	}
-	if _, err := sess.Run(ctx, []string{"rm", "-rf", dir}); err != nil {
+	if _, err := sess.Run(ctx, []string{"rm", "-rf", shellQuote(dir)}); err != nil {
 		if logger == nil {
 			logger = slog.Default()
 		}

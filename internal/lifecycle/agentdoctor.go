@@ -392,7 +392,7 @@ func AgentDoctor(ctx context.Context, opts DoctorRunOptions) (*DoctorResult, err
 			n.Finished = time.Now()
 			continue
 		}
-		out, err := open(n.Host).Run(ctx, []string{bin, "agent", "doctor", "--local"})
+		out, err := open(n.Host).Run(ctx, []string{shellQuote(bin), "agent", "doctor", "--local"})
 		n.Finished = time.Now()
 		if err != nil {
 			if isNotInstalled(err) {

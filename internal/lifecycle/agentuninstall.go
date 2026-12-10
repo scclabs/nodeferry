@@ -155,7 +155,7 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 			cleanupRemote(ctx, sess, nil, n.Host, dir)
 			continue
 		}
-		out, err := sess.Run(ctx, []string{remoteBinary(dir), "agent", "upgrade", "--local"})
+		out, err := sess.Run(ctx, []string{shellQuote(remoteBinary(dir)), "agent", "upgrade", "--local"})
 		cleanupRemote(ctx, sess, nil, n.Host, dir)
 		n.Finished = time.Now()
 		if err != nil {
@@ -301,7 +301,7 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 		n := &res.Nodes[i]
 		sess := open(n.Host)
 		// 卸载不推任何东西：节点上那份二进制自己会把安装反过来做（这也是它最后能被删掉的原因）。
-		out, err := sess.Run(ctx, []string{bin, "agent", "install", "--local", "--dry-run"})
+		out, err := sess.Run(ctx, []string{shellQuote(bin), "agent", "install", "--local", "--dry-run"})
 		if err != nil {
 			n.Err = err
 			n.Unreachable = isUnreachableErr(err)
@@ -322,7 +322,7 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 			n.Finished = time.Now()
 			continue
 		}
-		out, err = sess.Run(ctx, []string{bin, "agent", "uninstall", "--local"})
+		out, err = sess.Run(ctx, []string{shellQuote(bin), "agent", "uninstall", "--local"})
 		n.Finished = time.Now()
 		if err != nil {
 			n.Err = err

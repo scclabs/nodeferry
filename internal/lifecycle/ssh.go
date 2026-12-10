@@ -157,6 +157,31 @@ func SCPArgv(local, target string, o SSHOptions) []string {
 	return append(argv, "--", local, target)
 }
 
+// shellQuote 把 s 变成一个 POSIX sh 的单词，供拼进远端命令字符串。
+//
+// ssh 不替我们转义：它把远端 argv 用空格拼起来，远端 shell 再去解释。安全字符集
+// [A-Za-z0-9_@%+=:,./-] 原样返回（对它们恒等，所以既有的 argv 不变）；其余整体放进单引号，
+// 串内的单引号写成 '\”。空串返回 ”，否则它会从 argv 里消失。
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for i := 0; i < len(s); i++ {
+		if !isShellSafeByte(s[i]) {
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+	}
+	return s
+}
+
+func isShellSafeByte(c byte) bool {
+	switch {
+	case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		return true
+	}
+	return strings.IndexByte("_@%+=:,./-", c) >= 0
+}
+
 // remoteArg 拼一个 scp 目标：`user@host:path`。
 func remoteArg(host, path string, o SSHOptions) string {
 	return o.user() + "@" + strings.TrimSpace(host) + ":" + path

@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -153,6 +154,9 @@ func Expand(p string) string {
 	return os.ExpandEnv(p)
 }
 
+// maxDurationSecs 是能放进 time.Duration（int64 纳秒）的最大整秒数：math.MaxInt64 / 1e9。
+const maxDurationSecs = math.MaxInt64 / int64(time.Second)
+
 // Duration 让 YAML 能写 "30s" / "2m" 这类人类可读值（纯数字按秒解释）。
 type Duration time.Duration
 
@@ -161,9 +165,12 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	// yaml.v3 会把 `timeout: 15` 也解成字符串 "15"，于是纯数字会被当成缺单位的时长而报错。
 	// 纯数字按**秒**解释是旧配置就有的写法（`cooldown: 7200`），必须继续能用。
 	if node.Tag == "!!int" {
-		var secs int
+		var secs int64
 		if err := node.Decode(&secs); err != nil {
 			return fmt.Errorf("must be a duration string or a number of seconds: %w", err)
+		}
+		if secs > maxDurationSecs || secs < -maxDurationSecs {
+			return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: %d seconds is out of range (at most ±%d seconds, the limit of time.Duration); a larger value would wrap around silently", node.Line, secs, maxDurationSecs)}}
 		}
 		*d = Duration(time.Duration(secs) * time.Second)
 		return nil

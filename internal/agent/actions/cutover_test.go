@@ -931,6 +931,8 @@ func TestCutoverPurgeFailureConvergesOnRerun(t *testing.T) {
 	join := cutoverJoinSpec()
 	cases := []struct{ name, path string }{
 		{"first removal", cutoverKubeletConfPath},
+		{"middle removal", filepath.Join(cutoverCertDir, "ca.key")},
+		{"last removal", filepath.Join(cutoverKubeletDir, "bootstrap-kubelet.conf")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

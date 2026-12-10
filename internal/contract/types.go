@@ -1,7 +1,5 @@
 package contract
 
-import "github.com/scclabs/nodeferry/internal/nodefacts"
-
 // 本文件是 docs/contracts/contract-actions.md 里那份 Go 速记的落地：字段名、可空性、单位都照抄。
 // 对应的线格式在 proto/nodeferry/v1/actions.proto，两侧的搬运在 convert.go/convert_facts.go，
 // 一致性由 convert_parity_test.go 断言。
@@ -150,6 +148,3 @@ type ResetResult struct {
 	Removed   []string
 	Remaining []string
 }
-
-// FactsResult 是 facts 动作的结果类型别名：契约里 facts 的结果就是节点事实本身。
-type FactsResult = nodefacts.Facts

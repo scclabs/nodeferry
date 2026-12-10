@@ -34,8 +34,11 @@ func (unixCreds) ClientHandshake(context.Context, string, net.Conn) (net.Conn, c
 	return nil, nil, fmt.Errorf("submit-plane server does not perform client-side handshake")
 }
 
+// peerUIDOf 是握手取对端 uid 的入口：生产上就是平台实现 peerUID；测试替换它来模拟异 uid 的对端。
+var peerUIDOf = peerUID
+
 func (unixCreds) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.AuthInfo, error) {
-	uid, err := peerUID(rawConn)
+	uid, err := peerUIDOf(rawConn)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, nil, fmt.Errorf("failed to get peer uid of submit plane; rejecting connection (cannot allow when the caller identity cannot be confirmed): %w", err)

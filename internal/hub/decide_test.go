@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/version"
@@ -313,5 +315,56 @@ func TestTargetVersionReadFailureStopsBeforeWindow(t *testing.T) {
 	}
 	if got := agent.callCount(contract.ActionCutover); got != 0 {
 		t.Fatalf("do not dispatch cutover when the target version cannot be read, got %d times", got)
+	}
+}
+
+// nodeFactsSourceMember 是仍属于源集群 cluster-a 的事实（定位为 PathSource，才会走到负载判据）。
+func nodeFactsSourceMember() nodefacts.Facts {
+	return nodefacts.Facts{CAFingerprint: strings.Repeat("a", 64), KubeletConf: true,
+		ClientCertCN: "system:node:" + testName, KubeletState: "active"}
+}
+
+// TestSourceWorkloadGateIsWiredIntoDecision（T7）：workloadStop 的判据有单测，但决策拍是否真的在 cutover 前问它、
+// 结论是否真的拦住派发，此前无人执行。这里走完整 Submit 路径，只看可观察结果。
+func TestSourceWorkloadGateIsWiredIntoDecision(t *testing.T) {
+	web := podNamed("app", "web-1", corev1.PodRunning, "ReplicaSet")
+	ds := podNamed("kube-system", "kube-proxy", corev1.PodRunning, "DaemonSet")
+	done := podNamed("batch", "job-1", corev1.PodSucceeded, "Job")
+	cases := []struct {
+		name, batch, node, reason string
+		pods                      []corev1.Pod
+		listErr                   error
+		allow                     bool
+		cutovers                  int
+	}{
+		{name: "busy, no override: skipped before any window", pods: []corev1.Pod{web, ds}, batch: "skipped", node: "skipped", reason: "app/web-1"},
+		{name: "DaemonSet and finished pods are not workloads", pods: []corev1.Pod{ds, done}, batch: "succeeded", node: "done", cutovers: 1},
+		{name: "no pods: cutover runs", batch: "succeeded", node: "done", cutovers: 1},
+		{name: "busy but --allow-workloads: not blocked", pods: []corev1.Pod{web}, allow: true, batch: "succeeded", node: "done", cutovers: 1},
+		{name: "listing fails: fail closed, nothing dispatched", listErr: errors.New("apiserver unreachable (test)"), batch: "failed", node: "failed", reason: "fail closed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			agent := newRecordingAgent()
+			f.connectAgent(t, ctx, agent)
+			agent.facts = nodeFactsSourceMember()
+			stubGatePasses(f)
+			stubTokenWriter(f)
+			stubSourceCluster(f)
+			f.srv.sourcePods = func(string) (podReader, error) { return fakePods{pods: tc.pods, err: tc.listErr}, nil }
+			snap := f.submitAndWait(t, ctx, &wire.SubmitRequest{
+				FromCluster: "cluster-a", ToCluster: "cluster-b", Nodes: []string{testName},
+				Actions: []wire.Action{wire.Action_CUTOVER, wire.Action_JOIN}, AllowWorkloads: tc.allow,
+			})
+			node := snap.GetNodes()[0]
+			if got := agent.callCount(contract.ActionCutover); snap.GetState() != tc.batch || node.GetState() != tc.node ||
+				got != tc.cutovers || !contains(node.GetReason(), tc.reason) {
+				t.Fatalf("batch=%q node=%q cutover=%d reason=%q; want batch=%q node=%q cutover=%d reason containing %q",
+					snap.GetState(), node.GetState(), got, node.GetReason(), tc.batch, tc.node, tc.cutovers, tc.reason)
+			}
+		})
 	}
 }

@@ -145,7 +145,7 @@ func AgentDoctorLocal(ctx context.Context, opts DoctorOptions) (*DoctorLocal, er
 		out.add(StepFailed, "machine identity", "%v", idErr)
 	} else {
 		out.MachineID = machineID
-		out.add(StepDone, "machine identity", "%s", shortMachineID(machineID))
+		out.add(StepDone, "machine identity", "%s", identity.Abbrev(machineID))
 	}
 
 	// ② 配置：能读出来才谈得上"按配置检查文件"。
@@ -277,13 +277,6 @@ func (d *DoctorLocal) checkFile(name, path string, want fs.FileMode) {
 		return
 	}
 	d.add(StepDone, name, "%s（%#o）", path, want)
-}
-
-func shortMachineID(id string) string {
-	if len(id) > 12 {
-		return id[:12] + "…"
-	}
-	return id
 }
 
 // ---------------------------------------------------------------------------

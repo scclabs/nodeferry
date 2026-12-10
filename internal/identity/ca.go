@@ -388,6 +388,15 @@ func Fingerprint(certPEM []byte) (string, error) {
 	return fp, nil
 }
 
+// Abbrev 把超过 12 位的长串（指纹、machine-id）截成前 12 位加省略号，只用于人读输出；
+// 不超过 12 位的原样返回。
+func Abbrev(s string) string {
+	if len(s) <= 12 {
+		return s
+	}
+	return s[:12] + "…"
+}
+
 // EncodeCertPEM 把证书 DER 编成 PEM。
 func EncodeCertPEM(der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})

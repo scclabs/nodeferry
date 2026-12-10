@@ -81,7 +81,7 @@ func identityLogText(in *wire.NodeIdentity) string {
 		return "not reported"
 	}
 	return fmt.Sprintf("ca=%s kubeletConf=%t clientCert=%t upstreams=%s joinSpec=%t",
-		shortFingerprint(in.GetCaFingerprint()), in.GetKubeletConf(), in.GetClientCertCn() != "",
+		identity.Abbrev(in.GetCaFingerprint()), in.GetKubeletConf(), in.GetClientCertCn() != "",
 		capLogList(in.GetProxyUpstreams(), maxLogUpstreams), in.GetJoinSpecPresent())
 }
 
@@ -95,14 +95,6 @@ func capLogList(items []string, limit int) string {
 	}
 	shown := strings.TrimSuffix(joined[:limit], ",")
 	return fmt.Sprintf("%s…(+%d more)", shown, len(items)-(strings.Count(shown, ",")+1))
-}
-
-// shortFingerprint 把长指纹截短，便于日志里人眼核对（空值原样返回）。
-func shortFingerprint(fp string) string {
-	if len(fp) <= 12 {
-		return fp
-	}
-	return fp[:12] + "…"
 }
 
 // protocolText 把 Hello 里的协议两段拼回 "major.minor"（日志与提示用）。

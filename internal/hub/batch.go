@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
@@ -129,7 +130,7 @@ func (s *Server) absorbFactsIdentity(machineID string, value any) {
 		return
 	}
 	s.log.Info("refreshed online-view identity from facts receipt", "machineId", machineID,
-		"collectedAtUnix", facts.CollectedAt.Unix(), "ca", shortFingerprint(facts.CAFingerprint))
+		"collectedAtUnix", facts.CollectedAt.Unix(), "ca", identity.Abbrev(facts.CAFingerprint))
 }
 
 // failedVerifyChecks 把“不通过的检查项”翻成给人看的一句话（名字 + 原因）。

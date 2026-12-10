@@ -33,10 +33,12 @@ const renewalThreshold = 0.7
 
 // certInspection 是"本地身份现状"的一次快照，供 agent 决定走哪条路。
 type certInspection struct {
-	// Enrolled 表示证书与私钥都在本地、且能读、且 SAN 与本机 machine-id 一致、且配对、且未过期。
+	// Enrolled 表示证书与私钥都在本地、且能读、且 SAN 与本机 machine-id 一致、且配对、且未过期，
+	// 信任锚 CA 也在且可解析（入网所需的工件齐全；dialPipe 每次拨号都要读 CA）。
 	Enrolled bool
 	// Stale 非空表示这一对文件**已确认坏掉**（"mismatch"：不配对；"expired"：已过期；
-	// "incomplete"：只剩一半，或证书/私钥读不了、解析不了），它是重新入网时允许覆盖的对象（见 replaceIdentity）。
+	// "incomplete"：只剩一半，或证书/私钥读不了、解析不了；"no-ca" / "bad-ca"：信任锚缺失 / 不是合法 PEM），
+	// 它是重新入网时允许覆盖的对象（见 replaceIdentity）。
 	Stale string
 	// CertPEM / Leaf 是本地证书内容（Enrolled 时有效）。
 	CertPEM []byte
@@ -45,13 +47,13 @@ type certInspection struct {
 
 // inspectIdentity 判断本机是否已经入网。
 //
-// 四件事必须同时成立才算"已入网"：文件在、能读、SAN 里的 machine-id == 本机当下值、证书与私钥配对且未过期。
-// 第三件事是契约 §2.1 的"启动自检"，它拦的是把 A 机器的证书拷到 B 机器上用（或是
+// 以下几件事必须同时成立才算"已入网"：证书与私钥都在、能读、SAN 里的 machine-id == 本机当下值、证书与私钥配对且未过期，且信任锚 CA 在、可解析。
+// machine-id 一致这一条是契约 §2.1 的"启动自检"，它拦的是把 A 机器的证书拷到 B 机器上用（或是
 // 重装后 machine-id 变了）——那种情况下证书在 TLS 层完全合法，hub 也会按 A 的身份放行，
 // 只有在本地拦住才能避免"这台机器以另一台的身份被下发动作"。
 //
 // 结果三档：两个文件都不存在 → 首次入网；能读出的 machine-id 与本机不符 → 不覆盖（SaveCertKey 挡住，
-// 他机身份绝不被覆盖）；其余（只剩一半、读不了/解析不了、不配对、已过期）→ Stale 非空，**已确认不可用**，
+// 他机身份绝不被覆盖）；其余（只剩一半、读不了/解析不了、不配对、已过期、CA 缺失或不可解析）→ Stale 非空，**已确认不可用**，
 // 入网时允许覆盖（见 replaceIdentity）。
 func inspectIdentity(cfg rolecfg.Agent, machineID string) certInspection {
 	certPEM, certErr := os.ReadFile(cfg.PKI.Cert)
@@ -71,10 +73,16 @@ func inspectIdentity(cfg rolecfg.Agent, machineID string) certInspection {
 		}
 	}
 	// 只剩一半，或读不了/解析不了（读不出 machine-id 也算）：无法证明它属于别的机器，且它不能用，判为 incomplete。
+	// 覆盖它是安全的：能读出的 machine-id 与本机不符已在上面直接返回，这里只会碰本机配置路径上已不可用的文件。
 	if leaf == nil || keyErr != nil {
 		return certInspection{Stale: "incomplete"}
 	}
 	if reason := staleReason(certPEM, keyPEM, leaf, time.Now()); reason != "" {
+		return certInspection{Stale: reason}
+	}
+	// 信任锚是入网工件的第三件：dialPipe 每次拨号都读它，缺失或损坏时节点根本连不上 hub。
+	// 与证书/私钥同口径判为 Stale，走同一条覆盖路径自愈（先写 CA，见 replaceIdentity）。
+	if reason := trustAnchorStaleReason(cfg.TrustAnchor.CACert); reason != "" {
 		return certInspection{Stale: reason}
 	}
 	return certInspection{Enrolled: true, CertPEM: certPEM, Leaf: leaf}
@@ -91,6 +99,21 @@ func staleReason(certPEM, keyPEM []byte, leaf *x509.Certificate, now time.Time) 
 	}
 	if now.After(leaf.NotAfter) {
 		return "expired"
+	}
+	return ""
+}
+
+// trustAnchorStaleReason 判断信任锚 CA 文件是否可用（"" 表示可用）。
+//
+// 判据与 dial 的 tlsConfig 同口径：读得到、非空、且 AppendCertsFromPEM 能解出至少一张证书。
+// 同口径很关键：凡是现在能正常拨号的节点，这里一定判为可用，不会因升级被误判成 Stale。
+func trustAnchorStaleReason(path string) string {
+	data, err := readTrustAnchor(path)
+	if err != nil {
+		return "no-ca"
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(data) {
+		return "bad-ca"
 	}
 	return ""
 }
@@ -234,7 +257,7 @@ func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID str
 	// 落盘前再看一次本地现状：只有已确认坏掉的一对（Stale）才允许覆盖，其余仍走不覆盖的 saveIdentity。
 	save := saveIdentity
 	if stale := inspectIdentity(cfg, machineID).Stale; stale != "" {
-		log.Warn("local certificate is unusable, replacing it with the newly issued one", "reason", stale)
+		log.Warn("local identity is unusable, replacing it with the newly issued one", "reason", stale)
 		save = replaceIdentity
 	}
 	if err := save(cfg, resp.GetClientCertPem(), req.KeyPEM, []byte(resp.GetCaCertPem())); err != nil {
@@ -303,9 +326,8 @@ func saveIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
 		return fmt.Errorf("writing the client certificate/private key failed: %w", err)
 	}
 	if err := writeTrustAnchor(cfg.TrustAnchor.CACert, caPEM); err != nil {
-		// 证书已经写下去了，CA 没写成功。inspectIdentity 只认证书+私钥、不检查 CA，所以下次启动
-		// 会判为已入网而不会补写 CA；readTrustAnchor 失败则退避重试。这是未闭合的窗口，
-		// 人工处理方式：删除证书与私钥后重启即可重新入网。这里不做回滚（删掉刚写好的证书会让
+		// 证书与私钥已经落盘而 CA 没写成功。下次启动时 inspectIdentity 发现 CA 缺失，判为 Stale（no-ca），
+		// 走 replaceIdentity 覆盖路径补齐 CA，不需要人工删文件。这里不做回滚（删掉刚写好的证书会让
 		// hub 侧的 token 状态与本地文件更难对上）。
 		return fmt.Errorf("the client certificate was written to %s, but writing the trust anchor to %s failed: %w",
 			cfg.PKI.Cert, cfg.TrustAnchor.CACert, err)
@@ -315,9 +337,9 @@ func saveIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
 
 // replaceIdentity 覆盖一对已确认坏掉的凭据（inspectIdentity 报 Stale）。
 //
-// 顺序是先写 CA、后换证书/私钥对。inspectIdentity 不检查 CA：若先换证书/私钥再写 CA 失败，
-// 磁盘会变成"新的配对凭据 + 无 CA"，被判为已入网，之后只会退避、不再自愈。调换之后，
-// CA 失败时证书/私钥原样不动（仍为 Stale，可重试）；两步之间崩溃则是"不配对"，由下次启动兜底。
+// 顺序是先写 CA、后换证书/私钥对：CA 写失败时证书/私钥原样不动，仍为 Stale，下次启动重试。
+// 写完 CA 之后若崩溃，证书/私钥仍是旧的那一对：若它本身坏了（不配对、过期、不完整），仍为 Stale，
+// 由下次启动覆盖；若只是缺 CA，则 CA 已补齐，下次启动判为已入网。换证书/私钥两个文件之间的崩溃窗口见 replaceCertKey。
 // 与 saveIdentity 的区别只在证书/私钥那一步：这里允许覆盖。只由 enroll 在 Stale 时调用。
 func replaceIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
 	if err := writeTrustAnchor(cfg.TrustAnchor.CACert, caPEM); err != nil {

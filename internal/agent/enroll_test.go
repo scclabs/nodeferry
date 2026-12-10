@@ -80,6 +80,7 @@ func TestInspectIdentity(t *testing.T) {
 			Cert: filepath.Join(dir, "agent.crt"),
 			Key:  filepath.Join(dir, "agent.key"),
 		},
+		TrustAnchor: rolecfg.TrustAnchor{CACert: filepath.Join(dir, "hub-ca.crt")},
 	}
 
 	t.Run("neither certificate nor key present", func(t *testing.T) {
@@ -117,6 +118,7 @@ func TestInspectIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { os.Remove(cfg.PKI.Cert); os.Remove(cfg.PKI.Key) }()
+		writeRaw(t, cfg.TrustAnchor.CACert, ca.CertPEM, 0o644) // 入网完整需要 CA（M1）
 		got := inspectIdentity(cfg, testMachine)
 		if !got.Enrolled {
 			t.Fatal("must be judged enrolled when the pair matches and the identity is correct")
@@ -658,5 +660,127 @@ func TestEnrollNeverOverwritesForeignIdentity(t *testing.T) {
 				t.Fatalf("a foreign identity must be neither enrolled nor Stale (Stale would allow overwrite), got Enrolled=%v Stale=%q", got.Enrolled, got.Stale)
 			}
 		})
+	}
+}
+
+// TestInspectIdentityMissingOrBrokenCAIsStale（M1）：证书与私钥配对、未过期、machine-id 一致，
+// 但信任锚 CA 缺失或不是合法 PEM。入网所需的工件不全，必须判为 Stale（走同一条重新入网路径）；
+// 否则节点会被判为"已入网"，随后 dialPipe 的 readTrustAnchor 失败而卡死，只能人工删证书。
+func TestInspectIdentityMissingOrBrokenCAIsStale(t *testing.T) {
+	ca, err := identity.NewCA("nodeferry-noca-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := makeLeaf(t, ca, testMachine, 0)
+	cases := []struct {
+		name string
+		ca   []byte // nil 表示 CA 文件不存在
+	}{
+		{"trust anchor file missing", nil},
+		{"trust anchor is not PEM", []byte("garbage, not PEM\n")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := rolecfg.Agent{
+				PKI:         rolecfg.AgentPKI{Cert: filepath.Join(dir, "agent.crt"), Key: filepath.Join(dir, "agent.key")},
+				TrustAnchor: rolecfg.TrustAnchor{CACert: filepath.Join(dir, "hub-ca.crt")},
+			}
+			if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ca != nil {
+				writeRaw(t, cfg.TrustAnchor.CACert, tc.ca, 0o644)
+			}
+			if got := inspectIdentity(cfg, testMachine); got.Enrolled || got.Stale == "" {
+				t.Fatalf("a usable pair without a usable trust anchor must be Stale (re-enroll), got Enrolled=%v Stale=%q", got.Enrolled, got.Stale)
+			}
+		})
+	}
+}
+
+// TestInspectIdentityWithCAStaysEnrolled（回归保护）：证书、私钥、CA 齐全合法时仍判为已入网。
+func TestInspectIdentityWithCAStaysEnrolled(t *testing.T) {
+	ca, err := identity.NewCA("nodeferry-withca-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := makeLeaf(t, ca, testMachine, 0)
+	dir := t.TempDir()
+	cfg := rolecfg.Agent{
+		PKI:         rolecfg.AgentPKI{Cert: filepath.Join(dir, "agent.crt"), Key: filepath.Join(dir, "agent.key")},
+		TrustAnchor: rolecfg.TrustAnchor{CACert: filepath.Join(dir, "hub-ca.crt")},
+	}
+	if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	writeRaw(t, cfg.TrustAnchor.CACert, ca.CertPEM, 0o644)
+	if got := inspectIdentity(cfg, testMachine); !got.Enrolled {
+		t.Fatalf("cert, key and CA all present and valid must stay enrolled, got Stale=%q", got.Stale)
+	}
+}
+
+// TestForeignIdentityWithoutCAIsNeverOverwritten（d）：能读出的 machine-id 与本机不符、CA 缺失时，
+// 既不判为 Stale，enroll 也必须拒绝覆盖，且不写信任锚。
+func TestForeignIdentityWithoutCAIsNeverOverwritten(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.writeTokenFile(t, env.hub.ca.CertPEM, "", "")
+	certPEM, keyPEM := makeLeaf(t, env.hub.ca, "ffffffffffffffffffffffffffffffff", 0)
+	pki := filepath.Join(env.root, "pki")
+	if err := identity.SaveCertKey(filepath.Join(pki, "agent.crt"), filepath.Join(pki, "agent.key"), certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	opts := env.defaults()
+	cfg := opts.Config
+	if got := inspectIdentity(cfg, testMachine); got.Enrolled || got.Stale != "" {
+		t.Fatalf("a foreign identity without a CA must be neither enrolled nor Stale, got Enrolled=%v Stale=%q", got.Enrolled, got.Stale)
+	}
+	oldCert, oldKey := readOrNil(t, cfg.PKI.Cert), readOrNil(t, cfg.PKI.Key)
+	if _, err := enroll(context.Background(), opts.Dial, cfg, testMachine, discardLogger{}); err == nil {
+		t.Fatal("enroll must refuse to overwrite a certificate that belongs to another machine")
+	}
+	if !bytes.Equal(readOrNil(t, cfg.PKI.Cert), oldCert) || !bytes.Equal(readOrNil(t, cfg.PKI.Key), oldKey) {
+		t.Fatal("a foreign identity on disk must not be overwritten")
+	}
+	if readOrNil(t, cfg.TrustAnchor.CACert) != nil {
+		t.Fatal("the trust anchor must not be written when the foreign identity was refused")
+	}
+}
+
+// TestSelfHealMissingCAReenrolls（c，端到端）：首次入网时证书与私钥已落盘而 CA 写入失败，agent 退出；
+// 清除故障后重启，必须自愈：重新入网、写好 CA、建立动作流。
+func TestSelfHealMissingCAReenrolls(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.writeTokenFile(t, env.hub.ca.CertPEM, "", "")
+	opts := env.defaults()
+	caPath := opts.Config.TrustAnchor.CACert
+
+	// 故障注入：CA 目标路径被非空目录占位，rename 必然失败（与 uid 无关）。
+	writeRaw(t, filepath.Join(caPath, "blocker"), []byte("x"), 0o600)
+	_, _, done := startAgent(t, opts)
+	if err := waitRun(t, done); err == nil {
+		t.Fatal("the first enrollment must fail when the trust anchor cannot be written")
+	}
+	if inspectIdentity(opts.Config, testMachine).Enrolled {
+		t.Fatal("precondition: with the CA missing the identity must not be judged enrolled")
+	}
+
+	// 清除故障后重启：应当自愈。
+	if err := os.RemoveAll(caPath); err != nil {
+		t.Fatal(err)
+	}
+	_, cancel, done2 := startAgent(t, opts)
+	env.hub.waitStream(t)
+	cancel()
+	_ = waitRun(t, done2)
+
+	if _, _, enrolls, _, _ := env.hub.counters(); enrolls != 2 {
+		t.Fatalf("expected the first enrollment plus exactly one re-enrollment (2 Enroll calls), got %d", enrolls)
+	}
+	if got := readOrNil(t, caPath); string(got) != string(env.hub.ca.CertPEM) {
+		t.Fatal("after self-heal the trust anchor on disk must be the hub CA")
+	}
+	if !inspectIdentity(opts.Config, testMachine).Enrolled {
+		t.Fatal("after self-heal the local identity must be usable")
 	}
 }

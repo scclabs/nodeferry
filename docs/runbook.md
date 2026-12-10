@@ -358,7 +358,7 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 | 节点显示 `offline` | [5.5](#55-hub-重启与-agent-掉线) |
 | 节点在线但异常 | `agent doctor` 与集群 API，见 [5.5](#55-hub-重启与-agent-掉线) |
 | hub 起不来 | [6.1](#61-查看日志) 的 journal 兜底 |
-| 批次卡住 | `status --batch` 看停在哪个动作，再看节点日志 |
+| 批次卡住 | `status --batch` 看哪台节点仍为 `running`（不显示具体动作）；hub 日志中某台的 `dispatching action` 之后既无 `action completed` 也无 `action did not succeed`，即该动作仍在进行或已卡住，再看节点日志 |
 
 ### 5.2 按动作处理
 
@@ -408,7 +408,7 @@ nodeferry status --batch <批次id>
 | --- | --- | --- |
 | hub 重启 | 批次运行态不落盘，**不恢复** | agent 重连后自动补报，视图恢复；要继续搬，重新提交同一批（幂等） |
 | agent 掉线 | 该机在视图中为 `offline`；已下发的动作在节点上继续写进度账，重连后补报 | 恢复不了就上节点看 `stateDir`（进度账）与日志 |
-| 动作卡住 | `status` 显示卡在哪个动作与耗时 | 节点日志见 [6.1](#61-查看日志) |
+| 动作卡住 | hub 日志中出现 `dispatching action` 而没有对应的 `action completed` 或 `action did not succeed`，即该动作仍在进行或已卡住；`status` 只显示节点为 `running`，不显示具体动作与耗时 | 节点日志见 [6.1](#61-查看日志) |
 | 需要单动作排查 | `nodeferry hub dispatch --node <节点IP> --action facts --from <源> --to <目标> --wait` | 与 `move` 走同一提交面、同一批护栏，不是旁路 |
 
 ---

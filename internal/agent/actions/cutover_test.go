@@ -924,15 +924,17 @@ func cutoverOneSuccessfulRunTree(t *testing.T, join contract.JoinSpec) map[strin
 	return cutoverTreeSnapshot(t, ref)
 }
 
-// TestCutoverPurgeFailureConvergesOnRerun 在 purge 的第 1 / 中间 / 最后一次删除上注入失败。
+// TestCutoverPurgeFailureConvergesOnRerun 在 purge 的首步、判据文件删除前最后一步与三个判据文件上分别注入失败。
 // 失败必须说清停在 purge、kubelet 已停、代理未改指（I6：purge 之前不许改代理）；
 // 清除故障后重跑必须收敛到与一次成功完全相同的节点状态（I5）。
 func TestCutoverPurgeFailureConvergesOnRerun(t *testing.T) {
 	join := cutoverJoinSpec()
 	cases := []struct{ name, path string }{
-		{"first removal", cutoverKubeletConfPath},
-		{"middle removal", filepath.Join(cutoverCertDir, "ca.key")},
-		{"last removal", filepath.Join(cutoverKubeletDir, "bootstrap-kubelet.conf")},
+		{"first removal (ca.key)", filepath.Join(cutoverCertDir, "ca.key")},
+		{"last pre-marker removal (/var/lib/kubelet/bootstrap-kubelet.conf)", filepath.Join(cutoverKubeletDir, "bootstrap-kubelet.conf")},
+		{"marker removal (kubelet.conf)", cutoverKubeletConfPath},
+		{"marker removal (/etc/kubernetes/bootstrap-kubelet.conf)", cutoverBootstrapConfPath},
+		{"marker removal (/etc/kubernetes/ssl/ca.crt)", cutoverCACertPath},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

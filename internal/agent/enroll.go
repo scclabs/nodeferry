@@ -35,8 +35,8 @@ const renewalThreshold = 0.7
 type certInspection struct {
 	// Enrolled 表示证书与私钥都在本地、且能读、且 SAN 与本机 machine-id 一致、且配对、且未过期。
 	Enrolled bool
-	// Stale 非空表示这一对文件**已确认坏掉**（"mismatch"：不配对；"expired"：已过期），
-	// 它是重新入网时允许覆盖的对象（见 replaceIdentity）。
+	// Stale 非空表示这一对文件**已确认坏掉**（"mismatch"：不配对；"expired"：已过期；
+	// "incomplete"：只剩一半，或证书/私钥读不了、解析不了），它是重新入网时允许覆盖的对象（见 replaceIdentity）。
 	Stale string
 	// CertPEM / Leaf 是本地证书内容（Enrolled 时有效）。
 	CertPEM []byte
@@ -50,28 +50,29 @@ type certInspection struct {
 // 重装后 machine-id 变了）——那种情况下证书在 TLS 层完全合法，hub 也会按 A 的身份放行，
 // 只有在本地拦住才能避免"这台机器以另一台的身份被下发动作"。
 //
-// 文件存在但读不了/解析不了/身份不对时**不**在这里报错，而是返回 Enrolled=false：
-// 调用方会去走首次入网（契约 §2.4："重新入网与首次入网同一条路径"）。原因很实际——
-// 只有一半文件（证书在、私钥丢了）在运维手里是常见状态，此时能自行入网的 agent 比
-//
-//	一个只会报"证书文件损坏"然后停在那里的 agent 有用得多。真正的坏文件会在入网落盘时
-//	被 SaveCertKey 的"已存在即拒绝"挡住；只有**已确认坏掉**的一对（Stale）才会被覆盖。
+// 结果三档：两个文件都不存在 → 首次入网；能读出的 machine-id 与本机不符 → 不覆盖（SaveCertKey 挡住，
+// 他机身份绝不被覆盖）；其余（只剩一半、读不了/解析不了、不配对、已过期）→ Stale 非空，**已确认不可用**，
+// 入网时允许覆盖（见 replaceIdentity）。
 func inspectIdentity(cfg rolecfg.Agent, machineID string) certInspection {
-	certPEM, err := os.ReadFile(cfg.PKI.Cert)
-	if err != nil {
+	certPEM, certErr := os.ReadFile(cfg.PKI.Cert)
+	keyPEM, keyErr := os.ReadFile(cfg.PKI.Key)
+	if errors.Is(certErr, os.ErrNotExist) && errors.Is(keyErr, os.ErrNotExist) {
 		return certInspection{}
 	}
-	keyPEM, err := os.ReadFile(cfg.PKI.Key)
-	if err != nil {
-		return certInspection{}
+	var leaf *x509.Certificate
+	if certErr == nil {
+		if l, err := identity.ParseCertPEM(certPEM); err == nil {
+			if got, err := identity.MachineIDFromCert(l); err == nil {
+				if got != machineID {
+					return certInspection{}
+				}
+				leaf = l
+			}
+		}
 	}
-	leaf, err := identity.ParseCertPEM(certPEM)
-	if err != nil {
-		return certInspection{}
-	}
-	got, err := identity.MachineIDFromCert(leaf)
-	if err != nil || got != machineID {
-		return certInspection{}
+	// 只剩一半，或读不了/解析不了（读不出 machine-id 也算）：无法证明它属于别的机器，且它不能用，判为 incomplete。
+	if leaf == nil || keyErr != nil {
+		return certInspection{Stale: "incomplete"}
 	}
 	if reason := staleReason(certPEM, keyPEM, leaf, time.Now()); reason != "" {
 		return certInspection{Stale: reason}
@@ -302,29 +303,28 @@ func saveIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
 		return fmt.Errorf("writing the client certificate/private key failed: %w", err)
 	}
 	if err := writeTrustAnchor(cfg.TrustAnchor.CACert, caPEM); err != nil {
-		// 证书已经写下去了，CA 没写成功：这不是"半套"而是"下次启动仍会去入网"，
-		// 因为 inspectIdentity 只认证书+私钥这一对，而重复入网会被 hub 判成 already_enrolled，
-		// 走同一条路径补写。这里只把原因说清楚，不做回滚（删掉刚写好的证书会让 hub 侧的
-		// token 状态与本地文件更难对上）。
+		// 证书已经写下去了，CA 没写成功。inspectIdentity 只认证书+私钥、不检查 CA，所以下次启动
+		// 会判为已入网而不会补写 CA；readTrustAnchor 失败则退避重试。这是未闭合的窗口，
+		// 人工处理方式：删除证书与私钥后重启即可重新入网。这里不做回滚（删掉刚写好的证书会让
+		// hub 侧的 token 状态与本地文件更难对上）。
 		return fmt.Errorf("the client certificate was written to %s, but writing the trust anchor to %s failed: %w",
 			cfg.PKI.Cert, cfg.TrustAnchor.CACert, err)
 	}
 	return nil
 }
 
-// replaceIdentity 覆盖一对已确认坏掉的凭据（inspectIdentity 报 Stale），再写信任锚。
+// replaceIdentity 覆盖一对已确认坏掉的凭据（inspectIdentity 报 Stale）。
 //
-// 与 saveIdentity 的区别只在证书/私钥那一步：这里允许覆盖。只由 enroll 在 Stale 时调用，
-// 因此正常入网的"已存在即拒绝"边界不变。
+// 顺序是先写 CA、后换证书/私钥对。inspectIdentity 不检查 CA：若先换证书/私钥再写 CA 失败，
+// 磁盘会变成"新的配对凭据 + 无 CA"，被判为已入网，之后只会退避、不再自愈。调换之后，
+// CA 失败时证书/私钥原样不动（仍为 Stale，可重试）；两步之间崩溃则是"不配对"，由下次启动兜底。
+// 与 saveIdentity 的区别只在证书/私钥那一步：这里允许覆盖。只由 enroll 在 Stale 时调用。
 func replaceIdentity(cfg rolecfg.Agent, certPEM, keyPEM, caPEM []byte) error {
-	if err := replaceCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM); err != nil {
-		return err
-	}
 	if err := writeTrustAnchor(cfg.TrustAnchor.CACert, caPEM); err != nil {
-		return fmt.Errorf("the client certificate was replaced at %s, but writing the trust anchor to %s failed: %w",
-			cfg.PKI.Cert, cfg.TrustAnchor.CACert, err)
+		return fmt.Errorf("writing the trust anchor to %s failed (the existing client certificate was left in place): %w",
+			cfg.TrustAnchor.CACert, err)
 	}
-	return nil
+	return replaceCertKey(cfg.PKI.Cert, cfg.PKI.Key, certPEM, keyPEM)
 }
 
 // writeTrustAnchor 原子地把 hub CA 写到信任锚路径（目录 0700、文件 0644）。

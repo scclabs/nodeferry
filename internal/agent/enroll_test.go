@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -390,32 +393,30 @@ func TestInspectIdentityRejectsExpiredCertificate(t *testing.T) {
 // 第一步（证书）成功、第二步（私钥）失败后，磁盘上是"新证书 + 旧私钥"，
 // 且下一次 inspectIdentity 必须能识别出这是坏状态（否则窗口会变成永久故障）。
 //
-// 第二步的失败用只读目录制造（私钥与证书放在不同目录）。root 不受目录权限约束，故跳过。
+// 第二步的失败用"非空目录占位"制造：私钥路径被一个带文件的目录占住时，rename 文件覆盖目录必然失败
+// （EISDIR/ENOTEMPTY），与 uid 无关，root 下同样成立，因此不需要 Skip。
 func TestReplaceCertKeySecondStepFailureLeavesDetectableState(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: directory permissions do not block writes, so the second step cannot be made to fail")
-	}
 	ca, err := identity.NewCA("nodeferry-replace-ca")
 	if err != nil {
 		t.Fatal(err)
 	}
-	certDir, keyDir := t.TempDir(), t.TempDir()
+	dir := t.TempDir()
 	cfg := rolecfg.Agent{PKI: rolecfg.AgentPKI{
-		Cert: filepath.Join(certDir, "agent.crt"),
-		Key:  filepath.Join(keyDir, "agent.key"),
+		Cert: filepath.Join(dir, "agent.crt"),
+		Key:  filepath.Join(dir, "agent.key"),
 	}}
 	oldCertPEM, oldKeyPEM := makeLeaf(t, ca, testMachine, 0)
 	if err := identity.SaveCertKey(cfg.PKI.Cert, cfg.PKI.Key, oldCertPEM, oldKeyPEM); err != nil {
 		t.Fatal(err)
 	}
-	newCertPEM, newKeyPEM := makeLeaf(t, ca, testMachine, 0)
-
-	if err := os.Chmod(keyDir, 0o500); err != nil {
+	// 旧私钥让位给一个非空目录：第二步的 rename 无法覆盖它。
+	if err := os.Remove(cfg.PKI.Key); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(keyDir, 0o700) })
+	writeRaw(t, filepath.Join(cfg.PKI.Key, "blocker"), []byte("x"), 0o600)
+	newCertPEM, newKeyPEM := makeLeaf(t, ca, testMachine, 0)
 	if err := replaceCertKey(cfg.PKI.Cert, cfg.PKI.Key, newCertPEM, newKeyPEM); err == nil {
-		t.Fatal("replaceCertKey must fail when the private key cannot be written")
+		t.Fatal("replaceCertKey must fail when the private key path is occupied by a non-empty directory")
 	}
 
 	gotCert, err := os.ReadFile(cfg.PKI.Cert)
@@ -425,15 +426,24 @@ func TestReplaceCertKeySecondStepFailureLeavesDetectableState(t *testing.T) {
 	if string(gotCert) != string(newCertPEM) {
 		t.Fatal("after the first step the certificate on disk should already be the new one (the comment documents this window)")
 	}
-	gotKey, err := os.ReadFile(cfg.PKI.Key)
+	// 私钥位置被占：失败的 rename 不得覆盖或删除占位目录，其内容必须原样。
+	gotBlocker, err := os.ReadFile(filepath.Join(cfg.PKI.Key, "blocker"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(gotKey) != string(oldKeyPEM) {
-		t.Fatal("the private key on disk should still be the old one after the second step failed")
+	if string(gotBlocker) != "x" {
+		t.Fatal("the blocked private key path must be left untouched by the failed second step")
 	}
-	if got := inspectIdentity(cfg, testMachine); got.Enrolled {
-		t.Fatal("a new certificate with the old private key must be detected as unusable on the next start, not judged enrolled")
+	// 失败的那一步不得在目录里留下临时文件（应只剩 agent.crt 与 agent.key 两项）。
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("the failed second step must not leave temporary files behind, directory has %d entries", len(entries))
+	}
+	if got := inspectIdentity(cfg, testMachine); got.Enrolled || got.Stale == "" {
+		t.Fatal("a new certificate with an unusable private key must be detected as Stale on the next start, not judged enrolled")
 	}
 }
 
@@ -473,6 +483,179 @@ func TestSelfHealStaleIdentityReenrolls(t *testing.T) {
 			}
 			if got := inspectIdentity(opts.Config, testMachine); !got.Enrolled {
 				t.Fatal("after re-enrollment the local identity must be usable (paired and unexpired)")
+			}
+		})
+	}
+}
+
+// readOrNil 读文件字节；不存在返回 nil（断言"字节未变"时也覆盖"仍不存在"）。
+func readOrNil(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// writeRaw 写一个文件（先建父目录），用于摆放半套或损坏的凭据。
+func writeRaw(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReplaceIdentityKeepsStaleStateWhenTrustAnchorFails（F2）：Stale 时写 CA 失败，证书与私钥必须原样不动、仍为 Stale；
+// 清除故障后重试即自愈。旧顺序先换证书/私钥，CA 失败会留下"新配对凭据 + 无 CA"，被判已入网后卡死。
+func TestReplaceIdentityKeepsStaleStateWhenTrustAnchorFails(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.writeTokenFile(t, env.hub.ca.CertPEM, "", "")
+	env.writeEnrolledCert(t, 1.5) // 已过期：Stale
+	opts := env.defaults()
+	cfg := opts.Config
+	oldCert, oldKey := readOrNil(t, cfg.PKI.Cert), readOrNil(t, cfg.PKI.Key)
+
+	writeRaw(t, filepath.Join(cfg.TrustAnchor.CACert, "blocker"), []byte("x"), 0o600) // CA 路径被非空目录占位
+	if _, err := enroll(context.Background(), opts.Dial, cfg, testMachine, discardLogger{}); err == nil {
+		t.Fatal("enroll must fail when the trust anchor cannot be written")
+	}
+	if !bytes.Equal(readOrNil(t, cfg.PKI.Cert), oldCert) || !bytes.Equal(readOrNil(t, cfg.PKI.Key), oldKey) {
+		t.Fatal("a failed trust-anchor write must leave the certificate and key untouched")
+	}
+	if inspectIdentity(cfg, testMachine).Stale == "" {
+		t.Fatal("the identity must still be Stale after the failed attempt, so the next start re-enrolls")
+	}
+
+	if err := os.RemoveAll(cfg.TrustAnchor.CACert); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enroll(context.Background(), opts.Dial, cfg, testMachine, discardLogger{}); err != nil {
+		t.Fatalf("retry after the fault is cleared should succeed: %v", err)
+	}
+	if !inspectIdentity(cfg, testMachine).Enrolled {
+		t.Fatal("after the retry the identity must be usable")
+	}
+}
+
+// TestInspectIdentityHalfPairIsStale（F-half）：只剩一半，或其中一个读不了/解析不了，必须判为 Stale，
+// 否则 SaveCertKey 的"已存在即拒绝"会让入网永远失败。两者都不存在仍是首次入网（见 TestInspectIdentity）。
+func TestInspectIdentityHalfPairIsStale(t *testing.T) {
+	ca, err := identity.NewCA("nodeferry-half-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, keyPEM := makeLeaf(t, ca, testMachine, 0)
+	garbage := []byte("garbage, not PEM\n")
+	cases := []struct {
+		name      string
+		cert, key []byte // nil 表示该文件不存在
+	}{
+		{"certificate only", certPEM, nil},
+		{"private key only", nil, keyPEM},
+		{"certificate unparseable", garbage, keyPEM},
+		{"private key corrupt", certPEM, garbage},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := rolecfg.Agent{PKI: rolecfg.AgentPKI{Cert: filepath.Join(dir, "agent.crt"), Key: filepath.Join(dir, "agent.key")}}
+			if tc.cert != nil {
+				writeRaw(t, cfg.PKI.Cert, tc.cert, 0o644)
+			}
+			if tc.key != nil {
+				writeRaw(t, cfg.PKI.Key, tc.key, 0o600)
+			}
+			if got := inspectIdentity(cfg, testMachine); got.Enrolled || got.Stale == "" {
+				t.Fatalf("a half-present or unreadable pair must be Stale, got Enrolled=%v Stale=%q", got.Enrolled, got.Stale)
+			}
+		})
+	}
+}
+
+// TestSelfHealHalfPairReenrolls（F-half 端到端）：半套或损坏的凭据启动后应重新入网、建立动作流（夹具同 TestSelfHealStaleIdentityReenrolls）。
+func TestSelfHealHalfPairReenrolls(t *testing.T) {
+	cases := []struct {
+		name  string
+		stage func(t *testing.T, env *testEnv)
+	}{
+		{"certificate only", func(t *testing.T, env *testEnv) {
+			certPEM, _ := makeLeaf(t, env.hub.ca, testMachine, 0)
+			writeRaw(t, filepath.Join(env.root, "pki", "agent.crt"), certPEM, 0o644)
+		}},
+		{"private key only", func(t *testing.T, env *testEnv) {
+			_, keyPEM := makeLeaf(t, env.hub.ca, testMachine, 0)
+			writeRaw(t, filepath.Join(env.root, "pki", "agent.key"), keyPEM, 0o600)
+		}},
+		{"certificate unparseable", func(t *testing.T, env *testEnv) {
+			_, keyPEM := makeLeaf(t, env.hub.ca, testMachine, 0)
+			writeRaw(t, filepath.Join(env.root, "pki", "agent.crt"), []byte("garbage, not PEM\n"), 0o644)
+			writeRaw(t, filepath.Join(env.root, "pki", "agent.key"), keyPEM, 0o600)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, nil)
+			env.writeTokenFile(t, env.hub.ca.CertPEM, "", "")
+			tc.stage(t, env)
+
+			opts := env.defaults()
+			_, cancel, done := startAgent(t, opts)
+			env.hub.waitStream(t)
+			cancel()
+			_ = waitRun(t, done)
+
+			if _, _, enrolls, _, _ := env.hub.counters(); enrolls != 1 {
+				t.Fatalf("a half-present identity should trigger exactly one re-enrollment, got %d", enrolls)
+			}
+			if !inspectIdentity(opts.Config, testMachine).Enrolled {
+				t.Fatal("after re-enrollment the local identity must be usable (paired and unexpired)")
+			}
+		})
+	}
+}
+
+// TestEnrollNeverOverwritesForeignIdentity（F6）：能读出的 machine-id 与本机不符时，enroll 必须拒绝，磁盘不动、信任锚不写。
+func TestEnrollNeverOverwritesForeignIdentity(t *testing.T) {
+	const foreign = "ffffffffffffffffffffffffffffffff"
+	cases := []struct {
+		name  string
+		stage func(t *testing.T, env *testEnv)
+	}{
+		{"foreign certificate, key does not pair", func(t *testing.T, env *testEnv) {
+			certPEM, _ := makeLeaf(t, env.hub.ca, foreign, 0)
+			_, otherKey := makeLeaf(t, env.hub.ca, foreign, 0)
+			writeRaw(t, filepath.Join(env.root, "pki", "agent.crt"), certPEM, 0o644)
+			writeRaw(t, filepath.Join(env.root, "pki", "agent.key"), otherKey, 0o600)
+		}},
+		{"foreign certificate, key missing", func(t *testing.T, env *testEnv) {
+			certPEM, _ := makeLeaf(t, env.hub.ca, foreign, 0)
+			writeRaw(t, filepath.Join(env.root, "pki", "agent.crt"), certPEM, 0o644)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t, nil)
+			env.writeTokenFile(t, env.hub.ca.CertPEM, "", "")
+			tc.stage(t, env)
+			opts := env.defaults()
+			cfg := opts.Config
+			oldCert, oldKey := readOrNil(t, cfg.PKI.Cert), readOrNil(t, cfg.PKI.Key)
+
+			if _, err := enroll(context.Background(), opts.Dial, cfg, testMachine, discardLogger{}); err == nil {
+				t.Fatal("enroll must refuse when the readable certificate belongs to another machine")
+			}
+			if !bytes.Equal(readOrNil(t, cfg.PKI.Cert), oldCert) || !bytes.Equal(readOrNil(t, cfg.PKI.Key), oldKey) {
+				t.Fatal("a foreign identity on disk must not be overwritten")
+			}
+			if readOrNil(t, cfg.TrustAnchor.CACert) != nil {
+				t.Fatal("the trust anchor must not be written when the credential was refused")
+			}
+			if got := inspectIdentity(cfg, testMachine); got.Enrolled || got.Stale != "" {
+				t.Fatalf("a foreign identity must be neither enrolled nor Stale (Stale would allow overwrite), got Enrolled=%v Stale=%q", got.Enrolled, got.Stale)
 			}
 		})
 	}

@@ -218,6 +218,10 @@ func (c *Client) ServerVersion() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read apiserver version failed: %w", err)
 	}
+	// 合法 JSON 但缺 gitVersion 时不得返回空串当成功：版本门禁会把空值当作“目标版本不可用”放行。
+	if strings.TrimSpace(info.GitVersion) == "" {
+		return "", errors.New("apiserver version response has no gitVersion")
+	}
 	return info.GitVersion, nil
 }
 

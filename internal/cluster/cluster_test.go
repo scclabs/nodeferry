@@ -2,9 +2,19 @@ package cluster
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -444,5 +454,151 @@ func TestDeleteBootstrapTokenIsIdempotent(t *testing.T) {
 		if wantErr := code >= 400 && code != http.StatusNotFound; (err != nil) != wantErr {
 			t.Fatalf("status %d: err = %v, want error = %v", code, err, wantErr)
 		}
+	}
+}
+
+// TestServerVersionRequiresGitVersion：合法 JSON 但缺 gitVersion（或为空白）时不得返回空串当成功，
+// 否则版本门禁会把"目标版本不可用"当作通过。
+func TestServerVersionRequiresGitVersion(t *testing.T) {
+	for _, body := range []string{`{}`, `{"major":"1"}`, `{"gitVersion":""}`, `{"gitVersion":"  "}`} {
+		c, _ := newAPIStub(t, 200, body)
+		if got, err := c.ServerVersion(); err == nil {
+			t.Errorf("ServerVersion on body %s = %q, nil; want an error (the version gate must not pass an empty value)", body, got)
+		}
+	}
+}
+
+// selfSignedCAPEM 在内存里生成一张自签 CA 证书（ECDSA P-256）。不落盘、不提交，只供口径断言。
+// 返回证书 PEM，以及按口径算出的期望指纹：公钥 SPKI（MarshalPKIXPublicKey）的 sha256。
+func selfSignedCAPEM(t *testing.T) (certPEM []byte, wantFP string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "nodeferry-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal public key: %v", err)
+	}
+	sum := sha256.Sum256(spki)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), hex.EncodeToString(sum[:])
+}
+
+var lowerHex64RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// TestFingerprintIsSPKISHA256 锁住 CA 指纹口径：64 位小写十六进制，等于公钥 SPKI 的 sha256，
+// 且不是整张证书 DER 的 sha256（两者不同，口径写错会被这里抓到）。
+func TestFingerprintIsSPKISHA256(t *testing.T) {
+	certPEM, wantFP := selfSignedCAPEM(t)
+	got, err := FingerprintFromCertPEM(certPEM)
+	if err != nil {
+		t.Fatalf("FingerprintFromCertPEM: %v", err)
+	}
+	if !lowerHex64RE.MatchString(got) {
+		t.Fatalf("fingerprint %q is not 64 lowercase hex characters", got)
+	}
+	if got != wantFP {
+		t.Fatalf("fingerprint = %s, want SPKI sha256 %s", got, wantFP)
+	}
+	block, _ := pem.Decode(certPEM)
+	wholeCert := sha256.Sum256(block.Bytes)
+	if got == hex.EncodeToString(wholeCert[:]) {
+		t.Fatal("fingerprint must be over the public key, not over the whole certificate")
+	}
+}
+
+// TestFingerprintFromCertPEMRejectsBadInput：非 PEM、PEM 块里不是证书 DER，都必须报错（不得返回空指纹）。
+func TestFingerprintFromCertPEMRejectsBadInput(t *testing.T) {
+	badDER := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("garbage")})
+	for name, in := range map[string][]byte{
+		"not PEM":        []byte("not a pem"),
+		"empty":          nil,
+		"bad DER in PEM": badDER,
+	} {
+		if got, err := FingerprintFromCertPEM(in); err == nil {
+			t.Errorf("%s: FingerprintFromCertPEM = %q, nil; want an error", name, got)
+		}
+	}
+}
+
+// TestFingerprintFromRESTConfigBranches 锁住 rc 的 CA 来源分支：
+// 没有 CA（既无 CAData 也无 CAFile）报错；CAFile 不存在报错；CAData 有效时与 PEM 口径一致并保留 CAData。
+func TestFingerprintFromRESTConfigBranches(t *testing.T) {
+	if _, err := FingerprintFromRESTConfig(&rest.Config{}); err == nil || !strings.Contains(err.Error(), "no CA") {
+		t.Fatalf("no CA at all must be an error naming the missing CA, got %v", err)
+	}
+	missing := &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAFile: "/nonexistent/nodeferry-test-ca.pem"}}
+	if _, err := FingerprintFromRESTConfig(missing); err == nil || !strings.Contains(err.Error(), "read CA file") {
+		t.Fatalf("missing CAFile must be a read error, got %v", err)
+	}
+	certPEM, wantFP := selfSignedCAPEM(t)
+	rc := &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAData: certPEM}}
+	got, err := FingerprintFromRESTConfig(rc)
+	if err != nil || got != wantFP {
+		t.Fatalf("FingerprintFromRESTConfig(CAData) = %q, %v; want %s", got, err, wantFP)
+	}
+	if string(rc.CAData) != string(certPEM) {
+		t.Fatal("CAData must be kept on the config (CACertPEM reads it)")
+	}
+	bad := &rest.Config{TLSClientConfig: rest.TLSClientConfig{CAData: []byte("not a pem")}}
+	if _, err := FingerprintFromRESTConfig(bad); err == nil {
+		t.Fatal("invalid CAData must be an error, not an empty fingerprint")
+	}
+}
+
+// kubeconfigWithCA 造一份带内存 CA（certificate-authority-data）的最小 kubeconfig，
+// 让 New 能走完"指纹 + 限速"的构造路径；不发任何网络请求。
+func kubeconfigWithCA(caPEM []byte) []byte {
+	return []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: cluster.local\n  cluster:\n    server: https://192.0.2.21:6443\n    certificate-authority-data: " +
+		base64.StdEncoding.EncodeToString(caPEM) + "\nusers:\n- name: kubernetes-admin\n  user: {}\ncontexts:\n- name: kubernetes-admin@cluster.local\n  context:\n    cluster: cluster.local\n    user: kubernetes-admin\ncurrent-context: kubernetes-admin@cluster.local\n")
+}
+
+// TestNewWritesRateLimitsAndFingerprint 锁住 New 写入 rest 配置的限速（配了用配的值，没配用生产兜底常量）
+// 以及客户端持有的指纹与 CA 材料；没有 CA 的 kubeconfig 必须让 New 失败（不得构造出无指纹的客户端）。
+func TestNewWritesRateLimitsAndFingerprint(t *testing.T) {
+	certPEM, wantFP := selfSignedCAPEM(t)
+	cases := []struct {
+		name               string
+		qps, burst         int
+		wantQPS, wantBurst int
+	}{
+		{name: "configured", qps: 80, burst: 160, wantQPS: 80, wantBurst: 160},
+		{name: "unset uses production defaults", qps: 0, burst: 0, wantQPS: defaultQPS, wantBurst: defaultBurst},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(Options{Name: "cluster-b", Kubeconfig: kubeconfigWithCA(certPEM), QPS: tc.qps, Burst: tc.burst})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if c.restConfig.QPS != float32(tc.wantQPS) || c.restConfig.Burst != tc.wantBurst {
+				t.Fatalf("rest QPS/Burst = %v/%d, want %d/%d", c.restConfig.QPS, c.restConfig.Burst, tc.wantQPS, tc.wantBurst)
+			}
+			if c.CAFingerprint() != wantFP {
+				t.Fatalf("CAFingerprint = %s, want %s", c.CAFingerprint(), wantFP)
+			}
+			if string(c.CACertPEM()) != string(certPEM) {
+				t.Fatal("CACertPEM must return the kubeconfig CA certificate")
+			}
+			if c.APIServer() != "https://192.0.2.21:6443" || c.Name() != "cluster-b" {
+				t.Fatalf("APIServer/Name = %q/%q", c.APIServer(), c.Name())
+			}
+		})
+	}
+	if _, err := New(Options{Name: "cluster-b", Kubeconfig: kubeconfigFor("kubernetes-admin@cluster.local")}); err == nil {
+		t.Fatal("a kubeconfig without CA must make New fail (no fingerprint, no client)")
 	}
 }

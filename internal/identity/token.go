@@ -24,8 +24,8 @@ const tokenPartBytes = 16
 
 // Token 是一次性 enrollment token：ID 用来定位（日志里可以出现），Secret 是凭据本体。
 //
-// 分成两段的来历与 kubeadm bootstrap token 一致：只记 ID 就能在日志/拒绝信息里
-// 指名道姓地说"是哪个 token"，而不必把 Secret 抄进去——Secret 一旦进日志就等于泄漏。
+// 分成两段的来历与 kubeadm bootstrap token 一致：只记 ID 就能在日志里说"是哪个 token"；
+// Secret 不进日志（进了就等于泄漏），错误与拒绝文案也不回显 token 的任何部分。
 type Token struct {
 	ID     string
 	Secret string
@@ -269,9 +269,5 @@ func canonicalTokenPart(name, part string) (string, error) {
 			return "", fmt.Errorf("the %s segment of the token has an invalid character at byte position %d: only 0-9 and a-f (case-insensitive) are allowed", name, i+1)
 		}
 	}
-	decoded, err := hex.DecodeString(part)
-	if err != nil {
-		return "", fmt.Errorf("the %s segment of the token is not hexadecimal", name)
-	}
-	return hex.EncodeToString(decoded), nil
+	return strings.ToLower(part), nil
 }

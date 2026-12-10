@@ -544,16 +544,18 @@ func writeFileIfChanged(path string, data []byte, mode fs.FileMode) (bool, error
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, fmt.Errorf("create directory %s: %w", filepath.Dir(path), err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	// 同目录 CreateTemp（随机名、O_EXCL、创建即 0600）：不跟随预置的符号链接，也不继承旧 .tmp 的属主与模式。
+	out, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return false, fmt.Errorf("create temp file for %s: %w", path, err)
+	}
+	tmp := out.Name()
+	defer func() { _ = os.Remove(tmp) }() // 成功 rename 后 tmp 已不存在；凭据不留下临时副本。
+	_, writeErr := out.Write(data)
+	if err := errors.Join(writeErr, out.Chmod(mode), out.Sync(), out.Close()); err != nil {
 		return false, fmt.Errorf("write %s: %w", tmp, err)
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		_ = os.Remove(tmp)
-		return false, fmt.Errorf("set mode %s → %o: %w", tmp, mode, err)
-	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return false, fmt.Errorf("install %s: %w", path, err)
 	}
 	return true, nil

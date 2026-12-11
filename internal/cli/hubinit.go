@@ -125,7 +125,7 @@ func (a *App) printHubInit(out io.Writer, res *lifecycle.HubResult, err error) {
 	} else {
 		fmt.Fprintf(out, "  CA fingerprint : %s (newly generated; the agent's trust anchor)\n", res.CAFingerprint)
 	}
-	fmt.Fprintf(out, "next: deliver ca.crt and the one-time enrollment credential to the node (contract §2.2), then let the agent on the node enroll\n")
+	fmt.Fprintf(out, "next: deliver ca.crt and the long-lived enrollment credential to the node (contract §2.2), then let the agent on the node enroll\n")
 }
 
 // changedWord 把"有没有改动"说成一句人话；两个位置（整体与单项）共用。

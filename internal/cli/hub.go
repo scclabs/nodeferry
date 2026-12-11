@@ -98,8 +98,8 @@ func (a *App) runHubServe(ctx context.Context) error {
 func (a *App) newHubTokenCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "token",
-		Short: "enrollment credentials (one-time token + hub CA)",
-		Long: `An enrollment credential is a one-time token per machine, delivered together with the hub address and the hub CA certificate (trust anchor) to the
+		Short: "enrollment credentials (long-lived token + hub CA)",
+		Long: `An enrollment credential is a long-lived token per machine (reusable for re-enrollment), delivered together with the hub address and the hub CA certificate (trust anchor) to the
 node (cloud-init / platform metadata), stored at ~/.nodeferry/enroll.yaml on the node.
 
 The hub-side copy is the original (~/.nodeferry/enroll-tokens/<machine-id>.yaml); the node-side copy is a duplicate, and validation reads the original,

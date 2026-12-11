@@ -29,7 +29,7 @@ func (a *App) newAgentCmd() *cobra.Command {
 		Long: `Node-side executor: it only dials out to the hub and opens no inbound listener.
 
 Identity and trust anchor: when not yet enrolled, it reads the hub address and CA from the token file (delivered by cloud-init / platform metadata),
-exchanges the one-time token for a formal certificate; after enrollment it uses mTLS, with the trust anchor taken from trustAnchor.caCert in agent.yaml.
+exchanges the long-lived enrollment token for a formal certificate; after enrollment it uses mTLS, with the trust anchor taken from trustAnchor.caCert in agent.yaml.
 If neither is present it refuses to connect — there is no "trust whatever connects" path.
 
 Actions arrive only over one bidirectional ActionChannel stream; the agent executes them serially and records results in local progress before acknowledging.`,

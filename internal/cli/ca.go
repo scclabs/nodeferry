@@ -95,7 +95,7 @@ Example: nodeferry ca init --cn nodeferry-hub-ca`,
 			fmt.Fprintf(a.Out, "server certificate SAN: %s\n", strings.Join(hosts, ", "))
 			fmt.Fprintf(a.Out, "CA fingerprint (the agent's trust anchor): %s\n", fp)
 			fmt.Fprintf(a.Out, "private keys stay on this machine: do not distribute %s and %s (mode 0600)\n", h.PKI.CAKey, h.PKI.ServerKey)
-			fmt.Fprintln(a.Out, "next: deliver ca.crt together with a one-time enrollment credential to the node (contract §2.2)")
+			fmt.Fprintln(a.Out, "next: deliver ca.crt together with a long-lived enrollment credential to the node (contract §2.2)")
 			return nil
 		},
 	}

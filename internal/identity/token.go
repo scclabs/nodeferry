@@ -17,12 +17,12 @@ import (
 
 // tokenPartBytes 是 token 两段各自的随机字节数（16 字节 → 32 位 hex）。
 //
-// 16 字节是"猜不出来"的量级：一次性 enrollment token 的有效窗口很短（首次入网用掉即作废），
+// 16 字节是"猜不出来"的量级：enrollment token 是长期凭据（同一台机器可凭它重复入网，契约 §2.2），
 // 但它在投放期可能落在 cloud-init 日志、平台 metadata 这类半公开的地方，128 位随机
 // 让穷举没有意义；同时 32 位 hex 人也能照抄不抄错。
 const tokenPartBytes = 16
 
-// Token 是一次性 enrollment token：ID 用来定位（日志里可以出现），Secret 是凭据本体。
+// Token 是 enrollment token（长期凭据，契约 §2.2）：ID 用来定位（日志里可以出现），Secret 是凭据本体。
 //
 // 分成两段的来历与 kubeadm bootstrap token 一致：只记 ID 就能在日志里说"是哪个 token"；
 // Secret 不进日志（进了就等于泄漏），错误与拒绝文案也不回显 token 的任何部分。

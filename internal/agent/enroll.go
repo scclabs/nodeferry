@@ -170,8 +170,8 @@ func newCertificateRequest(machineID string) (certificateRequest, error) {
 // 失败时本机磁盘上不多任何东西。
 //
 // already_enrolled == true **不是失败**（契约 §2.2 第 4 条）：hub 会回放上次签发的证书，
-// 这里的处理与首次完全一样；调用方随后按 §2.3 走一次 Renew 拿一张"新鲜"的证书
-// （详见 agent.go 里 enrollIdentity 的说明）。
+// 这里的处理与首次完全一样；调用方随后重连，续期由重连后的 70% 判据触发（§2.3，
+// 见 agent.go 里 ensureIdentity 与 renewIfDue 的说明）。
 func enroll(ctx context.Context, dial DialFunc, cfg rolecfg.Agent, machineID string, log logger) (*certInspection, error) {
 	tokenPath := cfg.TokenFile
 	if strings.TrimSpace(tokenPath) == "" {

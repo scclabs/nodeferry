@@ -511,7 +511,7 @@ nodeferry hub token issue --machine-id <machine-id>    # 手工签发入网凭�
 hub: <执行机>:27443
 trustAnchor:
   caCert: /root/.nodeferry/pki/hub-ca.crt   # 首次入网时从 token 文件写入
-tokenFile: /root/.nodeferry/enroll.yaml     # 一次性入网凭据
+tokenFile: /root/.nodeferry/enroll.yaml     # 入网凭据（长期，可重复用于入网）
 stateDir: /root/.nodeferry/state            # 进度账（0600，追加写）
 toolsDir: /root/.nodeferry/tools            # 窗口内的明文 join 凭据目录
 ```

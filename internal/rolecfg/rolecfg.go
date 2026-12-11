@@ -60,10 +60,10 @@ const (
 	// LogsDirName 是 nodeferry 所有日志的唯一落点（运维约定：只看这一个目录）：
 	// hub / agent 的按天运行日志、kubeadm join 日志都在这里（见 internal/logfile）。
 	LogsDirName = "logs"
-	// EnrollFileName 是随 agent 一起投放的一次性入网凭据，同时携带信任锚（契约 §2.2）。
+	// EnrollFileName 是随 agent 一起投放的入网凭据（长期，可重复用于入网），同时携带信任锚（契约 §2.2）。
 	EnrollFileName = "enroll.yaml"
 	// EnrollTokensDirName 是 hub 侧入网凭据目录：<machine-id>.yaml，与节点侧 enroll.yaml 同格式。
-	// 它是**投放物**而不是运维配置：500 台就是 500 份一次性凭据，塞进 nodeferry.yaml 会让
+	// 它是**投放物**而不是运维配置：500 台就是 500 份入网凭据，塞进 nodeferry.yaml 会让
 	// 配置体积与秘密数量一起膨胀。
 	EnrollTokensDirName = "enroll-tokens"
 )
@@ -111,7 +111,7 @@ func LogsDir() (string, error) { return pathIn(LogsDirName) }
 // PKIDir 是 hub 与 agent 的证书目录。
 func PKIDir() (string, error) { return pathIn(PKIDirName) }
 
-// EnrollPath 是随 agent 投放的一次性入网凭据文件（**节点侧**的落点）。
+// EnrollPath 是随 agent 投放的入网凭据文件（**节点侧**的落点）。
 func EnrollPath() (string, error) { return pathIn(EnrollFileName) }
 
 // EnrollTokensDir 是 hub 侧入网凭据的落地目录：每台机器一枚，按 machine-id 命名。

@@ -136,7 +136,7 @@
 | `kubeconfig/<集群名>.conf` | hub 按集群名找的登记凭据 | 权限 0600（含客户端证书与私钥）；`config init` 按此约定投放 |
 | `state/` | agent 的本地进度目录 | 结果先落盘、后回执（[身份与协议契约](contract-identity-protocol.md) §3.3） |
 | `pki/` | hub：`ca.crt` `ca.key` `hub.crt` `hub.key`；agent：`agent.crt` `agent.key` `hub-ca.crt` | 证书 0644、私钥 0600、目录 0700 |
-| `enroll.yaml` | 一次性入网凭据 | 同时携带 hub 地址与信任锚（[身份与协议契约](contract-identity-protocol.md) §2.2） |
+| `enroll.yaml` | 入网凭据（长期，可重复用于入网） | 同时携带 hub 地址与信任锚（[身份与协议契约](contract-identity-protocol.md) §2.2） |
 
 监听与护栏默认值：
 

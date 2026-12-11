@@ -31,8 +31,8 @@ import (
 // "在本机上对 hub 做什么"，而 hub 是执行机的中心角色；顶级命令越少，`--help`
 // 越能回答"我该用哪一个"。
 //
-// 与 agent 同理：这几条命令的 PersistentPreRunE 是空的——它们读的是 rolecfg 的
-// nodeferry.yaml，根命令不该再叠一层与它们无关的前置条件。
+// 与 agent 同理：这几条命令的 PersistentPreRunE 只校验全局标志（prepare），不加载配置——
+// 它们读的是 rolecfg 的 nodeferry.yaml，根命令不该再叠一层与它们无关的前置条件。
 func (a *App) newHubCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hub",

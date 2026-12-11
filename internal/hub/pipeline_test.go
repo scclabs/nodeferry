@@ -1063,6 +1063,52 @@ func TestVerifyDoesNotWaitOnRealMismatch(t *testing.T) {
 	}
 }
 
+// TestVerifyLogsCiliumFailureReason：Cilium 判据让节点失败时，hub 日志必须写出节点、批次与原因。
+// 真机来由：verify 节点侧已 succeeded，hub 改判失败却没有任何日志，运维只能从批次报告里猜。
+func TestVerifyLogsCiliumFailureReason(t *testing.T) {
+	cases := []struct {
+		name string
+		cil  func() *fakeCilium
+		want string
+	}{
+		{"never registered", func() *fakeCilium {
+			node, pool := healthyCilium()
+			return &fakeCilium{notFoundFor: 1 << 30, node: node, pool: pool}
+		}, "not registered"},
+		{"real mismatch", func() *fakeCilium {
+			node, pool := healthyCilium()
+			node.IPAMPodCIDRs = []string{"10.50.11.0/24"}
+			return &fakeCilium{node: node, pool: pool}
+		}, "does not belong to target pool"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			shortenCiliumWait(t, 60*time.Millisecond, 2*time.Millisecond)
+			f := newFixture(t)
+			lg := &levelLog{}
+			f.srv.log = lg
+			snap := runCiliumVerify(t, f, c.cil())
+			var hit *logRecord
+			for _, r := range lg.snapshot() {
+				if r.level == "warn" && r.kv["batchId"] == snap.GetBatchId() {
+					r := r
+					hit = &r
+					break
+				}
+			}
+			if hit == nil {
+				t.Fatalf("a Cilium failure must leave a warn log naming the batch; got %+v", lg.snapshot())
+			}
+			if hit.kv["node"] != testName {
+				t.Fatalf("warn log must name the node: %+v", hit.kv)
+			}
+			if reason, _ := hit.kv["reason"].(string); !contains(reason, c.want) {
+				t.Fatalf("warn log must carry the failure reason %q: %+v", c.want, hit.kv)
+			}
+		})
+	}
+}
+
 // TestVerifyDoesNotWaitOnUnreadableCilium：读取出错（非"不存在"）不属于"尚未注册"，立即失败。
 func TestVerifyDoesNotWaitOnUnreadableCilium(t *testing.T) {
 	shortenCiliumWait(t, 5*time.Second, 2*time.Millisecond)

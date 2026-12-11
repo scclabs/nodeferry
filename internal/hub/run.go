@@ -227,6 +227,8 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 			if problems := s.ciliumCheck(ctx, b.spec.ToCluster, n.Name); len(problems) > 0 {
 				res.State = contract.StateFailed
 				res.Reason = "acceptance did not pass: " + strings.Join(problems, "; ")
+				// 节点侧已 succeeded、由 hub 改判失败：原因只进批次报告不够，必须也进 hub 日志。
+				s.log.Warn("acceptance failed on the target-cluster Cilium IPAM check", "batchId", b.spec.ID, "node", n.Name, "reason", res.Reason)
 			}
 		}
 		release()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,5 +355,171 @@ func TestMoveWithOmitsFromAndEchoesTheInferredOne(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"from": "cluster-a"`) {
 		t.Errorf("the direction recorded in the report must be the inferred value, got:\n%s", raw)
+	}
+}
+
+// timedBatchHub 按真实 hub 的时序放事件：Watch 按顺序吐出事件，Status 在批次级终态
+// 推出之前一律答 running，推出之后才答终态（hub 是先落终态、再发批次级事件的）。
+// 它记下两件事：流推到了第几条（delivered），以及 Status 在流还没推完时被问了几次
+// （earlyStatus）——后者就是"命令在批次中途就去判结论了"的直接证据。
+type timedBatchHub struct {
+	wire.HubSubmitClient // move 只调用 Submit / Watch / Status
+	submit               *wire.SubmitResponse
+	events               []*wire.Event
+	running              *wire.StatusResponse
+	final                *wire.StatusResponse
+	delivered            int
+	earlyStatus          int
+}
+
+func (h *timedBatchHub) Submit(context.Context, *wire.SubmitRequest, ...grpc.CallOption) (*wire.SubmitResponse, error) {
+	return h.submit, nil
+}
+
+func (h *timedBatchHub) Watch(context.Context, *wire.StatusRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[wire.Event], error) {
+	return &timedEventStream{hub: h}, nil
+}
+
+func (h *timedBatchHub) Status(context.Context, *wire.StatusRequest, ...grpc.CallOption) (*wire.StatusResponse, error) {
+	if h.delivered < len(h.events) {
+		h.earlyStatus++
+		return h.running, nil
+	}
+	return h.final, nil
+}
+
+type timedEventStream struct {
+	grpc.ClientStream
+	hub *timedBatchHub
+}
+
+func (s *timedEventStream) Recv() (*wire.Event, error) {
+	h := s.hub
+	if h.delivered >= len(h.events) {
+		return nil, io.EOF
+	}
+	ev := h.events[h.delivered]
+	h.delivered++
+	return ev, nil
+}
+
+// TestMoveWaitsForWholeBatchWhenOneNodeIsSkippedFirst（F1）：cn-a 先被跳过（节点级终态事件，
+// 不带 action），cn-b 还在搬。命令必须等到批次级终态才返回；最终逐台是一台 done、一台 skipped。
+// 退出码按 reportMoveResult 的现行映射（done>0 且无失败 → 0）；契约 §1 "全部执行成功"对
+// "一台跳过"的字面口径待人确认，见汇报。
+func TestMoveWaitsForWholeBatchWhenOneNodeIsSkippedFirst(t *testing.T) {
+	app, out, errOut := moveApp()
+	const reason = "node still runs 3 workload pod(s) on the source cluster"
+	hub := &timedBatchHub{
+		submit: &wire.SubmitResponse{BatchId: "b-7", Accepted: 2},
+		events: []*wire.Event{
+			{BatchId: "b-7", Node: "cn-a", State: "skipped", Message: reason, Unix: 100},
+			{BatchId: "b-7", Node: "cn-b", Action: "prep", State: "running", Unix: 101},
+			{BatchId: "b-7", Node: "cn-b", Action: "cutover", State: "running", Unix: 102},
+			{BatchId: "b-7", Node: "cn-b", Action: "join", State: "succeeded", Unix: 103},
+			{BatchId: "b-7", Node: "cn-b", Action: "verify", State: "succeeded", Unix: 104},
+			{BatchId: "b-7", Node: "cn-b", State: "done", Unix: 105},
+			{BatchId: "b-7", State: "succeeded", Message: "batch finished", Unix: 106},
+		},
+		running: batchStatus("b-7", "running", nodeStatus("cn-a", "skipped", reason), nodeStatus("cn-b", "running", "")),
+		final:   batchStatus("b-7", "succeeded", nodeStatus("cn-a", "skipped", reason), nodeStatus("cn-b", "done", "")),
+	}
+	err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"cn-a", "cn-b"}, from: "a", to: "b"}, 0)
+	if hub.delivered != len(hub.events) {
+		t.Fatalf("move returned after %d of %d events: it must wait for the batch-level end", hub.delivered, len(hub.events))
+	}
+	if hub.earlyStatus != 0 {
+		t.Fatalf("move asked for the result %d time(s) while the batch was still running", hub.earlyStatus)
+	}
+	if err != nil {
+		t.Fatalf("one done + one skipped must not be reported as a failure: %v\nstdout:\n%s\nstderr:\n%s", err, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "succeeded 1, failed 0, skipped 1") {
+		t.Errorf("the summary must follow the final per-node states, got:\n%s", out.String())
+	}
+	if !strings.Contains(errOut.String(), reason) {
+		t.Errorf("the skipped node's reason must be printed, stderr:\n%s", errOut.String())
+	}
+}
+
+// TestMoveDoesNotCountRunningNodeAsFailed（F1 的后半）：流在批次结束前就没了（超时、断流），
+// cn-b 仍是 running。它既不是"失败"也不是"完成"：必须报"结果未知"，不能把 running 计进
+// failed 并退 1（那正是"1 node not moved"的来源）。
+func TestMoveDoesNotCountRunningNodeAsFailed(t *testing.T) {
+	app, out, _ := moveApp()
+	hub := &timedBatchHub{
+		submit: &wire.SubmitResponse{BatchId: "b-8", Accepted: 2},
+		events: []*wire.Event{
+			{BatchId: "b-8", Node: "cn-a", State: "skipped", Message: "skip", Unix: 100},
+			{BatchId: "b-8", Node: "cn-b", Action: "cutover", State: "running", Unix: 101},
+		},
+		running: batchStatus("b-8", "running", nodeStatus("cn-a", "skipped", "skip"), nodeStatus("cn-b", "running", "")),
+		final:   batchStatus("b-8", "running", nodeStatus("cn-a", "skipped", "skip"), nodeStatus("cn-b", "running", "")),
+	}
+	err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"cn-a", "cn-b"}, from: "a", to: "b"}, 0)
+	if err == nil || !strings.Contains(err.Error(), "result unknown") {
+		t.Fatalf("a batch still running at the end must be reported as result unknown, got %v", err)
+	}
+	if strings.Contains(err.Error(), "not moved") || strings.Contains(out.String(), "failed 1") {
+		t.Fatalf("a running node must not be counted as failed; error %v, stdout:\n%s", err, out.String())
+	}
+}
+
+// TestMoveWithAllFailedExitOne 锁住"全部失败"的现状：退 1，逐台原因打出来。
+// 事件只放动作级失败与批次级终态（不放节点级 failed）：节点级 failed 本身就是 F1 的触发条件，
+// 放进来这条用例就不再是"现状对照"，而是另一条 F1 的复现。
+func TestMoveWithAllFailedExitOne(t *testing.T) {
+	app, out, errOut := moveApp()
+	hub := &timedBatchHub{
+		submit: &wire.SubmitResponse{BatchId: "b-10", Accepted: 2},
+		events: []*wire.Event{
+			{BatchId: "b-10", Node: "cn-a", Action: "cutover", State: "failed", Message: "cutover refused", Unix: 100},
+			{BatchId: "b-10", Node: "cn-b", Action: "join", State: "failed", Message: "join timed out", Unix: 101},
+			{BatchId: "b-10", State: "failed", Message: "batch finished", Unix: 102},
+		},
+		running: batchStatus("b-10", "running"),
+		final: batchStatus("b-10", "failed",
+			nodeStatus("cn-a", "failed", "cutover refused"), nodeStatus("cn-b", "failed", "join timed out")),
+	}
+	err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"cn-a", "cn-b"}, from: "a", to: "b"}, 0)
+	if err == nil || isSkipErr(err) {
+		t.Fatalf("all failed should be a failure (exit 1), got %v", err)
+	}
+	if !strings.Contains(out.String(), "succeeded 0, failed 2") {
+		t.Errorf("summary wrong, got:\n%s", out.String())
+	}
+	if !strings.Contains(errOut.String(), "cutover refused") || !strings.Contains(errOut.String(), "join timed out") {
+		t.Errorf("per-node reasons must be printed, stderr:\n%s", errOut.String())
+	}
+}
+
+// TestNodeLevelTerminalEventIsNotBatchEnd：节点级终态事件（带节点名、不带 action）只更新逐台状态。
+func TestNodeLevelTerminalEventIsNotBatchEnd(t *testing.T) {
+	for _, st := range []string{"skipped", "failed", "done", "unknown"} {
+		if isBatchDoneEvent(&wire.Event{Node: "cn-1", State: st}) {
+			t.Errorf("node-level %q event must not end the batch", st)
+		}
+	}
+}
+
+// TestNamelessNodeEventWaitsForStatus：节点名为空的节点级终态事件，与批次级事件长得一样。
+// 这时以 Status 为准：批次还在跑就不能结束。
+func TestNamelessNodeEventWaitsForStatus(t *testing.T) {
+	app, _, _ := moveApp()
+	hub := &timedBatchHub{
+		submit: &wire.SubmitResponse{BatchId: "b-11", Accepted: 2},
+		events: []*wire.Event{
+			{BatchId: "b-11", State: "skipped", Message: "skip", Unix: 100},
+			{BatchId: "b-11", Node: "cn-b", Action: "join", State: "succeeded", Unix: 101},
+			{BatchId: "b-11", State: "succeeded", Message: "batch finished", Unix: 102},
+		},
+		running: batchStatus("b-11", "running", nodeStatus("", "skipped", "skip"), nodeStatus("cn-b", "running", "")),
+		final:   batchStatus("b-11", "succeeded", nodeStatus("", "skipped", "skip"), nodeStatus("cn-b", "done", "")),
+	}
+	if err := app.moveWith(context.Background(), hub, moveRequest{nodes: []string{"x", "cn-b"}, from: "a", to: "b"}, 0); err != nil {
+		t.Fatalf("move should finish with the batch: %v", err)
+	}
+	if hub.delivered != len(hub.events) {
+		t.Fatalf("move returned after %d of %d events", hub.delivered, len(hub.events))
 	}
 }

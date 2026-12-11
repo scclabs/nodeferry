@@ -288,6 +288,10 @@ func (a *App) moveWith(ctx context.Context, client wire.HubSubmitClient, req mov
 	// 事件可能因为流断而缺尾巴，而退出码不能靠推测。
 	followErr := a.followBatch(ctx, client, batchID, out, timeout)
 	final, err := a.finalStatus(ctx, client, batchID)
+	if err == nil && !isTerminalBatchState(final.GetState()) {
+		// 流已结束但批次未到终态（超时、断流）：逐台的 running 不是"失败"，结果未知。
+		err = fmt.Errorf("the hub still reports the batch as %s", final.GetState())
+	}
 	if err != nil {
 
 		// 拿不到最终状态 = 结果未知。既不能当成功，也不能当失败：退 1 会把"不知道"
@@ -336,7 +340,7 @@ func (a *App) followBatch(ctx context.Context, client wire.HubSubmitClient, batc
 			continue
 		}
 		a.printEvent(ev, out, started)
-		if isBatchDoneEvent(ev) {
+		if isBatchDoneEvent(ev) && batchMayHaveEnded(ctx, client, batchID) {
 			return nil
 		}
 	}
@@ -369,21 +373,29 @@ func (a *App) printEvent(ev *wire.Event, out io.Writer, started map[string]time.
 	}
 }
 
-// isBatchDoneEvent 判事件是不是"批次结束了"。
+// isBatchDoneEvent 判事件是不是"批次级终态"的候选（结论以 batchMayHaveEnded 的 Status 为准）。
 //
-// 判据是"没有 action 字段 + 状态是终态"：hub 的批次级事件就是这么发的
-// （动作级事件一定带 action），因此不会把某个动作的成功误当成整批结束——
-// 那会让命令在窗口中途就返回一个"成功"。
+// 批次级事件既无 node 也无 action（hub 的 finish 这么发）。节点级终态事件（setNodeState 的
+// skipped / failed / done）同样无 action，但带节点名：只能更新逐台状态，不能当成整批结束——
+// "一台被跳过、另一台还在搬"时那样判，命令就提前返回了（F1）。
 func isBatchDoneEvent(ev *wire.Event) bool {
-	if ev.GetAction() != "" {
-		return false
-	}
-	switch ev.GetState() {
-	case "succeeded", "failed", "skipped":
+	return ev.GetAction() == "" && ev.GetNode() == "" && isTerminalBatchState(ev.GetState())
+}
+
+// batchMayHaveEnded 以 Status 确认批次是否已到终态。Status 明确说还在跑就不结束；
+// 查不到则相信事件（之后的最终状态那一步会给出"结果未知"，不会把进行中的节点报成失败）。
+func batchMayHaveEnded(ctx context.Context, client wire.HubSubmitClient, batchID string) bool {
+	resp, err := client.Status(ctx, &wire.StatusRequest{BatchId: batchID})
+	if err != nil {
 		return true
-	default:
-		return false
 	}
+	b := findBatch(resp.GetBatches(), batchID)
+	return b == nil || isTerminalBatchState(b.GetState())
+}
+
+// isTerminalBatchState 判批次状态字是不是契约 §3.4 的三个结束态之一。
+func isTerminalBatchState(s string) bool {
+	return s == "succeeded" || s == "failed" || s == "skipped"
 }
 
 // finalStatus 取批次的最终状态（退出码的唯一依据）。

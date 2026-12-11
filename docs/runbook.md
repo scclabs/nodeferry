@@ -464,6 +464,32 @@ hub 单元关键配置（由 `hub init` 写入，不要手改）：
 
 hub 不需要以 root 运行。配置校验会拒绝特权端口（< 1024）与保留端口段，并说明理由。默认目录约定按 root 写，那是路径约定，不是权限要求。
 
+### 6.5 服务端证书续期
+
+hub 的服务端证书（`pki.serverCert`，默认 `/root/.nodeferry/pki/hub.crt`）有效期 1 年。hub 启动时与之后每 24 小时检查一次：剩余不足 30 天写 `WARN`（`certificate expires soon`），已过期写 `ERROR`（`certificate has expired`）。查看预警：
+
+```bash
+grep -hE 'certificate (expires soon|has expired)' /root/.nodeferry/logs/hub-*.log | tail -n 5
+```
+
+收到预警后，在执行机上续期（hub 运行中即可，不需要停）：
+
+```bash
+nodeferry hub cert renew                              # 监听地址变过时：--add-san <新地址>（可重复）
+```
+
+- 同一 CA 签发新的服务端证书与私钥，SAN 沿用现有证书，`--add-san` 只追加、不删除旧名字。
+- 输出的 `not after` 应晚于原到期时间约一年，`serial` 与 `SAN` 与预期相符。
+- 运行中的 hub 在约 5 秒内、下一次握手时加载新证书，无需重启。验证：`grep 'server certificate reloaded' /root/.nodeferry/logs/hub-$(date +%F).log`。没有新连接时这条日志不出现，属正常。
+- 已入网节点无需任何操作：它们信任的是 CA 指纹，不是服务端证书。
+
+失败处置：
+
+- **读取或签发失败**（CA、证书或私钥不可读）：磁盘不变。报错里给出了路径，检查文件与权限后重跑。
+- **两次替换之间中断**：证书与私钥可能暂时不配对。运行中的 hub 保留上一份可用证书并记 `WARN`；hub 重启时会因配对失败而起不来。重跑 `nodeferry hub cert renew` 即可修复。
+
+SAN 只解决证书校验。节点拨号的地址仍由各节点 `agent.yaml` 的 `hub` 决定，改地址见[附录 B](#b-listen-怎么选)。CA 本身到期（默认 10 年，剩余不足 180 天同样预警）不能用本节的方法：换 CA 要为所有节点重新入网，属人工决策，见[附录 A](#a-低层命令)。
+
 ---
 
 ## 附录

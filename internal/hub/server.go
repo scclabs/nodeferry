@@ -117,6 +117,8 @@ type Server struct {
 	targetVersion targetVersionFunc
 	// ciliumCheck 是"判目标集群侧 Cilium IPAM 归属"的接缝（生产路径 = 缓存里的 cluster.Client）。
 	ciliumCheck ciliumCheckFunc
+	// ciliumReaders 是"按集群名取 Cilium 读取能力"的接缝（生产路径 = cachedCiliumReader），单测用它摆读取序列。
+	ciliumReaders func(cluster string) (ciliumReader, error)
 	// gpuWarnings 是"判 GPU 风险告知"的接缝（生产路径 = 缓存里的 cluster.Client）。
 	gpuWarnings gpuWarningsFunc
 
@@ -235,6 +237,7 @@ func New(opts Options) (*Server, error) {
 	srv.gateFails = gate.Fails
 	srv.targetVersion = srv.cachedTargetVersion
 	srv.ciliumCheck = srv.cachedCiliumCheck
+	srv.ciliumReaders = srv.cachedCiliumReader
 	srv.gpuWarnings = srv.cachedGPUWarnings
 	return srv, nil
 }

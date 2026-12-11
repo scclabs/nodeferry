@@ -919,3 +919,181 @@ func TestBatchIsSkippedWhenEveryNodeIsHeldBack(t *testing.T) {
 		}
 	}
 }
+
+// ── verify 的 Cilium 判据：等待 cilium-agent 注册 CiliumNode（只对"尚未注册"等待） ──
+
+// fakeCilium 是 Cilium 判据的假读取器：
+//   - notFoundFor：前 N 次读 CiliumNode 返回"对象不存在"（= cilium-agent 尚未注册）；
+//   - err：非 nil 时每次读 CiliumNode 都返回它（例如 RBAC 拒绝）；
+//   - node / pool：之后返回的合法值；onRead 在每次读取时调用（用来在某一次读取时取消 ctx）。
+type fakeCilium struct {
+	mu          sync.Mutex
+	notFoundFor int
+	err         error
+	node        cluster.CiliumNodeInfo
+	pool        cluster.CiliumPool
+	reads       int
+	onRead      func()
+}
+
+func (f *fakeCilium) CiliumNode(_ context.Context, _ string) (cluster.CiliumNodeInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	if f.onRead != nil {
+		f.onRead()
+	}
+	if f.err != nil {
+		return cluster.CiliumNodeInfo{}, f.err
+	}
+	if f.reads <= f.notFoundFor {
+		return cluster.CiliumNodeInfo{}, nil
+	}
+	return f.node, nil
+}
+
+func (f *fakeCilium) CiliumPool(context.Context) (cluster.CiliumPool, error) { return f.pool, nil }
+
+func (f *fakeCilium) reader(string) (ciliumReader, error) { return f, nil }
+
+func (f *fakeCilium) readCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+// healthyCilium 是一台落在池内、掩码一致的合法 CiliumNode 与池（真机形态：/13 池、每节点 /24）。
+func healthyCilium() (cluster.CiliumNodeInfo, cluster.CiliumPool) {
+	return cluster.CiliumNodeInfo{Exists: true, IPAMPodCIDRs: []string{"10.244.11.0/24"}},
+		cluster.CiliumPool{IPAM: "cluster-pool", CIDR: "10.244.0.0/13", MaskSize: 24}
+}
+
+// shortenCiliumWait 把等待上限与间隔换成测试用的短值（包内变量，测试结束还原；本包不并行）。
+func shortenCiliumWait(t *testing.T, wait, poll time.Duration) {
+	t.Helper()
+	oldWait, oldPoll := ciliumRegisterWait, ciliumRegisterPoll
+	ciliumRegisterWait, ciliumRegisterPoll = wait, poll
+	t.Cleanup(func() { ciliumRegisterWait, ciliumRegisterPoll = oldWait, oldPoll })
+}
+
+// runCiliumVerify 跑一台"只有 verify"的批次，接上假读取器与真实判据，返回批次快照。
+func runCiliumVerify(t *testing.T, f *fixture, cil *fakeCilium) *wire.BatchStatus {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	agent := newRecordingAgent()
+	f.connectAgent(t, ctx, agent)
+	stubGatePasses(f)
+	stubSourceCluster(f)
+	agent.facts = nodeFactsTargetMember()
+	agent.verify = contract.VerifyResult{Checks: []contract.CheckResult{
+		{Name: "ca-fingerprint", OK: true, Detail: "matches"},
+	}}
+	f.srv.ciliumReaders = cil.reader
+	f.srv.ciliumCheck = f.srv.cachedCiliumCheck
+	return f.submitAndWait(t, ctx, &wire.SubmitRequest{
+		FromCluster: "cluster-a", ToCluster: "cluster-b",
+		Nodes:   []string{testName},
+		Actions: []wire.Action{wire.Action_VERIFY},
+	})
+}
+
+// TestVerifyWaitsForCiliumNodeRegistration：join 后 cilium-agent 还没注册 CiliumNode 是常态，
+// 前几次读"不存在"不能判死；它出现之后验收应当通过。
+func TestVerifyWaitsForCiliumNodeRegistration(t *testing.T) {
+	shortenCiliumWait(t, 5*time.Second, 2*time.Millisecond)
+	f := newFixture(t)
+	node, pool := healthyCilium()
+	cil := &fakeCilium{notFoundFor: 3, node: node, pool: pool}
+	snap := runCiliumVerify(t, f, cil)
+	if snap.GetState() != "succeeded" {
+		t.Fatalf("batch must succeed once cilium-agent registers the node, got %q", snap.GetState())
+	}
+	if n := snap.GetNodes()[0]; n.GetState() != "done" {
+		t.Fatalf("node must be done, got %+v", n)
+	}
+	if got := cil.readCount(); got != 4 {
+		t.Fatalf("verify must re-read CiliumNode until it appears: want 4 reads (3 not yet + 1 registered), got %d", got)
+	}
+}
+
+// TestVerifyFailsWhenCiliumNodeNeverRegisters：等满上限仍未注册，才判失败，且原因写明等了多久。
+func TestVerifyFailsWhenCiliumNodeNeverRegisters(t *testing.T) {
+	shortenCiliumWait(t, 60*time.Millisecond, 2*time.Millisecond)
+	f := newFixture(t)
+	node, pool := healthyCilium()
+	cil := &fakeCilium{notFoundFor: 1 << 30, node: node, pool: pool}
+	snap := runCiliumVerify(t, f, cil)
+	if snap.GetState() != "failed" {
+		t.Fatalf("batch must fail when the node never registers, got %q", snap.GetState())
+	}
+	reason := snap.GetNodes()[0].GetReason()
+	if !contains(reason, "not registered") || !contains(reason, "after waiting 60ms") {
+		t.Fatalf("reason must say the node stayed unregistered for the whole wait: %q", reason)
+	}
+	if got := cil.readCount(); got < 2 {
+		t.Fatalf("must poll more than once before giving up, got %d read(s)", got)
+	}
+}
+
+// TestVerifyDoesNotWaitOnRealMismatch：块不在池内、掩码不一致是真的不一致，立即失败，不等待。
+func TestVerifyDoesNotWaitOnRealMismatch(t *testing.T) {
+	cases := []struct{ name, block string }{
+		{"block outside pool", "10.50.11.0/24"},
+		{"mask mismatch", "10.244.11.0/25"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			shortenCiliumWait(t, 5*time.Second, 2*time.Millisecond)
+			f := newFixture(t)
+			node, pool := healthyCilium()
+			node.IPAMPodCIDRs = []string{c.block}
+			cil := &fakeCilium{node: node, pool: pool}
+			snap := runCiliumVerify(t, f, cil)
+			if snap.GetState() != "failed" {
+				t.Fatalf("a real mismatch must fail the batch, got %q", snap.GetState())
+			}
+			if reason := snap.GetNodes()[0].GetReason(); !contains(reason, "does not belong to target pool") {
+				t.Fatalf("reason must name the IPAM mismatch: %q", reason)
+			}
+			if got := cil.readCount(); got != 1 {
+				t.Fatalf("a real mismatch must not be re-read: want 1 read, got %d", got)
+			}
+		})
+	}
+}
+
+// TestVerifyDoesNotWaitOnUnreadableCilium：读取出错（非"不存在"）不属于"尚未注册"，立即失败。
+func TestVerifyDoesNotWaitOnUnreadableCilium(t *testing.T) {
+	shortenCiliumWait(t, 5*time.Second, 2*time.Millisecond)
+	cil := &fakeCilium{err: errors.New("forbidden: cannot get resource ciliumnodes in API group cilium.io")}
+	s := &Server{log: &levelLog{}, ciliumReaders: cil.reader}
+	problems := s.cachedCiliumCheck(context.Background(), "cluster-b", testName)
+	if len(problems) != 1 || !contains(problems[0], "cannot read CiliumNode") {
+		t.Fatalf("an unreadable CiliumNode must fail with a read error: %v", problems)
+	}
+	if got := cil.readCount(); got != 1 {
+		t.Fatalf("a read error must not be retried: want 1 read, got %d", got)
+	}
+}
+
+// TestVerifyStopsWaitingWhenContextCancelled：ctx 取消后等待立即结束，不再读、不报"未注册"。
+func TestVerifyStopsWaitingWhenContextCancelled(t *testing.T) {
+	shortenCiliumWait(t, 10*time.Second, 2*time.Millisecond) // 若不响应取消，这里会等满 10 秒
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node, pool := healthyCilium()
+	cil := &fakeCilium{notFoundFor: 1 << 30, node: node, pool: pool, onRead: cancel}
+	s := &Server{log: &levelLog{}, ciliumReaders: cil.reader}
+	start := time.Now()
+	problems := s.cachedCiliumCheck(ctx, "cluster-b", testName)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("cancellation must end the wait at once, took %s", elapsed)
+	}
+	if len(problems) != 1 || !contains(problems[0], "context canceled") || contains(problems[0], "after waiting") {
+		t.Fatalf("a cancelled wait must surface the ctx error, not claim the wait ran out: %v", problems)
+	}
+	if got := cil.readCount(); got != 1 {
+		t.Fatalf("no read after cancellation: want 1 read, got %d", got)
+	}
+}

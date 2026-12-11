@@ -11,8 +11,8 @@ import (
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
 
-// newHubCertCmd 是 hub 服务端证书的运维入口。组本身可运行：拼错的子命令以用法错误退出，
-// 而不是 cobra 默认的"打印帮助、退出 0"（那会让人以为续期已经做了）。
+// newHubCertCmd 是 hub 服务端证书的运维入口。组本身是否可运行由 runnableGroups 统一处理：
+// 拼错的子命令以用法错误退出，而不是 cobra 默认的"打印帮助、退出 0"（那会让人以为续期已经做了）。
 func (a *App) newHubCertCmd() *cobra.Command {
 	var addSANs []string
 	renew := &cobra.Command{
@@ -25,8 +25,6 @@ func (a *App) newHubCertCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cert",
 		Short: "hub server certificate maintenance",
-		Args:  cobra.NoArgs,
-		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	cmd.AddCommand(renew)
 	return cmd

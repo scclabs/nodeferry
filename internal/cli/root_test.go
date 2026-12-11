@@ -324,6 +324,7 @@ func TestGlobalLogFlagsApplyEverywhere(t *testing.T) {
 		{"hub", "serve"},
 		{"hub", "token", "list"},
 		{"hub", "token", "issue"},
+		{"hub", "cert", "renew"},
 		{"hub", "dispatch", "--node", "1.2.3.4", "--from", "cluster-a", "--to", "cluster-b"},
 		{"agent", "run"},
 		{"agent", "recover"},

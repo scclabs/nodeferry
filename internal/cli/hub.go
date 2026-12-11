@@ -50,6 +50,7 @@ Nodes are the only source of truth; the hub keeps no action ledger: after a rest
 	cmd.AddCommand(a.newHubInitCmd())
 	cmd.AddCommand(a.newHubServeCmd())
 	cmd.AddCommand(a.newHubTokenCmd())
+	cmd.AddCommand(a.newHubCertCmd())
 	cmd.AddCommand(a.newHubDispatchCmd())
 	return cmd
 }

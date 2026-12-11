@@ -200,7 +200,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ca, err := identity.LoadCA(cfg.PKI.CACert, cfg.PKI.CAKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load hub CA (run `nodeferry ca init` first): %w", err)
+		return nil, fmt.Errorf("failed to load hub CA (if the files are missing, run `nodeferry hub init` or `nodeferry ca init`; if they exist but do not match, check them: `hub cert renew` keeps the CA and cannot fix a CA mismatch): %w", err)
 	}
 	caPEM, err := os.ReadFile(cfg.PKI.CACert)
 	if err != nil {
@@ -261,7 +261,7 @@ func (s *Server) NodeView(machineID string) (NodeView, bool) { return s.sessions
 func (s *Server) TLSConfig() (*tls.Config, error) {
 	rl, err := newCertReloader(s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey, s)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load hub server certificate %s / key %s: %w (run `nodeferry ca init` first; the two must be a matching pair)",
+		return nil, fmt.Errorf("failed to load hub server certificate %s / key %s: %w (if the files are missing, run `nodeferry hub init` or `nodeferry ca init`; if both exist but do not match, run `nodeferry hub cert renew` to re-sign the server certificate with the existing CA)",
 			s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey, err)
 	}
 	pool := x509.NewCertPool()

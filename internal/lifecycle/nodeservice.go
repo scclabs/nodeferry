@@ -269,7 +269,7 @@ func AgentService(ctx context.Context, opts ServiceRunOptions) (*ServiceResult, 
 	if bin == "" {
 		bin = nodeBinaryPath()
 	}
-	remote := []string{bin, "agent", "service", "--local", "--action", opts.Action}
+	remote := []string{shellQuote(bin), "agent", "service", "--local", "--action", opts.Action}
 	if opts.Action == ServiceLogs && opts.Lines > 0 {
 		remote = append(remote, "--lines", fmt.Sprint(opts.Lines))
 	}

@@ -10,9 +10,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -822,4 +825,262 @@ func TestCutoverEmptyToolsDirIsRejected(t *testing.T) {
 	if !strings.Contains(err.Error(), "ToolsDir") {
 		t.Fatalf("error must name ToolsDir, got: %v", err)
 	}
+}
+
+// ---- 8. 破坏性阶段中途失败后的重跑收敛（I5 幂等 / I6 顺序 / I2 凭据先于窗口）-------------------
+//
+// 故障注入的接缝：deps.Node 是具体类型 *nodeio.Env，Remove / WriteFile 没有可替换的函数字段，
+// 包装不了。这里用**非空目录**占住目标路径：unlink / rename 对它必然失败（ENOTEMPTY / EISDIR），
+// 与 uid 无关（CI 可能以 root 跑，chmod 不可靠），且 nodeio 不会把它当成"不存在"吞掉。
+// 清除故障 = 删掉这个目录。
+
+// cutoverBlockPath 让 path 上的 Remove / WriteFile 必然失败，返回清除故障的函数。
+func cutoverBlockPath(t *testing.T, n *fakeNode, path string) (clear func()) {
+	t.Helper()
+	full := filepath.Join(n.root, path)
+	if err := os.RemoveAll(full); err != nil {
+		t.Fatalf("clear %s before blocking it failed: %v", path, err)
+	}
+	if err := os.MkdirAll(full, 0o755); err != nil {
+		t.Fatalf("block %s failed: %v", path, err)
+	}
+	if err := os.WriteFile(filepath.Join(full, "blocker"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("block %s failed: %v", path, err)
+	}
+	return func() {
+		if err := os.RemoveAll(full); err != nil {
+			t.Fatalf("clear the fault on %s failed: %v", path, err)
+		}
+	}
+}
+
+// cutoverTreeSnapshot 把节点树压成 路径 → 类型/权限/内容。不含备份目录：备份名带时间戳，每次都不同，
+// 备份本身由各用例单独断言。
+func cutoverTreeSnapshot(t *testing.T, n *fakeNode) map[string]string {
+	t.Helper()
+	backupRel := filepath.Join(strings.TrimPrefix(cutoverTestToolsDir, "/"), "backup")
+	snap := map[string]string{}
+	err := filepath.WalkDir(n.root, func(p string, de fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(n.root, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		if rel == backupRel {
+			return filepath.SkipDir
+		}
+		info, err := de.Info()
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			snap[rel] = "dir"
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		snap[rel] = fmt.Sprintf("%v\n%s", info.Mode().Perm(), data)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot node tree failed: %v", err)
+	}
+	return snap
+}
+
+// cutoverAssertSameTree 断言重跑后的节点树与"一次成功"逐项相同（路径集合、权限、内容）。
+func cutoverAssertSameTree(t *testing.T, got, want map[string]string) {
+	t.Helper()
+	var diffs []string
+	for p, w := range want {
+		if g, ok := got[p]; !ok {
+			diffs = append(diffs, "missing "+p)
+		} else if g != w {
+			diffs = append(diffs, "differs "+p)
+		}
+	}
+	for p := range got {
+		if _, ok := want[p]; !ok {
+			diffs = append(diffs, "extra "+p)
+		}
+	}
+	sort.Strings(diffs)
+	if len(diffs) > 0 {
+		t.Fatalf("rerun did not converge to the same node state as one successful run:\n  %s", strings.Join(diffs, "\n  "))
+	}
+}
+
+// cutoverOneSuccessfulRunTree 给出参照：同一棵树只跑一次且成功时的节点树。
+func cutoverOneSuccessfulRunTree(t *testing.T, join contract.JoinSpec) map[string]string {
+	t.Helper()
+	ref := cutoverGatedNode(t)
+	if _, err := Cutover(context.Background(), cutoverTestDeps(ref), cutoverArgs(&join)); err != nil {
+		t.Fatalf("reference run (one successful cutover) failed: %v", err)
+	}
+	return cutoverTreeSnapshot(t, ref)
+}
+
+// TestCutoverPurgeFailureConvergesOnRerun 在 purge 的首步、判据文件删除前最后一步与三个判据文件上分别注入失败。
+// 失败必须说清停在 purge、kubelet 已停、代理未改指（I6：purge 之前不许改代理）；
+// 清除故障后重跑必须收敛到与一次成功完全相同的节点状态（I5）。
+func TestCutoverPurgeFailureConvergesOnRerun(t *testing.T) {
+	join := cutoverJoinSpec()
+	cases := []struct{ name, path string }{
+		{"first removal (ca.key)", filepath.Join(cutoverCertDir, "ca.key")},
+		{"end of first removal batch (/var/lib/kubelet/bootstrap-kubelet.conf)", filepath.Join(cutoverKubeletDir, "bootstrap-kubelet.conf")},
+		{"marker removal (kubelet.conf)", cutoverKubeletConfPath},
+		{"marker removal (/etc/kubernetes/bootstrap-kubelet.conf)", cutoverBootstrapConfPath},
+		{"marker removal (/etc/kubernetes/ssl/ca.crt)", cutoverCACertPath},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := cutoverOneSuccessfulRunTree(t, join)
+
+			n := cutoverGatedNode(t)
+			deps := cutoverTestDeps(n)
+			clearFault := cutoverBlockPath(t, n, tc.path)
+			_, err := Cutover(context.Background(), deps, cutoverArgs(&join))
+			if err == nil {
+				t.Fatalf("a blocked removal of %s must fail the cutover", tc.path)
+			}
+			for _, w := range []string{`stopped at "purge old identity"`, "delete old identity file " + tc.path, "kubelet stopped", "proxy not repointed", "does not roll back"} {
+				if !strings.Contains(err.Error(), w) {
+					t.Fatalf("failure must say where it stopped (missing %q), got:\n%v", w, err)
+				}
+			}
+			if got := deps.Node.Output(context.Background(), "systemctl", "is-active", "kubelet"); got != "inactive" {
+				t.Fatalf("kubelet must stay stopped after a purge failure, is-active reports %q", got)
+			}
+			if got := readNodeFile(t, n, cutoverNginxConfPath); string(got) != cutoverTestOldNginxConf {
+				t.Fatalf("proxy must not be repointed before purge succeeds (I6), nginx.conf changed:\n%s", got)
+			}
+			if got := readNodeFile(t, n, cutoverProxyManifestPath); string(got) != cutoverTestOldProxyManifest {
+				t.Fatalf("proxy manifest must not change before purge succeeds (I6), got:\n%s", got)
+			}
+			if deps.Node.FileExists(joinSpecPath(deps)) {
+				t.Fatal("no credential should be written before the window's destructive steps succeed")
+			}
+
+			clearFault()
+			res, err := Cutover(context.Background(), deps, cutoverArgs(&join))
+			if err != nil {
+				t.Fatalf("rerun after clearing the fault must converge: %v", err)
+			}
+			if !res.OldIdentityRemoved || !res.ProxyRepointed {
+				t.Fatalf("rerun should report removed + repointed, got: %+v", res)
+			}
+			cutoverAssertSameTree(t, cutoverTreeSnapshot(t, n), want)
+		})
+	}
+}
+
+// TestCutoverCredentialWriteFailureConvergesOnRerun 是窗口里最窄的一段：身份已毁、代理已改指，
+// 凭据写入失败。重跑必须只补凭据（不再动节点），最终凭据 0600 且内容完整（I2）。
+func TestCutoverCredentialWriteFailureConvergesOnRerun(t *testing.T) {
+	join := cutoverJoinSpec()
+	want := cutoverOneSuccessfulRunTree(t, join)
+
+	n := cutoverGatedNode(t)
+	env, calls := n.cutoverNodeEnv()
+	deps := Deps{Node: env, Host: "192.0.2.31", ToolsDir: cutoverTestToolsDir}
+	clearFault := cutoverBlockPath(t, n, joinSpecPath(deps))
+	_, err := Cutover(context.Background(), deps, cutoverArgs(&join))
+	if err == nil {
+		t.Fatal("a failed credential write must fail the cutover")
+	}
+	for _, w := range []string{`stopped at "write local join credentials"`, "old identity removed", "proxy repointed", "local join credentials not written", "does not roll back"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Fatalf("failure must say where it stopped (missing %q), got:\n%v", w, err)
+		}
+	}
+	if entries := env.ListDir(cutoverTestToolsDir); containsPrefix(entries, ".nodeferry-tmp-") {
+		t.Fatalf("a failed credential write must not leave a temp file behind: %v", entries)
+	}
+
+	before := len(*calls)
+	clearFault()
+	res, err := Cutover(context.Background(), deps, cutoverArgs(&join))
+	if err != nil {
+		t.Fatalf("rerun must only fill in the credential and converge: %v", err)
+	}
+	if !res.OldIdentityRemoved || !res.ProxyRepointed {
+		t.Fatalf("rerun should report removed + repointed, got: %+v", res)
+	}
+	for _, c := range (*calls)[before:] {
+		for _, forbidden := range []string{"systemctl stop", "--runtime-endpoint", "nft delete", "ip link del"} {
+			if strings.Contains(c, forbidden) {
+				t.Fatalf("rerun must not touch the node again to fill in the credential, but %q was executed", c)
+			}
+		}
+	}
+	st, err := os.Stat(filepath.Join(n.root, joinSpecPath(deps)))
+	if err != nil {
+		t.Fatalf("credential must exist after rerun: %v", err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("credential permissions should be 600, got %o", perm)
+	}
+	if got, ok, err := readJoinSpec(deps); err != nil || !ok || got != join {
+		t.Fatalf("credential must read back identically after rerun: ok=%v err=%v got=%+v", ok, err, got)
+	}
+	cutoverAssertSameTree(t, cutoverTreeSnapshot(t, n), want)
+}
+
+// TestCutoverBackupFailureBeforeRepointConverges 在代理备份失败、改指之前（身份已毁）注入故障。
+// 注：严格的"备份之后、改指之前"无法用现有接缝注入——改指写的 nginx.conf 同时就是备份的读取源，
+// 让它写失败的占位会先让备份读失败。这里取紧邻的可注入点：备份目录 backup 被占成文件。
+// 断言：失败时代理未动；重跑后只有一份备份，且备份是**改指前**的原文件（没有被改指后的内容覆盖）。
+func TestCutoverBackupFailureBeforeRepointConverges(t *testing.T) {
+	join := cutoverJoinSpec()
+	want := cutoverOneSuccessfulRunTree(t, join)
+
+	n := cutoverGatedNode(t)
+	deps := cutoverTestDeps(n)
+	blocker := filepath.Join(n.root, cutoverTestToolsDir, "backup")
+	if err := os.MkdirAll(filepath.Dir(blocker), 0o755); err != nil {
+		t.Fatalf("prepare tools dir failed: %v", err)
+	}
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatalf("block backup dir failed: %v", err)
+	}
+	_, err := Cutover(context.Background(), deps, cutoverArgs(&join))
+	if err == nil {
+		t.Fatal("a failed backup must fail the cutover")
+	}
+	for _, w := range []string{`stopped at "back up the existing proxy config"`, "old identity removed", "proxy not repointed"} {
+		if !strings.Contains(err.Error(), w) {
+			t.Fatalf("failure must say where it stopped (missing %q), got:\n%v", w, err)
+		}
+	}
+	if got := readNodeFile(t, n, cutoverNginxConfPath); string(got) != cutoverTestOldNginxConf {
+		t.Fatalf("proxy must not be repointed when its backup failed, nginx.conf changed:\n%s", got)
+	}
+
+	if err := os.Remove(blocker); err != nil {
+		t.Fatalf("clear the fault failed: %v", err)
+	}
+	if _, err := Cutover(context.Background(), deps, cutoverArgs(&join)); err != nil {
+		t.Fatalf("rerun after clearing the fault must converge: %v", err)
+	}
+	backups := deps.Node.ListDir(cutoverTestToolsDir + "/backup")
+	if len(backups) != 1 {
+		t.Fatalf("rerun must leave exactly one backup directory, got: %v", backups)
+	}
+	if got := readNodeFile(t, n, filepath.Join(cutoverTestToolsDir, "backup", backups[0], "nginx.conf")); string(got) != cutoverTestOldNginxConf {
+		t.Fatalf("backup must hold the pre-repoint original, not the repointed content:\n%s", got)
+	}
+	cutoverAssertSameTree(t, cutoverTreeSnapshot(t, n), want)
+}
+
+func containsPrefix(items []string, prefix string) bool {
+	for _, s := range items {
+		if strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
 }

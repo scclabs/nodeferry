@@ -145,9 +145,6 @@ func (r *Registry) Get(name string) (Cluster, error) {
 	return c, nil
 }
 
-// Names 按配置顺序返回集群名。
-func (r *Registry) Names() []string { return slices.Clone(r.order) }
-
 // All 按配置顺序返回全部集群。
 func (r *Registry) All() []Cluster {
 	out := make([]Cluster, 0, len(r.order))
@@ -181,6 +178,3 @@ func (r *Registry) ClusterByControlPlane(ip string) (Cluster, bool) {
 	}
 	return r.clusters[name], true
 }
-
-// Len 返回集群数量。
-func (r *Registry) Len() int { return len(r.clusters) }

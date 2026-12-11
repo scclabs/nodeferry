@@ -2,9 +2,14 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/scclabs/nodeferry/internal/agent/state"
 	"github.com/scclabs/nodeferry/internal/contract"
 )
 
@@ -179,9 +184,69 @@ func TestMemoryJournalLastWriteWins(t *testing.T) {
 	}
 }
 
+func reportIDs(list []contract.ActionState) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		out = append(out, s.ActionID)
+	}
+	return out
+}
+
 func mustRecord(t *testing.T, j Journal, st contract.ActionState) {
 	t.Helper()
 	if err := j.Record(context.Background(), st); err != nil {
 		t.Fatalf("Record(%s) failed: %v", st.ActionID, err)
+	}
+}
+
+// TestMemoryToReportMatchesFileJournal：同一组记录，内存版与文件版的 ToReport 输出逐条一致。
+func TestMemoryToReportMatchesFileJournal(t *testing.T) {
+	ctx := context.Background()
+	mem := NewMemoryJournal()
+	file, err := state.Open(filepath.Join(t.TempDir(), "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	var records []contract.ActionState
+	records = append(records,
+		contract.NewActionState("b/n/join", contract.ActionJoin, time.Unix(10, 0)).Running(time.Unix(10, 0)),
+		contract.NewActionState("b/n/prep", contract.ActionPrep, time.Unix(11, 0)),
+		// 这三条的更新时间比所有成功 cutover 都新：若选择规则放宽成全部终态，它们会排在前面，用例就能抓住。
+		contract.NewActionState("b/n/reset", contract.ActionReset, time.Unix(201, 0)).Succeeded([]byte("ok"), time.Unix(201, 0)),
+		contract.NewActionState("b/n/cut-fail", contract.ActionCutover, time.Unix(200, 0)).Failed("boom", time.Unix(200, 0)),
+		contract.NewActionState("b/n/cut-unknown", contract.ActionCutover, time.Unix(200, 0)).Unknown("?", time.Unix(200, 0)),
+	)
+	for n := 0; n < 10; n++ {
+		id := fmt.Sprintf("b/n/cut-%02d", n)
+		at := time.Unix(int64(100+(n*7)%10), 0)
+		records = append(records,
+			contract.NewActionState(id, contract.ActionCutover, at).Running(at),
+			contract.NewActionState(id, contract.ActionCutover, at).Succeeded([]byte("ok"), at),
+		)
+	}
+	for _, r := range records {
+		mustRecord(t, mem, r)
+		if err := file.Record(ctx, r); err != nil {
+			t.Fatalf("file Record(%s/%s) failed: %v", r.ActionID, r.State, err)
+		}
+	}
+
+	gotMem, err := mem.ToReport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFile, err := file.ToReport(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 2 条非终态 + 8 条最近的成功 cutover（ts 102..109）；失败/unknown/成功 reset 不报。
+	want := "b/n/join,b/n/prep,b/n/cut-01,b/n/cut-02,b/n/cut-04,b/n/cut-05,b/n/cut-06,b/n/cut-07,b/n/cut-08,b/n/cut-09"
+	if g := strings.Join(reportIDs(gotMem), ","); g != want {
+		t.Fatalf("memory ToReport selected %q, want %q", g, want)
+	}
+	if !reflect.DeepEqual(gotMem, gotFile) {
+		t.Fatalf("memory and file ToReport differ:\nmemory %+v\nfile   %+v", gotMem, gotFile)
 	}
 }

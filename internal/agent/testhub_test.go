@@ -216,7 +216,9 @@ type fakeHub struct {
 	// enrollPeerCerts 记录 Enroll 时对端出示了几张证书（入网首跳必须是 0）。
 	enrollPeerCerts []int
 	// events 按发生顺序记录 Enroll / Hello：用来断言"先入网、后 mTLS 会话"这个次序。
-	events       []string
+	events []string
+	// sessionOrder 按发生顺序记录每个会话的 hello / report / stream（仅用于断言补报时机）。
+	sessionOrder []string
 	acceptHello  bool
 	alreadyEnrol bool
 	// alreadyForeignCA 让 already_enrolled 的响应带一套**别的** CA：
@@ -356,6 +358,7 @@ func (h *fakeHub) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.Hell
 	h.machineIDs = append(h.machineIDs, req.GetMachineId())
 	h.helloVerifiedIDs = append(h.helloVerifiedIDs, verifiedMachineID(ctx))
 	h.events = append(h.events, "hello")
+	h.sessionOrder = append(h.sessionOrder, "hello")
 	accept := h.acceptHello
 	h.mu.Unlock()
 	if !accept {
@@ -436,6 +439,7 @@ func (h *fakeHub) Renew(_ context.Context, req *wire.RenewRequest) (*wire.RenewR
 func (h *fakeHub) ReportState(_ context.Context, req *wire.ReportStateRequest) (*wire.ReportStateResponse, error) {
 	h.mu.Lock()
 	h.reports++
+	h.sessionOrder = append(h.sessionOrder, "report")
 	h.states = append(h.states, req.GetStates()...)
 	h.mu.Unlock()
 	return &wire.ReportStateResponse{Accepted: true}, nil
@@ -451,6 +455,7 @@ func (h *fakeHub) ActionChannel(stream wire.NodeAgent_ActionChannelServer) error
 
 	h.mu.Lock()
 	h.stream = sc
+	h.sessionOrder = append(h.sessionOrder, "stream")
 	h.mu.Unlock()
 	h.streamEstablished <- struct{}{}
 
@@ -626,6 +631,13 @@ func (h *fakeHub) helloVerifiedIDsSnapshot() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]string(nil), h.helloVerifiedIDs...)
+}
+
+// sessionOrderLog 返回按发生顺序记录的 hello / report / stream。
+func (h *fakeHub) sessionOrderLog() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.sessionOrder...)
 }
 
 func (h *fakeHub) reportedStates() []*wire.ActionState {

@@ -252,3 +252,126 @@ func mustPath(t *testing.T, f func() (string, error)) string {
 	}
 	return p
 }
+
+// 秒数超出 time.Duration（int64 纳秒）能表示的范围时必须报错。此前它会静默回绕：
+// limits.cooldown: 18446744074 被读成约 0.29 秒，冷却护栏等于失效。
+func TestDurationRejectsSecondsOverflow(t *testing.T) {
+	type cfg struct {
+		Timeout rolecfg.Duration `yaml:"timeout"`
+	}
+	for _, in := range []string{"18446744074", "9223372037", "-9223372037"} {
+		var c cfg
+		err := yamlUnmarshal(t, "timeout: "+in, &c)
+		if err == nil {
+			t.Errorf("timeout: %s must be an error, got %s (the value wrapped around silently)", in, c.Timeout)
+			continue
+		}
+		if !strings.Contains(err.Error(), "9223372036") || !strings.Contains(err.Error(), "line 1") {
+			t.Errorf("timeout: %s: the error should name the line and the limit, got: %v", in, err)
+		}
+	}
+
+	// 上限本身与未溢出的负数仍是合法值：判据偏一位会误伤合法配置，既有行为不变。
+	for _, tc := range []struct {
+		in   string
+		want time.Duration
+	}{
+		{"9223372036", 9223372036 * time.Second},
+		{"-9223372036", -9223372036 * time.Second},
+		{"-5", -5 * time.Second},
+	} {
+		var c cfg
+		if err := yamlUnmarshal(t, "timeout: "+tc.in, &c); err != nil {
+			t.Errorf("timeout: %s must still parse: %v", tc.in, err)
+			continue
+		}
+		if c.Timeout.Std() != tc.want {
+			t.Errorf("timeout: %s = %s, want %s", tc.in, c.Timeout, tc.want)
+		}
+	}
+}
+
+// 每一个用 Duration 的字段都必须受同样的保护（它们共用一个类型）。
+func TestEveryDurationFieldRejectsOverflow(t *testing.T) {
+	home(t)
+	hubPath := mustPath(t, rolecfg.HubPath)
+	agentPath := mustPath(t, rolecfg.AgentPath)
+
+	writeFile(t, hubPath, "limits:\n  cooldown: 18446744074\n")
+	if _, err := rolecfg.LoadHub(rolecfg.Options{SkipValidate: true}); err == nil {
+		t.Error("limits.cooldown overflow must be an error")
+	}
+	// 18446744077 回绕后是约 3.29 秒，能通过既有的下限校验：只有溢出判断能挡住它。
+	writeFile(t, hubPath, "move:\n  timeout: 18446744077\n")
+	if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err == nil {
+		t.Error("move.timeout overflow must be an error")
+	}
+	writeFile(t, hubPath, "schedule:\n  evaluateInterval: 18446744074\n")
+	if _, err := rolecfg.LoadHub(rolecfg.Options{SkipValidate: true}); err == nil {
+		t.Error("schedule.evaluateInterval overflow must be an error")
+	}
+	writeFile(t, agentPath, "heartbeat: 18446744074\n")
+	if _, err := rolecfg.LoadAgent(rolecfg.Options{SkipValidate: true}); err == nil {
+		t.Error("heartbeat overflow must be an error")
+	}
+}
+
+// 第二份 YAML 文档此前会被整段静默忽略（只解码了一次），与"严格解析"的承诺不符。
+// 只有一份文档、以及末尾单独的 `---`（空文档，不含内容）必须仍然合法。
+func TestConfigFileRejectsSecondDocument(t *testing.T) {
+	home(t)
+	path := mustPath(t, rolecfg.HubPath)
+	const first = "move:\n  timeout: 30m\n"
+
+	for _, second := range []string{"---\nextra: true\n", "---\nmove:\n  timeout: 1h\n", "---\n: [\n"} {
+		writeFile(t, path, first+second)
+		if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err == nil {
+			t.Errorf("a second document %q must be an error: it would be silently ignored", second)
+		} else if !strings.Contains(err.Error(), "exactly one YAML document") {
+			t.Errorf("the error should say only one YAML document is allowed, got: %v", err)
+		}
+	}
+
+	for _, doc := range []string{first, first + "---\n", first + "---", first + "# 注释\n", first + "---\n# 只有注释\n", "---\n" + first} {
+		writeFile(t, path, doc)
+		got, err := rolecfg.LoadHubClient(rolecfg.Options{})
+		if err != nil {
+			t.Errorf("%q must still load: %v", doc, err)
+			continue
+		}
+		if got.Config.Move.Timeout.Std() != 30*time.Minute {
+			t.Errorf("%q: move.timeout = %s, want 30m", doc, got.Config.Move.Timeout)
+		}
+	}
+
+	// agent 角色走同一条读取路径，也要守住。
+	writeFile(t, mustPath(t, rolecfg.AgentPath), "heartbeat: 30s\n---\nhub: 192.0.2.10:27443\n")
+	if _, err := rolecfg.LoadAgent(rolecfg.Options{SkipValidate: true}); err == nil {
+		t.Error("a second document in agent.yaml must be an error")
+	}
+}
+
+// 配置文件超过 1 MiB 必须拒绝（此前 os.ReadFile 没有上限）；恰好 1 MiB 仍然合法。
+func TestConfigFileSizeLimit(t *testing.T) {
+	home(t)
+	path := mustPath(t, rolecfg.HubPath)
+	const (
+		limit = 1 << 20
+		body  = "move:\n  timeout: 30m\n#"
+	)
+	padTo := func(n int) string { return body + strings.Repeat("x", n-len(body)-1) + "\n" }
+
+	writeFile(t, path, padTo(limit))
+	if _, err := rolecfg.LoadHubClient(rolecfg.Options{}); err != nil {
+		t.Fatalf("a file of exactly the limit must still load: %v", err)
+	}
+
+	writeFile(t, path, padTo(limit+1))
+	_, err := rolecfg.LoadHubClient(rolecfg.Options{})
+	if err == nil {
+		t.Fatal("a config file larger than 1 MiB must be rejected")
+	}
+	if !strings.Contains(err.Error(), "1048576") {
+		t.Errorf("the error should state the limit in bytes, got: %v", err)
+	}
+}

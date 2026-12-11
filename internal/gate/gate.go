@@ -2,6 +2,7 @@ package gate
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -201,7 +202,7 @@ func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(st
 	// 上游是否覆盖当前控制面：现场脚本对此是硬失败，这里降为提示。
 	// 理由：注册表里的 apiserver 可能是外部 LB/VIP，本来就不该出现在节点 nginx 配置里；
 	// 真正"代理指向别的集群"会被 join 后的 verify 当场抓住。
-	if srcAPIHost != "" && !containsString(f.ProxyUpstreams, srcAPIHost) {
+	if srcAPIHost != "" && !slices.Contains(f.ProxyUpstreams, srcAPIHost) {
 		notes = append(notes, fmt.Sprintf("nginx-proxy upstream (%s) does not include the control plane %s from the registry: normal if the cluster uses an external LB, otherwise a re-render is needed",
 			strings.Join(f.ProxyUpstreams, ", "), srcAPIHost))
 	}
@@ -236,15 +237,6 @@ func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(st
 		notes = append(notes, fmt.Sprintf("proxy image %s is not present locally: kubelet will pull it over the network during join (in an offline environment, import the image first or fix the registry mirror)", env.ProxyImage))
 	}
 	return notes
-}
-
-func containsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }
 
 // HostOf 从 "https://192.0.2.21:6443"、"192.0.2.21:6443"、"192.0.2.21" 里取出主机部分。

@@ -2,7 +2,6 @@ package contract
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/registry"
@@ -168,11 +167,4 @@ func pointsTo(upstreams []string, reg *registry.Registry) (registry.Cluster, boo
 		}
 	}
 	return registry.Cluster{}, false
-}
-
-// PointsToText 把 upstream 列表说成人能核对的样子（找不到归属时用）。
-//
-// 用逗号连接而不是空格：这串东西经常被粘进工单，"a,b" 不会被误读成一个地址。
-func PointsToText(upstreams []string) string {
-	return strings.Join(upstreams, ",")
 }

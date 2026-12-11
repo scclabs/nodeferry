@@ -127,6 +127,7 @@ Quick start: ca init → config init <kubeconfig> → set listen.address → con
 	// 用法模板与内置命令文案在这里收口：cobra 的子命令继承父命令的模板，改一处覆盖整棵树。
 	root.SetUsageTemplate(usageTemplate)
 	localizeCmdTree(root)
+	a.runnableGroups(root)
 	return root
 }
 
@@ -211,6 +212,35 @@ func noArgs(cmd *cobra.Command, args []string) error {
 		return usagef("%s takes no positional arguments (got %q)", cmd.CommandPath(), args)
 	}
 	return nil
+}
+
+// runnableGroups 让每个只含子命令的命令组（根命令除外）都可运行。
+//
+// 为什么：cobra 对不可运行的命令只打印帮助并返回 flag.ErrHelp（退出码 0），连 Args 都不校验，
+// 于是 `hub token isue` 会被当成成功。可运行之后 cobra 先校验 Args：cobra.NoArgs 报
+// "unknown command"（isUsageErr 识别为用法错误，退出码 2）；无参数则由 RunE 打印帮助（退出码 0）。
+//
+// 副作用：可运行的组会先跑自己的 PersistentPreRunE（config 的配置加载、全局标志校验）。
+// 只想看帮助的那次调用不能撞上这些前置条件，因此组自身执行时跳过前置钩子；子命令照常执行。
+// 没有自己前置钩子的组（service、hub token、hub cert、completion）继承的都是 a.prepare。
+func (a *App) runnableGroups(c *cobra.Command) {
+	if c.HasParent() && c.HasSubCommands() && c.Run == nil && c.RunE == nil {
+		pre := c.PersistentPreRunE
+		if pre == nil {
+			pre = func(*cobra.Command, []string) error { return a.prepare() }
+		}
+		c.Args = cobra.NoArgs
+		c.RunE = func(cur *cobra.Command, _ []string) error { return cur.Help() }
+		c.PersistentPreRunE = func(cur *cobra.Command, args []string) error {
+			if cur.HasSubCommands() {
+				return nil
+			}
+			return pre(cur, args)
+		}
+	}
+	for _, sub := range c.Commands() {
+		a.runnableGroups(sub)
+	}
 }
 
 // skipError 表示"本次因为抢不到锁或整批被中断而没执行"（退出码 3）。
@@ -343,9 +373,11 @@ func (f flags) validateLog() error {
 
 // usageTemplate 是中文版的用法模板（cobra 默认模板的逐项翻译）。
 //
+// 组（可运行但带子命令，见 runnableGroups）不列 UseLine：它不接受位置参数，列出来会误导。
+//
 // 为什么用模板而不是给每条命令写一份帮助：cobra 的子命令**继承父命令的模板**
 // （Command.UsageTemplate 会向上找），一处就覆盖整棵树，也不会随命令增减而漂移。
-const usageTemplate = `Usage:{{if .Runnable}}
+const usageTemplate = `Usage:{{if and .Runnable (not .HasAvailableSubCommands)}}
   {{.UseLine}}{{end}}{{if .HasAvailableSubCommands}}
   {{.CommandPath}} [command]{{end}}{{if gt (len .Aliases) 0}}
 

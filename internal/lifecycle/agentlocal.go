@@ -427,17 +427,24 @@ func unitState(ctx context.Context, run Runner, unitPath, unit string) string {
 // 更不该有 enroll-tokens（那是 hub 侧的入网凭据原件目录——一台节点持有别的机器的令牌，
 // 等于把"每人一枚"这条规矩作废）。
 func ensureNodeLayout(root string) error {
-	dirs := []struct {
-		path string
-		mode fs.FileMode
-	}{
+	return ensureDirs([]dirSpec{
 		{root, 0o700},
 		{filepath.Join(root, "bin"), 0o755},
 		{filepath.Join(root, "pki"), 0o700},
 		{filepath.Join(root, "state"), 0o700},
 		{filepath.Join(root, "tools"), 0o700},
 		{filepath.Join(root, "logs"), 0o700},
-	}
+	})
+}
+
+// dirSpec 是一个要建好并钉住权限的目录。
+type dirSpec struct {
+	path string
+	mode fs.FileMode
+}
+
+// ensureDirs 逐个建目录并 chmod：MkdirAll 受 umask 影响，权限必须再钉一次。
+func ensureDirs(dirs []dirSpec) error {
 	for _, d := range dirs {
 		if err := os.MkdirAll(d.path, d.mode); err != nil {
 			return fmt.Errorf("create directory %s: %w", d.path, err)
@@ -544,16 +551,18 @@ func writeFileIfChanged(path string, data []byte, mode fs.FileMode) (bool, error
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return false, fmt.Errorf("create directory %s: %w", filepath.Dir(path), err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	// 同目录 CreateTemp（随机名、O_EXCL、创建即 0600）：不跟随预置的符号链接，也不继承旧 .tmp 的属主与模式。
+	out, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
+		return false, fmt.Errorf("create temp file for %s: %w", path, err)
+	}
+	tmp := out.Name()
+	defer func() { _ = os.Remove(tmp) }() // 成功 rename 后 tmp 已不存在；凭据不留下临时副本。
+	_, writeErr := out.Write(data)
+	if err := errors.Join(writeErr, out.Chmod(mode), out.Sync(), out.Close()); err != nil {
 		return false, fmt.Errorf("write %s: %w", tmp, err)
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		_ = os.Remove(tmp)
-		return false, fmt.Errorf("set mode %s → %o: %w", tmp, mode, err)
-	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
 		return false, fmt.Errorf("install %s: %w", path, err)
 	}
 	return true, nil

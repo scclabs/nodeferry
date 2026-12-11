@@ -36,25 +36,6 @@ func pad(s string, width int) string {
 	return s
 }
 
-// truncate 按显示宽度截断，超长时以 "…" 结尾（用于表格里自由文本的最后一列）。
-func truncate(s string, width int) string {
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", " ")
-	if displayWidth(s) <= width {
-		return s
-	}
-	var b strings.Builder
-	used := 0
-	for _, r := range s {
-		w := displayWidth(string(r))
-		if used+w > width-1 { // 给 "…" 留一列
-			break
-		}
-		b.WriteRune(r)
-		used += w
-	}
-	return b.String() + "…"
-}
-
 // writeTable 打印一张按列对齐的表：最后一列是自由文本，不参与对齐。
 func writeTable(out interface{ Write([]byte) (int, error) }, headers []string, rows [][]string) {
 	widths := make([]int, len(headers))

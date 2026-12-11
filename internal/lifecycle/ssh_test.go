@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +138,31 @@ func TestSSHSessionRunKeepsRemoteFailureAsOne(t *testing.T) {
 	}
 }
 
+// Push 是通用 API，远端路径必须自己校验：含安全字符集之外字符的路径直接拒绝，scp 一次都不启动。
+func TestSSHSessionPushRefusesUnsafeRemotePath(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "scp-ran")
+	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{SCP: fakeSSH(t, 0, "touch "+marker)}}
+	for _, bad := range []string{"/tmp/a b", "/tmp/a;touch /x", "/tmp/a$(id)", "/tmp/a'b"} {
+		if err := sess.Push(context.Background(), "/etc/hosts", bad); err == nil {
+			t.Errorf("remote path %q must be refused", bad)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("scp must not be started for an unsafe remote path")
+	}
+}
+
+func TestSSHSessionPushAcceptsSafeRemotePath(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "scp-ran")
+	sess := &SSHSession{Host: "cn-1", SSHOptions: SSHOptions{SCP: fakeSSH(t, 0, "touch "+marker)}}
+	if err := sess.Push(context.Background(), "/etc/hosts", "/tmp/nodeferry-install.AbC9/nodeferry"); err != nil {
+		t.Fatalf("a path inside the safe set must be pushed: %v", err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("scp was not started for a safe path")
+	}
+}
+
 func TestSSHSessionPushClassifiesUnreachableAsFive(t *testing.T) {
 	sess := &SSHSession{
 		Host:       "cn-dead",
@@ -209,5 +236,113 @@ func TestExecOutSplitSeparatesStreams(t *testing.T) {
 	}
 	if errOut != "a human-readable line" {
 		t.Errorf("stderr should be obtained separately：%q", errOut)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// shell 转义：ssh 把远端 argv 用空格拼起来交给远端 shell，非常量元素必须先 shellQuote。
+
+func TestShellQuoteSafeSetIsIdentity(t *testing.T) {
+	for _, s := range []string{"nodeferry", "/root/.nodeferry/bin/nodeferry", "root@cn-1:/tmp/x", "ABCxyz019_@%+=:,./-"} {
+		if got := shellQuote(s); got != s {
+			t.Errorf("safe string %q must pass through unchanged (keeps existing argv assertions), got %q", s, got)
+		}
+	}
+}
+
+// 引号形态 + 往返：转义后的串交给真 /bin/sh，必须原样吐回（不展开、不切词、不执行）。
+func TestShellQuoteQuotesAndRoundTrips(t *testing.T) {
+	cases := map[string]string{
+		"": "''", "/tmp/a b;touch x": "'/tmp/a b;touch x'", "$HOME/bin": "'$HOME/bin'",
+		"`id`": "'`id`'", "it's": `'it'\''s'`, "line1\nline2": "'line1\nline2'",
+	}
+	for in, want := range cases {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
+		cmd := exec.Command("/bin/sh", "-c", "printf '%s' "+shellQuote(in))
+		cmd.Dir = t.TempDir() // 若转义缺失，touch 会在这里真的跑，不能污染包目录
+		out, err := cmd.Output()
+		if err != nil || string(out) != in {
+			t.Errorf("sh round trip of %q gave %q (err %v)", in, out, err)
+		}
+	}
+}
+
+// wireCommand 用假 ssh 捕获 ssh 真正收到的远端命令：`--` 与主机名之后的部分，ssh 用空格拼起来。
+func wireCommand(t *testing.T, call func(o SSHOptions)) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "argv.log")
+	bin := filepath.Join(dir, "ssh")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > "+log+"\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	call(SSHOptions{Binary: bin})
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("ssh was never called: %v", err)
+	}
+	args := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	for i, a := range args {
+		if a == "--" && i+2 <= len(args) {
+			return strings.Join(args[i+2:], " ")
+		}
+	}
+	t.Fatalf("no -- separator in ssh argv: %v", args)
+	return ""
+}
+
+// remoteWords 让真 shell 只切词、不当程序执行。转义缺失时分号后的 touch 会真的跑，这里用副作用观察。
+func remoteWords(t *testing.T, remote string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", "set -- "+remote+"\nprintf '%s\\n' \"$@\"")
+	cmd.Dir = dir
+	out, _ := cmd.Output()
+	if _, err := os.Stat(filepath.Join(dir, "x")); err == nil {
+		t.Fatalf("unquoted remote command ran a second command (touch x): %q", remote)
+	}
+	return strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+}
+
+// 恶意 bin（空格 + 分号）：远端 shell 必须把它当成一个词，touch 不得执行，子命令原样。
+func TestRemoteBinaryPathIsOneQuotedWordOnTheWire(t *testing.T) {
+	const bin = "/tmp/a b;touch x"
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		call func(o SSHOptions)
+		want []string
+	}{
+		{"doctor", func(o SSHOptions) {
+			_, _ = AgentDoctor(ctx, DoctorRunOptions{Targets: []string{"cn-1"}, SSH: o, NodeBinary: bin})
+		}, []string{bin, "agent", "doctor", "--local"}},
+		{"service", func(o SSHOptions) {
+			_, _ = AgentService(ctx, ServiceRunOptions{Targets: []string{"cn-1"}, Action: ServiceStatus, SSH: o, NodeBinary: bin})
+		}, []string{bin, "agent", "service", "--local", "--action", ServiceStatus}},
+	}
+	for _, c := range cases {
+		if got := remoteWords(t, wireCommand(t, c.call)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: the remote shell must see the binary as one word and the argv intact\n got  %q\n want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// 安全路径：ssh 收到的远端命令与改动前逐字一致。
+func TestSafeBinaryPathWireCommandUnchanged(t *testing.T) {
+	const bin = "/root/.nodeferry/bin/nodeferry"
+	ctx := context.Background()
+	got := wireCommand(t, func(o SSHOptions) {
+		_, _ = AgentDoctor(ctx, DoctorRunOptions{Targets: []string{"cn-1"}, SSH: o, NodeBinary: bin})
+	})
+	if got != bin+" agent doctor --local" {
+		t.Errorf("doctor wire command for a safe path changed: %q", got)
+	}
+	got = wireCommand(t, func(o SSHOptions) {
+		_, _ = AgentService(ctx, ServiceRunOptions{Targets: []string{"cn-1"}, Action: ServiceStatus, SSH: o, NodeBinary: bin})
+	})
+	if got != bin+" agent service --local --action status" {
+		t.Errorf("service wire command for a safe path changed: %q", got)
 	}
 }

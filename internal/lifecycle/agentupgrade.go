@@ -187,7 +187,7 @@ func AgentUpgradeLocal(ctx context.Context, opts UpgradeOptions) (*UpgradeLocal,
 	}
 	before := unitState(ctx, run, filepath.Join(unitDir, systemd.AgentUnit), systemd.AgentUnit)
 	res.Steps = append(res.Steps, Step{Name: "probe current state", State: StepDone,
-		Reason: fmt.Sprintf("machine-id %s; installed %s; unit %s", shortMachineID(machineID), res.BinaryPath, before)})
+		Reason: fmt.Sprintf("machine-id %s; installed %s; unit %s", identity.Abbrev(machineID), res.BinaryPath, before)})
 
 	// ② 取新二进制：默认就是"正在跑的这一份"（执行机推过来的）。
 	self := opts.SelfPath

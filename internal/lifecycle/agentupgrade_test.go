@@ -326,11 +326,22 @@ type upgradeNode struct {
 	probeErr error
 	ran      [][]string
 	pushed   []string
+	// onPush 在推送记账之后调用（测试用它模拟"推送之后调用方的 ctx 被取消"）。
+	onPush func()
 }
 
-func (n *upgradeNode) Run(_ context.Context, argv []string) (string, error) {
+// upgradeTestDir 是假节点的 mktemp -d 回答（形态与真机一致：/tmp/<前缀>.<随机>）。
+const upgradeTestDir = "/tmp/nodeferry-upgrade.Hq3vL0"
+
+func (n *upgradeNode) Run(ctx context.Context, argv []string) (string, error) {
+	// 与 exec.CommandContext 一致：ctx 已取消时命令不会启动，既不执行也不记账。
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	n.ran = append(n.ran, append([]string(nil), argv...))
 	switch {
+	case argv[0] == "mktemp":
+		return upgradeTestDir + "\n", nil
 	case len(argv) > 1 && argv[1] == "agent" && len(argv) > 2 && argv[2] == "install":
 		if n.probeErr != nil {
 			return "", n.probeErr
@@ -350,13 +361,16 @@ func (n *upgradeNode) RunStdin(ctx context.Context, argv []string, _ []byte) (st
 	return n.Run(ctx, argv)
 }
 
+// Push 只记账：远端路径在执行机上并不存在，不能去写（旧实现会写进执行机真的 /tmp）。
 func (n *upgradeNode) Push(_ context.Context, local, remote string) error {
-	body, err := os.ReadFile(local)
-	if err != nil {
+	if _, err := os.Stat(local); err != nil {
 		return err
 	}
 	n.pushed = append(n.pushed, remote)
-	return os.WriteFile(remote, body, 0o600)
+	if n.onPush != nil {
+		n.onPush()
+	}
+	return nil
 }
 
 func (n *upgradeNode) did(prefix ...string) bool {
@@ -406,14 +420,38 @@ func TestAgentUpgradePushesAndParses(t *testing.T) {
 	if n.Err != nil || !n.Changed || n.Backup == "" {
 		t.Fatalf("result wrong：%+v", n)
 	}
-	if len(node.pushed) != 1 || !strings.HasPrefix(node.pushed[0], "/tmp/nodeferry-upgrade-") {
-		t.Errorf("the binary must be pushed to a temporary path on the node：%v", node.pushed)
+	if len(node.pushed) != 1 || filepath.Dir(node.pushed[0]) != upgradeTestDir || filepath.Base(node.pushed[0]) != "nodeferry" {
+		t.Errorf("the binary must be pushed inside the private mktemp directory on the node：%v", node.pushed)
 	}
-	if !node.did("rm", "-f") {
-		t.Error("the temporary binary must be deleted after use")
+	if !node.did("rm", "-rf", upgradeTestDir) {
+		t.Error("the private temporary directory must be deleted after use (rm -rf <mktemp dir>)")
 	}
 	if !node.did(node.pushed[0], "agent", "upgrade", "--local") {
 		t.Errorf("must run the pushed copy's upgrade --local：%v", node.ran)
+	}
+}
+
+// TestAgentUpgradeCleansRemoteDirWhenCallerCancelsAfterPush 与 install 同一条判据：推送之后 ctx 被取消，
+// 探测失败，私有目录仍必须被删。
+func TestAgentUpgradeCleansRemoteDirWhenCallerCancelsAfterPush(t *testing.T) {
+	self := newBin(t, "#!/bin/sh\n# the running executor copy\n")
+	fp, _ := payload.Fingerprint(self)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node := &upgradeNode{sha: fp, probe: Probe{MachineID: machineIDFor(0), Installed: true, Unit: UnitActive}, onPush: cancel}
+	res, err := AgentUpgrade(ctx, UpgradeRunOptions{
+		Targets:  []string{"cn-1"},
+		SelfPath: self,
+		OpenNode: func(string) NodeSession { return node },
+	})
+	if err != nil {
+		t.Fatalf("upgrade failed: %v", err)
+	}
+	if res.Nodes[0].Err == nil {
+		t.Fatal("the probe runs after cancel and must fail")
+	}
+	if !node.did("rm", "-rf", upgradeTestDir) {
+		t.Errorf("the private directory must still be removed after the caller cancelled：%v", node.ran)
 	}
 }
 
@@ -435,7 +473,7 @@ func TestAgentUpgradeRefusesNodeWithoutInstall(t *testing.T) {
 	if !strings.Contains(res.Nodes[0].Err.Error(), "agent install") {
 		t.Errorf("must say the next step：%v", res.Nodes[0].Err)
 	}
-	if node.did("/tmp/nodeferry-upgrade", "agent", "upgrade") {
+	if node.did(upgradeTestDir+"/nodeferry", "agent", "upgrade") {
 		t.Error("when refused, must not actually upgrade")
 	}
 }

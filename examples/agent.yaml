@@ -10,8 +10,8 @@
 # 严格解析：未知键会被直接拒绝——把执行机的键（listen/clusters/identity…）写到这里，
 #   启动时就会报错，而不是静默忽略后跑出一个看起来正常的 agent。
 #
-# 本文件里**没有任何密钥**：一次性入网凭据在 tokenFile 里（用掉即失效、可删），
-# 之后身份由入网时签发的客户端证书承担。因此这份文件可以随镜像/配置管理分发。
+# 本文件里**没有任何密钥**：入网凭据在 tokenFile 里（长期凭据，可重复用于入网与自愈，
+# 请保留在节点上、权限 0600）。之后身份由入网时签发的客户端证书承担。因此这份文件可以随镜像/配置管理分发。
 # 地址一律用 192.0.2.0/24（RFC 5737 文档地址段）。
 
 # 必须写的一处：hub 在哪儿（host:port，host 必须是执行机 listen.address 里的那个 IP）
@@ -22,8 +22,8 @@ hub: 192.0.2.10:27443
 # trustAnchor:                # 用来确认"对面确实是 hub"的信任锚
 #   caCert: ~/.nodeferry/pki/hub-ca.crt   # 首次入网时由 tokenFile 里的证书写入这里（默认值）
 #   fingerprint: 6ff54e5f…    # 可选的冗余锚：填了就必须与 caCert 一致（防读到错的 CA 文件）
-# tokenFile: ~/.nodeferry/enroll.yaml     # 随 agent 一起投放的一次性入网凭据（默认值）：
-#                                         # 用完即失效，入网成功后可以删除
+# tokenFile: ~/.nodeferry/enroll.yaml     # 随 agent 一起投放的入网凭据（默认值）：
+#                                         # 长期凭据，可重复用于入网与自愈，请保留在节点上（0600）
 # stateDir: ~/.nodeferry/state            # 本地进度目录（默认值）：结果先落盘、后回执（契约 §3.3）
 # toolsDir: ~/.nodeferry/tools            # 节点工作目录（默认值）：staging、动作日志、
 #                                         # 窗口内的 join 凭据都收在这里

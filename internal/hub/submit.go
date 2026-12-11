@@ -30,12 +30,6 @@ import (
 // move 只能来自同一台机器上同一个 uid 的进程，内核已经把这件事断言了，
 // 再加一层凭据只会多一份要轮换的东西。
 
-// SubmitOptions 是提交面的输入。
-type SubmitOptions struct {
-	// SocketPath 是 socket 落点；空 = rolecfg.SocketPath()（与 move 侧同一份默认值）。
-	SocketPath string
-}
-
 // SubmitSocketPath 解析提交面 socket 的落点。
 func (s *Server) SubmitSocketPath() (string, error) {
 	if strings.TrimSpace(s.submitPath) != "" {
@@ -51,7 +45,12 @@ func (s *Server) SubmitGRPCServer() (*grpc.Server, error) {
 	if s.submitSrv != nil {
 		return s.submitSrv, nil
 	}
-	srv := grpc.NewServer(grpc.Creds(unixCreds{}))
+	tm := serverTiming
+	srv := grpc.NewServer(
+		grpc.Creds(unixCreds{}),
+		grpc.MaxConcurrentStreams(tm.MaxConcurrentStreams),
+		grpc.ConnectionTimeout(tm.ConnectionTimeout),
+	)
 	wire.RegisterHubSubmitServer(srv, s)
 	s.submitSrv = srv
 	return srv, nil
@@ -113,46 +112,6 @@ func socketIsLive(path string) (bool, string) {
 	// 不做额外握手——那会变成"为了判断有没有人而先实现半个协议"。
 	_ = conn.Close()
 	return true, "connection established"
-}
-
-// ServeSubmit 在提交面上服务，直到 ctx 被取消。
-func (s *Server) ServeSubmit(ctx context.Context) error {
-	lis, err := s.ListenSubmit()
-	if err != nil {
-		return err
-	}
-	path, _ := s.SubmitSocketPath()
-	defer func() {
-		// 主动删掉 socket：下次启动的"自检"就少一次"这是残留还是活的"的判断，
-		// 而且能让 `status` 立刻看到"提交面没人监听"（契约 §1 的启动自检正是靠它）。
-		_ = os.Remove(path)
-	}()
-	srv, err := s.SubmitGRPCServer()
-	if err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(lis) }()
-	select {
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("submit surface server exited: %w", err)
-		}
-		return nil
-	case <-ctx.Done():
-		stopped := make(chan struct{})
-		go func() {
-			srv.GracefulStop()
-			close(stopped)
-		}()
-		select {
-		case <-stopped:
-		case <-time.After(gracefulStopTimeout):
-			srv.Stop()
-			<-stopped
-		}
-		return nil
-	}
 }
 
 // Submit 受理一批任务（契约 §3）。
@@ -260,7 +219,9 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		return resp, nil
 	}
 	if !s.acquireBatch() {
-		// 批次锁：同一时刻只允许一个批次（契约 §3.2 第 6 条）。已经登记的批次要撤掉，
+		// 批次锁：同一时刻只允许一个批次（契约 §3.2 第 6 条）。整批拒绝而不是排队：
+		// 一次迁移必须能从退出码判断"这次到底动了几台"；排队会让第二次提交在别的时间才开始执行，
+		// 而人以为它是立刻开始的。已经登记的批次要撤掉，
 		// 否则它会永远挂在 Status 里显示 running 而从来没有被跑过。
 		s.batches.discard(batchID)
 		reason := fmt.Sprintf("another batch is running (%s): only one batch may run at a time; wait for it to finish or check `status` first", s.runningBatchID())

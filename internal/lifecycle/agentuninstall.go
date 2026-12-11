@@ -128,14 +128,21 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 	}
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
-		tmp := fmt.Sprintf("/tmp/nodeferry-upgrade-%d-%d", time.Now().UnixNano(), i)
 		sess := open(n.Host)
-		p, err := probeNodeRemote(ctx, sess, &NodeResult{Host: n.Host}, self, tmp, localFP)
+		// 私有临时目录：mktemp -d 建的，下面每条出口都删。理由见 makeRemoteWorkDir。
+		dir, err := makeRemoteWorkDir(ctx, sess, "nodeferry-upgrade")
 		if err != nil {
 			n.Err = err
 			n.Unreachable = isUnreachableErr(err)
 			n.Finished = time.Now()
-			cleanupRemote(ctx, sess, tmp)
+			continue
+		}
+		p, err := probeNodeRemote(ctx, sess, &NodeResult{Host: n.Host}, self, remoteBinary(dir), localFP)
+		if err != nil {
+			n.Err = err
+			n.Unreachable = isUnreachableErr(err)
+			n.Finished = time.Now()
+			cleanupRemote(ctx, sess, nil, n.Host, dir)
 			continue
 		}
 		n.MachineID = p.MachineID
@@ -145,11 +152,11 @@ func AgentUpgrade(ctx context.Context, opts UpgradeRunOptions) (*UpgradeResult, 
 			n.Err = fmt.Errorf("nodeferry is not installed on this machine: upgrade only replaces an existing install; for a fresh machine use "+
 				"`agent install --node %s`", n.Host)
 			n.Finished = time.Now()
-			cleanupRemote(ctx, sess, tmp)
+			cleanupRemote(ctx, sess, nil, n.Host, dir)
 			continue
 		}
-		out, err := sess.Run(ctx, []string{tmp, "agent", "upgrade", "--local"})
-		cleanupRemote(ctx, sess, tmp)
+		out, err := sess.Run(ctx, []string{shellQuote(remoteBinary(dir)), "agent", "upgrade", "--local"})
+		cleanupRemote(ctx, sess, nil, n.Host, dir)
 		n.Finished = time.Now()
 		if err != nil {
 			n.Err = err
@@ -294,7 +301,7 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 		n := &res.Nodes[i]
 		sess := open(n.Host)
 		// 卸载不推任何东西：节点上那份二进制自己会把安装反过来做（这也是它最后能被删掉的原因）。
-		out, err := sess.Run(ctx, []string{bin, "agent", "install", "--local", "--dry-run"})
+		out, err := sess.Run(ctx, []string{shellQuote(bin), "agent", "install", "--local", "--dry-run"})
 		if err != nil {
 			n.Err = err
 			n.Unreachable = isUnreachableErr(err)
@@ -315,7 +322,7 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 			n.Finished = time.Now()
 			continue
 		}
-		out, err = sess.Run(ctx, []string{bin, "agent", "uninstall", "--local"})
+		out, err = sess.Run(ctx, []string{shellQuote(bin), "agent", "uninstall", "--local"})
 		n.Finished = time.Now()
 		if err != nil {
 			n.Err = err

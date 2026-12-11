@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io/fs"
 	"math/big"
 	"net/url"
 	"os"
@@ -642,4 +643,182 @@ func readFile(t *testing.T, path string) []byte {
 		t.Fatalf("reading %s failed: %v", path, err)
 	}
 	return data
+}
+
+func TestExpiryWarnings(t *testing.T) {
+	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	cert := func(role string, left time.Duration) NamedCert {
+		return NamedCert{Role: role, Path: role, Cert: &x509.Certificate{NotAfter: now.Add(left)}}
+	}
+	cases := []struct {
+		name  string
+		certs []NamedCert
+		want  string // "role:level"，逗号分隔，顺序与输入一致
+	}{
+		{"server expired", []NamedCert{cert("server", -time.Hour)}, "server:error"},
+		{"server 29 days left", []NamedCert{cert("server", 29*day)}, "server:warn"},
+		{"server 31 days left", []NamedCert{cert("server", 31*day)}, ""},
+		{"CA 179 days left", []NamedCert{cert("ca", 179*day)}, "ca:warn"},
+		{"CA 181 days left", []NamedCert{cert("ca", 181*day)}, ""},
+		{"mixed", []NamedCert{
+			cert("ca", 3650*day), cert("server", 10*day),
+			cert("ca", 100*day), cert("server", -day),
+		}, "server:warn,ca:warn,server:error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, w := range ExpiryWarnings(now, tc.certs) {
+				level := "warn"
+				if w.Expired {
+					level = "error"
+				}
+				got = append(got, w.Role+":"+level)
+			}
+			if strings.Join(got, ",") != tc.want {
+				t.Fatalf("got %v, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// newHubSet 用 InitHubCA（hub init 的同一条路径）在临时目录造一套四件套。
+func newHubSet(t *testing.T, hosts ...string) CAFiles {
+	t.Helper()
+	dir := t.TempDir()
+	files := CAFiles{
+		CACert:     filepath.Join(dir, "ca.crt"),
+		CAKey:      filepath.Join(dir, "ca.key"),
+		ServerCert: filepath.Join(dir, "server.crt"),
+		ServerKey:  filepath.Join(dir, "server.key"),
+	}
+	if _, err := InitHubCA(files, "nodeferry-test-ca", hosts); err != nil {
+		t.Fatalf("InitHubCA failed: %v", err)
+	}
+	return files
+}
+
+// sanOf 把证书的 SAN 拍平成可比较的字符串（IP 在前，DNS 在后）。
+func sanOf(cert *x509.Certificate) string {
+	var parts []string
+	for _, ip := range cert.IPAddresses {
+		parts = append(parts, ip.String())
+	}
+	return strings.Join(append(parts, cert.DNSNames...), ",")
+}
+
+// TestRenewServerCert 盯住续期的全部契约：SAN 继承、新序列号与新私钥、由同一 CA 签发、
+// 有效期与权限与首签一致，并且 CA 文件一字节都不动（agent 的信任锚就是 CA）。
+func TestRenewServerCert(t *testing.T) {
+	files := newHubSet(t, "192.0.2.10", "hub.example.internal")
+	caCertBefore := readFile(t, files.CACert)
+	caKeyBefore := readFile(t, files.CAKey)
+	oldCert := parseCert(t, readFile(t, files.ServerCert))
+
+	before := time.Now()
+	leaf, err := RenewServerCert(files)
+	after := time.Now()
+	if err != nil {
+		t.Fatalf("RenewServerCert failed: %v", err)
+	}
+
+	newCert := parseCert(t, readFile(t, files.ServerCert))
+	if sanOf(newCert) != sanOf(oldCert) || sanOf(newCert) != "192.0.2.10,hub.example.internal" {
+		t.Fatalf("SAN must be inherited from the existing certificate: got %q, want %q", sanOf(newCert), sanOf(oldCert))
+	}
+	if newCert.SerialNumber.Cmp(oldCert.SerialNumber) == 0 {
+		t.Fatal("renewed certificate must carry a new serial number")
+	}
+	if newCert.SerialNumber.Cmp(leaf.SerialNumber) != 0 {
+		t.Fatalf("returned leaf serial %v differs from the file on disk %v", leaf.SerialNumber, newCert.SerialNumber)
+	}
+	if newCert.NotAfter.Before(oldCert.NotAfter) {
+		t.Fatalf("renewed NotAfter %v must not be earlier than the old %v", newCert.NotAfter, oldCert.NotAfter)
+	}
+	// 有效期 = DefaultLeafValidity（从签发时刻起算；x509 精度到秒，故用截断后的边界）。
+	if newCert.NotAfter.Before(before.Add(DefaultLeafValidity).Truncate(time.Second)) ||
+		newCert.NotAfter.After(after.Add(DefaultLeafValidity)) {
+		t.Fatalf("renewed NotAfter %v is outside the issuing window (%v .. %v + validity)", newCert.NotAfter, before, after)
+	}
+
+	oldPub, _ := x509.MarshalPKIXPublicKey(oldCert.PublicKey)
+	newPub, _ := x509.MarshalPKIXPublicKey(newCert.PublicKey)
+	if bytes.Equal(oldPub, newPub) {
+		t.Fatal("renewal must generate a new server key, not reuse the old public key")
+	}
+	key, err := ParseKeyPEM(readFile(t, files.ServerKey))
+	if err != nil {
+		t.Fatalf("parsing renewed key failed: %v", err)
+	}
+	keyPub, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if !bytes.Equal(keyPub, newPub) {
+		t.Fatal("renewed private key does not match the renewed certificate")
+	}
+
+	ca, err := LoadCA(files.CACert, files.CAKey)
+	if err != nil {
+		t.Fatalf("loading CA failed: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.Cert)
+	for _, host := range []string{"192.0.2.10", "hub.example.internal"} {
+		if _, err := newCert.Verify(x509.VerifyOptions{Roots: pool, DNSName: host, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
+			t.Fatalf("renewed certificate must verify for %s against the same CA: %v", host, err)
+		}
+	}
+
+	for path, want := range map[string]fs.FileMode{files.ServerCert: 0o644, files.ServerKey: 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Fatalf("%s mode = %v, want %v", path, info.Mode().Perm(), want)
+		}
+	}
+	if !bytes.Equal(caCertBefore, readFile(t, files.CACert)) || !bytes.Equal(caKeyBefore, readFile(t, files.CAKey)) {
+		t.Fatal("renewal must not touch the CA files: agents pin the CA, so changing it would cut off every node")
+	}
+}
+
+// TestRenewServerCertKeepsOldFilesOnFailure 坏的 CA 私钥让续期在签发前就失败：
+// 磁盘上的旧服务端证书与旧私钥字节不变，且没有残留的临时文件。
+func TestRenewServerCertKeepsOldFilesOnFailure(t *testing.T) {
+	files := newHubSet(t, "192.0.2.10")
+	oldCert := readFile(t, files.ServerCert)
+	oldKey := readFile(t, files.ServerKey)
+	if err := os.WriteFile(files.CAKey, []byte("not a private key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := RenewServerCert(files); err == nil {
+		t.Fatal("renewal with a corrupt CA private key must fail")
+	}
+	if !bytes.Equal(oldCert, readFile(t, files.ServerCert)) || !bytes.Equal(oldKey, readFile(t, files.ServerKey)) {
+		t.Fatal("a failed renewal must leave the existing server certificate and key untouched")
+	}
+	entries, err := os.ReadDir(filepath.Dir(files.ServerCert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 4 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("a failed renewal must not leave temp files behind, found %v", names)
+	}
+}
+
+// TestRenewServerCertAllowsExtraSANs 追加的新名字进入 SAN，旧名字保留，重复的不写两遍。
+func TestRenewServerCertAllowsExtraSANs(t *testing.T) {
+	files := newHubSet(t, "192.0.2.10")
+	if _, err := RenewServerCert(files, "192.0.2.20", "192.0.2.10", "hub.example.internal"); err != nil {
+		t.Fatalf("RenewServerCert with extra SANs failed: %v", err)
+	}
+	cert := parseCert(t, readFile(t, files.ServerCert))
+	if got := sanOf(cert); got != "192.0.2.10,192.0.2.20,hub.example.internal" {
+		t.Fatalf("SAN = %q, want the old address kept, the new ones added, no duplicates", got)
+	}
 }

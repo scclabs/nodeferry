@@ -31,8 +31,8 @@ import (
 // "在本机上对 hub 做什么"，而 hub 是执行机的中心角色；顶级命令越少，`--help`
 // 越能回答"我该用哪一个"。
 //
-// 与 agent 同理：这几条命令的 PersistentPreRunE 是空的——它们读的是 rolecfg 的
-// nodeferry.yaml，根命令不该再叠一层与它们无关的前置条件。
+// 与 agent 同理：这几条命令的 PersistentPreRunE 只校验全局标志（prepare），不加载配置——
+// 它们读的是 rolecfg 的 nodeferry.yaml，根命令不该再叠一层与它们无关的前置条件。
 func (a *App) newHubCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "hub",
@@ -50,6 +50,7 @@ Nodes are the only source of truth; the hub keeps no action ledger: after a rest
 	cmd.AddCommand(a.newHubInitCmd())
 	cmd.AddCommand(a.newHubServeCmd())
 	cmd.AddCommand(a.newHubTokenCmd())
+	cmd.AddCommand(a.newHubCertCmd())
 	cmd.AddCommand(a.newHubDispatchCmd())
 	return cmd
 }
@@ -97,8 +98,8 @@ func (a *App) runHubServe(ctx context.Context) error {
 func (a *App) newHubTokenCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "token",
-		Short: "enrollment credentials (one-time token + hub CA)",
-		Long: `An enrollment credential is a one-time token per machine, delivered together with the hub address and the hub CA certificate (trust anchor) to the
+		Short: "enrollment credentials (long-lived token + hub CA)",
+		Long: `An enrollment credential is a long-lived token per machine (reusable for re-enrollment), delivered together with the hub address and the hub CA certificate (trust anchor) to the
 node (cloud-init / platform metadata), stored at ~/.nodeferry/enroll.yaml on the node.
 
 The hub-side copy is the original (~/.nodeferry/enroll-tokens/<machine-id>.yaml); the node-side copy is a duplicate, and validation reads the original,
@@ -418,6 +419,13 @@ func (a *App) waitBatch(ctx context.Context, client wire.HubSubmitClient, batchI
 			return nil
 		case "failed":
 			return exitcode.Wrap(exitcode.Failure, fmt.Errorf("batch %s failed: per-machine reasons are in the table above", batchID))
+		case "skipped":
+			// 全部节点被熔断/冷却拦下：什么都没执行，立即返回未执行（退 3），不等超时。
+			// 文案与格式同 move（move.go reportMoveResult 的 skipped 分支）。
+			for _, n := range batch.GetNodes() {
+				fmt.Fprintf(a.ErrOut, "%s %s：%s\n", dashIfEmpty(n.GetNode()), nodeStateText(n.GetState()), n.GetReason())
+			}
+			return skipf(fmt.Errorf("not executed (未执行): batch %s, all %d node(s) were skipped (circuit breaker / cooldown): no action was executed (reasons above)", batchID, len(batch.GetNodes())))
 		}
 		if time.Now().After(deadline) {
 			return exitcode.Wrap(exitcode.Failure, fmt.Errorf(

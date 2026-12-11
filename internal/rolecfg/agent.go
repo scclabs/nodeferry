@@ -28,14 +28,14 @@ const DefaultToolsDir = "~/.nodeferry/tools"
 
 // Agent 是 agent 角色的配置：节点侧执行所需的全部输入。
 //
-// 它**不含**任何凭据内容：一次性入网凭据在 tokenFile 里（首次入网后由 hub 签发的证书
+// 它**不含**任何凭据内容：入网凭据在 tokenFile 里（首次入网后由 hub 签发的证书
 // 承担身份），因此这份文件可以安全地随镜像/配置管理分发。
 type Agent struct {
 	Log Log `yaml:"log"`
 	// Hub 是 hub 的 `host:port`（默认端口 27443）。
 	Hub         string      `yaml:"hub"`
 	TrustAnchor TrustAnchor `yaml:"trustAnchor"`
-	// TokenFile 是随 agent 一起投放的一次性入网凭据（含 hub 地址与 CA 证书/指纹）。
+	// TokenFile 是随 agent 一起投放的入网凭据（含 hub 地址与 CA 证书/指纹）。
 	TokenFile string `yaml:"tokenFile"`
 	// StateDir 是本地进度目录：执行结果先落盘、后回执（契约 §3.3）。
 	StateDir string `yaml:"stateDir"`

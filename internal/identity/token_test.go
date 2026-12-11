@@ -335,6 +335,86 @@ func TestSaveTokenFileDirCreated(t *testing.T) {
 	}
 }
 
+// 以下用例钉住"错误文案不回显 token 的任何值"：整串与任一段都不许出现在 err.Error() 里。
+// 占位串是明显的假值（deadbeef / cafebabe 重复），与真实 token 无关。
+const (
+	echoID     = "deadbeefdeadbeefdeadbeefdeadbeef"
+	echoSecret = "cafebabecafebabecafebabecafebabe"
+)
+
+// assertNoTokenEcho 断言 err 存在，且不含输入整串，也不含输入按 '.' 切出的任一段（长度 ≥ 8，避免空串误判）。
+func assertNoTokenEcho(t *testing.T, err error, input string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("input %q should fail, but passed", input)
+	}
+	msg := err.Error()
+	for _, piece := range append([]string{input}, strings.Split(input, ".")...) {
+		if len(piece) >= 8 && strings.Contains(msg, piece) {
+			t.Errorf("error echoes token input %q: %s", piece, msg)
+		}
+	}
+}
+
+// TestParseTokenErrorDoesNotEchoInput 覆盖段数、截断、多余字符、非法字符等畸形输入。
+func TestParseTokenErrorDoesNotEchoInput(t *testing.T) {
+	cases := []struct{ name, in string }{
+		{"extra segment", echoID + "." + echoSecret + ".extra"},
+		{"trailing quote copied", echoID + "." + echoSecret + `"`},
+		{"pasted note after secret", echoID + "." + echoSecret + " see ticket"},
+		{"secret truncated", echoID + "." + echoSecret[:20]},
+		{"id truncated", echoID[:20] + "." + echoSecret},
+		{"secret has non-hex character", echoID + ".cafebabecafebabecafebabecafebabg"},
+		{"id has non-hex character", "deadbeefdeadbeefdeadbeefdeadbeeg." + echoSecret},
+		{"single segment", echoID},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseToken(tc.in)
+			assertNoTokenEcho(t, err, tc.in)
+		})
+	}
+}
+
+// TestValidateTokenErrorDoesNotEchoToken 证明 Validate 包装 ParseToken 的错误时不带出 token 值。
+func TestValidateTokenErrorDoesNotEchoToken(t *testing.T) {
+	ca := testCA(t)
+	bad := echoID + "." + echoSecret[:20]
+	tf := TokenFile{Hub: "192.0.2.10:27443", Token: bad, CACertPEM: string(ca.CertPEM)}
+	assertNoTokenEcho(t, tf.Validate(), bad)
+}
+
+// TestLoadTokenFileErrorDoesNotEchoToken 证明从文件加载时的校验错误同样不带出 token 值。
+func TestLoadTokenFileErrorDoesNotEchoToken(t *testing.T) {
+	ca := testCA(t)
+	bad := echoID + "." + echoSecret[:20]
+	path := filepath.Join(t.TempDir(), "token.yaml")
+	tf := TokenFile{Hub: "192.0.2.10:27443", Token: bad, CACertPEM: string(ca.CertPEM)}
+	if err := tf.Save(path); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	_, err := LoadTokenFile(path)
+	assertNoTokenEcho(t, err, bad)
+}
+
+// TestParseTokenFileErrorDoesNotEchoToken 证明 YAML 语法错误的文案不带出同一文件里的 token 值。
+func TestParseTokenFileErrorDoesNotEchoToken(t *testing.T) {
+	data := []byte("token: " + echoID + "." + echoSecret + "\ncaCert: [unclosed\n")
+	_, err := ParseTokenFile(data)
+	assertNoTokenEcho(t, err, echoID+"."+echoSecret)
+}
+
+// TestParseTokenFileTypeErrorDoesNotEchoScalar 证明 yaml 的类型错误（整个文件是一个裸 token 标量）
+// 不会把标量的前缀带进错误：yaml.v3 会回显前 7 个字符，那已经是 ID 段的一部分。
+func TestParseTokenFileTypeErrorDoesNotEchoScalar(t *testing.T) {
+	in := echoID + "." + echoSecret
+	_, err := ParseTokenFile([]byte(in + "\n"))
+	assertNoTokenEcho(t, err, in)
+	if err != nil && strings.Contains(err.Error(), in[:7]) {
+		t.Errorf("error echoes a prefix of the token: %s", err)
+	}
+}
+
 // mustTokenString 造一枚测试 token 的字符串形态。
 func mustTokenString(t *testing.T) string {
 	t.Helper()
@@ -343,4 +423,49 @@ func mustTokenString(t *testing.T) string {
 		t.Fatalf("NewToken failed: %v", err)
 	}
 	return tok.String()
+}
+
+// 入网凭据文件的第二份 YAML 文档此前会被静默忽略：其中的 caCert 或 token 不生效，却不报错。
+// 末尾单独的 `---` 是空文档，不含内容，必须仍然合法。
+func TestParseTokenFileRejectsSecondDocument(t *testing.T) {
+	ca := testCA(t)
+	good := TokenFile{Hub: "192.0.2.10:27443", Token: mustTokenString(t), CACertPEM: string(ca.CertPEM)}
+	data, err := yaml.Marshal(good)
+	if err != nil {
+		t.Fatalf("failed to build test YAML: %v", err)
+	}
+
+	if _, err := ParseTokenFile(append(append([]byte{}, data...), []byte("---\ncaCert: x\n")...)); err == nil {
+		t.Fatal("a second YAML document must be an error: it would be silently ignored")
+	}
+	if _, err := ParseTokenFile(append(append([]byte{}, data...), []byte("---\n")...)); err != nil {
+		t.Errorf("a trailing separator with nothing after it must still parse: %v", err)
+	}
+}
+
+// 超过 1 MiB 的 token 文件必须拒绝（此前 os.ReadFile 没有上限）；恰好 1 MiB 仍然合法。
+func TestLoadTokenFileSizeLimit(t *testing.T) {
+	ca := testCA(t)
+	data, err := yaml.Marshal(TokenFile{Hub: "192.0.2.10:27443", Token: mustTokenString(t), CACertPEM: string(ca.CertPEM)})
+	if err != nil {
+		t.Fatalf("failed to build test YAML: %v", err)
+	}
+	body := string(data)
+	const limit = 1 << 20
+	padTo := func(n int) string { return body + "#" + strings.Repeat("x", n-len(body)-2) + "\n" }
+	path := filepath.Join(t.TempDir(), "token.yaml")
+
+	writeTestFile(t, path, padTo(limit))
+	if _, err := LoadTokenFile(path); err != nil {
+		t.Fatalf("a token file of exactly the limit must still load: %v", err)
+	}
+
+	writeTestFile(t, path, padTo(limit+1))
+	_, err = LoadTokenFile(path)
+	if err == nil {
+		t.Fatal("a token file larger than 1 MiB must be rejected")
+	}
+	if !strings.Contains(err.Error(), "1048576") {
+		t.Errorf("the error should state the limit in bytes, got: %v", err)
+	}
 }

@@ -14,7 +14,7 @@ import (
 
 // newAgentCmd 是节点侧的常驻进程入口。
 //
-// 为什么它的 PersistentPreRunE 是空的：根命令不再加载任何配置（v0.6.x 那份已删除），
+// 为什么它的 PersistentPreRunE 只校验全局标志（prepare），不加载配置：根命令不再加载任何配置（v0.6.x 那份已删除），
 // 而 agent 读的是**另一份**文件（rolecfg.AgentPath()）。让 agent 先过一遍
 // 执行机那份配置，等于在「agent 能不能起来」这件事上加了一个与它无关的前置条件。
 // 这与 version / status / ca 的处理一致（那些命令同样自己决定读什么）。
@@ -29,7 +29,7 @@ func (a *App) newAgentCmd() *cobra.Command {
 		Long: `Node-side executor: it only dials out to the hub and opens no inbound listener.
 
 Identity and trust anchor: when not yet enrolled, it reads the hub address and CA from the token file (delivered by cloud-init / platform metadata),
-exchanges the one-time token for a formal certificate; after enrollment it uses mTLS, with the trust anchor taken from trustAnchor.caCert in agent.yaml.
+exchanges the long-lived enrollment token for a formal certificate; after enrollment it uses mTLS, with the trust anchor taken from trustAnchor.caCert in agent.yaml.
 If neither is present it refuses to connect — there is no "trust whatever connects" path.
 
 Actions arrive only over one bidirectional ActionChannel stream; the agent executes them serially and records results in local progress before acknowledging.`,

@@ -17,15 +17,15 @@ import (
 
 // tokenPartBytes 是 token 两段各自的随机字节数（16 字节 → 32 位 hex）。
 //
-// 16 字节是"猜不出来"的量级：一次性 enrollment token 的有效窗口很短（首次入网用掉即作废），
+// 16 字节是"猜不出来"的量级：enrollment token 是长期凭据（同一台机器可凭它重复入网，契约 §2.2），
 // 但它在投放期可能落在 cloud-init 日志、平台 metadata 这类半公开的地方，128 位随机
 // 让穷举没有意义；同时 32 位 hex 人也能照抄不抄错。
 const tokenPartBytes = 16
 
-// Token 是一次性 enrollment token：ID 用来定位（日志里可以出现），Secret 是凭据本体。
+// Token 是 enrollment token（长期凭据，契约 §2.2）：ID 用来定位（日志里可以出现），Secret 是凭据本体。
 //
-// 分成两段的来历与 kubeadm bootstrap token 一致：只记 ID 就能在日志/拒绝信息里
-// 指名道姓地说"是哪个 token"，而不必把 Secret 抄进去——Secret 一旦进日志就等于泄漏。
+// 分成两段的来历与 kubeadm bootstrap token 一致：只记 ID 就能在日志里说"是哪个 token"；
+// Secret 不进日志（进了就等于泄漏），错误与拒绝文案也不回显 token 的任何部分。
 type Token struct {
 	ID     string
 	Secret string
@@ -55,7 +55,7 @@ func NewToken() (Token, error) {
 func ParseToken(s string) (Token, error) {
 	parts := strings.Split(s, ".")
 	if len(parts) != 2 {
-		return Token{}, fmt.Errorf("token %q is not in \"<id>.<secret>\" form (split on '.' gives %d part(s), need 2): check whether extra characters were copied, such as a trailing quote or a pasted note", s, len(parts))
+		return Token{}, fmt.Errorf("token is not in \"<id>.<secret>\" form (split on '.' gives %d part(s), need 2): check whether extra characters were copied, such as a trailing quote or a pasted note", len(parts))
 	}
 	id, err := canonicalTokenPart("id", parts[0])
 	if err != nil {
@@ -118,16 +118,49 @@ func ParseTokenFile(data []byte) (TokenFile, error) {
 		if errors.Is(err, io.EOF) {
 			return TokenFile{}, errors.New("token file is empty: it must contain at least the hub, token and caCert fields (check whether cloud-init actually wrote the file to the node)")
 		}
+		var te *yaml.TypeError
+		if errors.As(err, &te) {
+			// yaml 的类型错误会把出错的标量原文（即可能是 token）放进文案，这里逐条去掉值，只保留行号、类型与键名。
+			msgs := make([]string, 0, len(te.Errors))
+			for _, e := range te.Errors {
+				msgs = append(msgs, redactYAMLTypeError(e))
+			}
+			return TokenFile{}, fmt.Errorf("parse token file failed (strict mode: unknown keys and wrong types are rejected): %s", strings.Join(msgs, "; "))
+		}
 		return TokenFile{}, fmt.Errorf("parse token file failed (strict mode: unknown keys and wrong types are rejected): %w", err)
+	}
+	// 只解码第一份会把后面的文档静默丢掉；末尾单独的 `---` 是空文档，允许。错误文案不回显内容（它可能含 token）。
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) && (err != nil || extra != nil) {
+		return TokenFile{}, errors.New("token file must contain exactly one YAML document: content after a `---` separator would be silently ignored")
 	}
 	return tf, nil
 }
+
+// redactYAMLTypeError 去掉 yaml 类型错误里的值："line N: cannot unmarshal !!str `...` into T" → "line N: value has the wrong YAML type into T"。
+// 键名（unknown field）等其它文案原样保留。
+func redactYAMLTypeError(e string) string {
+	i := strings.Index(e, ": cannot unmarshal ")
+	if i < 0 {
+		return e
+	}
+	j := strings.LastIndex(e, " into ")
+	if j < 0 {
+		return e[:i] + ": value has the wrong YAML type"
+	}
+	return e[:i] + ": value has the wrong YAML type" + e[j:]
+}
+
+const maxTokenFileBytes = 1 << 20 // token 文件上限：只有几行，超过 1 MiB 几乎必是误投的文件
 
 // LoadTokenFile 读文件、严格解析并校验内容。
 //
 // 解析与校验一步做完，是因为这个文件的用途只有"拿它入网"：内容不全的文件读出来
 // 也没有别的用处，早一点把错误指到具体字段（而不是等 agent 发起连接时才失败）更好。
 func LoadTokenFile(path string) (TokenFile, error) {
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxTokenFileBytes {
+		return TokenFile{}, fmt.Errorf("token file %s is %d bytes, over the %d-byte limit (a token file is a few lines; this is likely the wrong file)", path, fi.Size(), maxTokenFileBytes)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return TokenFile{}, fmt.Errorf("read token file %s failed: %w (this file is delivered by cloud-init / platform metadata; check the path and this process's read permission)", path, err)
@@ -237,11 +270,14 @@ func randomHex(n int) (string, error) {
 // canonicalTokenPart 校验并规范化 token 的一段。
 func canonicalTokenPart(name, part string) (string, error) {
 	if len(part) != tokenPartBytes*2 {
-		return "", fmt.Errorf("the %s segment %q of the token is %d characters, but must be %d hex characters: most likely truncated or extra characters were copied", name, part, len(part), tokenPartBytes*2)
+		return "", fmt.Errorf("the %s segment of the token is %d characters, but must be %d hex characters: most likely truncated or extra characters were copied", name, len(part), tokenPartBytes*2)
 	}
-	decoded, err := hex.DecodeString(part)
-	if err != nil {
-		return "", fmt.Errorf("the %s segment %q of the token is not hexadecimal: %w (only 0-9 a-f are allowed)", name, part, err)
+	// 逐字节检查字符集并报告位置：不用 hex 库的错误，它会把出错的那个字节原样放进文案。
+	for i := 0; i < len(part); i++ {
+		c := part[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return "", fmt.Errorf("the %s segment of the token has an invalid character at byte position %d: only 0-9 and a-f (case-insensitive) are allowed", name, i+1)
+		}
 	}
-	return hex.EncodeToString(decoded), nil
+	return strings.ToLower(part), nil
 }

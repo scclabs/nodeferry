@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/identity"
 )
 
 // 本文件是"受理之后"的那一半：批次锁、批次驱动、以及 hub 进程的完整启动顺序。
@@ -225,6 +227,8 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 			if problems := s.ciliumCheck(ctx, b.spec.ToCluster, n.Name); len(problems) > 0 {
 				res.State = contract.StateFailed
 				res.Reason = "acceptance did not pass: " + strings.Join(problems, "; ")
+				// 节点侧已 succeeded、由 hub 改判失败：原因只进批次报告不够，必须也进 hub 日志。
+				s.log.Warn("acceptance failed on the target-cluster Cilium IPAM check", "batchId", b.spec.ID, "node", n.Name, "reason", res.Reason)
 			}
 		}
 		release()
@@ -452,11 +456,17 @@ func (s *Server) Run(ctx context.Context) error {
 
 	// 调度循环与两个服务同生命周期（生产入口是这里，不是 ServeListener）。
 	// 启动失败直接收掉两个监听并返回：半个 hub 比没有 hub 更糟（见上面的注释）。
-	if _, err := s.startSchedule(ctx); err != nil {
+	schedDone, err := s.startSchedule(ctx)
+	if err != nil {
 		cancel()
 		s.shutdown(srv, submitSrv)
 		return fmt.Errorf("schedule: %w", err)
 	}
+	// 收尾顺序：服务先停（shutdown），再取消并等待调度循环退出；defer 保证任一返回路径都执行。
+	defer s.stopSchedule(cancel, schedDone)
+	// 证书有效期：启动查一次，之后每日重查；Run 返回前等它退出。
+	expiryCtx, cancelExpiry := context.WithCancel(ctx)
+	defer s.stopExpiryWatch(cancelExpiry, s.startExpiryWatch(expiryCtx))
 
 	select {
 	case <-ctx.Done():
@@ -511,6 +521,65 @@ func (s *Server) shutdown(servers ...*grpc.Server) {
 			srv.Stop()
 		}
 		<-done
+	}
+}
+
+// expiryCheckInterval 是证书重查间隔；生产 24 小时，包内变量只为让测试缩短它，不是配置项。
+var expiryCheckInterval = 24 * time.Hour
+
+// checkCertExpiry 写出 CA（New 时已解析）与服务端证书的到期预警。服务端证书每次重读文件（只读证书，不碰私钥）；
+// 读不到要单独报，否则"没有预警"会被误读成"证书没问题"。
+func (s *Server) checkCertExpiry(now time.Time) {
+	certs := []identity.NamedCert{{Role: "ca", Path: s.cfg.PKI.CACert, Cert: s.ca.Cert}}
+	raw, err := os.ReadFile(s.cfg.PKI.ServerCert)
+	var leaf *x509.Certificate
+	if err == nil {
+		leaf, err = identity.ParseCertPEM(raw)
+	}
+	if err != nil {
+		s.log.Warn("cannot check the server certificate expiry", "path", s.cfg.PKI.ServerCert, "err", err)
+	} else {
+		certs = append(certs, identity.NamedCert{Role: "server", Path: s.cfg.PKI.ServerCert, Cert: leaf})
+	}
+	for _, w := range identity.ExpiryWarnings(now, certs) {
+		kv := []any{"certificate", w.Role, "path", w.Path, "notAfter", w.NotAfter.UTC().Format(time.RFC3339),
+			"remainingDays", int(w.Remaining / (24 * time.Hour))}
+		if w.Expired {
+			s.log.Error("certificate has expired", kv...)
+		} else {
+			s.log.Warn("certificate expires soon", kv...)
+		}
+	}
+}
+
+// startExpiryWatch 启动时查一次，之后每 expiryCheckInterval 重查，直到 ctx 取消；
+// 返回的 done 在循环退出后关闭。
+func (s *Server) startExpiryWatch(ctx context.Context) <-chan struct{} {
+	s.checkCertExpiry(time.Now())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(expiryCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				s.checkCertExpiry(time.Now())
+			}
+		}
+	}()
+	return done
+}
+
+// stopExpiryWatch 取消并有界等待重查循环退出（同 stopSchedule）。
+func (s *Server) stopExpiryWatch(cancel context.CancelFunc, done <-chan struct{}) {
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(gracefulStopTimeout):
+		s.log.Warn("certificate expiry watch did not exit within the shutdown timeout; returning anyway")
 	}
 }
 

@@ -157,6 +157,43 @@ func SCPArgv(local, target string, o SSHOptions) []string {
 	return append(argv, "--", local, target)
 }
 
+// shellQuote 把 s 变成一个 POSIX sh 的单词，供拼进远端命令字符串。
+//
+// ssh 不替我们转义：它把远端 argv 用空格拼起来，远端 shell 再去解释。安全字符集
+// [A-Za-z0-9_@%+=:,./-] 原样返回（对它们恒等，所以既有的 argv 不变）；其余整体放进单引号，
+// 串内的单引号按函数体内的注释转义。空串返回 ”，否则它会从 argv 里消失。
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	for i := 0; i < len(s); i++ {
+		if !isShellSafeByte(s[i]) {
+			// 串内的单引号写成 '\''：闭合、写一个转义的单引号、再打开，三段拼接。
+			// （注意：文档注释里的 '' 会被 gofmt 改成排版引号，所以示例放在这里。）
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+	}
+	return s
+}
+
+// validScpRemotePath 判断 scp 的远端路径是否全部落在安全字符集内（与 isShellSafeByte 同一集合）。
+func validScpRemotePath(p string) bool {
+	for i := 0; i < len(p); i++ {
+		if !isShellSafeByte(p[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isShellSafeByte(c byte) bool {
+	switch {
+	case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		return true
+	}
+	return strings.IndexByte("_@%+=:,./-", c) >= 0
+}
+
 // remoteArg 拼一个 scp 目标：`user@host:path`。
 func remoteArg(host, path string, o SSHOptions) string {
 	return o.user() + "@" + strings.TrimSpace(host) + ":" + path
@@ -232,9 +269,15 @@ func (s *SSHSession) run(ctx context.Context, argv []string, stdin []byte) (stri
 //
 // 不用 `-p`：那会连源文件的模式一起带过去，而推上去的东西里有一份是入网凭据——
 // 凭据走 stdin 给二进制（见 NodeSession），不落节点磁盘，因此这里只推二进制。
+//
+// remote 只能含安全字符集：scp 目标是 `user@host:path` 整体，不能像远端命令那样加引号，
+// 所以这里拒绝，而不是转义。
 func (s *SSHSession) Push(ctx context.Context, local, remote string) error {
 	if err := s.SSHOptions.Validate(s.Host); err != nil {
 		return err
+	}
+	if !validScpRemotePath(remote) {
+		return fmt.Errorf("remote path %q has characters outside the safe set (letters, digits, and _@%%+=:,./-): refusing to push", remote)
 	}
 	argv := SCPArgv(local, remoteArg(s.Host, remote, s.SSHOptions), s.SSHOptions)
 	// 推送成功的输出是进度条（`\r` 刷新的那一行），不进错误、也不进报告（见下）。

@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -214,8 +216,8 @@ func TestActionReplayIsIdempotent(t *testing.T) {
 
 // TestReportStateCarriesPendingActions 验证重连后的 ReportState 上报的是"本地还没做完的动作"。
 //
-// 用一条 pending 记录预置账本：会话一建立就应当上报它；终态记录不该出现在上报里
-// （那条由 Lookup 幂等回放，见 journal_test.go）。
+// 用一条 pending 记录预置账本：会话一建立就应当上报它；成功的 reset 是终态且不是 cutover，
+// 不该出现在上报里（补报只带非终态与最近成功的 cutover，见 TestReportStateCarriesLatestSucceededCutover）。
 func TestReportStateCarriesPendingActions(t *testing.T) {
 	const pendingID = "join-half-done"
 
@@ -368,6 +370,187 @@ func TestIdentityRedeclaredOnlyAfterIdentityChangingActions(t *testing.T) {
 	if report.GetIdentity().GetCollectedAtUnix() == 0 {
 		// 采集时刻是 hub 侧"旧摘要不许盖新摘要"的唯一依据（见 sessions.updateIdentity）。
 		t.Fatal("the declaration must carry the collection time: the hub relies on it for monotonic merging, and without it the data is garbage in, garbage out")
+	}
+}
+
+// recordSucceeded 预置一条已经成功落地的动作记录（模拟断连前已经完成的动作）。
+func recordSucceeded(t *testing.T, ag *Agent, id string, a contract.Action, result any, at time.Time) {
+	t.Helper()
+	payload, err := contract.EncodeResult(a, result)
+	if err != nil {
+		t.Fatalf("failed to encode result of %s: %v", id, err)
+	}
+	if err := ag.Journal().Record(context.Background(), contract.NewActionState(id, a, at).Succeeded(payload, at)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReportStateCarriesLatestSucceededCutover 验证断连补报会带上最近成功的 cutover：
+// hub 靠它识别断连期间已完成的搬迁，从而补删孤儿源 Node（F-4）。reset 这类其它终态不报。
+func TestReportStateCarriesLatestSucceededCutover(t *testing.T) {
+	const cutoverID = "cutover-done"
+	wantCutover := contract.CutoverResult{OldIdentityRemoved: true, ProxyRepointed: true}
+
+	env := newTestEnv(t, nil)
+	env.trustHubCA(t)
+	env.writeEnrolledCert(t, 0)
+	ag, err := New(env.defaults())
+	if err != nil {
+		t.Fatalf("failed to construct agent: %v", err)
+	}
+	now := time.Unix(1_700_000_000, 0)
+	recordSucceeded(t, ag, cutoverID, contract.ActionCutover, wantCutover, now)
+	recordSucceeded(t, ag, "reset-done", contract.ActionReset, contract.ResetResult{Removed: []string{"/etc/nodeferry"}}, now.Add(time.Second))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+	env.hub.waitStream(t)
+	cancel()
+	_ = waitRun(t, done)
+
+	states := env.hub.reportedStates()
+	if len(states) != 1 {
+		t.Fatalf("should report exactly the succeeded cutover (reset is terminal and not a cutover), reported %d", len(states))
+	}
+	if states[0].GetActionId() != cutoverID || states[0].GetAction() != wireActionFor(t, contract.ActionCutover) {
+		t.Fatalf("should report %s/cutover, got %s/%s", cutoverID, states[0].GetActionId(), states[0].GetAction())
+	}
+	if states[0].GetState() != string(contract.StateSucceeded) {
+		t.Fatalf("reported state should be succeeded, got %s", states[0].GetState())
+	}
+	decoded, err := contract.DecodeStates(states)
+	if err != nil {
+		t.Fatalf("failed to decode the reported progress: %v", err)
+	}
+	gotResult, err := contract.DecodeResult(contract.ActionCutover, decoded[0].Result)
+	if err != nil {
+		t.Fatalf("failed to decode the reported cutover result: %v", err)
+	}
+	if gotResult.(contract.CutoverResult) != wantCutover {
+		t.Fatalf("reported cutover result = %+v, want %+v: must be the actual local record", gotResult, wantCutover)
+	}
+}
+
+// TestReportStateSkippedWhenOnlyOtherTerminal 验证：只有成功的 reset 与失败的 cutover 时不发 ReportState。
+// 失败的 cutover 不补报：hub 的验收可能否决 agent 侧的结论，补报会覆盖 hub 的判断。
+func TestReportStateSkippedWhenOnlyOtherTerminal(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.trustHubCA(t)
+	env.writeEnrolledCert(t, 0)
+	ag, err := New(env.defaults())
+	if err != nil {
+		t.Fatalf("failed to construct agent: %v", err)
+	}
+	now := time.Unix(1_700_000_000, 0)
+	recordSucceeded(t, ag, "reset-done", contract.ActionReset, contract.ResetResult{}, now)
+	if err := ag.Journal().Record(context.Background(),
+		contract.NewActionState("cutover-failed", contract.ActionCutover, now).Failed("boom", now)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+	env.hub.waitStream(t)
+	cancel()
+	_ = waitRun(t, done)
+
+	if states := env.hub.reportedStates(); len(states) != 0 {
+		t.Fatalf("nothing reportable (only a succeeded reset and a failed cutover), but reported %d", len(states))
+	}
+}
+
+// TestReportStateBoundedByCutoverCap 验证补报的 cutover 有上限，且取的是更新时间最近的那几条。
+// 上限只为有界：断连窗口内的搬迁数量远小于 ReportCutoverCap 之外的历史，取最近的已足够。
+func TestReportStateBoundedByCutoverCap(t *testing.T) {
+	const total = 40
+	limit := contract.ReportCutoverCap
+	if total <= limit {
+		t.Fatalf("test precondition: total (%d) must exceed the cap (%d)", total, limit)
+	}
+
+	env := newTestEnv(t, nil)
+	env.trustHubCA(t)
+	env.writeEnrolledCert(t, 0)
+	ag, err := New(env.defaults())
+	if err != nil {
+		t.Fatalf("failed to construct agent: %v", err)
+	}
+	base := time.Unix(1_700_000_000, 0)
+	for i := 0; i < total; i++ {
+		recordSucceeded(t, ag, fmt.Sprintf("cutover-%02d", i), contract.ActionCutover,
+			contract.CutoverResult{OldIdentityRemoved: true}, base.Add(time.Duration(i)*time.Second))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+	env.hub.waitStream(t)
+	cancel()
+	_ = waitRun(t, done)
+
+	states := env.hub.reportedStates()
+	if len(states) > limit {
+		t.Fatalf("reported %d cutovers, must not exceed ReportCutoverCap=%d", len(states), limit)
+	}
+	if len(states) != limit {
+		t.Fatalf("%d succeeded cutovers exist, should report the newest %d, reported %d", total, limit, len(states))
+	}
+	want := make(map[string]bool, limit)
+	for i := total - limit; i < total; i++ {
+		want[fmt.Sprintf("cutover-%02d", i)] = true
+	}
+	for _, s := range states {
+		if !want[s.GetActionId()] {
+			t.Fatalf("reported %s, which is not among the %d most recent cutovers", s.GetActionId(), limit)
+		}
+	}
+}
+
+// TestReportStateOnlyAfterHelloOnReconnect 验证补报的时机（契约 §3.5）：
+// 每次（重）连恰好补报一次，且顺序是 Hello → ReportState → 动作流。
+// 补报若被挪到 Hello 之前或动作流之后，hub 会在身份未知时收到进度，hub 的归属核对就失去依据。
+func TestReportStateOnlyAfterHelloOnReconnect(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.trustHubCA(t)
+	env.writeEnrolledCert(t, 0)
+	ag, err := New(env.defaults())
+	if err != nil {
+		t.Fatalf("failed to construct agent: %v", err)
+	}
+	now := time.Unix(1_700_000_000, 0)
+	recordSucceeded(t, ag, "cutover-done", contract.ActionCutover, contract.CutoverResult{ProxyRepointed: true}, now)
+	if err := ag.Journal().Record(context.Background(),
+		contract.NewActionState("join-half-done", contract.ActionJoin, now).Running(now)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+	env.hub.waitStream(t)
+
+	env.hub.dropStream(t) // 掉断动作流：触发重连
+	waitFor(t, 10*time.Second, "second session to finish Hello and ReportState", func() bool {
+		hellos, _, _, _, reports := env.hub.counters()
+		return hellos >= 2 && reports >= 2
+	})
+	env.hub.waitStream(t)
+	cancel()
+	_ = waitRun(t, done)
+
+	if _, _, _, _, reports := env.hub.counters(); reports != 2 {
+		t.Fatalf("two sessions should produce exactly two ReportState calls, got %d", reports)
+	}
+	got := env.hub.sessionOrderLog()
+	want := []string{"hello", "report", "stream", "hello", "report", "stream"}
+	if len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
+		t.Fatalf("per-session order should be hello -> report -> stream, got %v", got)
 	}
 }
 

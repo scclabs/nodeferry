@@ -285,26 +285,14 @@ func HubInit(ctx context.Context, opts HubOptions) (*HubResult, error) {
 // 逐个 chmod（而不是只 MkdirAll）的理由：目录可能是上一版脚本建的（或人手建的），
 // 权限是身份契约的一部分——pki 与 enroll-tokens 里是私钥与入网令牌，必须是 0700。
 func ensureLayout(root string) error {
-	dirs := []struct {
-		path string
-		mode fs.FileMode
-	}{
+	return ensureDirs([]dirSpec{
 		{root, 0o700},
 		{filepath.Join(root, "bin"), 0o755},
 		{filepath.Join(root, "pki"), 0o700},
 		{filepath.Join(root, "kubeconfig"), 0o700},
 		{filepath.Join(root, "enroll-tokens"), 0o700},
 		{filepath.Join(root, "logs"), 0o700},
-	}
-	for _, d := range dirs {
-		if err := os.MkdirAll(d.path, d.mode); err != nil {
-			return fmt.Errorf("create directory %s: %w", d.path, err)
-		}
-		if err := os.Chmod(d.path, d.mode); err != nil {
-			return fmt.Errorf("set directory mode %s → %o: %w", d.path, d.mode, err)
-		}
-	}
-	return nil
+	})
 }
 
 // resolveListen 决定这次要写进配置的 listen.address：**首次必须由 `--listen` 给出，重跑沿用配置里的值**。

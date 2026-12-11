@@ -136,6 +136,9 @@ func batchIDOfActionID(actionID string) (string, bool) {
 //
 // 判据只认 cutover 成功：cutover 一旦成功，节点已经越过不可逆点，源集群登记只剩墓碑。
 // 重复补报是幂等的（Node 已不存在时 prune 直接返回）。
+//
+// 护栏：补报的是**历史**上的 cutover，机器可能已经搬回过源集群。补删前先核对它**现在**的归属
+// （见 orphanPruneAllowed），避免误删搬回源集群的现役 Node；拿不准就不删。正常路径（run.go cutover 成功后立即补删）不经过这里。
 func (s *Server) pruneOrphansAfterReconcile(ctx context.Context, machineID string, states []contract.ActionState) {
 	for _, st := range states {
 		if st.Action != contract.ActionCutover || st.State != contract.StateSucceeded {
@@ -153,6 +156,35 @@ func (s *Server) pruneOrphansAfterReconcile(ctx context.Context, machineID strin
 		if !ok {
 			continue
 		}
+		if m, ok := s.orphanPruneAllowed(machineID, b.spec.FromCluster); !ok {
+			s.log.Warn("stale source registration kept after late cutover report: machine's current membership does not show it has left the source cluster (fail-closed)",
+				"batchId", b.spec.ID, "machineId", machineID, "cluster", b.spec.FromCluster, "node", n.Name,
+				"membership", string(m.State), "currentCluster", m.Cluster)
+			continue
+		}
 		s.pruneSourceNodeAfterCutover(ctx, b, n)
+	}
+}
+
+// orphanPruneAllowed 判断补报后能否补删源集群的旧登记，返回当前归属（供日志）与是否放行。
+//
+// 放行只在机器**明确不在源集群**时：unassigned，或 assigned / incomplete / migrating 且归属
+// 不是源集群。拒绝：无在线会话、unknown（没有身份摘要）、unconfirmed（CA 不在注册表）——
+// 这两种状态的 Cluster 为空，因此不能靠"Cluster≠源"放行，必须显式排除；归属就是源集群的一律拒绝。
+func (s *Server) orphanPruneAllowed(machineID, fromCluster string) (contract.Membership, bool) {
+	id, online := s.sessions.onlineIdentity(machineID)
+	if !online {
+		return contract.Membership{State: contract.MembershipUnknown, Reason: "no online session"}, false
+	}
+	m := contract.DeriveMembership(id, s.reg)
+	switch m.State {
+	case contract.MembershipUnassigned:
+		return m, true
+	case contract.MembershipAssigned, contract.MembershipIncomplete:
+		return m, m.Cluster != "" && m.Cluster != fromCluster
+	case contract.MembershipMigrating:
+		return m, m.Cluster != fromCluster
+	default: // unknown、unconfirmed：拿不准，不删
+		return m, false
 	}
 }

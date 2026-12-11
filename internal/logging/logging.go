@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 )
 
 // esc 是 ANSI 转义序列的起始字节（ESC，0x1b）。
@@ -209,13 +210,23 @@ func needsQuoting(s string) bool {
 	return false
 }
 
-// escapeMsg 剥掉消息里的控制码，并把换行转义成 `\n`/`\r`——一条记录占一行是日志的基本前提。
+// escapeMsg 剥掉消息里的 ANSI 序列，其余控制字符（含 DEL、C1、U+2028/U+2029）用 strconv 的
+// 可见转义（与属性值同一套规则：`\t`、`\n`、`\x00`、`\u2028`…）。一条记录占一行是日志的基本前提；
+// 不转义的控制字符会在终端里生效，或被日志解析器当成分隔符（日志注入）。
 //
 // 引号刻意**不**转义：那正是这个 text 格式存在的理由（见 textHandler 的注释）。
 func escapeMsg(s string) string {
 	s = StripANSI(s)
-	if !strings.ContainsAny(s, "\n\r") {
-		return s
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == '\u2028' || r == '\u2029' {
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1]) // 去掉 strconv 给的单引号
+		} else {
+			b.WriteString(s[i : i+size]) // 原字节照抄（含非法 UTF-8）
+		}
+		i += size
 	}
-	return strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(s)
+	return b.String()
 }

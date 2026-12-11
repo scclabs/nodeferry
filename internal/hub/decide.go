@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -176,7 +177,7 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 	d.drop = dropForDecision(loc, actions)
 	// 四、业务负载。只有这一拍会把节点从源集群拿走（cutover 未被裁掉）时才判：
 	// 删除源 Node 对象后，节点上的 Pod 会随之失去节点，而工具不做 drain。
-	if loc.Path == contract.PathSource && containsAction(actions, contract.ActionCutover) {
+	if loc.Path == contract.PathSource && slices.Contains(actions, contract.ActionCutover) {
 		if _, cut := d.dropped(contract.ActionCutover); !cut {
 			stop, busy := s.workloadStop(ctx, b, n, contract.ActionCutover)
 			d.Workloads = busy
@@ -186,16 +187,6 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 		}
 	}
 	return d, nil
-}
-
-// containsAction 报告动作序列里是否有某个动作。
-func containsAction(actions []contract.Action, want contract.Action) bool {
-	for _, a := range actions {
-		if a == want {
-			return true
-		}
-	}
-	return false
 }
 
 // workloadStop 判源节点上有没有会被搬走的业务负载。

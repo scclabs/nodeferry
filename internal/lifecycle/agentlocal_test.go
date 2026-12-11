@@ -425,3 +425,73 @@ func mustRead(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+// writeFileIfChanged 是凭据落盘的唯一入口，这里锁住它的三条行为。
+
+func TestWriteFileIfChangedDoesNotFollowPlantedTempSymlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "enroll.yaml")
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("VICTIM"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 预置固定临时名上的符号链接：修复前 WriteFile 的 O_TRUNC 会写穿它。
+	if err := os.Symlink(victim, path+".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := writeFileIfChanged(path, []byte("deadbeef"), 0o600); err != nil || !changed {
+		t.Fatalf("writeFileIfChanged = (%v, %v), want (true, nil)", changed, err)
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "VICTIM" {
+		t.Errorf("victim was written through the planted symlink: %q", got)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || mustRead(t, path) != "deadbeef" {
+		t.Errorf("credential must be a regular 0600 file with the new content, mode %v", info.Mode())
+	}
+}
+
+func TestWriteFileIfChangedUnchangedContentDoesNotRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "enroll.yaml")
+	if _, err := writeFileIfChanged(path, []byte("deadbeef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := writeFileIfChanged(path, []byte("deadbeef"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed || !os.SameFile(before, after) {
+		t.Errorf("identical content and mode must not be rewritten: changed=%v", changed)
+	}
+}
+
+func TestWriteFileIfChangedFixesLoosePermissions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "enroll.yaml")
+	if err := os.WriteFile(path, []byte("deadbeef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := writeFileIfChanged(path, []byte("deadbeef"), 0o600); err != nil || !changed {
+		t.Fatalf("a permission fix should report changed=true: (%v, %v)", changed, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 || mustRead(t, path) != "deadbeef" {
+		t.Errorf("loose 0644 must be tightened to 0600 with content unchanged, got %o", info.Mode().Perm())
+	}
+}

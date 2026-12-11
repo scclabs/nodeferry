@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -36,15 +37,27 @@ type fakeNode struct {
 	// installErr 非空时安装那一步失败（模拟节点上执行失败）。
 	installErr error
 
+	// workDir 是 mktemp -d 在节点上返回的私有目录（真机上由远端决定，这里由测试指定）。
+	workDir string
+
+	// onPush 在推送记账之后调用（测试用它模拟"推送之后调用方的 ctx 被取消"）。
+	onPush   func()
 	mu       sync.Mutex
 	commands [][]string
 	pushed   []string
 	stdins   [][]byte
+	// events 按发生顺序记下命令（"cmd …"）与推送（"push <remote>"），用来断言先后关系。
+	events []string
 }
 
-func (n *fakeNode) Run(_ context.Context, argv []string) (string, error) {
+func (n *fakeNode) Run(ctx context.Context, argv []string) (string, error) {
+	// 与 exec.CommandContext 一致：ctx 已取消时命令不会启动，既不执行也不记账。
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	n.mu.Lock()
 	n.commands = append(n.commands, append([]string(nil), argv...))
+	n.events = append(n.events, strings.Join(argv, " "))
 	n.mu.Unlock()
 	if n.unreachable != nil {
 		return "", n.unreachable
@@ -53,6 +66,8 @@ func (n *fakeNode) Run(_ context.Context, argv []string) (string, error) {
 		return "", errors.New("empty command")
 	}
 	switch {
+	case argv[0] == "mktemp":
+		return n.workDir + "\n", nil
 	case argv[0] == "sha256sum":
 		return n.sha + "  " + argv[1], nil
 	case argv[0] == "rm" || argv[0] == "chmod":
@@ -64,8 +79,12 @@ func (n *fakeNode) Run(_ context.Context, argv []string) (string, error) {
 }
 
 func (n *fakeNode) RunStdin(ctx context.Context, argv []string, stdin []byte) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	n.mu.Lock()
 	n.commands = append(n.commands, append([]string(nil), argv...))
+	n.events = append(n.events, strings.Join(argv, " "))
 	n.stdins = append(n.stdins, append([]byte(nil), stdin...))
 	n.mu.Unlock()
 	if n.installErr != nil {
@@ -80,8 +99,27 @@ func (n *fakeNode) RunStdin(ctx context.Context, argv []string, stdin []byte) (s
 func (n *fakeNode) Push(_ context.Context, local, remote string) error {
 	n.mu.Lock()
 	n.pushed = append(n.pushed, local+"→"+remote)
+	n.events = append(n.events, "push "+remote)
 	n.mu.Unlock()
+	if n.onPush != nil {
+		n.onPush()
+	}
 	return n.unreachable
+}
+
+// eventLog 返回按发生顺序记下的全部动作的副本。
+func (n *fakeNode) eventLog() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]string(nil), n.events...)
+}
+
+// lastOf 返回最后一个事件（空则返回空串，让断言报错而不是 panic）。
+func lastOf(ev []string) string {
+	if len(ev) == 0 {
+		return ""
+	}
+	return ev[len(ev)-1]
 }
 
 func (n *fakeNode) ran(prefix ...string) bool {
@@ -175,10 +213,11 @@ func newInstallFixture(t *testing.T, hosts ...string) *installFixture {
 		// 每台一个不同的 machine-id：现实里正是它区分机器，共用一份会让"按 machine-id 登记"这件事看起来比实际简单。
 		id := machineIDFor(i)
 		f.nodes = append(f.nodes, &fakeNode{
-			host:  h,
-			sha:   fp,
-			probe: Probe{MachineID: id, Installed: false, Enrolled: false, Unit: UnitAbsent},
-			after: Probe{MachineID: id, Installed: true, Enrolled: true, Unit: UnitActive, Changed: boolPtr(true)},
+			host:    h,
+			workDir: fmt.Sprintf("/tmp/nodeferry-install.fake%02d", i),
+			sha:     fp,
+			probe:   Probe{MachineID: id, Installed: false, Enrolled: false, Unit: UnitAbsent},
+			after:   Probe{MachineID: id, Installed: true, Enrolled: true, Unit: UnitActive, Changed: boolPtr(true)},
 		})
 		f.target = append(f.target, h)
 	}
@@ -235,8 +274,8 @@ func TestAgentInstallBatchRegistersOnceAndRestartsOnce(t *testing.T) {
 	if len(stdins) != 1 || string(stdins[0]) != string(f.hub.token) {
 		t.Errorf("the credential must be passed to the on-node binary via stdin (no plaintext left in /tmp)：%q", stdins)
 	}
-	if !node.ran("rm", "-f") {
-		t.Error("the temporary binary left in node /tmp should be removed")
+	if !node.ran("rm", "-rf", node.workDir) {
+		t.Error("the private temporary directory left on the node should be removed (rm -rf <mktemp dir>)")
 	}
 }
 
@@ -418,5 +457,105 @@ func TestAgentInstallRejectsDangerousHostBeforeAnySSH(t *testing.T) {
 	defer n.mu.Unlock()
 	if len(n.pushed) != 0 || len(n.commands) != 0 {
 		t.Error("rejection must happen before any SSH action")
+	}
+}
+
+// eventIndex 返回第一个以 prefix 开头的事件下标（没有则 -1）。
+func eventIndex(events []string, prefix string) int {
+	for i, e := range events {
+		if strings.HasPrefix(e, prefix) {
+			return i
+		}
+	}
+	return -1
+}
+
+// TestAgentInstallCleansRemoteDirWhenCallerCancelsAfterPush 钉住：推送之后调用方的 ctx 被取消（Ctrl-C、上层超时），
+// 节点上装有二进制的私有目录仍必须被删。清理若沿用调用方的 ctx，rm -rf 就根本不会执行。
+func TestAgentInstallCleansRemoteDirWhenCallerCancelsAfterPush(t *testing.T) {
+	f := newInstallFixture(t, "cn-1")
+	node := f.nodes[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node.onPush = cancel
+	res, err := AgentInstall(ctx, f.opts())
+	if err != nil {
+		t.Fatalf("a per-node failure should be recorded in the result: %v", err)
+	}
+	if res.Nodes[0].Err == nil {
+		t.Fatal("the probe runs after cancel and must fail")
+	}
+	if !node.ran("rm", "-rf", node.workDir) {
+		t.Errorf("the private directory must still be removed after the caller cancelled：events %q", node.eventLog())
+	}
+}
+
+// TestAgentInstallStagesInPrivateMktempDir 钉住临时文件形态（R2-F4）：先 mktemp -d（路径由远端返回），
+// 二进制推进该目录，sha256 先于执行，结束后 rm -rf 该目录，路径里没有纳秒式可预测时间戳。
+func TestAgentInstallStagesInPrivateMktempDir(t *testing.T) {
+	f := newInstallFixture(t, "cn-1")
+	node := f.nodes[0]
+	if _, err := AgentInstall(context.Background(), f.opts()); err != nil {
+		t.Fatalf("install failed: %v", err)
+	}
+	ev := node.eventLog()
+	if len(ev) == 0 || ev[0] != "mktemp -d /tmp/nodeferry-install.XXXXXX" {
+		t.Fatalf("the first remote action must be mktemp -d under /tmp/nodeferry-install.XXXXXX, got %q", ev)
+	}
+	push := eventIndex(ev, "push ")
+	if push < 0 || !strings.HasPrefix(strings.TrimPrefix(ev[push], "push "), node.workDir+"/") {
+		t.Fatalf("the binary must be pushed inside the mktemp directory %s：%q", node.workDir, ev)
+	}
+	sha, run := eventIndex(ev, "sha256sum "), eventIndex(ev, node.workDir+"/nodeferry agent ")
+	if sha <= push || run <= sha {
+		t.Errorf("order must be push -> sha256 verify -> run, got push=%d sha=%d run=%d：%q", push, sha, run, ev)
+	}
+	if lastOf(ev) != "rm -rf "+node.workDir {
+		t.Errorf("the directory must be removed at the end, last event %q", lastOf(ev))
+	}
+	if regexp.MustCompile(`\d{10,}`).MatchString(node.workDir) || strings.Contains(node.workDir, "nodeferry-install-") {
+		t.Errorf("the path must not be a predictable timestamp path: %q", node.workDir)
+	}
+}
+
+// 每条出口都删目录：sha 校验失败（不执行）与 hub 重启失败（提前返回）。
+func TestAgentInstallCleansPrivateDirOnEveryExit(t *testing.T) {
+	cases := map[string]func(f *installFixture){
+		"sha mismatch":        func(f *installFixture) { f.nodes[0].sha = strings.Repeat("a", 64) },
+		"hub restart failure": func(f *installFixture) { f.hub.restartErr = errors.New("restart failed") },
+	}
+	for name, setup := range cases {
+		f := newInstallFixture(t, "cn-1", "cn-2")
+		setup(f)
+		if _, err := AgentInstall(context.Background(), f.opts()); err != nil {
+			t.Fatalf("%s: install failed: %v", name, err)
+		}
+		for _, node := range f.nodes {
+			ev := node.eventLog()
+			if lastOf(ev) != "rm -rf "+node.workDir {
+				t.Errorf("%s: %s must remove its private directory on this exit, events %q", name, node.host, ev)
+			}
+			if node.sha != f.fp && eventIndex(ev, node.workDir+"/nodeferry agent ") >= 0 {
+				t.Errorf("a binary that fails sha256 must not run：%q", ev)
+			}
+		}
+	}
+}
+
+// mktemp 的回答不是 /tmp/nodeferry-install.<随机>：拒绝，且不推送、不删除任何路径。
+func TestAgentInstallRefusesUnexpectedMktempPath(t *testing.T) {
+	for _, bad := range []string{"/root/nodeferry-install.abc", "/tmp/nodeferry-install.a b", "/tmp/nodeferry-install.abc/../../etc"} {
+		f := newInstallFixture(t, "cn-1")
+		f.nodes[0].workDir = bad
+		res, err := AgentInstall(context.Background(), f.opts())
+		if err != nil {
+			t.Fatalf("%q: a bad mktemp answer should be recorded per node: %v", bad, err)
+		}
+		if res.Nodes[0].Err == nil {
+			t.Errorf("%q: must be refused", bad)
+		}
+		if ev := f.nodes[0].eventLog(); eventIndex(ev, "push ") >= 0 || eventIndex(ev, "rm ") >= 0 {
+			t.Errorf("%q: nothing may be pushed or removed at an unvalidated path：%q", bad, ev)
+		}
 	}
 }

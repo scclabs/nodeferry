@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
-	"strings"
 )
 
 const (
@@ -182,6 +181,3 @@ func TailFile(path string, lines int) []string {
 	}
 	return []string{"tail", "-n", strconv.Itoa(lines), path}
 }
-
-// UnitNameFromPath 从单元文件路径取单元名（安装后的回显与排障提示里用）。
-func UnitNameFromPath(path string) string { return strings.TrimSpace(filepath.Base(path)) }

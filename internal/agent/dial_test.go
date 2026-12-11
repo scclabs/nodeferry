@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
+	nodehub "github.com/scclabs/nodeferry/internal/hub"
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
@@ -446,4 +447,21 @@ func verifiedIDOf(ctx context.Context) string {
 		return ""
 	}
 	return id
+}
+
+// TestClientKeepaliveRespectsServerPolicy 断言客户端探活参数与服务端策略相容。
+//
+// 只改其中一边就会在这里变红：客户端 Time 低于服务端 EnforcementPolicy.MinTime 时，
+// 服务端以 too_many_pings 断开连接，节点会反复断连。这里留 5s 余量，避免将来微调时踩线。
+// 运行时的相容性由 hub 侧的 TestKeepaliveAllowsIdleChannel 验证。
+func TestClientKeepaliveRespectsServerPolicy(t *testing.T) {
+	margin := 5 * time.Second
+	if clientKeepaliveTime < nodehub.AgentKeepaliveMinTime+margin {
+		t.Fatalf("client keepalive Time %s must be at least %s (server MinTime %s + %s margin): "+
+			"below the server's MinTime the server closes the connection with too_many_pings",
+			clientKeepaliveTime, nodehub.AgentKeepaliveMinTime+margin, nodehub.AgentKeepaliveMinTime, margin)
+	}
+	if clientKeepaliveTimeout <= 0 {
+		t.Fatalf("client keepalive Timeout must be positive, got %s", clientKeepaliveTimeout)
+	}
 }

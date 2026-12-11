@@ -111,6 +111,20 @@ func (s *sessions) updateIdentity(machineID string, id nodefacts.Identity) bool 
 	return true
 }
 
+// onlineIdentity 取这台机器**在线**会话里的身份摘要；没有会话或心跳已过期时 ok=false。
+//
+// 断连补删要用它：补报的历史 cutover 能不能删源集群的登记，取决于机器**现在**算谁的，
+// 而现在的答案只在这条会话里（Hello 报的，或之后 ReportIdentity / facts 回执刷新过的）。
+func (s *sessions) onlineIdentity(machineID string) (nodefacts.Identity, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.byID[machineID]
+	if !ok || s.now().Sub(sess.lastHeartbeat) > s.offlineAfter {
+		return nodefacts.Identity{}, false
+	}
+	return sess.identity, true
+}
+
 // heartbeat 记一次心跳。返回 false 表示这台机器不在视图里（会话已因重连被替换）。
 func (s *sessions) heartbeat(machineID string) bool {
 	s.mu.Lock()

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -321,18 +322,33 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 	}
 
 	// ① 探测轮：推二进制 → 校验 sha256 → 让节点报 machine-id 与现状。
-	tmpPaths := make([]string, len(res.Nodes))
+	// workDirs[i] 是第 i 台在节点上的私有目录（mktemp -d 建的）；空串 = 没有目录或已经删了。
+	// 删除一律走 cleanup，每条出口都会调到它。
+	workDirs := make([]string, len(res.Nodes))
+	cleanup := func(i int) {
+		if workDirs[i] == "" {
+			return
+		}
+		cleanupRemote(ctx, open(res.Nodes[i].Host), opts.Log, res.Nodes[i].Host, workDirs[i])
+		workDirs[i] = ""
+	}
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
-		tmp := fmt.Sprintf("/tmp/nodeferry-install-%d-%d", time.Now().UnixNano(), i)
-		tmpPaths[i] = tmp
 		sess := open(n.Host)
-		p, err := probeNodeRemote(ctx, sess, n, self, tmp, localFP)
+		dir, err := makeRemoteWorkDir(ctx, sess, "nodeferry-install")
 		if err != nil {
 			n.Err = err
 			n.Unreachable = isUnreachableErr(err)
 			n.Finished = time.Now()
-			cleanupRemote(ctx, sess, tmp)
+			continue
+		}
+		workDirs[i] = dir
+		p, err := probeNodeRemote(ctx, sess, n, self, remoteBinary(dir), localFP)
+		if err != nil {
+			n.Err = err
+			n.Unreachable = isUnreachableErr(err)
+			n.Finished = time.Now()
+			cleanup(i)
 			continue
 		}
 		n.MachineID = p.MachineID
@@ -362,30 +378,31 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 					n.Err = err
 				}
 				n.Finished = time.Now()
+				cleanup(i)
 			}
 			return res, nil
 		}
 		res.HubRestarted = true
 	}
 
-	// ③④ 凭据与安装轮。
+	// ③④ 凭据与安装轮。每台的私有目录在这一轮的每条出口上都删（成功、失败、凭据取不到）。
 	for i := range res.Nodes {
 		n := &res.Nodes[i]
 		if n.Err != nil || n.MachineID == "" {
-			cleanupRemote(ctx, open(n.Host), tmpPaths[i])
+			cleanup(i)
 			n.Finished = time.Now()
 			continue
 		}
 		token, err := hubAccess.EnsureToken(n.MachineID)
 		if err != nil {
 			n.Err = err
-			cleanupRemote(ctx, open(n.Host), tmpPaths[i])
+			cleanup(i)
 			n.Finished = time.Now()
 			continue
 		}
 		sess := open(n.Host)
-		local, err := installNodeRemote(ctx, sess, tmpPaths[i], token)
-		cleanupRemote(ctx, sess, tmpPaths[i])
+		local, err := installNodeRemote(ctx, sess, remoteBinary(workDirs[i]), token)
+		cleanup(i)
 		n.Finished = time.Now()
 		if err != nil {
 			n.Err = err
@@ -406,12 +423,12 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 	if err := sess.Push(ctx, self, tmp); err != nil {
 		return Probe{}, err
 	}
-	if _, err := sess.Run(ctx, []string{"chmod", "0755", tmp}); err != nil {
+	if _, err := sess.Run(ctx, []string{"chmod", "0755", shellQuote(tmp)}); err != nil {
 		return Probe{}, err
 	}
 	// 校验 sha256 之后才允许执行：传过去的半个二进制如果被执行，报出来的错误会离真相很远
 	// （"exec format error" 或莫名其妙的段错误），而"传坏了"这件事本身是可以一句话说清的。
-	out, err := sess.Run(ctx, []string{"sha256sum", tmp})
+	out, err := sess.Run(ctx, []string{"sha256sum", shellQuote(tmp)})
 	if err != nil {
 		return Probe{}, err
 	}
@@ -421,7 +438,7 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 			n.Host, strings.TrimSpace(got), localFP)
 	}
 	n.Steps = append(n.Steps, Step{Name: "push binary and verify sha256", State: StepDone, Reason: tmp})
-	out, err = sess.Run(ctx, []string{tmp, "agent", "install", "--local", "--dry-run"})
+	out, err = sess.Run(ctx, []string{shellQuote(tmp), "agent", "install", "--local", "--dry-run"})
 	if err != nil {
 		return Probe{}, err
 	}
@@ -436,7 +453,7 @@ func probeNodeRemote(ctx context.Context, sess NodeSession, n *NodeResult, self,
 
 // installNodeRemote 把凭据喂给节点上的二进制，让它在本机完成安装。
 func installNodeRemote(ctx context.Context, sess NodeSession, tmp string, token []byte) (*LocalResult, error) {
-	out, err := sess.RunStdin(ctx, []string{tmp, "agent", "install", "--local"}, token)
+	out, err := sess.RunStdin(ctx, []string{shellQuote(tmp), "agent", "install", "--local"}, token)
 	if err != nil {
 		return nil, err
 	}
@@ -465,12 +482,60 @@ func installNodeRemote(ctx context.Context, sess NodeSession, tmp string, token 
 	return &LocalResult{MachineID: p.MachineID, Enrolled: p.Enrolled, Service: p.Unit, Probe: p, Steps: steps}, nil
 }
 
-// cleanupRemote 删掉留在节点 /tmp 的那份临时二进制（best effort：清不掉不该让一次成功的安装变成失败）。
-func cleanupRemote(ctx context.Context, sess NodeSession, tmp string) {
-	if tmp == "" {
+// makeRemoteWorkDir 在节点上用 mktemp -d 建私有目录（0700，随机名，原子创建），返回绝对路径。
+// 不用纳秒时间戳路径：它可猜，同机其它用户能抢先放符号链接，而二进制要以 root 执行。
+// 远端回答必须是 /tmp/<name>.<字母数字>，否则拒绝：它之后会被拼进远端命令并 rm -rf。
+func makeRemoteWorkDir(ctx context.Context, sess NodeSession, name string) (string, error) {
+	out, err := sess.Run(ctx, []string{"mktemp", "-d", "/tmp/" + name + ".XXXXXX"})
+	if err != nil {
+		return "", fmt.Errorf("cannot create a private temporary directory on the node (mktemp -d): %w", err)
+	}
+	dir := strings.TrimSpace(out)
+	if !validRemoteWorkDir(dir, name) {
+		return "", fmt.Errorf("node answered %q to mktemp -d, not /tmp/%s.<random>; refusing to use it", dir, name)
+	}
+	return dir, nil
+}
+
+// validRemoteWorkDir 判断 mktemp 的回答是不是 /tmp/<name>.<随机字母数字>。
+func validRemoteWorkDir(dir, name string) bool {
+	rest, ok := strings.CutPrefix(dir, "/tmp/"+name+".")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, c := range []byte(rest) {
+		if !(('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// remoteBinary 是私有目录里那份二进制的路径。
+func remoteBinary(dir string) string {
+	return path.Join(dir, systemd.BinaryName)
+}
+
+// remoteCleanupTimeout 是清理动作自己的上限（与调用方的取消无关，见 cleanupRemote）。
+const remoteCleanupTimeout = 30 * time.Second
+
+// cleanupRemote 删掉节点上的私有目录（best effort：清不掉不该让一次成功的安装变成失败，但要留日志，让人知道目录还在）。
+// dir 只能是 makeRemoteWorkDir 校验过的路径；空串 = 没有目录可删。logger 为 nil 时用 slog.Default()。
+//
+// 清理跑在脱离调用方取消的 ctx 上：调用方被取消（Ctrl-C、上层超时）时，私有目录里的二进制仍要删，
+// 否则它留在节点上。清理自己有超时，不会因此无限期阻塞。
+func cleanupRemote(ctx context.Context, sess NodeSession, logger *slog.Logger, host, dir string) {
+	if dir == "" {
 		return
 	}
-	_, _ = sess.Run(ctx, []string{"rm", "-f", tmp})
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), remoteCleanupTimeout)
+	defer cancel()
+	if _, err := sess.Run(cctx, []string{"rm", "-rf", shellQuote(dir)}); err != nil {
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Warn("could not remove the temporary directory on the node; remove it by hand", "node", host, "dir", dir, "err", err)
+	}
 }
 
 // isUnreachableErr 判一次失败是否属于"连不上节点"（exitcode 里存的退出码 5）。

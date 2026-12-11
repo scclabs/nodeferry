@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
+	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
@@ -19,12 +20,6 @@ import (
 // 而"到底做了没有"由 agent 的本地进度账回答。落盘会让两处事实有机会互相否认，
 // 而 hub 那份一定更旧。hub 重启后：批次没了 → 人重提交（actionId 变 → 节点按新幂等键
 // 重新判断），agent 重连 → ReportState 把本地进度补回来（契约 §3.5）。
-
-// ErrBatchRunning 表示已有批次在跑（契约 contract-submit.md §3.2 第 6 条：批次锁）。
-//
-// 为什么整批拒绝而不是排队：一次迁移必须能从退出码判断"这次到底动了几台"。
-// 排队会让第二次提交在**别的时间**开始执行，而人以为它是立刻开始的。
-var ErrBatchRunning = errors.New("a batch is already running")
 
 // Task 是一次单动作派发。
 //
@@ -135,7 +130,7 @@ func (s *Server) absorbFactsIdentity(machineID string, value any) {
 		return
 	}
 	s.log.Info("refreshed online-view identity from facts receipt", "machineId", machineID,
-		"collectedAtUnix", facts.CollectedAt.Unix(), "ca", shortFingerprint(facts.CAFingerprint))
+		"collectedAtUnix", facts.CollectedAt.Unix(), "ca", identity.Abbrev(facts.CAFingerprint))
 }
 
 // failedVerifyChecks 把“不通过的检查项”翻成给人看的一句话（名字 + 原因）。
@@ -348,22 +343,20 @@ func (bs *batches) subscribe(batchID string) (<-chan *wire.Event, func()) {
 }
 
 // publish 把一个事件推给所有相关订阅者。
+//
+// 发送必须与 cancel 的 close 互斥：发送在 bs.mu 内完成（非阻塞，不会卡住持锁者），
+// 这样订阅者要么已被摘除、要么通道仍开着，不会出现 send on closed channel。
 func (bs *batches) publish(ev *wire.Event) {
 	bs.mu.Lock()
-	targets := make([]chan *wire.Event, 0, len(bs.subs[""])+len(bs.subs[ev.GetBatchId()]))
-	for _, c := range bs.subs[""] {
-		targets = append(targets, c)
-	}
-	for _, c := range bs.subs[ev.GetBatchId()] {
-		targets = append(targets, c)
-	}
-	bs.mu.Unlock()
-	for _, c := range targets {
-		select {
-		case c <- ev:
-		default:
-			// 丢事件是**有意**的：事件只是展示，事实在 Status 里，重新查一次就有。
-			// 反过来（阻塞）会让一个卡住的终端决定节点什么时候开始搬。
+	defer bs.mu.Unlock()
+	for _, subs := range []map[int]chan *wire.Event{bs.subs[""], bs.subs[ev.GetBatchId()]} {
+		for _, c := range subs {
+			select {
+			case c <- ev:
+			default:
+				// 丢事件是**有意**的：事件只是展示，事实在 Status 里，重新查一次就有。
+				// 反过来（阻塞）会让一个卡住的终端决定节点什么时候开始搬。
+			}
 		}
 	}
 }

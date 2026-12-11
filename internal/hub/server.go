@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 
 	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/identity"
@@ -116,6 +117,8 @@ type Server struct {
 	targetVersion targetVersionFunc
 	// ciliumCheck 是"判目标集群侧 Cilium IPAM 归属"的接缝（生产路径 = 缓存里的 cluster.Client）。
 	ciliumCheck ciliumCheckFunc
+	// ciliumReaders 是"按集群名取 Cilium 读取能力"的接缝（生产路径 = cachedCiliumReader），单测用它摆读取序列。
+	ciliumReaders func(cluster string) (ciliumReader, error)
 	// gpuWarnings 是"判 GPU 风险告知"的接缝（生产路径 = 缓存里的 cluster.Client）。
 	gpuWarnings gpuWarningsFunc
 
@@ -199,7 +202,7 @@ func New(opts Options) (*Server, error) {
 	}
 	ca, err := identity.LoadCA(cfg.PKI.CACert, cfg.PKI.CAKey)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load hub CA (run `nodeferry ca init` first): %w", err)
+		return nil, fmt.Errorf("failed to load hub CA (if the files are missing, run `nodeferry hub init` or `nodeferry ca init`; if they exist but do not match, check them: `hub cert renew` keeps the CA and cannot fix a CA mismatch): %w", err)
 	}
 	caPEM, err := os.ReadFile(cfg.PKI.CACert)
 	if err != nil {
@@ -234,6 +237,7 @@ func New(opts Options) (*Server, error) {
 	srv.gateFails = gate.Fails
 	srv.targetVersion = srv.cachedTargetVersion
 	srv.ciliumCheck = srv.cachedCiliumCheck
+	srv.ciliumReaders = srv.cachedCiliumReader
 	srv.gpuWarnings = srv.cachedGPUWarnings
 	return srv, nil
 }
@@ -243,9 +247,6 @@ func (s *Server) Config() rolecfg.Hub { return s.cfg }
 
 // Registry 返回集群注册表。
 func (s *Server) Registry() *registry.Registry { return s.reg }
-
-// Views 返回在线视图快照（供提交面的 Status 与就绪核对）。
-func (s *Server) Views() []NodeView { return s.sessions.views() }
 
 // NodeView 取一台机器的在线视图快照。
 func (s *Server) NodeView(machineID string) (NodeView, bool) { return s.sessions.view(machineID) }
@@ -259,10 +260,11 @@ func (s *Server) NodeView(machineID string) (NodeView, bool) { return s.sessions
 //     在应用层是**显式可判**的）。若改成 RequireAnyClientCert，握手层就放弃了链校验，
 //     链校验必须在应用层再写第二份，而任何一个漏检的 RPC 都会静默放行。
 //   - `MinVersion: TLS 1.3`——契约 §1 定死的传输要求。
+//   - 服务端证书由 GetCertificate 热加载（见 certReloader），续期后不重启。
 func (s *Server) TLSConfig() (*tls.Config, error) {
-	cert, err := tls.LoadX509KeyPair(s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey)
+	rl, err := newCertReloader(s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey, s)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load hub server certificate %s / key %s: %w (run `nodeferry ca init` first; the two must be a matching pair)",
+		return nil, fmt.Errorf("failed to load hub server certificate %s / key %s: %w (if the files are missing, run `nodeferry hub init` or `nodeferry ca init`; if both exist but do not match, run `nodeferry hub cert renew` to re-sign the server certificate with the existing CA)",
 			s.cfg.PKI.ServerCert, s.cfg.PKI.ServerKey, err)
 	}
 	pool := x509.NewCertPool()
@@ -270,11 +272,127 @@ func (s *Server) TLSConfig() (*tls.Config, error) {
 		return nil, fmt.Errorf("hub CA certificate %s yields no certificates: client chain validation would degrade into rejecting every agent", s.cfg.PKI.CACert)
 	}
 	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		ClientAuth:   tls.VerifyClientCertIfGiven,
-		ClientCAs:    pool,
+		MinVersion:     tls.VersionTLS13,
+		GetCertificate: rl.get,
+		ClientAuth:     tls.VerifyClientCertIfGiven,
+		ClientCAs:      pool,
 	}, nil
+}
+
+// certCheckInterval 是服务端证书文件的重查间隔（包内变量，只为测试缩短；不是配置项）。
+var certCheckInterval = 5 * time.Second
+
+// certReloader 是 tls.Config.GetCertificate：到期才比对证书与私钥文件的 size+mtime，变了才重新配对加载。
+// 配对失败（如两次 rename 之间的中间态）时沿用上一份证书、握手照常成功，并且只在"好→坏"时记一条 warn。
+// 日志口用到时才从 srv 取：测试会在服务起来后替换 s.log，构造时读它就是数据竞争。
+type certReloader struct {
+	certPath, keyPath string
+	srv               *Server
+
+	mu   sync.Mutex
+	cur  *tls.Certificate
+	sig  string
+	next time.Time
+	bad  bool
+}
+
+func newCertReloader(certPath, keyPath string, s *Server) (*certReloader, error) {
+	sig := fileSig(certPath, keyPath) // 先取签名、后加载：加载期间被 rename 的话下次会再看到变化
+	cert, err := loadServerPair(certPath, keyPath)
+	if err != nil {
+		return nil, err
+	}
+	return &certReloader{certPath: certPath, keyPath: keyPath, srv: s, cur: cert, sig: sig}, nil
+}
+
+// get 是 GetCertificate 的实现。
+func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if now.Before(r.next) {
+		return r.cur, nil
+	}
+	r.next = now.Add(certCheckInterval)
+	sig := fileSig(r.certPath, r.keyPath)
+	if sig == r.sig {
+		return r.cur, nil
+	}
+	r.sig = sig
+	cert, err := loadServerPair(r.certPath, r.keyPath)
+	if err != nil {
+		if !r.bad {
+			r.bad = true
+			r.srv.log.Warn("hub server certificate reload failed; keep serving the previous certificate", "certificate", r.certPath, "err", err)
+		}
+		return r.cur, nil
+	}
+	r.cur, r.bad = cert, false
+	r.srv.log.Info("hub server certificate reloaded", "serial", cert.Leaf.SerialNumber.String(), "notAfter", cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
+	return cert, nil
+}
+
+// loadServerPair 读一对证书/私钥并解析叶子（日志要用 Leaf）。
+func loadServerPair(certPath, keyPath string) (*tls.Certificate, error) {
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		return nil, err
+	}
+	if cert.Leaf, err = x509.ParseCertificate(cert.Certificate[0]); err != nil {
+		return nil, err
+	}
+	return &cert, nil
+}
+
+// fileSig 用 size+mtime 判断文件是否变过；续期落盘用 rename，必然改 mtime。读不到的文件记作 missing。
+func fileSig(paths ...string) string {
+	var sig strings.Builder
+	for _, p := range paths {
+		if fi, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&sig, "%d:%d;", fi.Size(), fi.ModTime().UnixNano())
+		} else {
+			sig.WriteString("missing;")
+		}
+	}
+	return sig.String()
+}
+
+// AgentKeepaliveMinTime 是 agent 通道允许的客户端探活最小间隔（服务端 EnforcementPolicy.MinTime）。
+//
+// 为什么公开：agent 侧 keepalive 的 Time 必须不小于它，否则服务端以 too_many_pings 断开连接，
+// 节点会反复断连。internal/agent 的测试断言这一点，只改其中一边会让那条测试变红。
+const AgentKeepaliveMinTime = 30 * time.Second
+
+// channelTiming 是 hub 两个 gRPC 服务端（agent 通道与提交面）的连接层参数。
+//
+// 为什么要显式设置：grpc 默认值对这里都不合适——服务端探活默认 2h 才发一次，半开连接只能等
+// 操作系统的 TCP 超时才被发现；握手默认 120s 才超时，未完成握手的连接可以长时间占用资源；
+// 单连接并发流默认不设上限。
+//
+// 取值依据：
+//   - KeepaliveTime 60s / KeepaliveTimeout 20s：空闲 60s 探一次，20s 无应答即断开。agent 侧
+//     Time 为 45s，比它短，所以探活实际由客户端发起，服务端只兜底。
+//   - KeepaliveMinTime = AgentKeepaliveMinTime（30s）：客户端探活间隔下界，见上。
+//   - MaxConcurrentStreams 32：agent 一条连接上只有一条动作流加少量 unary RPC，32 留足余量。
+//   - ConnectionTimeout 15s：握手（含 TLS）超时。agent 侧拨号超时是 10s，服务端取略长的值，
+//     只回收真正卡住的握手，不抢在客户端之前切断。
+//
+// 测试通过包级变量 serverTiming 缩短这些值；生产路径只用下面这组默认值。
+type channelTiming struct {
+	KeepaliveTime        time.Duration
+	KeepaliveTimeout     time.Duration
+	KeepaliveMinTime     time.Duration
+	MaxConcurrentStreams uint32
+	ConnectionTimeout    time.Duration
+}
+
+// serverTiming 是生产取值。
+var serverTiming = channelTiming{
+	KeepaliveTime:        60 * time.Second,
+	KeepaliveTimeout:     20 * time.Second,
+	KeepaliveMinTime:     AgentKeepaliveMinTime,
+	MaxConcurrentStreams: 32,
+	ConnectionTimeout:    15 * time.Second,
 }
 
 // GRPCServer 构造（并缓存）节点侧的 gRPC 服务端：mTLS + 准入拦截器 + 六个 RPC。
@@ -288,10 +406,15 @@ func (s *Server) GRPCServer() (*grpc.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	tm := serverTiming
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(tlsCfg)),
 		grpc.ChainUnaryInterceptor(s.admitUnary),
 		grpc.ChainStreamInterceptor(s.admitStream),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: tm.KeepaliveTime, Timeout: tm.KeepaliveTimeout}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: tm.KeepaliveMinTime, PermitWithoutStream: true}),
+		grpc.MaxConcurrentStreams(tm.MaxConcurrentStreams),
+		grpc.ConnectionTimeout(tm.ConnectionTimeout),
 	)
 	wire.RegisterNodeAgentServer(srv, s)
 	s.grpcSrv = srv
@@ -353,9 +476,15 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 	}
 	// 调度循环与服务同生命周期。启动失败直接让 hub 起不来：enabled 的人期望调度在跑，
 	// 悄悄不跑比报错更危险。
-	if _, err := s.startSchedule(ctx); err != nil {
+	// 派生 ctx 由本函数持有：调用方的 ctx 可能永不取消（如测试夹具的 Background），
+	// 因此不能只靠它等循环退出；返回前（含 Serve 出错路径）由 defer 取消并等待。
+	schedCtx, cancelSched := context.WithCancel(ctx)
+	schedDone, err := s.startSchedule(schedCtx)
+	if err != nil {
+		cancelSched()
 		return fmt.Errorf("schedule: %w", err)
 	}
+	defer s.stopSchedule(cancelSched, schedDone)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(lis) }()
 
@@ -380,6 +509,19 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 			<-stopped
 		}
 		return nil
+	}
+}
+
+// stopSchedule 取消调度循环并等它退出（done 为 nil 表示未启用，只取消）。
+// 等待有上限：循环的一次评估可能卡在外部告警命令上，不能让关停无限期阻塞。
+func (s *Server) stopSchedule(cancel context.CancelFunc, done <-chan struct{}) {
+	cancel()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(gracefulStopTimeout):
+			s.log.Warn("schedule loop did not exit within the shutdown timeout; returning anyway")
+		}
 	}
 }
 

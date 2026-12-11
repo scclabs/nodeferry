@@ -35,10 +35,11 @@ const ClientCertValidity = 8760 * time.Hour
 // 而它们一定会漂移（换了 CA、改了地址、重发过一枚）。这里按 machine-id 找原件，
 // 找不到就是"这台机器没人给它发过凭据"。
 //
-// 唯一必须留在内存里的是**消费关系**（token → machine-id）：它回答"这枚凭据是不是
-// 被另一台机器拿去用了"。丢了会怎样：hub 重启后同一枚 token 可以被另一台机器用一次——
-// 但前提是攻击者同时拿到 token、并且能把 machine-id 伪造成预登记名单里的另一台
-// （证书与准入都按 machine-id 绑定），因此这条内存状态的丢失不构成单点突破。
+// 唯一必须留在内存里的是**归属关系**（token ID → machine-id）：它只拦一种情形——同一枚
+// token 出现在两台机器的原件里。正常情况下不会发生（ID 随机，每台机器各自生成），只可能是
+// 有人手工复制了原件。它**不是一次性保护**：同一台机器可以反复使用它（见 Verify）。
+// 丢了会怎样：hub 重启后，被复制出去的那一份对另一台机器重新可用。这不构成攻击路径：
+// Verify 要求 token 与被声称的 machine-id 自己的原件一致，拿到 A 的 token 无法让 B 通过校验。
 type tokenStore struct {
 	dir string
 
@@ -87,7 +88,7 @@ func (t *tokenStore) Verify(machineID, tokenStr string) error {
 		return fmt.Errorf("the token format in the request is invalid: %w", err)
 	}
 	if !want.Equal(got) {
-		return fmt.Errorf("token does not match this machine's enrollment credential (credential ID %s): check whether the %s delivered to the node is this one", want.ID, path)
+		return fmt.Errorf("token does not match this machine's enrollment credential: check whether the %s delivered to the node is this one", path)
 	}
 
 	t.mu.Lock()

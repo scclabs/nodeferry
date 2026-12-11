@@ -37,9 +37,6 @@ import (
 // ciliumNodeGVR 是 Cilium 的节点对象；用 dynamic client 访问，避免引入 Cilium 依赖。
 var ciliumNodeGVR = schema.GroupVersionResource{Group: "cilium.io", Version: "v2", Resource: "ciliumnodes"}
 
-// ControlPlaneKubeconfigPath 是控制面上管理员 kubeconfig 的默认位置。
-const ControlPlaneKubeconfigPath = "/etc/kubernetes/admin.conf"
-
 // Client 封装一套集群的 typed + dynamic 客户端。
 type Client struct {
 	name       string
@@ -218,6 +215,10 @@ func (c *Client) ServerVersion() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read apiserver version failed: %w", err)
 	}
+	// 合法 JSON 但缺 gitVersion 时不得返回空串当成功：版本门禁会把空值当作“目标版本不可用”放行。
+	if strings.TrimSpace(info.GitVersion) == "" {
+		return "", errors.New("apiserver version response has no gitVersion")
+	}
 	return info.GitVersion, nil
 }
 
@@ -335,15 +336,6 @@ func (c *Client) DeleteNode(ctx context.Context, name string) error {
 	err := c.typed.CoreV1().Nodes().Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete node %s: %w", name, err)
-	}
-	return nil
-}
-
-// DeleteSecret 删除指定命名空间下的 Secret（幂等：不存在视为成功）。
-func (c *Client) DeleteSecret(ctx context.Context, namespace, name string) error {
-	err := c.typed.CoreV1().Secrets(namespace).Delete(ctx, name, metav1.DeleteOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete Secret %s/%s: %w", namespace, name, err)
 	}
 	return nil
 }
@@ -518,24 +510,4 @@ func FingerprintFromCertPEM(certPEM []byte) (string, error) {
 	}
 	sum := sha256.Sum256(der)
 	return hex.EncodeToString(sum[:]), nil
-}
-
-func trimSpace(s string) string {
-	for len(s) > 0 {
-		switch s[0] {
-		case ' ', '\t', '\n', '\r':
-			s = s[1:]
-			continue
-		}
-		break
-	}
-	for len(s) > 0 {
-		switch s[len(s)-1] {
-		case ' ', '\t', '\n', '\r':
-			s = s[:len(s)-1]
-			continue
-		}
-		break
-	}
-	return s
 }

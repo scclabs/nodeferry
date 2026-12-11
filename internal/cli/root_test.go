@@ -324,6 +324,7 @@ func TestGlobalLogFlagsApplyEverywhere(t *testing.T) {
 		{"hub", "serve"},
 		{"hub", "token", "list"},
 		{"hub", "token", "issue"},
+		{"hub", "cert", "renew"},
 		{"hub", "dispatch", "--node", "1.2.3.4", "--from", "cluster-a", "--to", "cluster-b"},
 		{"agent", "run"},
 		{"agent", "recover"},
@@ -521,4 +522,124 @@ func TestNoFlagUsageIsHijackedByBackticks(t *testing.T) {
 		}
 	}
 	walk(root, "nodeferry")
+}
+
+// commandGroup 是一个只含子命令的命令组：path 是组本身，leaf 是它的一条合法子命令。
+type commandGroup struct {
+	name string
+	path []string
+	leaf []string
+}
+
+// allCommandGroups 列出根命令之外的全部命令组。TestCommandGroupsCoverTree 保证它与命令树一致，
+// 新增组忘了登记会直接红。
+var allCommandGroups = []commandGroup{
+	{"ca", []string{"ca"}, []string{"ca", "init"}},
+	{"agent", []string{"agent"}, []string{"agent", "run"}},
+	{"hub", []string{"hub"}, []string{"hub", "serve"}},
+	{"hub token", []string{"hub", "token"}, []string{"hub", "token", "list"}},
+	{"hub cert", []string{"hub", "cert"}, []string{"hub", "cert", "renew"}},
+	{"config", []string{"config"}, []string{"config", "check"}},
+	{"service", []string{"service"}, []string{"service", "status"}},
+	{"completion", []string{"completion"}, []string{"completion", "bash"}},
+}
+
+// runCLI 以 args 执行一次命令行（与 Execute 同一棵命令树），返回 stdout 与错误。
+// args 必须是非 nil：cobra 对 nil 会回退到 os.Args。
+func runCLI(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	app := NewApp()
+	var out, errOut bytes.Buffer
+	app.Out, app.ErrOut = &out, &errOut
+	root := app.NewRootCmd()
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs(append([]string{}, args...))
+	err := root.ExecuteContext(context.Background())
+	return out.String(), err
+}
+
+// TestCommandGroupsCoverTree 防止漏网：命令树里每个只含子命令的组都必须登记在 allCommandGroups。
+func TestCommandGroupsCoverTree(t *testing.T) {
+	want := map[string]bool{}
+	for _, g := range allCommandGroups {
+		want[g.name] = true
+	}
+	got := map[string]bool{}
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.HasParent() && c.HasSubCommands() {
+			got[strings.TrimPrefix(c.CommandPath(), "nodeferry ")] = true
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(NewApp().NewRootCmd())
+	for name := range got {
+		if !want[name] {
+			t.Errorf("command group %q is not listed in allCommandGroups", name)
+		}
+	}
+	for name := range want {
+		if !got[name] {
+			t.Errorf("allCommandGroups lists %q, which is not a command group in the tree", name)
+		}
+	}
+}
+
+// TestCommandGroupUnknownSubcommandIsUsageError 锁定：拼错的子命令是用法错误（退出码 2），
+// 不得打印帮助后退 0——脚本会把拼错的命令当成成功。根命令同样适用。
+func TestCommandGroupUnknownSubcommandIsUsageError(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cases := append([]commandGroup{{name: "root"}}, allCommandGroups...)
+	for _, g := range cases {
+		args := append(append([]string{}, g.path...), "isue")
+		_, err := runCLI(t, args...)
+		if err == nil || !isUsageErr(err) {
+			t.Errorf("%s: unknown subcommand must be a usage error (exit 2), got %v", g.name, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), `unknown command "isue"`) {
+			t.Errorf("%s: the error should name the unknown command: %v", g.name, err)
+		}
+	}
+}
+
+// TestCommandGroupBareInvocationShowsHelp 锁定现状：无参数调用组只打印帮助、退出码 0，
+// 与带不带非法全局标志无关，也与配置是否可读无关（组本身不触发子命令的前置校验）。
+func TestCommandGroupBareInvocationShowsHelp(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeRoleFile(t, filepath.Join(home, ".nodeferry", "nodeferry.yaml"), "listen: [\n") // 配置坏了也不影响看帮助
+	cases := append([]commandGroup{{name: "root"}}, allCommandGroups...)
+	for _, g := range cases {
+		for _, extra := range [][]string{nil, {"--log-level", "verbose"}} {
+			args := append(append([]string{}, g.path...), extra...)
+			out, err := runCLI(t, args...)
+			if err != nil {
+				t.Errorf("%s %q: a bare group must print help and exit 0, got %v", g.name, extra, err)
+			}
+			if !strings.Contains(out, "Usage:") {
+				t.Errorf("%s %q: a bare group must print the usage text:\n%s", g.name, extra, out)
+			}
+		}
+	}
+}
+
+// TestCommandGroupHelpExitsZero 锁定现状：组的 --help 与合法子命令的 --help 都退出码 0。
+func TestCommandGroupHelpExitsZero(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, g := range allCommandGroups {
+		for _, path := range [][]string{g.path, g.leaf} {
+			args := append(append([]string{}, path...), "--help")
+			out, err := runCLI(t, args...)
+			if err != nil {
+				t.Errorf("%v: --help must exit 0, got %v", args, err)
+			}
+			if !strings.Contains(out, "Usage:") {
+				t.Errorf("%v: --help must print the usage text:\n%s", args, out)
+			}
+		}
+	}
 }

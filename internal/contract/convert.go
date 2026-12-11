@@ -10,14 +10,6 @@ import (
 // 任何"顺便修正一下"的逻辑都会让两端对同一份数据有两种理解，而这里的每一处不一致
 // 都由 convert_parity_test.go 的反射断言负责抓出来（字段少了、名字对不上、类型不相容都会红）。
 
-func envelopeToWire(e Envelope) (*wire.Envelope, error) {
-	wa, err := e.Action.wireAction()
-	if err != nil {
-		return nil, err
-	}
-	return &wire.Envelope{ActionId: e.ActionID, Action: wa, Payload: e.Payload, Error: e.Error}, nil
-}
-
 func envelopeFromWire(w *wire.Envelope) (Envelope, error) {
 	if w == nil {
 		return Envelope{}, fmt.Errorf("envelope is empty")

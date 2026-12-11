@@ -80,23 +80,21 @@ func Install(exe, dest string) (changed bool, err error) {
 	}
 	defer func() { _ = src.Close() }()
 
-	tmp := dest + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, Mode)
+	// 随机名 + CreateTemp（O_EXCL，创建即 0600）：不跟随预置的符号链接，也不继承旧文件的属主。
+	out, err := os.CreateTemp(filepath.Dir(dest), ".nodeferry-*.tmp")
 	if err != nil {
-		return false, fmt.Errorf("write temp file %s: %w", tmp, err)
+		return false, fmt.Errorf("create temp file next to %s: %w", dest, err)
 	}
-	if _, err := io.Copy(out, src); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return false, fmt.Errorf("copy binary to %s: %w", tmp, err)
+	tmp := out.Name()
+	// 成功 rename 之后 tmp 已不存在，这个 Remove 只在失败路径上真正生效。
+	defer func() { _ = os.Remove(tmp) }()
+	_, copyErr := io.Copy(out, src)
+	if err := errors.Join(copyErr, out.Sync(), out.Chmod(Mode), out.Close()); err != nil {
+		return false, fmt.Errorf("write temp copy %s: %w", tmp, err)
 	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return false, fmt.Errorf("close %s: %w", tmp, err)
-	}
-	if err := os.Chmod(tmp, Mode); err != nil {
-		_ = os.Remove(tmp)
-		return false, fmt.Errorf("set permissions on %s: %w", tmp, err)
+	// rename 前复核：临时文件必须仍与源内容一致，否则拒绝替换目标。
+	if got, err := Fingerprint(tmp); err != nil || got != srcFP {
+		return false, fmt.Errorf("temp copy %s does not match source sha256 %s (re-read: %v)", tmp, srcFP, err)
 	}
 
 	if _, err := os.Stat(dest); err == nil {
@@ -104,30 +102,14 @@ func Install(exe, dest string) (changed bool, err error) {
 		// 先删旧备份再改名：rename 到已存在的文件在 Windows 上会失败，
 		// 而"备份没成功就不动目标"这条保持不动。
 		if err := os.Remove(backup); err != nil && !os.IsNotExist(err) {
-			_ = os.Remove(tmp)
 			return false, fmt.Errorf("clean up old backup %s: %w", backup, err)
 		}
 		if err := os.Rename(dest, backup); err != nil {
-			_ = os.Remove(tmp)
 			return false, fmt.Errorf("back up existing binary %s → %s: %w", dest, backup, err)
 		}
 	}
 	if err := os.Rename(tmp, dest); err != nil {
-		_ = os.Remove(tmp)
 		return false, fmt.Errorf("atomically replace %s: %w", dest, err)
 	}
 	return true, nil
-}
-
-// Same 报告两个文件内容是否一致（读不到就是不一致——"读不到"不能当成"一样"）。
-func Same(a, b string) bool {
-	fa, err := Fingerprint(a)
-	if err != nil {
-		return false
-	}
-	fb, err := Fingerprint(b)
-	if err != nil {
-		return false
-	}
-	return fa == fb
 }

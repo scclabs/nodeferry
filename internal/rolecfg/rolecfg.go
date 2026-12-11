@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -59,10 +60,10 @@ const (
 	// LogsDirName 是 nodeferry 所有日志的唯一落点（运维约定：只看这一个目录）：
 	// hub / agent 的按天运行日志、kubeadm join 日志都在这里（见 internal/logfile）。
 	LogsDirName = "logs"
-	// EnrollFileName 是随 agent 一起投放的一次性入网凭据，同时携带信任锚（契约 §2.2）。
+	// EnrollFileName 是随 agent 一起投放的入网凭据（长期，可重复用于入网），同时携带信任锚（契约 §2.2）。
 	EnrollFileName = "enroll.yaml"
 	// EnrollTokensDirName 是 hub 侧入网凭据目录：<machine-id>.yaml，与节点侧 enroll.yaml 同格式。
-	// 它是**投放物**而不是运维配置：500 台就是 500 份一次性凭据，塞进 nodeferry.yaml 会让
+	// 它是**投放物**而不是运维配置：500 台就是 500 份入网凭据，塞进 nodeferry.yaml 会让
 	// 配置体积与秘密数量一起膨胀。
 	EnrollTokensDirName = "enroll-tokens"
 )
@@ -110,7 +111,7 @@ func LogsDir() (string, error) { return pathIn(LogsDirName) }
 // PKIDir 是 hub 与 agent 的证书目录。
 func PKIDir() (string, error) { return pathIn(PKIDirName) }
 
-// EnrollPath 是随 agent 投放的一次性入网凭据文件（**节点侧**的落点）。
+// EnrollPath 是随 agent 投放的入网凭据文件（**节点侧**的落点）。
 func EnrollPath() (string, error) { return pathIn(EnrollFileName) }
 
 // EnrollTokensDir 是 hub 侧入网凭据的落地目录：每台机器一枚，按 machine-id 命名。
@@ -153,6 +154,9 @@ func Expand(p string) string {
 	return os.ExpandEnv(p)
 }
 
+// maxDurationSecs 是能放进 time.Duration（int64 纳秒）的最大整秒数：math.MaxInt64 / 1e9。
+const maxDurationSecs = math.MaxInt64 / int64(time.Second)
+
 // Duration 让 YAML 能写 "30s" / "2m" 这类人类可读值（纯数字按秒解释）。
 type Duration time.Duration
 
@@ -161,9 +165,12 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	// yaml.v3 会把 `timeout: 15` 也解成字符串 "15"，于是纯数字会被当成缺单位的时长而报错。
 	// 纯数字按**秒**解释是旧配置就有的写法（`cooldown: 7200`），必须继续能用。
 	if node.Tag == "!!int" {
-		var secs int
+		var secs int64
 		if err := node.Decode(&secs); err != nil {
 			return fmt.Errorf("must be a duration string or a number of seconds: %w", err)
+		}
+		if secs > maxDurationSecs || secs < -maxDurationSecs {
+			return &yaml.TypeError{Errors: []string{fmt.Sprintf("line %d: %d seconds is out of range (at most ±%d seconds, the limit of time.Duration); a larger value would wrap around silently", node.Line, secs, maxDurationSecs)}}
 		}
 		*d = Duration(time.Duration(secs) * time.Second)
 		return nil
@@ -256,6 +263,8 @@ func applyLogEnv(l *Log, env func(string) string) {
 	}
 }
 
+const maxConfigFileBytes = 1 << 20 // 配置文件上限：正常配置只有几 KB，超过 1 MiB 几乎必是误投的文件
+
 // readConfig 读取并严格解析某个角色的配置，返回文件路径与"文件是否存在"。
 //
 // 两条规则：
@@ -273,6 +282,9 @@ func readConfig(opts Options, defaultPath func() (string, error), out any, role 
 		path = p
 	}
 
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxConfigFileBytes {
+		return path, true, fmt.Errorf("failed to read config file %s for the %s role: %d bytes is over the %d-byte limit (a config file is a few KB; this is likely the wrong file)", path, role, fi.Size(), maxConfigFileBytes)
+	}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -282,6 +294,11 @@ func readConfig(opts Options, defaultPath func() (string, error), out any, role 
 			return path, true, fmt.Errorf("failed to parse config file %s for the %s role: %w"+
 				"(each role's file only accepts its own keys: misspelled keys and keys of other roles are rejected, see the package comment in internal/rolecfg)",
 				role, path, err)
+		}
+		// 只解码第一份会把后面的文档静默丢掉；末尾单独的 `---` 是空文档，不含内容，允许。
+		var extra any
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) && (err != nil || extra != nil) {
+			return path, true, fmt.Errorf("config file %s for the %s role must contain exactly one YAML document (content after a `---` separator would be silently ignored)", path, role)
 		}
 		return path, true, nil
 	case explicit || !os.IsNotExist(err):

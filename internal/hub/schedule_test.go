@@ -1,14 +1,61 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/schedule"
+	"github.com/scclabs/nodeferry/internal/version"
+	"github.com/scclabs/nodeferry/internal/wire"
 )
+
+// 关停后调度循环已退出：ServeListener 返回时，决策日志不再变化，目录可被整体清空。
+//
+// 循环在服务返回前必须结束（stopServe 等的是 ServeListener 返回）；否则返回后循环仍可能
+// 写日志（真机上是进程退出前写到一半，测试里是清理目录时报 directory not empty）。
+// 不以固定 sleep 等待：返回后每 5ms 检查一次、共 20 次（约 100ms 的观察窗口）。
+func TestScheduleStopsWritingBeforeServeReturns(t *testing.T) {
+	sdir := t.TempDir()
+	logPath := filepath.Join(sdir, "decisions.jsonl")
+	cal := filepath.Join(sdir, "calendar.tsv")
+	list := filepath.Join(sdir, "nodes.txt")
+	os.WriteFile(cal, []byte("# 覆盖至 2026-12-31\n"), 0o600)
+	os.WriteFile(list, []byte("gpu-node-1\n"), 0o600)
+	f := newFixtureWith(t, func(cfg *rolecfg.Hub) {
+		s := rolecfg.DefaultSchedule()
+		s.Enabled = true
+		s.Mode = rolecfg.ScheduleModeObserve
+		s.EvaluateInterval = rolecfg.Duration(time.Second) // 配置下限即 1s；循环启动时还会立即评估一次
+		s.Calendar, s.Nodes = cal, list
+		s.HoldFile = filepath.Join(sdir, "hold")
+		s.DecisionLog = logPath
+		s.WorkCluster = "cluster-a"
+		s.OffCluster = "cluster-b"
+		cfg.Schedule = s
+	})
+
+	// 取消并等待 ServeListener 返回。文件可能尚未写出（启动即关停），读不到按空处理。
+	f.stopServe()
+	before, _ := os.ReadFile(logPath)
+	for i := 0; i < 20; i++ {
+		time.Sleep(5 * time.Millisecond)
+		now, _ := os.ReadFile(logPath)
+		if !bytes.Equal(now, before) {
+			t.Fatalf("decision log changed %s after ServeListener returned: the schedule loop is still writing after shutdown", time.Duration(i+1)*5*time.Millisecond)
+		}
+	}
+	if err := os.RemoveAll(sdir); err != nil {
+		t.Fatalf("schedule dir not removable after shutdown (loop still writing?): %v", err)
+	}
+}
 
 // 未启用：startSchedule 什么都不做，返回 nil done（调用方可无条件 select）。
 func TestStartScheduleDisabledIsNoop(t *testing.T) {
@@ -173,6 +220,172 @@ func TestBoundaryProtect(t *testing.T) {
 	if got := s.boundaryProtect(context.Background()); got == "" {
 		t.Error("invalid timezone passed, want refusal (fail closed)")
 	}
+}
+
+// schedWorkCluster / schedOffCluster 是定时器测试用的两个集群名（与 fixture 注册表一致）。
+const (
+	schedWorkCluster = "cluster-b"
+	schedOffCluster  = "cluster-a"
+)
+
+// TestScheduleMoveMapsDirectionAndRecordsScheduler 钉住定时器自动提交（Move，唯一的无人值守提交入口）：
+// 方向映射（TargetWork→工作集群，TargetOff→非工作集群，来源由节点归属推断）、审计以 scheduler 身份留痕、
+// 批次真的跑完而不是只停在受理。方向映射错一次，节点就会被搬回原来的集群。
+func TestScheduleMoveMapsDirectionAndRecordsScheduler(t *testing.T) {
+	cases := []struct {
+		name             string
+		member           func(*nodefacts.Identity) // nil = cluster-a 的完整成员
+		target           schedule.Target
+		wantFrom, wantTo string
+	}{
+		{"work target: a cluster-a node moves to the work cluster", nil, schedule.TargetWork, "cluster-a", schedWorkCluster},
+		{"off target: a cluster-b node moves back to the off cluster", clusterBMember, schedule.TargetOff, "cluster-b", schedOffCluster},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			lg := &captureLog{}
+			f.srv.log = lg // 必须在任何 RPC 之前注入：之后的 goroutine 会读 s.log
+			f.onlineRealAgentWith(t, tc.member, newRecordingAgent())
+			stubTokenWriter(f)
+			stubRuntimeFetch(f)
+			stubSourceCluster(f)
+			stubGatePasses(f)
+			f.srv.nodePruner = func(string) (nodePruneClient, error) { return &fakePruner{cilium: map[string]bool{}}, nil }
+
+			m := scheduleMover{s: f.srv, workName: schedWorkCluster, offName: schedOffCluster}
+			if err := m.Move([]string{testName}, tc.target); err != nil {
+				t.Fatalf("Move should be accepted: %v", err)
+			}
+			batches := f.srv.batches.list()
+			if len(batches) != 1 {
+				t.Fatalf("want exactly one batch registered by Move, got %d", len(batches))
+			}
+			b := batches[0]
+			waitFor(t, func() bool { return !b.isRunning() }, "scheduled batch should finish")
+			if got := b.snapshot().GetState(); got != "succeeded" {
+				t.Fatalf("scheduled batch state = %q, want succeeded", got)
+			}
+			if b.spec.FromCluster != tc.wantFrom || b.spec.ToCluster != tc.wantTo {
+				t.Fatalf("batch direction = %s -> %s, want %s -> %s", b.spec.FromCluster, b.spec.ToCluster, tc.wantFrom, tc.wantTo)
+			}
+
+			audit := lg.last(t)
+			if audit["callerUid"] != "scheduler" || audit["callerAddr"] != "in-process" {
+				t.Fatalf("audit identity = uid %v addr %v, want scheduler / in-process", audit["callerUid"], audit["callerAddr"])
+			}
+			if audit["from"] != tc.wantFrom || audit["to"] != tc.wantTo {
+				t.Fatalf("audit direction = %v -> %v, want %s -> %s", audit["from"], audit["to"], tc.wantFrom, tc.wantTo)
+			}
+		})
+	}
+}
+
+// TestScheduleMoveErrorsWhenTheBatchIsNotAccepted 钉住 Accepted==0：整批未受理时 Move 必须返回错误
+// （否则定时器会把没有发生的搬动当成已发生），且错误里带着 hub 给出的原因。
+func TestScheduleMoveErrorsWhenTheBatchIsNotAccepted(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, f *fixture)
+		node  string
+		want  string
+	}{
+		{"node is not in the online view", func(*testing.T, *fixture) {}, "gpu-zzz", "is not in the online view"},
+		{"node is online but its membership is unknown", func(t *testing.T, f *fixture) {
+			f.onlineAgent(t, testMachineID, testName, "198.51.100.7:45678")
+		}, testName, "membership is"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			c.setup(t, f)
+			m := scheduleMover{s: f.srv, workName: schedWorkCluster, offName: schedOffCluster}
+			err := m.Move([]string{c.node}, schedule.TargetWork)
+			if err == nil || !contains(err.Error(), "batch rejected, nothing executed") || !contains(err.Error(), c.want) {
+				t.Fatalf("Move error = %v, want a whole-batch rejection mentioning %q", err, c.want)
+			}
+			if n := len(f.srv.batches.list()); n != 0 {
+				t.Fatalf("a rejected batch must leave nothing in the registry, got %d", n)
+			}
+		})
+	}
+}
+
+// TestSchedulerSubmitMayNotCarryAllowWorkloads 钉住"定时器不得带 allow_workloads"（submit.go）。
+// Move 不暴露该字段，所以在 Submit 层用 scheduler ctx 断言；对照组是同一请求走人工路径，被受理——
+// 证明拒绝只因为调用方是定时器。
+func TestSchedulerSubmitMayNotCarryAllowWorkloads(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.onlineRealAgentWith(t, nil, newRecordingAgent())
+	req := func() *wire.SubmitRequest {
+		return &wire.SubmitRequest{
+			ToCluster: schedWorkCluster, Nodes: []string{testName}, Actions: []wire.Action{wire.Action_FACTS},
+			AllowWorkloads: true, ClientVersion: version.Version, ProtocolVersion: version.CurrentProtocol().String(),
+		}
+	}
+
+	resp, err := f.srv.Submit(withScheduler(ctx), req())
+	if err != nil {
+		t.Fatalf("Submit must not fail with an RPC error: %v", err)
+	}
+	if resp.GetAccepted() != 0 || len(resp.GetSkipped()) != 1 || !contains(resp.GetSkipped()[0].GetReason(), "may not pass allow_workloads") {
+		t.Fatalf("scheduler with allow_workloads must be rejected as a whole batch: %+v", resp)
+	}
+	if n := len(f.srv.batches.list()); n != 0 {
+		t.Fatalf("a rejected scheduler batch must leave nothing in the registry, got %d", n)
+	}
+
+	resp, err = f.srv.Submit(ctx, req())
+	if err != nil || resp.GetAccepted() != 1 {
+		t.Fatalf("the same request on the manual path should be accepted: %v %+v", err, resp)
+	}
+	b, _ := f.srv.batches.get(resp.GetBatchId())
+	waitFor(t, func() bool { return !b.isRunning() }, "manual control batch should finish")
+}
+
+// clusterBMember 把节点摆成 cluster-b 的完整成员（CA 指纹与代理上游都指向 cluster-b）。
+func clusterBMember(id *nodefacts.Identity) {
+	id.CAFingerprint = testClusterBFingerprint
+	id.ProxyUpstreams = []string{"192.0.2.2"}
+}
+
+// captureLog 收集提交审计，供断言"以谁的身份提交"。auditSubmit 对每次提交（受理或拒绝）都写一条
+// "submission accepted"，因此 last 取到的总是最近一次提交的审计。
+type captureLog struct {
+	mu    sync.Mutex
+	audit []map[string]any
+}
+
+func (c *captureLog) Debug(string, ...any) {}
+func (c *captureLog) Warn(string, ...any)  {}
+func (c *captureLog) Error(string, ...any) {}
+
+func (c *captureLog) Info(msg string, args ...any) {
+	if msg != "submission accepted" {
+		return
+	}
+	kv := map[string]any{}
+	for i := 0; i+1 < len(args); i += 2 {
+		if k, ok := args[i].(string); ok {
+			kv[k] = args[i+1]
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.audit = append(c.audit, kv)
+}
+
+// last 取最近一次提交的审计键值对。
+func (c *captureLog) last(t *testing.T) map[string]any {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.audit) == 0 {
+		t.Fatal("no submission audit record was written")
+	}
+	return c.audit[len(c.audit)-1]
 }
 
 // rfc 解析 RFC3339 时刻（测试辅助；schedule 包的同名辅助不跨包可见）。

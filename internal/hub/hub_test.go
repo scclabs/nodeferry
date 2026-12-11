@@ -10,17 +10,22 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"math/big"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -59,6 +64,15 @@ type fixture struct {
 	tokensDir string
 	lis       *bufconn.Listener
 	now       time.Time
+	// cancelServe 与 serveDone 控制 ServeListener 的生命周期（见 newFixtureWith）。
+	cancelServe context.CancelFunc
+	serveDone   chan struct{}
+}
+
+// stopServe 取消服务并等 ServeListener 返回（含调度循环退出）。可重复调用。
+func (f *fixture) stopServe() {
+	f.cancelServe()
+	<-f.serveDone
 }
 
 func newFixture(t *testing.T) *fixture { return newFixtureWith(t, nil) }
@@ -134,8 +148,16 @@ func newFixtureWith(t *testing.T, mutate func(*rolecfg.Hub)) *fixture {
 	f.srv.targetVersion = func(string) (string, error) { return "v1.36.4", nil }
 	f.srv.ciliumCheck = func(context.Context, string, string) []string { return nil }
 	f.lis = bufconn.Listen(1 << 20)
-	go func() { _ = srv.ServeListener(context.Background(), f.lis) }()
-	t.Cleanup(func() { _ = f.lis.Close() })
+	// 服务（含调度循环）必须在测试结束前完全退出：否则循环会继续写 t.TempDir() 里的决策日志，
+	// 清理目录时报 "directory not empty"（偶发）。本 Cleanup 注册在 TempDir 之后，按后进先出先于目录清理执行。
+	serveCtx, cancel := context.WithCancel(context.Background())
+	f.cancelServe = cancel
+	f.serveDone = make(chan struct{})
+	go func() { defer close(f.serveDone); _ = srv.ServeListener(serveCtx, f.lis) }()
+	t.Cleanup(func() {
+		f.stopServe()
+		_ = f.lis.Close()
+	})
 	return f
 }
 
@@ -864,4 +886,491 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting: %s", what)
+}
+
+// useServerTiming 临时缩短 hub 连接层参数；必须在 newFixture 之前调用（GRPCServer 构造时读一次）。
+func useServerTiming(t *testing.T, mutate func(*channelTiming)) {
+	t.Helper()
+	saved := serverTiming
+	mutate(&serverTiming)
+	t.Cleanup(func() { serverTiming = saved })
+}
+
+// assertClosedWithin 断言对端在 within 内关闭连接（EOF / 重置）；期限内读超时即没有兜底，失败。
+func assertClosedWithin(t *testing.T, conn net.Conn, within time.Duration) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(within)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	buf := make([]byte, 512)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				t.Fatalf("connection still open %s after connecting without a handshake: no handshake timeout", within)
+			}
+			return
+		}
+	}
+}
+
+// TestHandshakeTimeoutClosesSilentConnections 验证：连上却不完成握手的连接会被及时回收
+// （审计 R1-M4：TLS 握手先于准入，未认证对端可无限期占着连接）。ConnectionTimeout 缩到 300ms，
+// 断言 3s 内关闭。修复前本用例红。agent 通道与提交面（unix socket）都验。
+func TestHandshakeTimeoutClosesSilentConnections(t *testing.T) {
+	useServerTiming(t, func(tm *channelTiming) { tm.ConnectionTimeout = 300 * time.Millisecond })
+	f := newFixture(t)
+
+	agentSrv, err := f.srv.GRPCServer()
+	if err != nil {
+		t.Fatalf("build agent gRPC server: %v", err)
+	}
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	go func() { _ = agentSrv.Serve(tcp) }()
+	t.Cleanup(func() { agentSrv.Stop(); _ = tcp.Close() })
+	c, err := net.Dial("tcp", tcp.Addr().String())
+	if err != nil {
+		t.Fatalf("dial agent channel: %v", err)
+	}
+	defer c.Close()
+	assertClosedWithin(t, c, 3*time.Second)
+
+	// 提交面：路径须短（sun_path 上限），同 TestSubmitSocketPermissionsAndStaleDetection。
+	shortDir, err := os.MkdirTemp("/tmp", "nf-hub")
+	if err != nil {
+		t.Fatalf("create temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+	f.srv.submitPath = filepath.Join(shortDir, "hub.sock")
+	ul, err := f.srv.ListenSubmit()
+	if err != nil {
+		t.Fatalf("listen submit surface: %v", err)
+	}
+	submitSrv, err := f.srv.SubmitGRPCServer()
+	if err != nil {
+		t.Fatalf("build submit gRPC server: %v", err)
+	}
+	go func() { _ = submitSrv.Serve(ul) }()
+	t.Cleanup(submitSrv.Stop)
+	uc, err := net.Dial("unix", f.srv.submitPath)
+	if err != nil {
+		t.Fatalf("dial submit surface: %v", err)
+	}
+	defer uc.Close()
+	assertClosedWithin(t, uc, 3*time.Second)
+}
+
+// TestKeepaliveAllowsIdleChannel 验证保活参数相容性（运行时）：合规的客户端探活不误杀空闲连接。
+//
+// grpc-go 把客户端 keepalive Time 夹到不小于 10s（internal.KeepaliveMinPingTime），所以这里用
+// 10s 下限，空闲 11s 必然跨过一次客户端探活；服务端 MinTime 缩到 5s（仍小于 10s），其余取生产值。
+// 误配（客户端 Time < 服务端 MinTime）的拒绝需要真发出多次过密探活（10s 量级），单测跑不起来，
+// 由 internal/agent 的 TestClientKeepaliveRespectsServerPolicy 守住常量关系。
+func TestKeepaliveAllowsIdleChannel(t *testing.T) {
+	useServerTiming(t, func(tm *channelTiming) { tm.KeepaliveMinTime = 5 * time.Second })
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	kp, certPEM := f.enrolled(t, ctx)
+
+	srv, err := f.srv.GRPCServer()
+	if err != nil {
+		t.Fatalf("build agent gRPC server: %v", err)
+	}
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { srv.Stop(); _ = lis.Close() })
+
+	// 经 TCP 拨入（bufconn 没有半开状态可探）；客户端保活取 agent 侧的形态。
+	cert, err := tls.X509KeyPair(certPEM, kp.keyPEM)
+	if err != nil {
+		t.Fatalf("pair cert and key: %v", err)
+	}
+	cfg := f.hubTLSConfig()
+	cfg.Certificates = []tls.Certificate{cert}
+	addr := lis.Addr().String()
+	conn, err := grpc.NewClient("passthrough:///"+addr,
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", addr)
+		}),
+		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 10 * time.Second, Timeout: 20 * time.Second, PermitWithoutStream: true}),
+	)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer conn.Close()
+
+	conn.Connect()
+	if err := waitState(ctx, conn, connectivity.Ready, 5*time.Second); err != nil {
+		t.Fatalf("connection not READY: %v", err)
+	}
+	wctx, wcancel := context.WithTimeout(ctx, 11*time.Second)
+	defer wcancel()
+	if conn.WaitForStateChange(wctx, connectivity.Ready) {
+		t.Fatalf("idle connection left READY across a client keepalive period (now %s)", conn.GetState())
+	}
+	if _, err := wire.NewNodeAgentClient(conn).Heartbeat(ctx, &wire.HeartbeatRequest{MachineId: testMachineID}); err != nil {
+		t.Fatalf("heartbeat after an idle keepalive period failed: %v", err)
+	}
+}
+
+// waitState 等连接进入 want（有上限）。
+func waitState(ctx context.Context, conn *grpc.ClientConn, want connectivity.State, d time.Duration) error {
+	wctx, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	for conn.GetState() != want {
+		if !conn.WaitForStateChange(wctx, conn.GetState()) {
+			return fmt.Errorf("state %s after %s, want %s", conn.GetState(), d, want)
+		}
+	}
+	return nil
+}
+
+// expiryCert 签一张只供到期检查用的证书（只看 NotAfter 与 IsCA），返回解析结果与 PEM。
+func expiryCert(t *testing.T, notAfter time.Time, isCA bool) (*x509.Certificate, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "expiry-test"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter, BasicConstraintsValid: true, IsCA: isCA,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// logRecord 是一条被捕获的 Warn/Error。
+type logRecord struct {
+	level, msg string
+	kv         map[string]any
+}
+
+// levelLog 捕获 Warn/Error。delay 让每次写日志变慢，使"关停时 goroutine 仍在写"能被逮到。
+type levelLog struct {
+	mu    sync.Mutex
+	delay time.Duration
+	recs  []logRecord
+}
+
+func (l *levelLog) Debug(string, ...any) {}
+func (l *levelLog) Info(string, ...any)  {}
+func (l *levelLog) Warn(msg string, args ...any) {
+	l.add("warn", msg, args)
+}
+func (l *levelLog) Error(msg string, args ...any) {
+	l.add("error", msg, args)
+}
+
+func (l *levelLog) add(level, msg string, args []any) {
+	time.Sleep(l.delay)
+	kv := map[string]any{}
+	for i := 0; i+1 < len(args); i += 2 {
+		kv[fmt.Sprint(args[i])] = args[i+1]
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = append(l.recs, logRecord{level, msg, kv})
+}
+
+func (l *levelLog) snapshot() []logRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]logRecord(nil), l.recs...)
+}
+
+// expiryServer 造只够跑到期检查的 Server：CA 解析结果直接给，服务端证书写成 PEM 文件（与生产一致）。
+func expiryServer(t *testing.T, caNotAfter, serverNotAfter time.Time) (*Server, *levelLog) {
+	t.Helper()
+	dir := t.TempDir()
+	caCert, _ := expiryCert(t, caNotAfter, true)
+	_, serverPEM := expiryCert(t, serverNotAfter, false)
+	serverPath := filepath.Join(dir, "hub.crt")
+	if err := os.WriteFile(serverPath, serverPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lg := &levelLog{}
+	srv := &Server{
+		cfg: rolecfg.Hub{PKI: rolecfg.HubPKI{CACert: filepath.Join(dir, "ca.crt"), ServerCert: serverPath}},
+		ca:  &identity.CA{Cert: caCert},
+		log: lg,
+	}
+	return srv, lg
+}
+
+// runExpiryOnce 走 Run 实际调用的启动段（startExpiryWatch）并立刻按 Run 的方式收尾。
+// Run 本身要绑定 listen.address，测试里是文档地址段，绑不上，所以测它调用的这一段。
+func runExpiryOnce(srv *Server) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv.stopExpiryWatch(cancel, srv.startExpiryWatch(ctx))
+}
+
+// TestCertExpiryAtStartup 启动段的首次检查：10 天后到期的服务端证书出一条 warn（用途、到期时间、剩余天数）；
+// 远未到期不出；CA 将到期与服务端已过期分别出 warn 与 error。
+func TestCertExpiryAtStartup(t *testing.T) {
+	day := 24 * time.Hour
+	now := time.Now()
+	notAfter := now.Add(10*day + 12*time.Hour)
+	srv, lg := expiryServer(t, now.Add(10*365*day), notAfter)
+	runExpiryOnce(srv)
+	recs := lg.snapshot()
+	if len(recs) != 1 || recs[0].level != "warn" || recs[0].kv["certificate"] != "server" ||
+		recs[0].kv["remainingDays"] != 10 || recs[0].kv["notAfter"] != notAfter.UTC().Format(time.RFC3339) {
+		t.Fatalf("want one server warn with 10 remaining days, got %+v", recs)
+	}
+
+	srv, lg = expiryServer(t, now.Add(10*365*day), now.Add(365*day))
+	runExpiryOnce(srv)
+	if recs := lg.snapshot(); len(recs) != 0 {
+		t.Fatalf("healthy certificates must not log: %+v", recs)
+	}
+
+	srv, lg = expiryServer(t, now.Add(100*day), now.Add(-time.Hour))
+	runExpiryOnce(srv)
+	recs = lg.snapshot()
+	if len(recs) != 2 || recs[0].level != "warn" || recs[0].kv["certificate"] != "ca" ||
+		recs[1].level != "error" || recs[1].kv["certificate"] != "server" {
+		t.Fatalf("want a CA warn then a server error, got %+v", recs)
+	}
+}
+
+// TestExpiryWatchRechecksAndStopsBeforeReturn 验证每日重查（测试里缩短间隔）以及
+// stopExpiryWatch 返回时 goroutine 已退出、之后不再写日志。
+func TestExpiryWatchRechecksAndStopsBeforeReturn(t *testing.T) {
+	old := expiryCheckInterval
+	expiryCheckInterval = 5 * time.Millisecond
+	t.Cleanup(func() { expiryCheckInterval = old })
+
+	srv, lg := expiryServer(t, time.Now().Add(10*365*24*time.Hour), time.Now().Add(10*24*time.Hour))
+	lg.delay = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := srv.startExpiryWatch(ctx)
+	for deadline := time.Now().Add(5 * time.Second); len(lg.snapshot()) < 3; {
+		if time.Now().After(deadline) {
+			t.Fatalf("expiry was not rechecked repeatedly: %d records", len(lg.snapshot()))
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	srv.stopExpiryWatch(cancel, done)
+	select {
+	case <-done:
+	default:
+		t.Fatal("stopExpiryWatch returned while the recheck goroutine was still running")
+	}
+	after := len(lg.snapshot())
+	time.Sleep(60 * time.Millisecond)
+	if n := len(lg.snapshot()); n != after {
+		t.Fatalf("expiry check logged after stop: %d -> %d", after, n)
+	}
+}
+
+// setCertCheckInterval 把服务端证书的重查间隔压到测试值（0 = 每次握手都查），用例结束时还原。
+func setCertCheckInterval(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := certCheckInterval
+	certCheckInterval = d
+	t.Cleanup(func() { certCheckInterval = old })
+}
+
+// servedSerial 开一条全新的 TLS 连接（新 grpc 连接即新握手），返回服务端叶子证书的序列号。
+// 握手没成功就直接失败：本函数只回答"这次握手拿到的是哪张证书"。
+func (f *fixture) servedSerial(t *testing.T) *big.Int {
+	t.Helper()
+	cfg := f.hubTLSConfig()
+	var serial *big.Int
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		serial = cs.PeerCertificates[0].SerialNumber
+		return nil
+	}
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return f.lis.DialContext(ctx)
+		}),
+		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
+	)
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn.Connect()
+	for st := conn.GetState(); st != connectivity.Ready; st = conn.GetState() {
+		if st == connectivity.TransientFailure || !conn.WaitForStateChange(ctx, st) {
+			t.Fatalf("handshake did not succeed (state %s)", st)
+		}
+	}
+	return serial
+}
+
+// TestServerPicksUpRenewedCertWithoutRestart 续期后不重启 hub，新握手就拿到新证书。
+func TestServerPicksUpRenewedCertWithoutRestart(t *testing.T) {
+	f := newFixture(t)
+	setCertCheckInterval(t, 0)
+	pki := f.srv.cfg.PKI
+
+	first := f.servedSerial(t)
+	renewed, err := identity.RenewServerCert(identity.CAFiles{
+		CACert: pki.CACert, CAKey: pki.CAKey, ServerCert: pki.ServerCert, ServerKey: pki.ServerKey,
+	})
+	if err != nil {
+		t.Fatalf("RenewServerCert failed: %v", err)
+	}
+	second := f.servedSerial(t)
+	if first.Cmp(renewed.SerialNumber) == 0 {
+		t.Fatal("test setup: the renewed certificate must differ from the first one")
+	}
+	if second.Cmp(renewed.SerialNumber) != 0 {
+		t.Fatalf("the next handshake must present the renewed certificate: got serial %v, want %v", second, renewed.SerialNumber)
+	}
+}
+
+// TestServerKeepsServingWhenCertFilesAreMidSwap 复现"两次 rename 之间"的不配对状态：
+// 握手继续用上一份可用证书并成功；文件配对恢复后，下一次握手拿到新证书。
+func TestServerKeepsServingWhenCertFilesAreMidSwap(t *testing.T) {
+	f := newFixture(t)
+	setCertCheckInterval(t, 0)
+	pki := f.srv.cfg.PKI
+	files := identity.CAFiles{CACert: pki.CACert, CAKey: pki.CAKey, ServerCert: pki.ServerCert, ServerKey: pki.ServerKey}
+
+	oldCertPEM := readFileOrFail(t, pki.ServerCert)
+	oldSerial := f.servedSerial(t)
+
+	renewed, err := identity.RenewServerCert(files)
+	if err != nil {
+		t.Fatalf("RenewServerCert failed: %v", err)
+	}
+	newCertPEM := readFileOrFail(t, pki.ServerCert)
+	newKeyPEM := readFileOrFail(t, pki.ServerKey)
+
+	// 中间态：私钥已换成新的，证书还是旧的（不配对）。
+	if err := os.WriteFile(pki.ServerCert, oldCertPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pki.ServerKey, newKeyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.servedSerial(t); got.Cmp(oldSerial) != 0 {
+		t.Fatalf("while the pair is broken the hub must keep serving the previous certificate: got serial %v, want %v", got, oldSerial)
+	}
+
+	// 配对恢复：证书换成新的（私钥已经是新的）。
+	if err := os.WriteFile(pki.ServerCert, newCertPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.servedSerial(t); got.Cmp(renewed.SerialNumber) != 0 {
+		t.Fatalf("after the pair is restored the next handshake must present the renewed certificate: got %v, want %v", got, renewed.SerialNumber)
+	}
+}
+
+// certLog 记下每条日志的级别（levelLog 只收 warn/error，而这里要数的恰恰是 info）。
+type certLog struct {
+	mu   sync.Mutex
+	recs []string
+}
+
+func (l *certLog) Debug(string, ...any) {}
+func (l *certLog) Info(string, ...any)  { l.add("info") }
+func (l *certLog) Warn(string, ...any)  { l.add("warn") }
+func (l *certLog) Error(string, ...any) { l.add("error") }
+
+func (l *certLog) add(level string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.recs = append(l.recs, level)
+}
+
+func (l *certLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.recs...)
+}
+
+// TestCertReloaderLogsOnlyOnTransitions 坏了记一次 warn，持续坏着不刷屏，恢复记一次 info。
+func TestCertReloaderLogsOnlyOnTransitions(t *testing.T) {
+	setCertCheckInterval(t, 0)
+	dir := t.TempDir()
+	files := identity.CAFiles{
+		CACert: filepath.Join(dir, "ca.crt"), CAKey: filepath.Join(dir, "ca.key"),
+		ServerCert: filepath.Join(dir, "server.crt"), ServerKey: filepath.Join(dir, "server.key"),
+	}
+	if _, err := identity.InitHubCA(files, "nodeferry-test-ca", []string{testHubIP}); err != nil {
+		t.Fatalf("InitHubCA failed: %v", err)
+	}
+	goodKey := readFileOrFail(t, files.ServerKey)
+	lg := &certLog{}
+	r, err := newCertReloader(files.ServerCert, files.ServerKey, &Server{log: lg})
+	if err != nil {
+		t.Fatalf("newCertReloader failed: %v", err)
+	}
+
+	if err := os.WriteFile(files.ServerKey, []byte("broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if _, err := r.get(nil); err != nil {
+			t.Fatalf("a broken pair must not fail the handshake: %v", err)
+		}
+	}
+	if recs := lg.snapshot(); len(recs) != 1 || recs[0] != "warn" {
+		t.Fatalf("a persistently broken pair must warn exactly once, got %v", recs)
+	}
+
+	if err := os.WriteFile(files.ServerKey, goodKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.get(nil); err != nil {
+		t.Fatal(err)
+	}
+	if recs := lg.snapshot(); len(recs) != 2 || recs[1] != "info" {
+		t.Fatalf("recovery must be logged once as info, got %v", recs)
+	}
+}
+
+func readFileOrFail(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s failed: %v", path, err)
+	}
+	return data
+}
+
+// TestServerTLSConfigKeepsItsSettings 钉住热加载改造时不许动的那几项：TLS 1.3、
+// VerifyClientCertIfGiven（首跳不带证书）、ClientCAs 是 CA 池；证书只经 GetCertificate 给出。
+func TestServerTLSConfigKeepsItsSettings(t *testing.T) {
+	f := newFixture(t)
+	cfg, err := f.srv.TLSConfig()
+	if err != nil {
+		t.Fatalf("TLSConfig failed: %v", err)
+	}
+	if cfg.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("MinVersion = %#x, want TLS 1.3", cfg.MinVersion)
+	}
+	if cfg.ClientAuth != tls.VerifyClientCertIfGiven {
+		t.Fatalf("ClientAuth = %v, want VerifyClientCertIfGiven", cfg.ClientAuth)
+	}
+	if cfg.ClientCAs == nil || len(cfg.ClientCAs.Subjects()) == 0 {
+		t.Fatal("ClientCAs must be the hub CA pool")
+	}
+	if cfg.GetCertificate == nil || len(cfg.Certificates) != 0 {
+		t.Fatal("the server certificate must come from GetCertificate (hot reload), not a static Certificates list")
+	}
 }

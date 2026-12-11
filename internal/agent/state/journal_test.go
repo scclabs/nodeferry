@@ -2,8 +2,10 @@ package state
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -176,6 +178,70 @@ func TestJournalToleratesTruncatedLastLine(t *testing.T) {
 	if err := j.Record(context.Background(), st("b/n/join", contract.ActionJoin, contract.StateRunning, 8, nil)); err != nil {
 		t.Fatalf("recording should still work after a corrupt line: %v", err)
 	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after recording failed: %v", err)
+	}
+	defer again.Close()
+	if got, ok, _ := again.Lookup(context.Background(), "b/n/join"); !ok || got.State != contract.StateRunning {
+		t.Fatalf("the record appended after the truncated line must be readable after reopen: ok=%v state=%q", ok, got.State)
+	}
+}
+
+// TestJournalAppendAfterTornTailSurvivesReopen 是 P1 缺陷的回归：崩溃留下的半行（或缺结尾换行的整行）
+// 之后追加的新记录，重开后必须仍然可见。否则新记录会与尾部拼成一行被判坏，Record 已回执的动作
+// 在重启后查无此单，重发时被再次执行（破坏 I5：重跑=续跑）。
+func TestJournalAppendAfterTornTailSurvivesReopen(t *testing.T) {
+	good := `{"actionId":"b/n/prep","action":"prep","state":"succeeded","updatedAtUnix":7}` + "\n"
+	cases := []struct {
+		name, tail  string
+		wantCorrupt int
+	}{
+		{"half line", `{"actionId":"b/n/join","action":"jo`, 1},
+		{"complete record missing its newline", `{"actionId":"b/n/join","action":"join","state":"running","updatedAtUnix":7}`, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			dir := filepath.Join(t.TempDir(), "state")
+			if err := os.MkdirAll(dir, dirMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, journalFileName), []byte(good+tc.tail), fileMode); err != nil {
+				t.Fatal(err)
+			}
+
+			j, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.Record(ctx, st("b/n/join", contract.ActionJoin, contract.StateSucceeded, 8, []byte("ok"))); err != nil {
+				t.Fatalf("record failed: %v", err)
+			}
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			again, err := Open(dir)
+			if err != nil {
+				t.Fatalf("reopen failed: %v", err)
+			}
+			defer again.Close()
+			got, ok, _ := again.Lookup(ctx, "b/n/join")
+			if !ok || got.State != contract.StateSucceeded || string(got.Result) != "ok" {
+				t.Fatalf("a record appended after a torn tail must survive reopen: ok=%v state=%q result=%q", ok, got.State, got.Result)
+			}
+			if _, ok, _ := again.Lookup(ctx, "b/n/prep"); !ok {
+				t.Fatal("complete records before the torn tail must still be there")
+			}
+			if again.Corrupt() != tc.wantCorrupt {
+				t.Fatalf("the new record must not be merged into the torn line: corrupt want %d, got %d", tc.wantCorrupt, again.Corrupt())
+			}
+		})
+	}
 }
 
 func TestJournalRejectsBadRecords(t *testing.T) {
@@ -327,5 +393,222 @@ func TestJournalPermissions(t *testing.T) {
 func TestJournalEmptyStateDirRejected(t *testing.T) {
 	if _, err := Open("   "); err == nil {
 		t.Fatal("empty StateDir must return an error: guessing a directory to write the progress ledger is the worse choice")
+	}
+}
+
+// writeLedgerFile 在新目录里写入一份给定内容的进度账。
+func writeLedgerFile(t *testing.T, content string) (string, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, dirMode); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, journalFileName)
+	if err := os.WriteFile(path, []byte(content), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	return dir, path
+}
+
+func readLedgerFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// 只读打开遇到半行尾也不写：Close 前后文件内容都与打开前一致。
+func TestJournalReadOnlyOpenLeavesTornTailUntouched(t *testing.T) {
+	want := `{"actionId":"b/n/prep","action":"prep","state":"succeeded","updatedAtUnix":7}` + "\n" + `{"actionId":"b/n/join","action":"jo`
+	dir, path := writeLedgerFile(t, want)
+	ro, err := OpenReadOnly(dir)
+	if err != nil {
+		t.Fatalf("read-only open of a torn ledger failed: %v", err)
+	}
+	if _, ok, _ := ro.Lookup(context.Background(), "b/n/prep"); !ok {
+		t.Fatal("read-only open should see the complete record")
+	}
+	beforeClose := readLedgerFile(t, path)
+	_ = ro.Close()
+	if afterClose := readLedgerFile(t, path); beforeClose != want || afterClose != want {
+		t.Fatalf("read-only open must not modify the file: before Close %q, after Close %q", beforeClose, afterClose)
+	}
+}
+
+// 空账上记第一条：文件只有这一行（无空行），重开可读。
+func TestJournalFirstRecordInEmptyFileHasNoBlankLines(t *testing.T) {
+	ctx := context.Background()
+	dir, path := writeLedgerFile(t, "")
+	j, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open of an empty ledger failed: %v", err)
+	}
+	if err := j.Record(ctx, st("b/n/prep", contract.ActionPrep, contract.StateRunning, 1, nil)); err != nil {
+		t.Fatalf("record failed: %v", err)
+	}
+	_ = j.Close()
+	if data := readLedgerFile(t, path); strings.Count(data, "\n") != 1 {
+		t.Fatalf("one record should be exactly one line: %q", data)
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer again.Close()
+	if got, ok, _ := again.Lookup(ctx, "b/n/prep"); !ok || got.State != contract.StateRunning {
+		t.Fatalf("the record must be readable after reopen: ok=%v state=%q", ok, got.State)
+	}
+}
+
+// 半行账被整理后：碎片被丢弃，重开 Corrupt 为 0，完整记录都在。
+func TestJournalCompactDropsTornTail(t *testing.T) {
+	ctx := context.Background()
+	prep := `{"actionId":"b/n/prep","action":"prep","state":"succeeded","updatedAtUnix":7}` + "\n"
+	cutover := `{"actionId":"b/n/cutover","action":"cutover","state":"running","updatedAtUnix":9}` + "\n"
+	dir, path := writeLedgerFile(t, prep+cutover+`{"actionId":"b/n/join","action":"jo`)
+	j, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open of a torn ledger failed: %v", err)
+	}
+	if err := j.Compact(ctx); err != nil {
+		t.Fatalf("compaction of a torn ledger failed: %v", err)
+	}
+	_ = j.Close()
+	if strings.Contains(readLedgerFile(t, path), "b/n/join") {
+		t.Fatal("compaction should drop the torn fragment")
+	}
+	again, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen after compaction failed: %v", err)
+	}
+	defer again.Close()
+	if again.Corrupt() != 0 || again.Len() != 2 {
+		t.Fatalf("after compaction: want corrupt 0 and 2 records, got corrupt %d and %d", again.Corrupt(), again.Len())
+	}
+	for _, id := range []string{"b/n/prep", "b/n/cutover"} {
+		if _, ok, _ := again.Lookup(ctx, id); !ok {
+			t.Fatalf("complete record %s must survive compaction", id)
+		}
+	}
+}
+
+// 断连补报（ToReport）的口径：全部非终态 + 更新时间最近的 8 条成功 cutover；其它终态不报。
+
+func idsOfStates(list []contract.ActionState) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		out = append(out, s.ActionID)
+	}
+	return out
+}
+
+func mustRecordState(t *testing.T, j *Journal, s contract.ActionState) {
+	t.Helper()
+	if err := j.Record(context.Background(), s); err != nil {
+		t.Fatalf("Record(%s/%s) failed: %v", s.ActionID, s.State, err)
+	}
+}
+
+// TestToReportKeepsLatestCutoverOnly：12 条成功 cutover（更新时间乱序）只报最近的 8 条。
+func TestToReportKeepsLatestCutoverOnly(t *testing.T) {
+	j := newJournal(t)
+	for _, n := range []int{5, 11, 0, 8, 3, 10, 1, 7, 9, 2, 6, 4} {
+		mustRecordState(t, j, st(fmt.Sprintf("b/n/cut-%02d", n), contract.ActionCutover, contract.StateSucceeded, 100+n, []byte("ok")))
+	}
+	got, err := j.ToReport(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 更新时间 104..111 是最近的 8 条（n=4..11），按账上插入顺序输出。
+	want := []string{"b/n/cut-05", "b/n/cut-11", "b/n/cut-08", "b/n/cut-10", "b/n/cut-07", "b/n/cut-09", "b/n/cut-06", "b/n/cut-04"}
+	if g := strings.Join(idsOfStates(got), ","); g != strings.Join(want, ",") {
+		t.Fatalf("ToReport selected %q, want %q", g, strings.Join(want, ","))
+	}
+}
+
+// TestToReportExcludesOtherTerminal：成功 reset、失败 cutover、unknown cutover 不报；running join 报。
+func TestToReportExcludesOtherTerminal(t *testing.T) {
+	j := newJournal(t)
+	mustRecordState(t, j, st("b/n/join-run", contract.ActionJoin, contract.StateRunning, 10, nil))
+	mustRecordState(t, j, st("b/n/reset-ok", contract.ActionReset, contract.StateSucceeded, 20, []byte("r")))
+	mustRecordState(t, j, st("b/n/cut-fail", contract.ActionCutover, contract.StateFailed, 50, []byte("boom")))
+	mustRecordState(t, j, st("b/n/cut-unknown", contract.ActionCutover, contract.StateUnknown, 50, []byte("?")))
+	mustRecordState(t, j, st("b/n/cut-ok", contract.ActionCutover, contract.StateSucceeded, 40, []byte("ok")))
+	mustRecordState(t, j, st("b/n/prep-pend", contract.ActionPrep, contract.StatePending, 5, nil))
+
+	got, err := j.ToReport(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "b/n/join-run,b/n/cut-ok,b/n/prep-pend"
+	if g := strings.Join(idsOfStates(got), ","); g != want {
+		t.Fatalf("ToReport gave %q, want %q", g, want)
+	}
+}
+
+// TestToReportSurvivesReopenAndCompact：Close→Open 与 Compact 后 ToReport 不变，Pending 也与原先一致。
+func TestToReportSurvivesReopenAndCompact(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "state")
+	j, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustRecordState(t, j, st("b/n/join-run", contract.ActionJoin, contract.StateRunning, 10, nil))
+	mustRecordState(t, j, st("b/n/prep-pend", contract.ActionPrep, contract.StatePending, 11, nil))
+	for n := 0; n < 12; n++ {
+		id := fmt.Sprintf("b/n/cut-%02d", n)
+		// 每条 cutover 写两次（running → succeeded），让账上有历史行可整理。
+		mustRecordState(t, j, st(id, contract.ActionCutover, contract.StateRunning, 100+n, nil))
+		mustRecordState(t, j, st(id, contract.ActionCutover, contract.StateSucceeded, 200+n, []byte("ok")))
+	}
+	mustRecordState(t, j, st("b/n/reset-fail", contract.ActionReset, contract.StateFailed, 300, []byte("x")))
+
+	wantReport := []string{"b/n/join-run", "b/n/prep-pend", "b/n/cut-04", "b/n/cut-05", "b/n/cut-06", "b/n/cut-07", "b/n/cut-08", "b/n/cut-09", "b/n/cut-10", "b/n/cut-11"}
+	wantPending := []string{"b/n/join-run", "b/n/prep-pend"}
+
+	check := func(stage string, jn *Journal) []contract.ActionState {
+		t.Helper()
+		report, err := jn.ToReport(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := strings.Join(idsOfStates(report), ","); g != strings.Join(wantReport, ",") {
+			t.Fatalf("%s: ToReport gave %q, want %q", stage, g, strings.Join(wantReport, ","))
+		}
+		pending, err := jn.Pending(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := strings.Join(idsOfStates(pending), ","); g != strings.Join(wantPending, ",") {
+			t.Fatalf("%s: Pending changed to %q, want %q", stage, g, strings.Join(wantPending, ","))
+		}
+		return report
+	}
+
+	before := check("before close", j)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterReopen := check("after reopen", reopened)
+	if !reflect.DeepEqual(before, afterReopen) {
+		t.Fatalf("ToReport content changed across reopen:\nbefore %+v\nafter  %+v", before, afterReopen)
+	}
+	if err := reopened.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	afterCompact := check("after compact", reopened)
+	if !reflect.DeepEqual(before, afterCompact) {
+		t.Fatalf("ToReport content changed across compaction:\nbefore %+v\nafter  %+v", before, afterCompact)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

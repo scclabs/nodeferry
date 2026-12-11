@@ -234,11 +234,6 @@ func atoiOrUnknown(s string) int {
 	return n
 }
 
-func atoi(s string) int {
-	n, _ := strconv.Atoi(strings.TrimSpace(s))
-	return n
-}
-
 func orUnknown(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return "unknown"

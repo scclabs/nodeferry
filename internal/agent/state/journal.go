@@ -54,6 +54,8 @@ type Journal struct {
 	lines int
 	// corrupt 是被跳过的坏行数（截断的最后一行也算）。
 	corrupt int
+	// torn 表示读取时文件尾部没有结尾换行（上次写到一半就退出了）。
+	torn bool
 }
 
 // Open 打开（必要时创建）进度账目录，并把已有记录读进内存。
@@ -96,6 +98,18 @@ func open(dir string, readOnly bool) (*Journal, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open progress ledger %s: %w", j.path, err)
 		}
+		if j.torn {
+			// 尾部半行没有换行：先补一个换行，让它独立成一条坏行（仍计入 Corrupt）。
+			// 否则下一条记录会接在半行后面，整行一起被判坏，已回执的记录重开后丢失。
+			if _, err := f.Write([]byte{'\n'}); err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("terminate torn line in progress ledger %s: %w", j.path, err)
+			}
+			if err := f.Sync(); err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("sync progress ledger %s: %w", j.path, err)
+			}
+		}
 		j.file = f
 		if j.lines > compactThreshold && j.lines > 2*len(j.states) {
 			// 整理失败不该让 agent 起不来：历史行多一点只影响文件大小，不影响正确性。
@@ -115,6 +129,7 @@ func (j *Journal) load() error {
 		}
 		return fmt.Errorf("read progress ledger %s: %w", j.path, err)
 	}
+	j.torn = len(data) > 0 && data[len(data)-1] != '\n'
 	for _, raw := range bytes.Split(data, []byte("\n")) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -210,6 +225,18 @@ func (j *Journal) Pending(_ context.Context) ([]contract.ActionState, error) {
 		out = append(out, cloneState(st))
 	}
 	return out, nil
+}
+
+// ToReport 返回断连补报要上报的记录（选择规则见 contract.SelectReportable）。
+// 它与 Pending 并存：Pending 的语义不变，补报改用这里。
+func (j *Journal) ToReport(_ context.Context) ([]contract.ActionState, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	all := make([]contract.ActionState, 0, len(j.order))
+	for _, id := range j.order {
+		all = append(all, j.states[id])
+	}
+	return contract.SelectReportable(all, contract.ReportCutoverCap), nil
 }
 
 // Lookup 按 actionId 查最新记录。

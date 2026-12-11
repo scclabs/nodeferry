@@ -134,13 +134,6 @@ func (s *Server) sourceClient(name string) (nodeReader, error) {
 	return s.sourceNodes(name)
 }
 
-// clusterClientFor 取任意集群的**完整客户端**（读写都用它：读节点、签发引导 token、
-// 删源集群记录）。与 sourceClient 的区别只是类型：就绪核对只需要"读节点"这一个能力，
-// 而窗口凭据要写。两者共用同一个缓存，因此不会出现"两个客户端看的是同一集群不同配置"。
-func (s *Server) clusterClientFor(name string) (*cluster.Client, error) {
-	return s.clusters.client(s.cfg, name)
-}
-
 // cachedTokenWriter 是生产路径：真实客户端同时满足 nodeReader 与 clusterTokenWriter。
 //
 // 同样要显式判错再返回（nil 指针塞进接口会得到"非 nil 的接口"，见 cachedSourceNodes）。
@@ -200,19 +193,63 @@ func (s *Server) cachedTargetVersion(name string) (string, error) {
 	return cli.ServerVersion()
 }
 
+// ciliumReader 是 Cilium 判据要的两项读取（生产路径 = *cluster.Client；单测换成假的）。
+type ciliumReader interface {
+	CiliumNode(ctx context.Context, name string) (cluster.CiliumNodeInfo, error)
+	CiliumPool(ctx context.Context) (cluster.CiliumPool, error)
+}
+
+// ciliumRegisterWait 是 verify 等 cilium-agent 注册 CiliumNode 的上限：join 后节点仍 NotReady（真机 2–17 秒），注册通常几十秒内完成。
+// ciliumRegisterPoll 是重读间隔。两者只为让测试缩短，不是配置项。
+var (
+	ciliumRegisterWait = 90 * time.Second
+	ciliumRegisterPoll = 2 * time.Second
+)
+
+// cachedCiliumReader 是生产路径：从缓存里取集群客户端。同样必须先判错再返回（见 cachedSourceNodes）。
+func (s *Server) cachedCiliumReader(name string) (ciliumReader, error) {
+	cli, err := s.clusters.client(s.cfg, name)
+	if err != nil {
+		return nil, err
+	}
+	return cli, nil
+}
+
+// awaitCiliumNode 读 CiliumNode。只有"对象不存在"（尚未注册）才在 ciliumRegisterWait 之内按
+// ciliumRegisterPoll 重读；读取出错与"已存在"原样返回，由调用方立即判定，不等待。
+// 等满仍不存在 → (Exists=false, nil)；ctx 取消 → 立即返回 ctx 错误。
+func (s *Server) awaitCiliumNode(ctx context.Context, cli ciliumReader, nodeName string) (cluster.CiliumNodeInfo, error) {
+	deadline := time.Now().Add(ciliumRegisterWait)
+	for attempt := 1; ; attempt++ {
+		info, err := cli.CiliumNode(ctx, nodeName)
+		wait := min(ciliumRegisterPoll, time.Until(deadline))
+		if err != nil || info.Exists || wait <= 0 {
+			return info, err
+		}
+		s.log.Debug("CiliumNode not registered yet; waiting for cilium-agent", "node", nodeName, "attempt", attempt, "wait", wait.String())
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return cluster.CiliumNodeInfo{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 // cachedCiliumCheck 是生产路径：读目标集群的 CiliumNode 与 IPAM 池，判节点地址块归属。
 // 返回问题清单；空 = 通过。读不到一律失败关闭，不猜"没有地址块"。
 func (s *Server) cachedCiliumCheck(ctx context.Context, clusterName, nodeName string) []string {
-	cli, err := s.clusters.client(s.cfg, clusterName)
+	cli, err := s.ciliumReaders(clusterName)
 	if err != nil {
 		return []string{"cannot read target cluster for Cilium IPAM check: " + err.Error()}
 	}
-	info, err := cli.CiliumNode(ctx, nodeName)
+	info, err := s.awaitCiliumNode(ctx, cli, nodeName)
 	if err != nil {
 		return []string{"cannot read CiliumNode " + nodeName + " in the target cluster: " + err.Error()}
 	}
 	if !info.Exists {
-		return []string{"CiliumNode " + nodeName + " not found in the target cluster: cilium-agent has not registered the node"}
+		return []string{fmt.Sprintf("CiliumNode %s still not registered by cilium-agent after waiting %s", nodeName, ciliumRegisterWait)}
 	}
 	if len(info.IPAMPodCIDRs) == 0 {
 		return []string{"CiliumNode " + nodeName + " has no ipam.podCIDRs: cannot verify the node address block"}

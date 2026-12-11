@@ -34,7 +34,7 @@
 |---|---|---|---|---|
 | `Hello` | agent → hub（连接首帧） | — | 否 | 协议版本 + 二进制版本 + `machine-id`（§3.1） |
 | `Heartbeat` | 双向 | — | 否 | 周期心跳，兼作在线视图来源（§3.2） |
-| `Enroll` | agent → hub | 是（重放返回同一结果；token 已消费时报"已入网，改走 `Renew`"） | 否 | 首次入网，凭 enrollment token 换正式证书（§2.2） |
+| `Enroll` | agent → hub | 是（同一公钥重放返回同一结果；`already_enrolled` 置真，不报失败） | 否 | 首次入网，凭 enrollment token 换正式证书（§2.2） |
 | `Renew` | agent → hub | 是（同一 CSR 重放返回同一证书） | 否 | 在已建立的 mTLS 上续期（§2.3） |
 | `ActionChannel` | hub → agent 指令 / agent → hub 回执（一条双向流） | **是**（`actionId`） | 是 | 唯一能产生**破坏性**副作用的入口；`verify` 的可选 `PULL_IMAGES` 默认关闭（[动作契约](contract-actions.md) §2.5） |
 | `ReportState` | agent → hub | 是（幂等覆盖） | 否 | 上报本地动作进度与结果，重连即报 |
@@ -80,11 +80,11 @@
 
 ### 2.2 入网 `enroll`
 
-1. 每节点一枚**一次性 enrollment token**，经 cloud-init / 平台 metadata 单独注入，**不放镜像**；token 文件同时携带 hub CA 证书（或指纹）作为**信任锚**。
+1. 每台机器一枚 **enrollment token**：hub 为该 `machine-id` 生成的**长期凭据**，同一台机器可凭它重复入网（重装、换新密钥）。经 cloud-init / 平台 metadata 单独注入，**不放镜像**；token 文件同时携带 hub CA 证书（或指纹）作为**信任锚**。
 2. agent 首次启动：校验信任锚（**禁止跳过**）→ 带 token 调 `Enroll`。这一跳**不带客户端证书**（agent 此刻还没有证书，也不自签一张临时的），hub 侧 `VerifyClientCertIfGiven` 放行；Enroll 之后 agent 用新证书**重新拨号**，此后所有 RPC 都在 mTLS 上。hub 必须把「没有已校验链」当成唯一允许 Enroll 的状态：除 Enroll 外的 RPC 在应用层直接拒绝。
-3. hub 校验：token 未被消费 + `machine-id` 在预登记名单内 + 对端 IP 在允许网段 → 签发客户端证书（有效期 **1 年**，对齐 kubeadm 叶子证书 8760h）。
-4. token 消费后即作废；重放返回同一结果（token 已消费时报"已入网，改走 `Renew`"，**不报失败**）。
-   「已入网」必须是**可判定的信号**，不是错误文本：`EnrollResponse.already_enrolled` 为真时 agent 改走 `Renew`，其余字段照旧（回放上次签发的证书）。否则 agent 只能靠猜错误文案，升级 hub 文案就断。
+3. hub 校验：token 与该 `machine-id` 的原件一致（常量时间比较）+ `machine-id` 在预登记名单内、不在拒绝名单内 + CSR 的 `machine-id` 与请求一致 + 对端 IP 在 `identity.allowedCIDRs` 内（配置了才校验）→ 签发客户端证书（有效期 **1 年**，对齐 kubeadm 叶子证书 8760h）。证书按 CSR 的公钥与 `machine-id` 签发；私钥由节点本地生成，不离开节点。
+4. 同一把公钥再次入网（重试、重复执行）回报**同一张**证书；换了新密钥再入网（重装、丢私钥）签发新证书。两种情况都置 `already_enrolled`，**不报失败**。
+   「已入网」必须是**可判定的信号**，不是错误文本：`EnrollResponse.already_enrolled` 为真时 agent 的落盘与校验与首次入网相同，随后重连，续期仍按 §2.3 的判据触发。否则 agent 只能靠猜错误文案，升级 hub 文案就断。
 
 **实现口径**——上面四条在执行时逐条落到这些决定上：
 
@@ -96,6 +96,17 @@
 | "对端 IP 在允许网段" | 可选门禁 `identity.allowedCIDRs`：留空 = 关着（启动时打 `WARN` 说清后果），填了就只受理列表内的 `Enroll` / `Renew` | 身份由 machine-id 承担，这道门禁只防"凭据被搬到别的网段的机器上"；默认开着会在首次部署时把合法的节点挡在门外，而那时最缺的正是"能入网"这条反馈 |
 | 除 `Enroll` 外的 RPC 无证书怎么办 | 应用层直接拒绝（`Unauthenticated`），且拒的是**连接**而不是某个动作 | 与第 2 条同一件事，只是判在 RPC 边界上——判在动作里就会漏掉将来新增的 RPC |
 
+**安全边界**：token 是 bearer 凭据，持有它与 `machine-id` 的一方即可为该机器签发证书。入网的防线由以下几处共同承担：
+
+- 预登记名单与拒绝名单（§2.1）：未登记或已拒绝的 `machine-id` 连 token 都不校验；
+- `identity.allowedCIDRs`（可选）：留空时门禁关闭，hub 启动时打 `WARN`；填写后只受理网段内的入网与续期；
+- token 文件以 0600 写出，目录 0700（`TokenFile.Save`）。
+
+**泄露处置**：
+
+1. 把该 `machine-id` 加入拒绝名单并重启 hub（§2.4）。此后它的所有 RPC 被拒，已签发的证书在下次连接时失效；
+2. 若该机器之后仍要入网：从拒绝名单移回预登记名单并重启 hub（名单变更需要重启）；再执行 `nodeferry hub token issue --force` 重签原件并投放新文件。旧 token 从此对入网无效，重签不需要再重启。
+
 ### 2.3 续期 `renew`
 
 - 触发：证书有效期用到约 **70%** 时自动续期（不靠人记，不靠短命换安全）。
@@ -105,9 +116,10 @@
 
 | 项 | 决定 |
 |---|---|
-| 机制 | hub 侧**拒绝名单**（按 `machine-id`，落配置），即时生效，替代 CRL |
+| 机制 | hub 侧**拒绝名单**（按 `machine-id`，落配置），替代 CRL。名单在 hub 进程启动时读入，hub 没有配置热重载：**重启 hub 后生效** |
+| 已建立的会话 | 准入在每个 RPC 与每条动作流开始时判定；运行中名单不变，会话不会被中途切断。hub 重启会断开它们，agent 重连时被拒（`PermissionDenied`），按致命错误退出，不再退避重连 |
 | 查同一份名单的三处 | 连接准入、`Renew`、批次前就绪核对 |
-| 重新入网 | 与首次入网**同一条路径**；凭据来源必须可重复获取（平台 metadata / 配置管理），不能依赖"一次性 token 还没用掉" |
+| 重新入网 | 与首次入网**同一条路径**；凭据来源可重复获取（平台 metadata / 配置管理），同一 token 可再次使用（§2.2） |
 | 重装 | `machine-id` 变化 → 旧证书自然作废（拷到别的机器也失效）；需在预登记名单里换上新的值 |
 | 退役 | 只登记一次，之后所有入口一律拒绝 |
 
@@ -117,7 +129,7 @@
 |---|---|---|
 | 是什么 | `enrollment` token → agent 客户端证书 | 加入集群用的 `bootstrap-token-<id>` Secret |
 | 谁消费 | hub（本文 §2.2） | 目标集群 kubelet |
-| 生命周期 | 一次性 → 1 年证书 + 自动续期 | 整批一次，TTL 覆盖整批 |
+| 生命周期 | 长期 token（可重复入网）→ 1 年证书 + 自动续期 | 整批一次，TTL 覆盖整批 |
 | 定义处 | 本文 | [动作契约](contract-actions.md) §2.4 `JoinSpec` |
 
 ## 3. 协议

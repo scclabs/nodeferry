@@ -467,20 +467,25 @@ func cutoverPurgeIdentity(ctx context.Context, d Deps) error {
 		return err
 	}
 
-	files := []string{
-		cutoverKubeletConfPath,
-		cutoverBootstrapConfPath,
-		cutoverCACertPath,
+	// 删除顺序即判据语义（见 cutoverOldIdentityPresent）：kubelet.conf、/etc/kubernetes/bootstrap-kubelet.conf、
+	// ssl/ca.crt 三个判据文件**最后**删。任一步中途失败时它们仍在，重跑会判定"旧身份还在"并续跑 purge；
+	// 只有全部删完，判据才消失。反过来先删判据就会在中途失败后被误判为"已完成"（残留永久留在节点上）。
+	// nodeio.Remove 对"本来就不在"是成功的：purge 必须幂等。
+	remove := func(paths ...string) error {
+		for _, f := range paths {
+			if err := d.Node.Remove(f); err != nil {
+				return fmt.Errorf("delete old identity file %s: %w", f, err)
+			}
+		}
+		return nil
+	}
+	if err := remove(
 		cutoverCAKeyPath,
 		filepath.Join(cutoverKubeletDir, "config.yaml"),
 		filepath.Join(cutoverKubeletDir, "kubeadm-flags.env"),
 		filepath.Join(cutoverKubeletDir, "bootstrap-kubelet.conf"),
-	}
-	for _, f := range files {
-		// nodeio.Remove 对"本来就不在"是成功的：purge 必须幂等。
-		if err := d.Node.Remove(f); err != nil {
-			return fmt.Errorf("delete old identity file %s: %w", f, err)
-		}
+	); err != nil {
+		return err
 	}
 
 	// 备份/临时残留（kubeadm、kubespray 都会留）：按通配逐个删，不用 shell 展开。
@@ -503,7 +508,9 @@ func cutoverPurgeIdentity(ctx context.Context, d Deps) error {
 	if err := cutoverRemoveChildren(d, cutoverKubeletPkiDir); err != nil {
 		return fmt.Errorf("empty %s: %w", cutoverKubeletPkiDir, err)
 	}
-	return nil
+
+	// 判据文件最后删（上方注释）。
+	return remove(cutoverKubeletConfPath, cutoverBootstrapConfPath, cutoverCACertPath)
 }
 
 // cutoverBackupText 把备份目录写进失败信息：窗口内出问题时，"现场备份在哪"与"停在哪一步"

@@ -1,6 +1,6 @@
 // Package identity 收拢 nodeferry C/S 重构里"身份"这一件事：节点身份的锚点
-// （machine-id）、证书 SAN 的格式、CA 的生成/加载/签发，以及一次性 enrollment
-// token 与它随身携带的信任锚文件。
+// （machine-id）、证书 SAN 的格式、CA 的生成/加载/签发，以及 enrollment
+// token（长期凭据，可重复入网）与它随身携带的信任锚文件。
 //
 // 为什么单独成包：这些内容是 hub 与 agent 的**共同语言**——hub 按同一套规则签发与
 // 校验，agent 按同一套规则出示与自检。任何一处口径漂移，轻则"连不上"，重则"连上了

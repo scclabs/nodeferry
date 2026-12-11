@@ -171,7 +171,7 @@ func AgentDoctorLocal(ctx context.Context, opts DoctorOptions) (*DoctorLocal, er
 	//
 	// 这不是"松一点"：证书本来就是公开分发的（hub 的服务端证书要发给每个节点，agent 的客户端证书
 	// 也只有配对的私钥才有用），identity 层就是这么写的（`fileModeCert = 0o644`，理由写在那一处）；
-	// 真正必须锁死的是**私钥与一次性入网凭据**。真机 2026-11-15 踩过：doctor 起初一律要求 0600，
+	// 真正必须锁死的是**私钥与入网凭据（长期凭据）**。真机 2026-11-15 踩过：doctor 起初一律要求 0600，
 	// 于是每一台健康节点都报"agent 证书权限 0644，应为 0600"——一条永远修不掉的 FAIL 会训练人
 	// 忽略体检输出，那比漏检更糟。
 	files := []fileCheck{

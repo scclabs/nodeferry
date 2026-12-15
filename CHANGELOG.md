@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-15
+
 ### Security
 
 - **gRPC 升级到 v1.79.3，修复 GO-2026-4762（授权绕过）**：gRPC-Go 在 `:path` 缺少前导斜杠时可绕过基于方法路径的授权判断；hub 的 gRPC 服务端随之升级。仅升级 `google.golang.org/grpc`，未引入新依赖。

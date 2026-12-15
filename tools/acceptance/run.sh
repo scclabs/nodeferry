@@ -258,9 +258,12 @@ record_row() {
 	fi
 }
 
-# run_step <阶段> <步骤名> <期望退出码> [--want <串>]... [--reject <串>]... -- <命令...>
+# run_step <阶段> <步骤名> <期望退出码> [--want <串>]... [--reject <串>]...
+#          [--or-exit <码> [--or-want <串>]...] -- <命令...>
 #
 # 期望码写 exact 或 any（any = 只看它跑没跑完，不判码；用于"记录下来给人看"的命令）。
+# --or-exit 声明第二条合法出口：退出码对不上主期望、但对上它，且 --or-want 的串全在时也判过
+# （例：带业务负载的节点走默认搬运路径，产品按契约退 3 不动手——procedure 的判据就是"判跳过"）。
 #
 # 期望/禁止的关键串先落到临时文件再逐条读：POSIX sh 里 `while read < 文件` 不进子 shell，
 # 判定结果才能带回外面（用管道就丢了）。
@@ -273,6 +276,11 @@ run_step() {
 	#（那时证据目录还不存在，而 `:` 是特殊内建——重定向失败会直接终止整个脚本。这个坑踩过一次）。
 	_rs_want_text=
 	_rs_reject_text=
+	# --or-exit/--or-want：另一条合法出口。用在"同一动作在两种现场下都算对"的判据上：
+	# 例如带业务负载的节点走默认路径，产品按契约退 3（什么都没改），而脚本原先写死期望 0。
+	# 只有退到 _rs_or_exit 且输出含 _rs_or_want_text 里的**全部**串时才算过。
+	_rs_or_exit=
+	_rs_or_want_text=
 	while [ $# -gt 0 ] && [ "$1" != "--" ]; do
 		case $1 in
 		--want)
@@ -282,6 +290,15 @@ run_step() {
 			;;
 		--reject)
 			_rs_reject_text="$_rs_reject_text${2:-}
+"
+			shift 2
+			;;
+		--or-exit)
+			_rs_or_exit=${2:-}
+			shift 2
+			;;
+		--or-want)
+			_rs_or_want_text="$_rs_or_want_text${2:-}
 "
 			shift 2
 			;;
@@ -302,8 +319,12 @@ run_step() {
 	fi
 	_rs_want=$TMP_DIR/want.$$
 	_rs_reject=$TMP_DIR/reject.$$
+	# 第二条合法出口的关键串也要单独落文件：`set -u` 下少了这个文件，读它是直接退出脚本
+	#（真机踩到：P5 第一条判据就把整轮打断，日志只剩 `_rs_or_want: parameter not set`）。
+	_rs_or=$TMP_DIR/orwant.$$
 	printf '%s' "$_rs_want_text" >"$_rs_want"
 	printf '%s' "$_rs_reject_text" >"$_rs_reject"
+	printf '%s' "$_rs_or_want_text" >"$_rs_or"
 
 	"$@" >"$_rs_out" 2>"$_rs_err"
 	_rs_rc=$?
@@ -313,25 +334,46 @@ run_step() {
 	cat "$_rs_out" "$_rs_err" >"$_rs_all"
 
 	_rs_verdict=PASS
+	_rs_took_or=
+	# 主出口：退到期望码，且 --want 里的串全在。
 	if [ "$_rs_expect" != any ] && [ "$_rs_rc" != "$_rs_expect" ]; then
-		_rs_verdict=FAIL
+		# 主出口没走成：看是不是走了合法的那条支路（退到 --or-exit，且 --or-want 的串全在）。
+		if [ -n "$_rs_or_exit" ] && [ "$_rs_rc" = "$_rs_or_exit" ]; then
+			_rs_took_or=1
+		else
+			_rs_verdict=FAIL
+		fi
 	fi
-	while IFS= read -r _rs_s; do
-		[ -n "$_rs_s" ] || continue
-		grep -qF -- "$_rs_s" "$_rs_all" || _rs_verdict=FAIL
-	done <"$_rs_want"
+	if [ -z "$_rs_took_or" ]; then
+		while IFS= read -r _rs_s; do
+			[ -n "$_rs_s" ] || continue
+			grep -qF -- "$_rs_s" "$_rs_all" || _rs_verdict=FAIL
+		done <"$_rs_want"
+	else
+		while IFS= read -r _rs_s; do
+			[ -n "$_rs_s" ] || continue
+			grep -qF -- "$_rs_s" "$_rs_all" || _rs_verdict=FAIL
+		done <"$_rs_or"
+	fi
 	while IFS= read -r _rs_s; do
 		[ -n "$_rs_s" ] || continue
 		grep -qF -- "$_rs_s" "$_rs_all" && _rs_verdict=FAIL
 	done <"$_rs_reject"
-	rm -f "$_rs_want" "$_rs_reject"
+	rm -f "$_rs_want" "$_rs_reject" "$_rs_or"
 
 	if [ "${SELFTEST_MODE:-0}" = 1 ] && [ "$_rs_verdict" = FAIL ]; then _rs_verdict=SELFTEST-EXPECTED; fi
-	printf '%s\t%s\t%s\t%s\t%s\n' "$_rs_phase" "$_rs_name" "$_rs_expect" "$_rs_rc" "$_rs_verdict" >>"$SUMMARY"
+	# 期望列要能看出"两条合法出口都放行"：写 `0|or 3`，报告里不自欺。
+	_rs_expect_col=$_rs_expect
+	if [ -n "$_rs_or_exit" ]; then _rs_expect_col="$_rs_expect|or $_rs_or_exit"; fi
+	printf '%s\t%s\t%s\t%s\t%s\n' "$_rs_phase" "$_rs_name" "$_rs_expect_col" "$_rs_rc" "$_rs_verdict" >>"$SUMMARY"
 	if [ "$_rs_verdict" = PASS ]; then
-		say "  [PASS] $_rs_phase/$_rs_name (exit $_rs_rc)"
+		if [ -n "$_rs_took_or" ]; then
+			say "  [PASS] $_rs_phase/$_rs_name (exit $_rs_rc，走 --or-exit 那条合法支路)"
+		else
+			say "  [PASS] $_rs_phase/$_rs_name (exit $_rs_rc)"
+		fi
 	else
-		say "  [FAIL] $_rs_phase/$_rs_name: expected exit $_rs_expect, got $_rs_rc"
+		say "  [FAIL] $_rs_phase/$_rs_name: expected exit $_rs_expect_col, got $_rs_rc"
 		sed -n '1,6p' "$_rs_out" | sed 's/^/        out| /'
 		sed -n '1,6p' "$_rs_err" | sed 's/^/        err| /'
 	fi
@@ -1268,7 +1310,10 @@ phase_p5_move() {
 		printf '%s\n' "$_p5_src_list" | grep -v '^$' | sed -n '3,$p' >"$_p5_list"
 	fi
 	if [ -n "$_p5_n1" ]; then
-		run_step p5 move-one 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n1" --force-cooling --report "$RUN_DIR/p5-move-one.json"
+		# 两条合法出口：现场没有业务负载 → 退 0 搬走；有业务负载 → 门禁退 3 跳过（procedure P5
+		# 判据就是"先用默认路径判跳过"）。3 必须带上跳过原因才算数，别把任何 3 都放过。
+		run_step p5 move-one 0 --or-exit 3 --or-want "still runs" --or-want "allow-workloads" \
+			-- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n1" --force-cooling --report "$RUN_DIR/p5-move-one.json"
 	else
 		precondition_fail p5 move-one "no machine in the P0 baseline starts in $(cluster_a); the one-by-one move cannot run"
 	fi
@@ -1314,6 +1359,9 @@ phase_p5_move() {
 			# 放行路径：同一台带业务负载的节点加 --allow-workloads 必须被搬走。
 			if [ "$DRY_RUN" = 0 ]; then
 				run_step p5 allow-workloads-moves 0 -- run_nf move --from "$_p5_a" --to "$_p5_b" --node "$_p5_n" --force-cooling --allow-workloads --report "$RUN_DIR/p5-allow-workloads.json"
+				# 必须先刷新状态快照再读归属：$STATUS_JSON 是上一次 refresh_status 的产物，
+				# 刚搬完就查等于拿旧照片判新现场（真机踩到：连续两条 allow-workloads 假 FAIL）。
+				refresh_status
 				_p5_got2=$(hub_cluster_of "$_p5_n")
 				if [ "$_p5_got2" = "$_p5_b" ]; then
 					printf 'p5\tallow-workloads-moves-%s\t-\t-\tPASS\n' "$_p5_n" >>"$SUMMARY"
@@ -1647,13 +1695,18 @@ phase_selftest() {
 	run_step selftest ok-exit2 2 -- sh -c "echo boom >&2; exit 2"
 	run_step selftest ok-want 0 --want "hello" -- sh -c "echo hello"
 	run_step selftest ok-reject 0 --reject "oops" -- sh -c "echo fine"
+	# 第二条合法出口：退到 --or-exit 且跳过原因在输出里，判过；缺原因串则不然。
+	run_step selftest ok-or-exit 0 --or-exit 3 --or-want "skipped" --reject "fatal" \
+		-- sh -c "echo 'node skipped: still runs 2 workload pod(s)' >&2; exit 3"
 	# 下面三条**故意**不过：期望码不对 / 缺关键串 / 出现禁止串。它们必须记 FAIL，而且不能让脚本退出。
 	# 自检专用：结果写 SELFTEST-EXPECTED（不进 FAIL 计数）。下面的 run_step 只为了证明判定会报不过。
 	SELFTEST_MODE=1 run_step selftest intentional-wrong-rc 0 -- false
 	SELFTEST_MODE=1 run_step selftest intentional-missing-want 0 --want "never-appears-string" -- true
 	SELFTEST_MODE=1 run_step selftest intentional-reject-hit 0 --reject "bad" -- sh -c "echo bad"
-	say "self-check note: the first 5 should be [PASS], the last 3 should be [FAIL]; all verdicts go to $SUMMARY."
-	say "self-check done (the 3 deliberately produced items are recorded as SELFTEST-EXPECTED and do not count toward the exit code)."
+	# 退到 --or-exit 但输出里没有跳过原因：仍须不过，别把"任何 3"都放行。
+	SELFTEST_MODE=1 run_step selftest intentional-or-without-reason 0 --or-exit 3 --or-want "still runs" -- sh -c "exit 3"
+	say "self-check note: the first 6 should be [PASS], the last 4 should be [FAIL]; all verdicts go to $SUMMARY."
+	say "self-check done (the 4 deliberately produced items are recorded as SELFTEST-EXPECTED and do not count toward the exit code)."
 }
 
 # identity_not_regressed <升级前 status.json> <升级后 status.json>

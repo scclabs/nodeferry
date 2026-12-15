@@ -520,20 +520,60 @@ func cleanHosts(hosts []string) ([]string, error) {
 	return out, nil
 }
 
-// checkLeafPublicKey 拦住 x509.CreateCertificate 认不出的公钥类型。
+// checkLeafPublicKey 拦住 x509.CreateCertificate 认不出的公钥类型，并对签发用的叶子公钥做强度下限：
+//
+//   - RSA：位数必须在 2048~8192 之间（含边界）；太小易被破解，太大拖慢握手且无实际收益；
+//   - ECDSA：只接受 P-256、P-384、P-521（拒绝 P-224 等弱曲线）；
+//   - ed25519：接受；
+//   - 其它类型：保持拒绝。
 //
 // 自己先判一次的原因：x509 的报错是 "x509: unsupported public key type: %T"，
 // 它不说"该传什么"，也不说这来自哪个调用；这里补上前因后果。
+//
+// 错误只说明拒绝原因（类型/位数），不回显公钥或 CSR 内容，避免把密钥细节写进日志。
 func checkLeafPublicKey(pub crypto.PublicKey) error {
-	switch pub.(type) {
-	case nil:
+	if pub == nil {
 		return errors.New("public key is nil: issuing a certificate needs a real public key (the agent generates its private key locally and sends only the public key)")
-	case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey:
+	}
+	switch k := pub.(type) {
+	case *rsa.PublicKey:
+		if k == nil || k.N == nil {
+			return errors.New("RSA public key is nil: issuing a certificate needs a real public key")
+		}
+		bits := k.N.BitLen()
+		if bits < rsaMinBits {
+			return fmt.Errorf("RSA key size %d bits is below the minimum %d bits: CSR public keys must be at least %d bits", bits, rsaMinBits, rsaMinBits)
+		}
+		if bits > rsaMaxBits {
+			return fmt.Errorf("RSA key size %d bits exceeds the maximum %d bits: CSR public keys must not exceed %d bits", bits, rsaMaxBits, rsaMaxBits)
+		}
+		return nil
+	case *ecdsa.PublicKey:
+		if k == nil || k.Curve == nil {
+			return errors.New("ECDSA public key is nil or has no curve: issuing a certificate needs a real public key")
+		}
+		switch k.Curve {
+		case elliptic.P256(), elliptic.P384(), elliptic.P521():
+			return nil
+		default:
+			return fmt.Errorf("unsupported ECDSA curve %s: only P-256, P-384 and P-521 are accepted", k.Curve.Params().Name)
+		}
+	case ed25519.PublicKey:
 		return nil
 	default:
 		return fmt.Errorf("unsupported public key type %T: x509.CreateCertificate only accepts ECDSA / RSA / Ed25519 public keys (note: pass values, not pointers, where applicable)", pub)
 	}
 }
+
+// rsaMinBits / rsaMaxBits 是 CSR 公钥对 RSA 位数的允许范围（含边界）。
+//
+// 2048 是当前行业对 RSA 的最低可接受强度；8192 是上限，防止把异常巨大的
+// 密钥塞进 CSR 拖慢 hub 签发与节点握手。这两个值对合法 agent 生成的密钥
+// 不产生影响（agent 生成的是 ECDSA P-256，见 internal/agent/enroll.go）。
+const (
+	rsaMinBits = 2048
+	rsaMaxBits = 8192
+)
 
 // parseIdentityURI 把 SANURI 生成的字符串解析回 *url.URL。
 //

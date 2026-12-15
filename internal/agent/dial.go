@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
 )
 
@@ -105,6 +106,13 @@ func Dial(ctx context.Context, cfg dialConfig) (Pipe, error) {
 	conn, err := grpc.NewClient(cfg.Hub,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: clientKeepaliveTime, Timeout: clientKeepaliveTimeout, PermitWithoutStream: true}),
+		// 消息大小上限：与 hub 服务端**引用同一个常量**（contract.MaxNodeMessageBytes，
+		// 依据见那里的实测表）。两边各写一个数就一定会漂移，而漂移的那一天谁也说不清
+		// "到底是 hub 拒了还是 agent 拒了"。
+		grpc.WithDefaultCallOptions(
+			grpc.MaxCallRecvMsgSize(contract.MaxNodeMessageBytes),
+			grpc.MaxCallSendMsgSize(contract.MaxNodeMessageBytes),
+		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to hub %s: %w", cfg.Hub, err)

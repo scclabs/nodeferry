@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/registry"
@@ -415,6 +416,10 @@ func (s *Server) GRPCServer() (*grpc.Server, error) {
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: tm.KeepaliveMinTime, PermitWithoutStream: true}),
 		grpc.MaxConcurrentStreams(tm.MaxConcurrentStreams),
 		grpc.ConnectionTimeout(tm.ConnectionTimeout),
+		// 消息大小上限：显式写出来，取共享常量 contract.MaxNodeMessageBytes（依据见那里的实测表）。
+		// 收与发都设同一个数——两侧对称，读代码时不必分辨 "这条 RPC 是上行还是下行"。
+		grpc.MaxRecvMsgSize(contract.MaxNodeMessageBytes),
+		grpc.MaxSendMsgSize(contract.MaxNodeMessageBytes),
 	)
 	wire.RegisterNodeAgentServer(srv, s)
 	s.grpcSrv = srv

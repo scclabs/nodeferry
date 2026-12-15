@@ -24,6 +24,7 @@
 
 - **gRPC 升级到 v1.79.3，修复 GO-2026-4762（授权绕过）**：gRPC-Go 在 `:path` 缺少前导斜杠时可绕过基于方法路径的授权判断；hub 的 gRPC 服务端随之升级。仅升级 `google.golang.org/grpc`，未引入新依赖。
 - **入网与续期的 CSR 公钥现在有强度下限**：`checkLeafPublicKey` 在签发客户端证书前检查公钥强度，RSA 必须在 2048–8192 位之间（含边界）、ECDSA 只接受 P-256 / P-384 / P-521（拒绝 P-224 等）、ed25519 接受。不满足的 CSR 被拒绝，错误只说明拒绝原因，不回显密钥或 CSR 内容。合法 agent 生成的 ECDSA P-256 密钥不受影响。
+- **节点面 gRPC 现在有显式的消息大小上限（1 MiB），超限消息被拒绝**：hub 服务端与 agent 客户端此前都依赖 gRPC 默认值（接收 4 MiB），既没有写明意图，也没有按合法载荷收紧。合法载荷最大的一项实测为 prep 参数里的运行时配置（放大形态 110 KiB），其余（facts 结果、进度补报、Enroll/Renew 的 CSR 与证书链）都在 40 KiB 以内，因此上限取 **1 MiB**（约 9 倍余量），收与发两侧、hub 与 agent 两端引用同一个常量 `contract.MaxNodeMessageBytes`。超过上限的消息在解析之前就被拒（对端收到 `ResourceExhausted`）——这是对异常/恶意输入的行为变化。本机提交面（unix socket）不在此列，仍用 gRPC 默认值。
 
 ## [0.9.0] - 2026-12-11
 

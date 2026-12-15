@@ -152,11 +152,17 @@ agent 侧本地复核拿不到目标版本（它没有集群 API），只记一�
 基线集群**默认不含任何 GPU 栈**（kubespray v2.32.0 的 NVIDIA role 默认关闭），
 所以真正要问的是"目标集群装了什么、会不会动宿主机驱动"。兼容矩阵与驱动生命周期见
 [compatibility.md](compatibility.md)。节点侧事实在 `internal/nodefacts` 里一次采完（`gpu_*` /
-`device_plugins` / `cdi_dirs`），但**目前没有任何判据消费它们**：决策拍不读 GPU 事实，也不报警。
-目标侧的两条查询——`GPUProviderDaemonSets()`（**全部命名空间**，GPU Operator 默认在 `gpu-operator`、
-裸 device plugin 常在 `kube-system`）与 `GPUCapacityNodes()`（有没有节点在 `allocatable` 里真在卖
-`nvidia.com/gpu`）——已实现但**未接线**（无调用点，见 §I）。下面这张表是**给人看的核对清单**，
-不是工具会判的判据。
+`device_plugins` / `cdi_dirs`）。
+
+**已接线**：决策拍（`internal/hub/decide.go`）读节点 GPU 事实，并向目标集群查 GPU 供给方
+DaemonSet（`GPUProviderDaemonSets()`，**全部命名空间**——GPU Operator 默认在 `gpu-operator`、
+裸 device plugin 常在 `kube-system`），合成风险清单写进 `move --report` 的逐台 `warnings`
+（见 [contract-report.md](contracts/contract-report.md) §2）。读不到目标集群的供给方时，警告里写明
+原因，不阻断搬运。下表每一行都是这条路径**会真的判**的结论，不是人工核对清单；工具给的是警告文本，
+是否继续由读报告的人决定。
+
+`GPUCapacityNodes()`（有没有节点在 `allocatable` 里真在卖 `nvidia.com/gpu`）仍只有实现、没有调用点，
+属 §I 的已知缺口。
 
 | 判据 | 结论 |
 | --- | --- |
@@ -169,11 +175,8 @@ agent 侧本地复核拿不到目标版本（它没有集群 API），只记一�
 | 旧 device plugin socket / 运行时残留 | 说明：新 kubelet 会清掉 socket 并重新注册 |
 
 为什么这一类不阻断：后果取决于目标集群那一侧的配置（是否重装驱动、有没有 device plugin），
-拦住平移并不能解决那些问题，只会把可用路径堵死。**风险必须人工看过并确认**。
-
-**已接线**：节点 GPU 事实与目标集群的 GPU 供给方查询（`GPUProviderDaemonSets`）已接进决策拍；
-风险以 `warnings` 字段写进 `move --report` 的逐台报告（见
-[contract-report.md](contracts/contract-report.md) §2）。不阻断搬运，但读报告的人必须看见。
+拦住平移并不能解决那些问题，只会把可用路径堵死。**风险必须人工看过并确认**——它们只出现在
+`move --report` 的 `warnings` 里，不改变退出码，也不阻断批次。
 
 ## I 已知缺口（不影响机制成立）
 

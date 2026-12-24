@@ -300,8 +300,10 @@ func TestPruneSourceCleansCiliumNodeAndCSRs(t *testing.T) {
 func TestNodeCSRForNameMatchesTheRequestCN(t *testing.T) {
 	minePEM := testCSR(t, "system:node:"+testName, "system:nodes", true)
 	mineDER := testCSR(t, "system:node:"+testName, "system:nodes", false)
+	mineMultiOrg := testCSROrgs(t, "system:node:"+testName, []string{"custom:group", "system:nodes"}, true)
 	otherPEM := testCSR(t, "system:node:exec-99", "system:nodes", true)
 	wrongOrg := testCSR(t, "system:node:"+testName, "system:masters", true)
+	emptyOrg := testCSROrgs(t, "system:node:"+testName, nil, true)
 
 	cases := []struct {
 		name string
@@ -310,8 +312,10 @@ func TestNodeCSRForNameMatchesTheRequestCN(t *testing.T) {
 	}{
 		{name: "PEM body + matching CN: belongs to this machine", csr: rawCSR("csr-1", "system:bootstrap:aaaa", minePEM), want: true},
 		{name: "DER body is the same (both forms occur)", csr: rawCSR("csr-2", "system:bootstrap:bbbb", mineDER), want: true},
+		{name: "multiple organizations containing system:nodes: accept", csr: rawCSR("csr-multi", "system:bootstrap:mmmm", mineMultiOrg), want: true},
 		{name: "CSR for another node name: do not touch", csr: rawCSR("csr-3", "system:bootstrap:cccc", otherPEM), want: false},
 		{name: "organization is not system:nodes: reject", csr: rawCSR("csr-4", "system:bootstrap:dddd", wrongOrg), want: false},
+		{name: "matching CN with empty organization: reject without panic", csr: rawCSR("csr-empty-org", "system:bootstrap:0000", emptyOrg), want: false},
 		{name: "username is system:node:<name> directly: accept", csr: certv1.CertificateSigningRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: "csr-5"},
 			Spec:       certv1.CertificateSigningRequestSpec{Username: "system:node:" + testName}}, want: true},
@@ -337,12 +341,17 @@ func rawCSR(name, username string, req []byte) certv1.CertificateSigningRequest 
 // testCSR 造一份真实的证书请求（PEM 或 DER），与真机上的形状一致。
 func testCSR(t *testing.T, cn, org string, asPEM bool) []byte {
 	t.Helper()
+	return testCSROrgs(t, cn, []string{org}, asPEM)
+}
+
+func testCSROrgs(t *testing.T, cn string, orgs []string, asPEM bool) []byte {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("failed to create key: %v", err)
 	}
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject: pkix.Name{CommonName: cn, Organization: []string{org}},
+		Subject: pkix.Name{CommonName: cn, Organization: orgs},
 	}, key)
 	if err != nil {
 		t.Fatalf("failed to create CSR: %v", err)
@@ -351,6 +360,27 @@ func testCSR(t *testing.T, cn, org string, asPEM bool) []byte {
 		return der
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+}
+
+// TestPruneSourceCSROrganizationFiltering 验证源集群清理 CSR 时：
+// 1) 同 CN 但空 Organization 不 panic 且不删除；
+// 2) 非 system:nodes 组织不删除；
+// 3) 含 system:nodes 组织的本机 CSR 正常匹配删除。
+func TestPruneSourceCSROrganizationFiltering(t *testing.T) {
+	srv, b, d, fp := pruneFixture(t, []contract.Action{contract.ActionCutover, contract.ActionJoin})
+	fp.objs[testName] = pruneNodeObj(testName, pruneOwnID, false)
+	fp.csrs = []certv1.CertificateSigningRequest{
+		rawCSR("csr-empty-org", "system:bootstrap:1111", testCSROrgs(t, "system:node:"+testName, nil, true)),
+		rawCSR("csr-wrong-org", "system:bootstrap:2222", testCSROrgs(t, "system:node:"+testName, []string{"system:masters"}, true)),
+		rawCSR("csr-match-single", "system:bootstrap:3333", testCSROrgs(t, "system:node:"+testName, []string{"system:nodes"}, true)),
+		rawCSR("csr-match-multi", "system:bootstrap:4444", testCSROrgs(t, "system:node:"+testName, []string{"custom:group", "system:nodes"}, true)),
+	}
+
+	srv.pruneSourceNodeAfterCutover(context.Background(), b, d.Node)
+
+	if len(fp.deletedCSRs) != 2 || fp.deletedCSRs[0] != "csr-match-single" || fp.deletedCSRs[1] != "csr-match-multi" {
+		t.Fatalf("deletedCSRs = %v, want [csr-match-single csr-match-multi]", fp.deletedCSRs)
+	}
 }
 
 // TestPruneSourceExtrasAreBestEffort 钉住"另两样失败也不改变结论"：它们的失败只该留日志。

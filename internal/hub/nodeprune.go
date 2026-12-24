@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 
 	certv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -237,7 +238,7 @@ func nodeCSRForName(csr certv1.CertificateSigningRequest, name string) bool {
 	if err != nil {
 		return false
 	}
-	return req.Subject.CommonName == want && req.Subject.Organization[0] == "system:nodes"
+	return req.Subject.CommonName == want && slices.Contains(req.Subject.Organization, "system:nodes")
 }
 
 // parseCertRequest 解一份证书请求，PEM 与 DER 都收（真机上两种都出现过）。

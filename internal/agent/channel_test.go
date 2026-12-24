@@ -9,8 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
+	"github.com/scclabs/nodeferry/internal/rolecfg"
+	"github.com/scclabs/nodeferry/internal/wire"
 )
 
 // 本文件测的是「hub 推来的动作帧，agent 怎么办」——契约 §3.3/§3.4/§3.5 的落地。
@@ -552,6 +558,230 @@ func TestReportStateOnlyAfterHelloOnReconnect(t *testing.T) {
 	if len(got) < len(want) || !reflect.DeepEqual(got[:len(want)], want) {
 		t.Fatalf("per-session order should be hello -> report -> stream, got %v", got)
 	}
+}
+
+// disconnectTestPipe 包装真实 Pipe：捕获每次 ActionChannel 的 sessionCtx，
+// 并按开关注入 Heartbeat 失败，从而在动作执行中途确定性地触发单次会话取消。
+type disconnectTestPipe struct {
+	Pipe
+	failHeartbeats *atomic.Bool
+	streamCtxCh    chan context.Context
+}
+
+func (p *disconnectTestPipe) Heartbeat(ctx context.Context, in *wire.HeartbeatRequest, opts ...grpc.CallOption) (*wire.HeartbeatResponse, error) {
+	if p.failHeartbeats.Load() {
+		return nil, status.Error(codes.Unavailable, "simulated network disconnect")
+	}
+	return p.Pipe.Heartbeat(ctx, in, opts...)
+}
+
+func (p *disconnectTestPipe) ActionChannel(ctx context.Context, opts ...grpc.CallOption) (wire.NodeAgent_ActionChannelClient, error) {
+	select {
+	case p.streamCtxCh <- ctx:
+	default:
+	}
+	return p.Pipe.ActionChannel(ctx, opts...)
+}
+
+// TestSessionDisconnectAllowsInFlightCutoverToFinishAndReport 验证缺陷 C（契约 §3.5）：
+// 单次会话因心跳失败断连、取消 sessionCtx 时（Agent 进程级 ctx 仍存活），
+// 正在执行的 cutover 动作的 ctx 不被取消，继续跑到收尾并将 StateSucceeded 落盘，
+// 跳过已断旧会话上的 declareIdentity，重连后的第二次会话经 ReportState 补报给 hub。
+func TestSessionDisconnectAllowsInFlightCutoverToFinishAndReport(t *testing.T) {
+	const actionID = "cutover-across-disconnect"
+	wantCutover := contract.CutoverResult{OldIdentityRemoved: true, ProxyRepointed: true}
+
+	cutoverStarted := make(chan struct{})
+	releaseCutover := make(chan struct{})
+	cutoverCtxCh := make(chan context.Context, 1)
+	streamCtxCh := make(chan context.Context, 4)
+	var failHeartbeats atomic.Bool
+
+	env := newTestEnv(t, map[contract.Action]ActionFunc{
+		contract.ActionCutover: func(ctx context.Context, _ any) (any, error) {
+			cutoverCtxCh <- ctx
+			close(cutoverStarted)
+			select {
+			case <-releaseCutover:
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				return wantCutover, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+	env.trustHubCA(t)
+	env.writeEnrolledCert(t, 0)
+
+	opts := env.defaults()
+	opts.Config.Heartbeat = rolecfg.Duration(time.Second)
+	opts.ToolsDir = t.TempDir()
+	opts.Dial = func(ctx context.Context, cfg dialConfig) (Pipe, error) {
+		p, err := env.hub.dial(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return &disconnectTestPipe{
+			Pipe:           p,
+			failHeartbeats: &failHeartbeats,
+			streamCtxCh:    streamCtxCh,
+		}, nil
+	}
+
+	ag, cancel, done := startAgent(t, opts)
+	defer func() { cancel(); _ = waitRun(t, done) }()
+	env.hub.waitStream(t)
+
+	var firstSessionCtx context.Context
+	select {
+	case firstSessionCtx = <-streamCtxCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not capture first session ActionChannel context")
+	}
+
+	env.hub.sendActionFrame(t, actionID, contract.ActionCutover, contract.CutoverArgs{})
+	waitSignal(t, cutoverStarted, "cutover action started")
+	cutoverCtx := <-cutoverCtxCh
+
+	// 触发连续 3 次心跳失败，令 runHeartbeat 退出并取消 firstSessionCtx。
+	failHeartbeats.Store(true)
+	select {
+	case <-firstSessionCtx.Done():
+	case <-time.After(8 * time.Second):
+		t.Fatal("first session context was not cancelled after consecutive heartbeat failures")
+	}
+
+	// 单次会话断连绝不能取消正在执行的 cutover 上下文。
+	if err := cutoverCtx.Err(); err != nil {
+		t.Fatalf("session disconnect must not cancel in-flight cutover ctx, got %v", err)
+	}
+	waitFor(t, 2*time.Second, "pipe cleared when session ends", func() bool {
+		return ag.pipeSnapshot() == nil
+	})
+
+	// 恢复网络并放行 cutover 收尾。
+	failHeartbeats.Store(false)
+	close(releaseCutover)
+
+	// 重连后第二次会话应当完成 Hello + ReportState 补报。
+	waitFor(t, 10*time.Second, "second session Hello and ReportState after cutover finishes", func() bool {
+		hellos, _, _, _, reports := env.hub.counters()
+		return hellos >= 2 && reports >= 1
+	})
+
+	// 本地进度账必须已落盘为 StateSucceeded。
+	stated, found, err := ag.Journal().Lookup(context.Background(), actionID)
+	if err != nil || !found {
+		t.Fatalf("journal should contain %s (found=%v err=%v)", actionID, found, err)
+	}
+	if stated.State != contract.StateSucceeded {
+		t.Fatalf("journal state should be succeeded, got %s (err=%q)", stated.State, stated.FailureReason())
+	}
+
+	// hub 在重连补报里必须收到这条刚完成的 cutover。
+	states := env.hub.reportedStates()
+	if len(states) != 1 {
+		t.Fatalf("expected 1 reported state on reconnect, got %d: %v", len(states), states)
+	}
+	if states[0].GetActionId() != actionID || states[0].GetAction() != wireActionFor(t, contract.ActionCutover) {
+		t.Fatalf("reported state = %s/%s, want %s/cutover", states[0].GetActionId(), states[0].GetAction(), actionID)
+	}
+	if states[0].GetState() != string(contract.StateSucceeded) {
+		t.Fatalf("reported state should be succeeded, got %s", states[0].GetState())
+	}
+	decoded, err := contract.DecodeStates(states)
+	if err != nil {
+		t.Fatalf("decode reported states: %v", err)
+	}
+	gotResult, err := contract.DecodeResult(contract.ActionCutover, decoded[0].Result)
+	if err != nil {
+		t.Fatalf("decode reported cutover result: %v", err)
+	}
+	if gotResult.(contract.CutoverResult) != wantCutover {
+		t.Fatalf("reported cutover result = %+v, want %+v", gotResult, wantCutover)
+	}
+
+	// 已断旧会话上不应阻塞调用 declareIdentity（重连后的 Hello 已上报最新身份）。
+	if n := env.hub.identityReportCount(); n != 0 {
+		t.Fatalf("disconnected session should skip identity re-declaration, got %d reports", n)
+	}
+}
+
+// TestParentContextCancelStillInterruptsActionAsUnknown 验证兼容性约束：
+// 1. 直接调用 Dispatcher.RunAction(cancelledCtx, ...) 仍使用传入 ctx 并记 StateUnknown；
+// 2. Agent 进程级父 ctx 取消时，在途动作立即被取消、记 StateUnknown，且不发送错误回执。
+func TestParentContextCancelStillInterruptsActionAsUnknown(t *testing.T) {
+	t.Run("direct_dispatcher", func(t *testing.T) {
+		journal := NewMemoryJournal()
+		disp, err := NewDispatcher(journal, map[contract.Action]ActionFunc{
+			contract.ActionReset: func(ctx context.Context, _ any) (any, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewDispatcher: %v", err)
+		}
+		payload, err := contract.EncodeArgs(contract.ActionReset, contract.ResetArgs{})
+		if err != nil {
+			t.Fatalf("EncodeArgs: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, runErr := disp.RunAction(ctx, contract.Envelope{
+			ActionID: "direct-cancelled",
+			Action:   contract.ActionReset,
+			Payload:  payload,
+		})
+		if runErr == nil {
+			t.Fatal("expected error when RunAction receives a cancelled context")
+		}
+		stated, found, err := journal.Lookup(context.Background(), "direct-cancelled")
+		if err != nil || !found {
+			t.Fatalf("journal should contain direct-cancelled (found=%v err=%v)", found, err)
+		}
+		if stated.State != contract.StateUnknown {
+			t.Fatalf("journal state should be unknown, got %s", stated.State)
+		}
+	})
+
+	t.Run("agent_parent_ctx", func(t *testing.T) {
+		started := make(chan struct{})
+		env := newTestEnv(t, map[contract.Action]ActionFunc{
+			contract.ActionReset: func(ctx context.Context, _ any) (any, error) {
+				close(started)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+		})
+		env.trustHubCA(t)
+		env.writeEnrolledCert(t, 0)
+
+		ag, cancel, done := startAgent(t, env.defaults())
+		env.hub.waitStream(t)
+
+		env.hub.sendActionFrame(t, "parent-cancelled", contract.ActionReset, contract.ResetArgs{})
+		waitSignal(t, started, "reset action started")
+
+		cancel()
+		_ = waitRun(t, done)
+
+		stated, found, err := ag.Journal().Lookup(context.Background(), "parent-cancelled")
+		if err != nil || !found {
+			t.Fatalf("journal should contain parent-cancelled (found=%v err=%v)", found, err)
+		}
+		if stated.State != contract.StateUnknown {
+			t.Fatalf("journal state should be unknown when parent ctx is cancelled, got %s", stated.State)
+		}
+		select {
+		case env := <-env.hub.receipts:
+			t.Fatalf("parent ctx cancellation must not send an error receipt, got %+v", env)
+		default:
+		}
+	})
 }
 
 // errString 是最小的 error 实现，让用例里的失败原因写起来直接可读。

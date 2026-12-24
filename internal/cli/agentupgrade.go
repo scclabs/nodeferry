@@ -382,7 +382,11 @@ func (a *App) printAgentUninstall(out io.Writer, res *lifecycle.UninstallResult,
 	fmt.Fprintf(out, "summary: uninstalled %d, already absent %d, failed %d, unreachable %d (total %d)\n",
 		removed, clean, failed, unreachable, len(res.Nodes))
 	if res.RegistryChanged {
-		fmt.Fprintf(out, "exec-host roster: these machine-ids revoked; hub restarted %v\n", res.HubRestarted)
+		if res.HubHotReloaded {
+			fmt.Fprintf(out, "exec-host roster: these machine-ids revoked (hot-reloaded by running hub, no restart needed)\n")
+		} else {
+			fmt.Fprintf(out, "exec-host roster: these machine-ids revoked; hub restarted %v\n", res.HubRestarted)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(out, "uninstall incomplete: %v\n", err)

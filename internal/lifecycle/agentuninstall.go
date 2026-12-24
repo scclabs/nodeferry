@@ -218,9 +218,10 @@ type UninstallResult struct {
 	Target string
 	Nodes  []UninstallNode
 	DryRun bool
-	// RegistryChanged / HubRestarted 与 install 同义：名单改没改、hub 重启没重启。
+	// RegistryChanged / HubRestarted / HubHotReloaded 与 install 同义：名单改没改、是否重启或热加载。
 	RegistryChanged bool
 	HubRestarted    bool
+	HubHotReloaded  bool
 }
 
 // Failed 报告有没有节点真的失败。
@@ -375,7 +376,8 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 		}
 		return res, nil
 	}
-	if err := hubAccess.Restart(ctx); err != nil {
+	restarted, err := applyHubRegistry(ctx, hubAccess)
+	if err != nil {
 		// 与 install 同一条：名单不回滚（多写一次没用、回滚会让重跑再写一遍），
 		// 但必须说清"改了名单、hub 还没读到"。
 		for i := range res.Nodes {
@@ -385,11 +387,16 @@ func AgentUninstall(ctx context.Context, opts UninstallRunOptions) (*UninstallRe
 		}
 		return res, nil
 	}
-	res.HubRestarted = true
+	res.HubRestarted = restarted
+	res.HubHotReloaded = !restarted
+	reason := "removed from the exec host identity.enrolled and the hub restarted once"
+	if res.HubHotReloaded {
+		reason = "removed from the exec host identity.enrolled (hot-reloaded by running hub, no restart needed)"
+	}
 	for i := range res.Nodes {
 		if res.Nodes[i].Err == nil && res.Nodes[i].RegistryRevoked {
 			res.Nodes[i].Steps = append(res.Nodes[i].Steps, Step{Name: "revoke pre-enrollment", State: StepDone,
-				Reason: "removed from the exec host identity.enrolled and the hub restarted once"})
+				Reason: reason})
 		}
 	}
 	return res, nil

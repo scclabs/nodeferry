@@ -215,7 +215,7 @@ func (s *Server) IssueEnrollmentToken(machineID string, force bool) (identity.To
 	if err != nil {
 		return identity.TokenFile{}, "", fmt.Errorf("invalid machine-id: %w", err)
 	}
-	node, ok := s.cfg.Identity.CanAccept(id)
+	node, ok := s.policy().identity.CanAccept(id)
 	if !ok {
 		return identity.TokenFile{}, "", fmt.Errorf("machine-id %s is not admitted (not in identity.enrolled, or blocked by identity.revoked): "+
 			"first register it in identity.enrolled in nodeferry.yaml, then issue the credential; otherwise the credential will be refused on the node too", id)
@@ -275,7 +275,7 @@ func (s *Server) Enroll(ctx context.Context, req *wire.EnrollRequest) (*wire.Enr
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid machine-id in the enrollment request: %v", err)
 	}
-	node, ok := s.cfg.Identity.CanAccept(machineID)
+	node, ok := s.policy().identity.CanAccept(machineID)
 	if !ok {
 		return nil, status.Errorf(codes.PermissionDenied,
 			"machine-id %s is not admitted (not in identity.enrolled, or blocked by identity.revoked): this is the first step of enrollment, "+
@@ -334,7 +334,7 @@ func (s *Server) Renew(ctx context.Context, req *wire.RenewRequest) (*wire.Renew
 			"the machine-id %s in the renewal request does not match %s in the certificate: the certificate is the identity, the request body is not (a valid certificate must not renew for another machine)",
 			reqID, certID)
 	}
-	node, ok := s.cfg.Identity.CanAccept(certID)
+	node, ok := s.policy().identity.CanAccept(certID)
 	if !ok {
 		return nil, status.Errorf(codes.PermissionDenied,
 			"machine-id %s is not admitted (not in identity.enrolled, or blocked by identity.revoked): refusing renewal means refusing this node further actions", certID)
@@ -432,19 +432,20 @@ func csrIdentityMatches(csrPEM []byte, machineID string) error {
 //   - 没配置时不做判断（启动时已 Warn 一次，好让"这道门禁没开"是个可见的事实，
 //     而不是一个只有读代码才知道的默认值）。
 func (s *Server) checkPeerSegment(ctx context.Context, phase, machineID string) error {
-	if len(s.allowed) == 0 {
+	pol := s.policy()
+	if len(pol.allowed) == 0 {
 		return nil
 	}
 	ip := peerIP(ctx)
 	if ip == nil {
-		return status.Errorf(codes.PermissionDenied, "%s: cannot read the peer IP, while identity.allowedCIDRs is configured (%s): refused", phase, s.allowedText)
+		return status.Errorf(codes.PermissionDenied, "%s: cannot read the peer IP, while identity.allowedCIDRs is configured (%s): refused", phase, pol.allowedText)
 	}
-	for _, n := range s.allowed {
+	for _, n := range pol.allowed {
 		if n.Contains(ip) {
 			return nil
 		}
 	}
 	return status.Errorf(codes.PermissionDenied,
 		"%s: peer IP %s (machine-id %s) is not inside identity.allowedCIDRs (%s): this gate prevents a credential being used from another network. "+
-			"If this machine should be able to enroll, add its network to nodeferry.yaml", phase, ip, machineID, s.allowedText)
+			"If this machine should be able to enroll, add its network to nodeferry.yaml", phase, ip, machineID, pol.allowedText)
 }

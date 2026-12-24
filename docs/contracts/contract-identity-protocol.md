@@ -48,7 +48,7 @@
 >
 > **入网首跳的 TLS 客户端认证**：agent 不带客户端证书，hub 侧用 `tls.VerifyClientCertIfGiven`。Enroll 之前的可达面一律由应用层校验（token + 预登记 machine-id + 对端 IP）。这样「没有证书」是显式可判的（`peer.AuthInfo` 里没有已校验链）；入网成功后 agent 重新拨一次连接，那一跳才是 §1 意义上的 mTLS。
 >
-> **身份摘要由节点自报**：agent 在连接建立时与身份改写后（`ReportIdentity`）声明身份；hub 按采集时刻单调合并；`facts` 回执里的身份也并入在线视图。`status` / `nodes` 的默认表格必须显示采集时刻。
+> **身份摘要由节点自报**：agent 在连接建立时与身份改写后（`ReportIdentity`）声明身份；hub 按采集时刻单调合并；`facts` 回执里的身份也并入在线视图。采集时刻必须在协议与 `--report` / `nodes --why` 中可取，默认表格不展示它（取舍见 §3.2）。
 
 `Heartbeat` 的实现形态是 **agent 发起的 unary 调用 + hub 应答**，不维护双向流状态：§3.2 的「连续 N 次未收到即判离线」仍然成立，应答只是给 agent 一个明确的在网信号。
 
@@ -104,8 +104,8 @@
 
 **泄露处置**：
 
-1. 把该 `machine-id` 加入拒绝名单并重启 hub（§2.4）。此后它的所有 RPC 被拒，已签发的证书在下次连接时失效；
-2. 若该机器之后仍要入网：从拒绝名单移回预登记名单并重启 hub（名单变更需要重启）；再执行 `nodeferry hub token issue --force` 重签原件并投放新文件。旧 token 从此对入网无效，重签不需要再重启。
+1. 把该 `machine-id` 加入拒绝名单并保存 `nodeferry.yaml`（§2.4）。hub 约 2 秒内热加载新名单，此后该节点的新 RPC（含下一次心跳、`Renew`、动作流与批次就绪核对）均会被拒；若需立刻切断已打开的动作流，仍可重启 hub；
+2. 若该机器之后仍要入网：从拒绝名单移回预登记名单并保存 `nodeferry.yaml`（自动热加载）；再执行 `nodeferry hub token issue --force` 重签原件并投放新文件。旧 token 从此对入网无效，全程无需重启 hub。
 
 ### 2.3 续期 `renew`
 
@@ -116,8 +116,8 @@
 
 | 项 | 决定 |
 |---|---|
-| 机制 | hub 侧**拒绝名单**（按 `machine-id`，落配置），替代 CRL。名单在 hub 进程启动时读入，hub 没有配置热重载：**重启 hub 后生效** |
-| 已建立的会话 | 准入在每个 RPC 与每条动作流开始时判定；运行中名单不变，会话不会被中途切断。hub 重启会断开它们，agent 重连时被拒（`PermissionDenied`），按致命错误退出，不再退避重连 |
+| 机制 | hub 侧**拒绝名单**（按 `machine-id`，落配置），替代 CRL。`identity.enrolled`、`identity.revoked`、`identity.allowedCIDRs` 与 `minAgentVersion` 由 hub 按 `nodeferry.yaml` 文件变更自动热加载（约 2 秒内生效；配置解析或校验失败时保留上一份有效快照并记 WARN） |
+| 已建立的会话 | 准入在每个 RPC 与每条动作流开始时判定，热加载后该节点的下一次心跳、`Renew`、新建动作流与就绪核对都会被拒（`PermissionDenied`），agent 重连时按致命错误退出，不再退避重连；若需立刻中断已打开的长连接流，可重启 hub |
 | 查同一份名单的三处 | 连接准入、`Renew`、批次前就绪核对 |
 | 重新入网 | 与首次入网**同一条路径**；凭据来源可重复获取（平台 metadata / 配置管理），同一 token 可再次使用（§2.2） |
 | 重装 | `machine-id` 变化 → 旧证书自然作废（拷到别的机器也失效）；需在预登记名单里换上新的值 |

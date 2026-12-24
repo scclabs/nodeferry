@@ -86,6 +86,7 @@ limits:
 #   serverCert: ~/.nodeferry/pki/hub.crt   # SAN = listen.address + 本机主机名
 #   serverKey: ~/.nodeferry/pki/hub.key
 # socket: ~/.nodeferry/hub.sock            # 提交面（默认值）：hub 监听，move / status 连接
+# metricsListen: 127.0.0.1:27444           # 可选：只读 Prometheus /metrics 监听地址（默认空 = 关闭）
 # log:
 #   level: info               # debug | info | warn | error（默认 info）
 #   format: text              # text | json（默认 text）

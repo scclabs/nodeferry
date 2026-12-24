@@ -14,6 +14,11 @@ type ErrorLogger interface {
 	Error(msg string, args ...any)
 }
 
+// warnLogger 是可选的警告日志接口；hub 日志与 *slog.Logger 均满足它。
+type warnLogger interface {
+	Warn(msg string, args ...any)
+}
+
 // errInterval 表示配置的评估周期非法（<= 0）。循环拒绝启动，不退化成忙等。
 var errInterval = errors.New("schedule: evaluateInterval must be > 0")
 
@@ -95,26 +100,66 @@ func Loop(ctx context.Context, cfg LoopConfig, src Source, now func() time.Time,
 	// 去重状态与文件热加载器在循环的整个生命周期共享。
 	dedup := &Dedup{}
 	reloader := newFileReloader(cfg)
+	calWarn := &calendarWarnState{}
 	// 启动时立即评估一次，不等第一个周期。
-	tickWithReloader(cfg, src, dedup, reloader, now, log)
+	tickWithState(cfg, src, dedup, reloader, calWarn, now, log)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			tickWithReloader(cfg, src, dedup, reloader, now, log)
+			tickWithState(cfg, src, dedup, reloader, calWarn, now, log)
 		}
 	}
 }
 
+// calendarWarnState 记录上一次发出日历临期预警的本地日期（YYYY-MM-DD），
+// 保证同一天最多写一条 WARN，避免按评估周期（如 60s）刷屏。
+type calendarWarnState struct {
+	lastWarnDay string
+}
+
+func (s *calendarWarnState) check(cal Calendar, at time.Time, loc *time.Location, path string, log ErrorLogger) {
+	if s == nil || log == nil {
+		return
+	}
+	wl, ok := log.(warnLogger)
+	if !ok {
+		return
+	}
+	until, days, ok := CalendarDaysRemaining(cal, at, loc)
+	if !ok || days < 0 || days > CalendarWarnDays {
+		return
+	}
+	if loc == nil {
+		loc = until.Location()
+	}
+	today := at.In(loc).Format("2006-01-02")
+	if s.lastWarnDay == today {
+		return
+	}
+	s.lastWarnDay = today
+	wl.Warn("schedule: calendar expires soon",
+		"coversUntil", until.In(loc).Format("2006-01-02"),
+		"daysRemaining", days,
+		"path", path)
+}
+
 // tick 做一次评估并落盘。全部错误只记录。
 func tick(cfg LoopConfig, src Source, dedup *Dedup, now func() time.Time, log ErrorLogger) {
-	tickWithReloader(cfg, src, dedup, newFileReloader(cfg), now, log)
+	tickWithState(cfg, src, dedup, newFileReloader(cfg), &calendarWarnState{}, now, log)
 }
 
 func tickWithReloader(cfg LoopConfig, src Source, dedup *Dedup, reloader *fileReloader, now func() time.Time, log ErrorLogger) {
+	tickWithState(cfg, src, dedup, reloader, &calendarWarnState{}, now, log)
+}
+
+func tickWithState(cfg LoopConfig, src Source, dedup *Dedup, reloader *fileReloader, calWarn *calendarWarnState, now func() time.Time, log ErrorLogger) {
 	at := now()
 	cal, nodes, guardErr := reloader.resolve(log)
+	if guardErr == nil {
+		calWarn.check(cal, at, cfg.Loc, cfg.CalendarFile, log)
+	}
 	plan := Plan{
 		Now:      at,
 		Loc:      cfg.Loc,

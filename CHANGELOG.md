@@ -20,6 +20,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- **时间窗调度日历过期提前 30 天预警**：节假日日历距离 `# 覆盖至` 剩余不足 30 天（含最后一天）时，hub 每天在运行日志输出一次 `WARN`（`schedule: calendar expires soon`），提示到期日期与剩余天数。
+- **`status --batch` 实时展示运行中动作及已耗时**：hub 在派发动作前记录 `running` 状态与开始时刻，`status --batch` 对运行中的动作直接显示已耗时（如 `prep=running (2m)`），便于快速识别卡住的动作（不改变线协议字段）。
+- **`identity` 名单与 `minAgentVersion` 支持热加载，`agent install`/`agent uninstall` 优先免重启生效**：hub 在运行期按 `nodeferry.yaml` 文件变化（约 2 秒内）自动热加载 `identity.enrolled`、`identity.revoked`、`identity.allowedCIDRs` 与 `minAgentVersion`，升级期间调整最低版本或吊销节点无需重启 hub；配置解析/校验失败时 fail-safe 保留上一份有效快照并输出 WARN。`agent install` 与 `agent uninstall` 检测到运行中的同版本 hub 时等待热加载生效而不再重启 hub（旧版或未运行时自动回退重启）。
+- **可选的只读 Prometheus `/metrics` 端点（`metricsListen`）**：零新增依赖，配置 `metricsListen`（默认关闭，推荐 `127.0.0.1:27444`）后暴露 hub 运行时长、在线/离线节点数、归属分布、批次状态、CA/服务端证书剩余有效期及定时调度日历剩余覆盖天数；并补充 500 台高饱和度比例延迟并发仿真测试。
+
 ## [0.10.1] - 2026-12-24
 
 ### Fixed

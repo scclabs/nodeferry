@@ -47,15 +47,17 @@
 | `hub token issue --machine-id <id> [--force]` | 为某台机器签入网凭据（落到 hub 侧原件目录） | 只读 `nodeferry.yaml` | 0 / 1 / 2 |
 | `hub token list` | 列出已签出凭据的 machine-id（**不打印 token 本身**） | 只读 `nodeferry.yaml` | 0 / 1 |
 | `hub cert renew [--add-san <地址或名字>]...` | 用现有 CA 重签 hub 服务端证书（新私钥、新序列号；SAN 沿用现有证书，`--add-san` 可重复追加）。CA 不动，运行中的 hub 约 5 秒内热加载，已入网节点无需操作；离线可用，不要求 hub 在运行 | 读 `nodeferry.yaml`（`pki` 段）；改写服务端证书与私钥，CA 只读 | 0 / 1 / 2 |
-| `move --to <目标集群> [--from <源集群>] (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度）。`--from` 可省：缺省时 hub 按每台的**当前归属**推断（CA 指纹命中注册表），同一批必须同属一个集群且都是完整成员，否则整批拒绝（退 3）并逐条说明；显式写下的 `--from` 始终优先 | 只读 `nodeferry.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
-| `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] [--from <源>] --to <目标> [--concurrency N] [--force-cooling] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态）。`--from` 与 `move` 同一条规则（可省、缺省按归属推断、推不出来整批拒绝） | 只读 `nodeferry.yaml`（提交面 + hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
+| `move --to <目标集群> [--from <源集群>] (--node <机器> \| --nodes <文件>) [--concurrency N] [--force-cooling] [--allow-workloads] [--keep-source-node] [--detach] [--report <文件\|->]` | 搬运（提交给 hub，并跟着看进度；不直连节点、不自带调度）。`--from` 可省：缺省时 hub 按每台的**当前归属**推断（CA 指纹命中注册表），同一批必须同属一个集群且都是完整成员，否则整批拒绝（退 3）并逐条说明；显式写下的 `--from` 始终优先 | 只读 `nodeferry.yaml`（提交面） | 0 / 1 / 2 / 3 / 4 |
+| `hub dispatch --node <id\|名字\|IP\|node 名> [--node …] [--nodes a,b] [--action <动作>\|--actions a,b,c] [--from <源>] --to <目标> [--concurrency N] [--force-cooling] [--allow-workloads] [--keep-source-node] [--wait]` | 批次下发（排障；就是普通批次，单台单动作只是它的最小形态）。`--from` 与 `move` 同一条规则（可省、缺省按归属推断、推不出来整批拒绝） | 只读 `nodeferry.yaml`（提交面 + hub 侧受理） | 0 / 1 / 2 / 3 / 4 |
 | `ca init [--cn ...]` | 由人显式创建 hub 的 CA 与服务端证书（不覆盖） | 只读 `nodeferry.yaml`（允许"还没填完"） | 0 / 1 |
 | `hub init --kubeconfig <文件>... [--listen <IP>] [--dry-run] [--report <文件\|->]` | 执行机：登记集群 → 写入 `listen.address`（**首次必须给 `--listen`**：执行机常有多张网卡，不自动推导；重跑沿用配置里的值，给一个不同的值会被拒）→ 建 CA 与服务端证书 → 成文并安装单元 → 起服务 → 自检（**组合命令**，调用 `config init` / `ca init` 的同一份实现） | 读写 `nodeferry.yaml`（可以还不存在） | 0 / 1 / 2 / 4 |
-| `agent install (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 逐台：SSH 推二进制（sha256 校验）并探测 machine-id → **一批一次**登记 `identity.enrolled` 并重启 hub（名单不重启不生效）→ 逐台取/签凭据（经 stdin 投放，不落节点磁盘）→ 节点本机装二进制、写 `agent.yaml`、装单元 → `agent run --once` 接入自检 → 起服务；一台失败不停，末尾汇总（端口默认交给 `ssh`，即 22 或 `~/.ssh/config`） | `nodeferry.yaml`（写 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
+| `agent install (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 逐台：SSH 推二进制（sha256 校验）并探测 machine-id → **一批一次**登记 `identity.enrolled`（运行中的同版本 hub 自动热加载生效，免重启；hub 未运行或为旧版时回退为重启一次 hub）→ 逐台取/签凭据（经 stdin 投放，不落节点磁盘）→ 节点本机装二进制、写 `agent.yaml`、装单元 → `agent run --once` 接入自检 → 起服务；一台失败不停，末尾汇总（端口默认交给 `ssh`，即 22 或 `~/.ssh/config`） | `nodeferry.yaml`（写 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
 | `agent doctor (--node <地址\|名字> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-user root] [--ssh-port <端口>] [--ssh-key <文件>]` | 只读体检（不推文件、不改配置）：机器身份、目录与权限 0700/0755、关键文件（私钥与入网凭据 0600、证书 0644——证书是要分发的，秘密是私钥）、配置校验、单元与服务状态、接入自检（`agent run --once`；服务在跑时记 skip）；“还没装”也算 FAIL（退 1） | 只读 `nodeferry.yaml` | 0 / 1 / 2 / 5 |
 | `agent upgrade (--node … \| --in <集群> \| --from-file <清单>) [--dry-run] [--report <文件\|->] [--ssh-*]` | 换成执行机上正在运行的那一份二进制（sha256 校验、旧版留 `nodeferry.bak`）、重启服务并等它 active；内容一致时不动文件也不重启；没装的机器拒绝（退 1）；不碰 hub | `nodeferry.yaml` | 0 / 1 / 2 / 4 / 5 |
-| `agent uninstall (--node … \| --from-file <清单>) [--keep-registry] [--dry-run] [--report <文件\|->] [--ssh-*]` | 停服务、删单元、清 `~/.nodeferry`、复核删干净、撤销登记并重启一次 hub（`--keep-registry` 保留名单条目）；已经干净的机器是成功而不是失败 | `nodeferry.yaml`（改 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
+| `agent uninstall (--node … \| --from-file <清单>) [--keep-registry] [--dry-run] [--report <文件\|->] [--ssh-*]` | 停服务、删单元、清 `~/.nodeferry`、复核删干净、撤销登记（运行中的同版本 hub 自动热加载生效，免重启；否则重启一次 hub；`--keep-registry` 保留名单条目）；已经干净的机器是成功而不是失败 | `nodeferry.yaml`（改 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
 | `service status\|restart\|logs [--node <地址> \| --in <集群>] [--lines N] [--report <文件\|->]` | 服务与日志：不给 `--node` / `--in` = **本机 hub**（直接 `systemctl` / `journalctl`，不经 SSH）；给了 = 节点上的 agent（经 SSH 调节点本机的 `agent service --local`）。`status` 报现状（没在跑也是成功回答），`restart` 轮询到 active 才算成功 | 只读 `nodeferry.yaml`；`--in` 另读提交面（问 hub 要名单） | 0 / 1 / 2 / 4 / 5 |
+| `agent recover [--dry-run]` | 节点本机带外收尾（hub 不可达时经 BMC/控制台在节点上执行）：只读进度账，若本地窗口内仍有 `join-spec.json` 凭据则完成 `join` 收尾；需要 hub 决策的方向性操作只报告不执行 | 只读 `agent.yaml`（`stateDir` / `toolsDir`） | 0 / 1 / 2 |
+| `completion <bash\|zsh\|fish\|powershell>` | 输出对应 shell 的命令行补全脚本 | 不读任何配置 | 0 / 1 / 2 |
 
 **生命周期命令族**（`hub init` / `agent …` / `service …`，规格见[归档设计稿](../archive/plans/README.md)）——安装与运维面，四条纪律：
 
@@ -81,14 +83,14 @@
 - **`hub dispatch` 不是第二条通路**：它就是 `Submit`（[本机提交面契约](contract-submit.md)）；参数装配与 `move` 将来用的是同一份代码。它的用途是让[验收 runbook](../acceptance/agent-runbook.md) 能逐动作验证，不能长成"绕过就绪核对"的后门——所以它同样受就绪核对与批次锁约束（未执行退 3）。
   - **两个动作写法二选一**：`--action`（一个动作）与 `--actions`（有序序列，如 `prep,cutover,join,verify`）；**两个都不给 = hub 的默认流水线**，且受理时会把"默认流水线"这句话原样打出来（空白会让人以为自己漏写了动作）。
   - `--concurrency` 只能**收窄** hub 配置里的窗口宽度（0 = 取配置值）；`--force-cooling` 只放宽冷却，不绕过并发与熔断（契约 §3.1）。被按台跳过的节点会在受理后逐条打在 **stderr**（受理了但没跑的那几台，正是事后最容易被误读的地方）。
-  - `--wait` 按 `Status` 轮询到批次结束：
+  - `--wait` 按 `Status` 轮询到批次结束：全部成功退 0，任一失败退 1，全部被跳过（如熔断或冷却拦下）立即退 3 并逐台输出原因，超时仍未结束退 1。
 
 **`move` 只做两件事：提交 + 看进度。**
 
 - 动作序列**不由命令行决定**：一次搬运就是 hub 的默认流水线（`prep → cutover → join → verify`）。逐动作排障是 `hub dispatch` 的事；搬运命令上少一个"动作"旋钮，就少一种"有人用搬运命令跑了半条流水线"的现场。
 - **`--from` 可省**：
   为什么改：手抄一个存在但不相干的集群名会让冷却判据**空读通过**（该集群里没有这台机器的 Node 登记 → "冷却不适用"，那是为"重跑同一条命令"设计的正常路径），护栏被静默旁路；推断把这个输入换成 hub 自己核对过的答案。
-- **推断值多一道核对**：
+- **推断值多一道核对**：源集群由归属快照推断出来、但该集群 API 里已查不到这台机器的 `Node` 登记时，整批拒绝（退出码 3）并在原因中标明摘要采集时刻，防止拿过期快照静默旁路冷却护栏；显式传入 `--from` 或只读批次（`facts` / `verify`）不做这道核对。
 - 进度走 `Watch`（进行中一行、终态一行带耗时、原因缩进一行），**最终结论与退出码仍以 `Status` 为准**：事件流可能因为断连缺尾巴，而退出码不能靠推测。`--detach` 只提交不跟随。
 - 退出码：0 全部成功；1 有节点失败（逐台原因打在 stderr）；3 未执行（整批被就绪核对拒绝，或全部节点被跳过——**没有任何动作被下发**）；4 连不上提交面（什么都没提交，重跑即可）。拿不到最终状态时退 1，但消息写明"结果未知"——"不知道"与"搬坏了"的下一步动作完全不同。
 - **已移除的旧参数**：`--plan` / `--lock` / `--force` / `--reset` / `--allow-skew` / `--allow-runtime-drift` 与 `move status` 子命令已不存在。

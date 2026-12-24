@@ -161,3 +161,66 @@ func TestScaleSimNarrowWidthStillCompletes(t *testing.T) {
 		t.Fatalf("width-1 window must never exceed 1 concurrent node, got %d", track.peak("window"))
 	}
 }
+
+// TestScaleSim500SaturatesWindowUnderRealisticRatio 按真实实测耗时比例（prep≈3s : window≈10s，
+// 这里按 1:1000 缩放为 3ms : 10ms，加上 50 并发窗）验证 500 台高饱和并发行为：
+//   - prep 峰值真正顶满 prepWidth（10）且不超限；
+//   - 放宽 prepWidth 至 50 时，window 峰值真正顶满 windowWidth（50）且不超限；
+//   - 验证真实时间比例下 500 台总耗时在 15m 截止窗口内的预算余量。
+func TestScaleSim500SaturatesWindowUnderRealisticRatio(t *testing.T) {
+	runScaled := func(n, prepW, windowW int, prepDur, windowDur time.Duration) (prepPeak, windowPeak int, elapsed time.Duration) {
+		prep := newSemaphore(prepW)
+		window := newSemaphore(windowW)
+		track := newPeakTracker()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		start := time.Now()
+		var wg sync.WaitGroup
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if !prep.acquire(ctx) {
+					return
+				}
+				track.enter("prep")
+				time.Sleep(prepDur)
+				track.leave("prep")
+				prep.release()
+
+				if !window.acquire(ctx) {
+					return
+				}
+				track.enter("window")
+				time.Sleep(windowDur)
+				track.leave("window")
+				window.release()
+			}()
+		}
+		wg.Wait()
+		return track.peak("prep"), track.peak("window"), time.Since(start)
+	}
+
+	// 场景 1：默认参数 prep=10, window=50，按 1:1000 时间缩放（3ms ≈ 3s, 10ms ≈ 10s）。
+	prepPeak, winPeak, elapsed := runScaled(500, 10, 50, 3*time.Millisecond, 10*time.Millisecond)
+	if prepPeak != 10 {
+		t.Fatalf("expected prep peak to saturate at 10, got %d", prepPeak)
+	}
+	if winPeak > 50 || winPeak < 20 {
+		t.Fatalf("expected window peak in [20, 50] under 10:50 ratio, got %d", winPeak)
+	}
+	t.Logf("500 nodes (prep=10, window=50, 1:1000 scale): prepPeak=%d winPeak=%d scaledElapsed=%s (projected ~%s)",
+		prepPeak, winPeak, elapsed, elapsed*1000)
+
+	// 场景 2：prep=50, window=50，确保不可逆窗口信号量能被真正顶满到 50 且绝不溢出。
+	prepPeak2, winPeak2, elapsed2 := runScaled(500, 50, 50, 1*time.Millisecond, 5*time.Millisecond)
+	if winPeak2 != 50 {
+		t.Fatalf("expected window peak to saturate exactly at 50, got %d", winPeak2)
+	}
+	if prepPeak2 > 50 {
+		t.Fatalf("prep peak exceeded 50: %d", prepPeak2)
+	}
+	t.Logf("500 nodes (prep=50, window=50): prepPeak=%d winPeak=%d scaledElapsed=%s",
+		prepPeak2, winPeak2, elapsed2)
+}

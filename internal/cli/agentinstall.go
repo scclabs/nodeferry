@@ -236,6 +236,8 @@ func (a *App) printAgentInstall(out io.Writer, res *lifecycle.InstallResult, err
 		}
 	}
 	switch {
+	case res.RegistryChanged && res.HubHotReloaded:
+		fmt.Fprintf(out, "  roster: registered new machine-ids → hot-reloaded by running hub (no restart needed)\n")
 	case res.RegistryChanged && res.HubRestarted:
 		fmt.Fprintf(out, "  roster: registered new machine-ids → hub restarted once (so it reloads config)\n")
 	case res.RegistryChanged:

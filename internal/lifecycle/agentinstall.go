@@ -15,6 +15,8 @@ import (
 	"github.com/scclabs/nodeferry/internal/payload"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/systemd"
+	"github.com/scclabs/nodeferry/internal/version"
+	"github.com/scclabs/nodeferry/internal/wire"
 )
 
 // 本文件是 `agent install` 的**执行机侧**一半：把"一台全新节点零手工装完并接入"拆成四轮。
@@ -49,11 +51,36 @@ type HubAccess interface {
 	Restart(ctx context.Context) error
 }
 
+// hubPolicyApplier 是 HubAccess 的可选扩展：让名单变更在运行中的 hub 上生效，
+// 并返回本次是否真的重启了 hub（通过热加载生效时 restarted=false）。
+type hubPolicyApplier interface {
+	ApplyRegistry(ctx context.Context) (restarted bool, err error)
+}
+
+// applyHubRegistry 让刚写入 nodeferry.yaml 的名单变更生效：
+// 若 hubAccess 实现了 hubPolicyApplier（如 LocalHub），优先走运行期热加载免重启；
+// 否则回退到 Restart。
+func applyHubRegistry(ctx context.Context, hubAccess HubAccess) (restarted bool, err error) {
+	if applier, ok := hubAccess.(hubPolicyApplier); ok {
+		return applier.ApplyRegistry(ctx)
+	}
+	if err := hubAccess.Restart(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// defaultPolicyReloadWait 略大于 hub 侧 2s 的 policyCheckInterval，确保节点随后的 Enroll
+// 能命中更新后的 nodeferry.yaml 快照。
+const defaultPolicyReloadWait = 2200 * time.Millisecond
+
 // LocalHub 是 HubAccess 的真实实现：它读执行机上那一份 nodeferry.yaml 与同一套 CA。
 type LocalHub struct {
 	// Runner 是本机执行接缝（systemctl），空表示本机执行。
 	Runner Runner
 	Log    *slog.Logger
+	// ReloadWait 覆盖热加载生效前的等待时长；<= 0 时使用 defaultPolicyReloadWait。
+	ReloadWait time.Duration
 }
 
 func (h LocalHub) run() Runner {
@@ -151,6 +178,55 @@ func (h LocalHub) EnsureToken(machineID string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
+// ApplyRegistry 优先利用运行中同版本 hub 的热加载能力免重启生效名单；
+// 若 hub 未运行、提交面不可达或运行着不支持热加载的旧版二进制，则回退到 Restart。
+func (h LocalHub) ApplyRegistry(ctx context.Context) (bool, error) {
+	sock := h.socketPath()
+	if sock != "" && h.hubSupportsHotReload(ctx, sock) {
+		wait := h.ReloadWait
+		if wait <= 0 {
+			wait = defaultPolicyReloadWait
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-timer.C:
+			return false, nil
+		}
+	}
+	if err := h.Restart(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (h LocalHub) socketPath() string {
+	if loaded, err := rolecfg.LoadHub(rolecfg.Options{SkipValidate: true}); err == nil && strings.TrimSpace(loaded.Config.Socket) != "" {
+		return loaded.Config.Socket
+	}
+	if p, err := rolecfg.SocketPath(); err == nil {
+		return p
+	}
+	return ""
+}
+
+func (h LocalHub) hubSupportsHotReload(ctx context.Context, sock string) bool {
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	conn, err := hub.DialSubmit(callCtx, sock)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = conn.Close() }()
+	resp, err := wire.NewHubSubmitClient(conn).Status(callCtx, &wire.StatusRequest{})
+	if err != nil {
+		return false
+	}
+	return resp.GetHubVersion() == version.Version
+}
+
 // Restart 重启 hub 并等提交面回来。
 //
 // "重启成功"的判据刻意不是 systemctl 的返回码：命令返回 0 只说明进程被拉起来了，
@@ -225,7 +301,9 @@ type InstallResult struct {
 	RegistryChanged bool
 	// HubRestarted 表示本次真的重启过一次 hub。
 	HubRestarted bool
-	DryRun       bool
+	// HubHotReloaded 表示名单变更由运行中的 hub 热加载生效，无需重启。
+	HubHotReloaded bool
+	DryRun         bool
 	// Target 是执行机（报告里的 operator/machineId 语境：写报告的人在哪台机器上）。
 	Target string
 }
@@ -380,10 +458,12 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 		res.RegistryChanged = res.RegistryChanged || changed
 	}
 	if res.RegistryChanged {
-		if err := hubAccess.Restart(ctx); err != nil {
-			// 重启失败 = 本次失败，但**已写进名单的条目不回滚**（设计稿 §6.2）：
+		restarted, err := applyHubRegistry(ctx, hubAccess)
+		if err != nil {
+			// 生效失败 = 本次失败，但**已写进名单的条目不回滚**（设计稿 §6.2）：
 			// 它只表示"允许入网"，多一条不会触发任何动作，而回滚会让下次重跑再写一遍。
 			res.HubRestarted = false
+			res.HubHotReloaded = false
 			for i := range res.Nodes {
 				n := &res.Nodes[i]
 				if n.Err == nil && n.MachineID != "" {
@@ -394,7 +474,8 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 			}
 			return res, nil
 		}
-		res.HubRestarted = true
+		res.HubRestarted = restarted
+		res.HubHotReloaded = !restarted
 	}
 
 	// ③④ 凭据与安装轮。每台的私有目录在这一轮的每条出口上都删（成功、失败、凭据取不到）。

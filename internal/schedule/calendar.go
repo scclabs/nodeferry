@@ -103,8 +103,36 @@ func parseDate(v string, loc *time.Location) (time.Time, error) {
 	return t, nil
 }
 
+// CalendarWarnDays 是日历覆盖截止前的提前预警天数（与 hub 服务端证书 30 天预警对齐）。
+const CalendarWarnDays = 30
+
+// CoverageCalendar 是声明了覆盖截止日期的日历可选接口（FileCalendar 实现它）。
+type CoverageCalendar interface {
+	CoversUntil() time.Time
+}
+
 // CoversUntil 返回"覆盖至"的日期（当天零点，配置时区）。
 func (c *FileCalendar) CoversUntil() time.Time { return c.coverUntil }
+
+// CalendarDaysRemaining 返回日历距离覆盖截止还剩多少个日历天（0 表示今天是最后一天，
+// 负数表示已过期）。若 cal 未实现 CoverageCalendar 或截止时间为零值，返回 ok=false。
+func CalendarDaysRemaining(cal Calendar, at time.Time, loc *time.Location) (until time.Time, days int, ok bool) {
+	cc, ok := cal.(CoverageCalendar)
+	if !ok {
+		return time.Time{}, 0, false
+	}
+	until = cc.CoversUntil()
+	if until.IsZero() {
+		return time.Time{}, 0, false
+	}
+	if loc == nil {
+		loc = until.Location()
+	}
+	nowInLoc := at.In(loc)
+	today := time.Date(nowInLoc.Year(), nowInLoc.Month(), nowInLoc.Day(), 0, 0, 0, 0, time.UTC)
+	untilDay := time.Date(until.In(loc).Year(), until.In(loc).Month(), until.In(loc).Day(), 0, 0, 0, 0, time.UTC)
+	return until, int(untilDay.Sub(today) / (24 * time.Hour)), true
+}
 
 // IsWorkday 实现 Calendar。查询日期超出覆盖范围返回 ErrCalendarExpired，不猜测。
 func (c *FileCalendar) IsWorkday(day time.Time) (bool, error) {

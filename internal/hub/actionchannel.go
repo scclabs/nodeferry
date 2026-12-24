@@ -43,7 +43,7 @@ func (s *Server) Hello(ctx context.Context, req *wire.HelloRequest) (*wire.Hello
 		return resp, nil
 	}
 
-	node, _ := s.cfg.Identity.CanAccept(certID)
+	node, _ := s.policy().identity.CanAccept(certID)
 	// 身份摘要只做记录，**不参与准入**：准入用的是证书里的 machine-id 与名单
 	// （上面几步已经做完）。摘要是给人看的快照，让它可以影响准入等于给节点开了一条
 	// "自己声明自己属于谁"的路。
@@ -114,7 +114,7 @@ func protocolText(req *wire.HelloRequest) string {
 //   - **agent 高于 hub → 也拒绝**：新 agent 可能带着 hub 不认识的字段与语义来，
 //     而 hub 是决策方——用旧判断处理新语义，比连不上更危险。
 func (s *Server) negotiate(req *wire.HelloRequest) *wire.HelloResponse {
-	minVersion, err := s.cfg.EffectiveMinAgentVersion(version.Version)
+	minVersion, err := s.effectiveMinAgentVersion(version.Version)
 	if err != nil {
 		// 配置校验会先拦下这种写法；能走到这里说明配置是绕过校验塞进来的。
 		// 拒绝连接并说明原因，比"用一段猜出来的最低版本"放行安全。

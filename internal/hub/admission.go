@@ -131,7 +131,7 @@ func (s *Server) admit(ctx context.Context, fullMethod string) error {
 		return status.Errorf(codes.PermissionDenied,
 			"%s: the peer certificate has no nodeferry identity (SAN is missing URI:nodeferry://node/<machine-id>): %v", fullMethod, err)
 	}
-	node, ok := s.cfg.Identity.CanAccept(machineID)
+	node, ok := s.policy().identity.CanAccept(machineID)
 	if !ok {
 		return status.Errorf(codes.PermissionDenied,
 			"%s: machine-id %s was not admitted (not in the identity.enrolled list, or blocked by identity.revoked)."+

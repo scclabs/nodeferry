@@ -167,7 +167,7 @@ const (
 )
 
 func (s *Server) nodeBlocker(v NodeView) blocker {
-	if _, ok := s.cfg.Identity.CanAccept(v.MachineID); !ok {
+	if _, ok := s.policy().identity.CanAccept(v.MachineID); !ok {
 		return blockerNotEnrolled
 	}
 	if !v.Online {

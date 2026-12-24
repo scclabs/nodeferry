@@ -6,7 +6,7 @@ nodeferry 只承诺**一种已声明支持的部署形态**：`kubespray v2.32.0
 
 **这些前提是 nodeferry 的输入，不是它的输出**：它不安装 kubelet / containerd / runc / CNI 插件，
 也不改内核参数与 sysctl。不满足就在门禁被人拦下——**决策拍**在开窗口之前判定（零副作用，逐条列出缺什么），
-一台只装了操作系统、配了 IP 的裸机属于"什么都不满足"，准备清单见 [runbook.md](runbook.md) §3.6。
+一台只装了操作系统、配了 IP 的裸机属于"什么都不满足"，节点准备与验收判据见 [acceptance/agent-runbook.md](acceptance/agent-runbook.md)。
 
 等级只有三种，工具的行为由等级决定：
 
@@ -67,7 +67,7 @@ vm.panic_on_oom                        0
 
 | 前提 | 判据 | 不满足的后果 |
 | --- | --- | --- |
-| CNI 插件齐全 | `ls /opt/cni/bin/{cilium-cni,portmap,host-local,loopback,bridge}` | Pod 网络不可用。插件由 kubespray（`cni_bin_dir`）或节点镜像预置，**本工具不安装也不下发**（见 [runbook.md](runbook.md) §3.6） |
+| CNI 插件齐全 | `ls /opt/cni/bin/{cilium-cni,portmap,host-local,loopback,bridge}` | Pod 网络不可用。插件由 kubespray（`cni_bin_dir`）或节点镜像预置，**本工具不安装也不下发**（见 [acceptance/agent-runbook.md](acceptance/agent-runbook.md)） |
 | `/etc/cni/net.d` 存在 | `ls -d /etc/cni/net.d` | cilium-agent 无处下发 conf（不要手写） |
 | nginx-proxy 静态 Pod 已预置 | `ls /etc/kubernetes/manifests/nginx-proxy.yml` | Cilium 用 `k8sServiceHost=localhost`，缺它该节点永远 NotReady |
 | upstream 非空 | `grep -E 'server [0-9.]+:6443' /etc/nginx/nginx.conf` | 节点没有可用的本地 apiserver 入口 |
@@ -116,8 +116,7 @@ vm.panic_on_oom                        0
 Secret 与清理同名对象）；节点能不能连到 hub 由 agent 是否在线体现（不在线按跳过或整批拒绝处理）；提交面
 能不能连上由 `move` 自己退 4；目标 apiserver 从节点可达没有独立探测，靠 `join` 自己失败留日志。
 
-**不再需要 SSH**：v0.6.x 的形态要求"执行机能免密登录每个控制面与计算节点"，该通路已删除。
-现在节点侧唯一的通道是 agent 主动拨到 hub 的 mTLS 连接，执行机侧唯一的通道是本机 unix socket。
+**业务搬运面不再需要 SSH**：v0.6.x 的形态要求"执行机能免密登录每个控制面与计算节点"来驱动迁移，该业务通路已删除。现在节点侧搬运的唯一通道是 agent 主动拨到 hub 的 mTLS 连接，执行机侧提交的唯一通道是本机 unix socket。仅生命周期管理命令（`agent install/doctor/upgrade/uninstall`、`service --node/--in`）仍经执行机到节点的 SSH 执行（见 [runbook.md](runbook.md) §2）。
 
 ## G 版本（硬门禁）
 

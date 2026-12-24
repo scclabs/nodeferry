@@ -213,17 +213,26 @@ func (a *App) printBatches(batches []*wire.BatchStatus) {
 	}
 }
 
-// actionsText 把动作进度压成"facts=成功 prep=执行中"一行。
+// actionsText 把动作进度压成"facts=succeeded prep=running (12s)"一行。
 //
 // 为什么用等号连成一行而不是一张表：一台机器的动作是**有序**的，顺序本身是信息
 // （走到 prep → cutover → join → verify 的哪一步），一行读下来最快。
 func actionsText(states []*wire.ActionState) string {
+	return actionsTextAt(states, time.Now())
+}
+
+func actionsTextAt(states []*wire.ActionState, now time.Time) string {
 	if len(states) == 0 {
 		return "—"
 	}
 	parts := make([]string, 0, len(states))
 	for _, s := range states {
-		parts = append(parts, strings.ToLower(s.GetAction().String())+"="+stateText(s.GetState()))
+		entry := strings.ToLower(s.GetAction().String()) + "=" + stateText(s.GetState())
+		if s.GetState() == "running" && s.GetUpdatedAtUnix() > 0 {
+			elapsed := now.Sub(time.Unix(s.GetUpdatedAtUnix(), 0))
+			entry += " (" + shortDuration(elapsed) + ")"
+		}
+		parts = append(parts, entry)
 	}
 	return strings.Join(parts, " ")
 }

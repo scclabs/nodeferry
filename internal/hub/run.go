@@ -214,6 +214,7 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 			}
 			return outcomeFailed
 		}
+		b.startAction(s.batches, n, a, s.now())
 		res := s.DispatchTask(ctx, Task{
 			BatchID:   b.spec.ID,
 			MachineID: n.MachineID,
@@ -501,6 +502,14 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	// 收尾顺序：服务先停（shutdown），再取消并等待调度循环退出；defer 保证任一返回路径都执行。
 	defer s.stopSchedule(cancel, schedDone)
+	// 只读 Prometheus /metrics 端点（可选，默认关闭）。
+	stopMetrics, err := s.startMetrics(ctx)
+	if err != nil {
+		cancel()
+		s.shutdown(srv, submitSrv)
+		return err
+	}
+	defer stopMetrics()
 	// 证书有效期：启动查一次，之后每日重查；Run 返回前等它退出。
 	expiryCtx, cancelExpiry := context.WithCancel(ctx)
 	defer s.stopExpiryWatch(cancelExpiry, s.startExpiryWatch(expiryCtx))

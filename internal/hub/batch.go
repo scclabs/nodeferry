@@ -459,6 +459,37 @@ func (b *batch) setNodeWarnings(bs *batches, node batchNode, warnings []string) 
 	b.mu.Unlock()
 }
 
+// startAction 在派发动作之前记入 running 状态并发事件，使 status --batch 能实时看到
+// 正在执行的动作及其开始时刻（用于计算已耗时、排查卡住的动作）。
+func (b *batch) startAction(bs *batches, node batchNode, action contract.Action, started time.Time) {
+	cn := contract.Node{Name: node.Name, MachineID: node.MachineID}
+	rec := contract.NewActionState(contract.ActionID(b.spec.ID, cn, action), action, started)
+	b.mu.Lock()
+	for i := range b.progress {
+		if b.progress[i].node.MachineID == node.MachineID {
+			replaced := false
+			for j := range b.progress[i].actions {
+				if b.progress[i].actions[j].ActionID == rec.ActionID {
+					b.progress[i].actions[j] = rec
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				b.progress[i].actions = append(b.progress[i].actions, rec)
+			}
+		}
+	}
+	b.mu.Unlock()
+	bs.publish(&wire.Event{
+		Unix:    started.Unix(),
+		BatchId: b.spec.ID,
+		Node:    node.Name,
+		Action:  action.String(),
+		State:   string(rec.State),
+	})
+}
+
 // recordAction 把一次动作结果记进批次进度并发事件。
 func (b *batch) recordAction(bs *batches, res TaskResult) {
 	node := contract.Node{Name: res.Name, MachineID: res.MachineID}
@@ -481,7 +512,17 @@ func (b *batch) recordAction(bs *batches, res TaskResult) {
 	b.mu.Lock()
 	for i := range b.progress {
 		if b.progress[i].node.MachineID == res.MachineID {
-			b.progress[i].actions = append(b.progress[i].actions, rec)
+			replaced := false
+			for j := range b.progress[i].actions {
+				if b.progress[i].actions[j].ActionID == rec.ActionID {
+					b.progress[i].actions[j] = rec
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				b.progress[i].actions = append(b.progress[i].actions, rec)
+			}
 		}
 	}
 	b.mu.Unlock()

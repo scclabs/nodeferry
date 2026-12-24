@@ -559,3 +559,97 @@ func TestAgentInstallRefusesUnexpectedMktempPath(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentInstallEnrollsByProbeNodeNameAndConnectsByHost(t *testing.T) {
+	f := newInstallFixture(t, "10.0.0.12", "10.0.0.13")
+	f.nodes[0].probe.NodeName = "worker-02"
+	f.nodes[0].probe.ControlPlane = boolPtr(false)
+	f.nodes[0].after.NodeName = "worker-02"
+	f.nodes[0].after.ControlPlane = boolPtr(false)
+	// 第二台不报 NodeName（旧二进制或未能探测），回退用连接地址 Host 登记。
+	f.nodes[1].probe.NodeName = ""
+
+	opts := f.opts()
+	var openedHosts []string
+	origOpen := opts.OpenNode
+	opts.OpenNode = func(host string) NodeSession {
+		openedHosts = append(openedHosts, host)
+		return origOpen(host)
+	}
+
+	res, err := AgentInstall(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("install failed: %v", err)
+	}
+	if res.Failed() || res.Unreachable() {
+		t.Fatalf("all workers should succeed: %+v", res.Nodes)
+	}
+	if got := f.hub.enrolled[f.nodes[0].probe.MachineID]; got != "worker-02" {
+		t.Errorf("hub.Enroll name for 10.0.0.12 = %q, want %q", got, "worker-02")
+	}
+	if got := f.hub.enrolled[f.nodes[1].probe.MachineID]; got != "10.0.0.13" {
+		t.Errorf("hub.Enroll fallback name for 10.0.0.13 = %q, want %q", got, "10.0.0.13")
+	}
+	for _, h := range openedHosts {
+		if h == "worker-02" {
+			t.Fatalf("SSH session must always open against the connection host IP, not NodeName %q (opened=%v)", h, openedHosts)
+		}
+	}
+	if len(f.nodes[0].stdins) != 1 {
+		t.Errorf("install should have run over SSH against 10.0.0.12, got stdins=%d", len(f.nodes[0].stdins))
+	}
+}
+
+func TestAgentInstallRefusesControlPlaneAndContinuesWorkers(t *testing.T) {
+	f := newInstallFixture(t, "10.0.0.1", "10.0.0.11", "10.0.0.12")
+	f.nodes[0].probe.ControlPlane = boolPtr(true)
+	f.nodes[0].probe.NodeName = "cp-01"
+	f.nodes[1].probe.ControlPlane = boolPtr(false)
+	f.nodes[1].probe.NodeName = "worker-01"
+	f.nodes[2].probe.ControlPlane = boolPtr(false)
+	f.nodes[2].probe.NodeName = "worker-02"
+
+	res, err := AgentInstall(context.Background(), f.opts())
+	if err != nil {
+		t.Fatalf("per-node refusal should be recorded in result, not whole error: %v", err)
+	}
+	if !res.Failed() {
+		t.Error("control-plane refusal should mark batch as having a failed node")
+	}
+	cpRes := res.Nodes[0]
+	if cpRes.Err == nil || !strings.Contains(cpRes.Err.Error(), "refusing to install agent on control-plane node 10.0.0.1") ||
+		!strings.Contains(cpRes.Err.Error(), "kube-apiserver static pod manifest detected") {
+		t.Errorf("unexpected control-plane error: %v", cpRes.Err)
+	}
+	if cpRes.Unreachable {
+		t.Error("control-plane refusal must not be classified as unreachable")
+	}
+	if cpRes.Finished.IsZero() {
+		t.Error("control-plane node must record Finished timestamp")
+	}
+	if _, enrolled := f.hub.enrolled[f.nodes[0].probe.MachineID]; enrolled {
+		t.Errorf("control-plane node must NEVER be enrolled in hub: %v", f.hub.enrolled)
+	}
+	if len(f.nodes[0].stdins) != 0 {
+		t.Errorf("control-plane node must NEVER run local install, got stdins=%d", len(f.nodes[0].stdins))
+	}
+	if lastOf(f.nodes[0].eventLog()) != "rm -rf "+f.nodes[0].workDir {
+		t.Errorf("control-plane node temp dir must be cleaned up: %q", f.nodes[0].eventLog())
+	}
+
+	// 同批次普通 worker 正常登记与安装。
+	if f.hub.restarts != 1 {
+		t.Errorf("workers should still trigger one hub restart, got %d", f.hub.restarts)
+	}
+	if len(f.hub.enrolled) != 2 ||
+		f.hub.enrolled[f.nodes[1].probe.MachineID] != "worker-01" ||
+		f.hub.enrolled[f.nodes[2].probe.MachineID] != "worker-02" {
+		t.Errorf("unexpected enrolled map: %v", f.hub.enrolled)
+	}
+	for _, idx := range []int{1, 2} {
+		n := res.Nodes[idx]
+		if n.Err != nil || !n.Enrolled || n.Service != UnitActive {
+			t.Errorf("worker %s should succeed normally: %+v", n.Host, n)
+		}
+	}
+}

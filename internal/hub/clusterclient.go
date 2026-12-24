@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/scclabs/nodeferry/internal/cluster"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
 
@@ -56,36 +58,56 @@ type nodePruneClient interface {
 // 3 秒足够一个健康的控制面应答一次 GET；不够就是那个集群有问题，该报出来。
 const clusterTimeout = 3 * time.Second
 
+type cachedClusterClient struct {
+	cli     *cluster.Client
+	path    string
+	modTime time.Time
+	size    int64
+}
+
 type clusterCache struct {
 	mu      sync.Mutex
-	clients map[string]*cluster.Client
-	errs    map[string]error
+	clients map[string]cachedClusterClient
 }
 
 func newClusterCache() *clusterCache {
-	return &clusterCache{clients: map[string]*cluster.Client{}, errs: map[string]error{}}
+	return &clusterCache{clients: map[string]cachedClusterClient{}}
 }
 
-// client 返回某个集群的客户端（按集群名缓存）。
+// client 返回某个集群的客户端（按集群名与 kubeconfig 文件 (ModTime, Size) 缓存）。
 //
-// 缓存的是"客户端"而不是"结果"：客户端没有状态，重造只是浪费一次 kubeconfig 解析；
-// 但**失败也要缓存**，否则一个坏掉的 kubeconfig 会在 100 台节点上各失败一次。
+// 不永久缓存错误：文件缺失或损坏修复后，下一次调用立即重建恢复，无需重启 hub；
+// 文件被轮换/修改（ModTime 或 Size 变化）时自动重载；文件被删或重载失败时立即清理旧缓存。
 // 缓存 key 是集群名，集群名来自注册表（已校验过不含路径分隔符）。
 func (c *clusterCache) client(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
+	path, err := cfg.KubeconfigPath(name)
+	if err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if cli, ok := c.clients[name]; ok {
-		return cli, nil
-	}
-	if err, ok := c.errs[name]; ok {
-		return nil, err
-	}
-	cli, err := buildClusterClient(cfg, name)
+	st, err := os.Stat(path)
 	if err != nil {
-		c.errs[name] = err
+		delete(c.clients, name)
+		return nil, kubeconfigReadError(name, path, err)
+	}
+	if entry, ok := c.clients[name]; ok &&
+		entry.path == path &&
+		entry.size == st.Size() &&
+		entry.modTime.Equal(st.ModTime()) {
+		return entry.cli, nil
+	}
+	cli, st2, err := buildClusterClientAt(cfg, name, path)
+	if err != nil {
+		delete(c.clients, name)
 		return nil, err
 	}
-	c.clients[name] = cli
+	c.clients[name] = cachedClusterClient{
+		cli:     cli,
+		path:    path,
+		modTime: st2.ModTime(),
+		size:    st2.Size(),
+	}
 	return cli, nil
 }
 
@@ -103,13 +125,23 @@ func buildClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	cli, _, err := buildClusterClientAt(cfg, name, path)
+	return cli, err
+}
+
+func buildClusterClientAt(cfg rolecfg.Hub, name, path string) (*cluster.Client, os.FileInfo, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("the registered kubeconfig for cluster %q is not at %s: first run `nodeferry config init <kubeconfig>` on the executor "+
-				"to register it (the hub reads clusters only through registered credentials and does not SSH to the control plane)", name, path)
-		}
-		return nil, fmt.Errorf("failed to read the registered kubeconfig %s for cluster %q: %w", name, path, err)
+		return nil, nil, kubeconfigReadError(name, path, err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, nil, kubeconfigReadError(name, path, err)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, kubeconfigReadError(name, path, err)
 	}
 	cli, err := cluster.New(cluster.Options{
 		Name:       name,
@@ -124,9 +156,43 @@ func buildClusterClient(cfg rolecfg.Hub, name string) (*cluster.Client, error) {
 		Burst: cfg.Limits.APIBurst,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to build the client for cluster %q: %w", name, err)
+		return nil, nil, fmt.Errorf("failed to build the client for cluster %q: %w", name, err)
 	}
-	return cli, nil
+	// 契约 §5.1：核对 kubeconfig 实际信任的 CA 公钥指纹与注册表登记的一致，防止文件放错集群。
+	if err := verifyClusterCAFingerprint(cfg, name, path, cli); err != nil {
+		return nil, nil, err
+	}
+	return cli, st, nil
+}
+
+func verifyClusterCAFingerprint(cfg rolecfg.Hub, name, path string, cli *cluster.Client) error {
+	for _, rc := range cfg.Clusters {
+		if rc.Name != name {
+			continue
+		}
+		wantFP := nodefacts.NormalizeFingerprint(rc.CAFingerprint)
+		if wantFP == "" {
+			return nil
+		}
+		gotFP, err := cluster.FingerprintFromCertPEM(cli.CACertPEM())
+		if err != nil {
+			return fmt.Errorf("failed to compute CA fingerprint from kubeconfig %s for cluster %q: %w", path, name, err)
+		}
+		gotFP = nodefacts.NormalizeFingerprint(gotFP)
+		if gotFP != wantFP {
+			return fmt.Errorf("kubeconfig %s for cluster %q trusts CA %s, which does not match registered CA fingerprint %s", path, name, gotFP, wantFP)
+		}
+		return nil
+	}
+	return nil
+}
+
+func kubeconfigReadError(name, path string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("the registered kubeconfig for cluster %q is not at %s: first run `nodeferry config init <kubeconfig>` on the executor "+
+			"to register it (the hub reads clusters only through registered credentials and does not SSH to the control plane)", name, path)
+	}
+	return fmt.Errorf("failed to read the registered kubeconfig %s for cluster %q: %w", path, name, err)
 }
 
 // sourceClient 取源集群的"读节点"能力；取不到时返回错误（调用方决定按台跳过还是整批拒绝）。

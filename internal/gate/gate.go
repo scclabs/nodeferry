@@ -80,6 +80,25 @@ func (g *gate) failf(format string, args ...any) {
 // agent 侧本地复核拿不到它，传空串时只记 note，不阻断。
 // 返回的 notes 是形态偏离（未验证形态）；problems 由 fail 收集，非空即应当拒绝执行。
 func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(string, ...any)) []string {
+	return check(f, srcAPIHost, targetVersion, false, ok, fail)
+}
+
+// PrePrepCheck 是含 prep 动作批次在决策拍使用的硬前提门禁，与 Check 同源。
+//
+// 仅豁免 prep 能够自动收敛的 5 项配置：
+//   - swap 处于开启状态（SwapOn > 0；SwapOn < 0 表示缺 swapon 命令读不到状态，仍硬拦）；
+//   - 主机名不可解析且节点存在非空主机名（Hostname 为空时 prep 无法补写 /etc/hosts，仍硬拦）；
+//   - sysctl 内核参数不匹配；
+//   - containerd 缺少 SystemdCgroup = true 或镜像加速 hosts.toml（ContainerdActive / RuncOK 仍硬拦）；
+//   - 缺少 /etc/cni/net.d 目录（缺 /opt/cni/bin 插件二进制仍硬拦）。
+//
+// 其余所有环境前提（cgroup v2、内核版本、版本区间与 skew、nft、磁盘空间、身份残留、
+// containerd 运行态、runc、CNI 插件、nginx-proxy、kubelet 配置）一律严格拦截。
+func PrePrepCheck(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(string, ...any)) []string {
+	return check(f, srcAPIHost, targetVersion, true, ok, fail)
+}
+
+func check(f nodefacts.Facts, srcAPIHost, targetVersion string, allowPrepFixable bool, ok, fail func(string, ...any)) []string {
 	env := f.Env
 	var notes []string
 
@@ -102,13 +121,13 @@ func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(st
 	switch {
 	case env.SwapOn < 0:
 		a.failf("cannot read swap state (swapon is not on the node): cannot confirm swap is off")
-	case env.SwapOn > 0:
+	case env.SwapOn > 0 && !allowPrepFixable:
 		a.failf("node still has %d swap device(s): kubelet will refuse to start under failSwapOn", env.SwapOn)
 	}
 	if !env.NftOK {
 		a.failf("nft command not found on the node: kube-proxy in nftables mode cannot work")
 	}
-	if !env.HostResolvable {
+	if !env.HostResolvable && !(allowPrepFixable && strings.TrimSpace(f.Hostname) != "") {
 		a.failf("hostname %s cannot be resolved by getent hosts", dashIfEmpty(f.Hostname))
 	}
 	// 根分区余量与身份残留（requirements §E）：读不到就判不过，不猜。
@@ -121,14 +140,16 @@ func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(st
 	if len(f.IdentityStores) > 0 {
 		a.failf("/etc/kubernetes-identities is not empty (%s): it must be empty before the window opens", strings.Join(f.IdentityStores, ", "))
 	}
-	var badSysctl []string
-	for _, want := range expectedSysctl {
-		if got := env.Sysctl[want.Key]; got != want.Value {
-			badSysctl = append(badSysctl, fmt.Sprintf("%s=%s (expected %s)", want.Key, dashIfEmpty(got), want.Value))
+	if !allowPrepFixable {
+		var badSysctl []string
+		for _, want := range expectedSysctl {
+			if got := env.Sysctl[want.Key]; got != want.Value {
+				badSysctl = append(badSysctl, fmt.Sprintf("%s=%s (expected %s)", want.Key, dashIfEmpty(got), want.Value))
+			}
 		}
-	}
-	if len(badSysctl) > 0 {
-		a.failf("kernel parameters do not match (%d/%d items): %s", len(badSysctl), len(expectedSysctl), strings.Join(badSysctl, "; "))
+		if len(badSysctl) > 0 {
+			a.failf("kernel parameters do not match (%d/%d items): %s", len(badSysctl), len(expectedSysctl), strings.Join(badSysctl, "; "))
+		}
 	}
 	if a.n == 0 {
 		ok("host and kernel: cgroup v2, kernel %s, swap off, nft available, %d kernel parameters match", env.KernelRelease, len(expectedSysctl))
@@ -139,10 +160,10 @@ func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(st
 	if !env.ContainerdActive {
 		b.failf("containerd on the node is not active: no Pod can start")
 	}
-	if !env.ContainerdSystemdCgroup {
+	if !env.ContainerdSystemdCgroup && !allowPrepFixable {
 		b.failf("containerd is not configured with SystemdCgroup = true: inconsistent with kubelet cgroupDriver=systemd")
 	}
-	if !env.RegistryMirror {
+	if !env.RegistryMirror && !allowPrepFixable {
 		b.failf("registry mirror not ready: %s (config_path in config.toml) lacks hosts.toml for the referenced registry prefixes; offline, pause and proxy images cannot be pulled", dashIfEmpty(env.ContainerdConfigPath))
 	}
 	if !env.RuncOK {
@@ -167,7 +188,7 @@ func Check(f nodefacts.Facts, srcAPIHost, targetVersion string, ok, fail func(st
 	if len(missing) > 0 {
 		c.failf("missing CNI plugin %s: not found under /opt/cni/bin", strings.Join(missing, ", "))
 	}
-	if !env.CNIConfDir {
+	if !env.CNIConfDir && !allowPrepFixable {
 		c.failf("missing /etc/cni/net.d: cilium-agent has nowhere to install the CNI config")
 	}
 	if !env.ProxyManifest {

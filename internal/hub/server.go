@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	"github.com/scclabs/nodeferry/internal/contract"
-	"github.com/scclabs/nodeferry/internal/gate"
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
@@ -112,8 +111,11 @@ type Server struct {
 	nodePruner func(cluster string) (nodePruneClient, error)
 	// runtimeFetch 是"按集群名现取运行时配置（只读 Pod）"的接缝（同上）。
 	runtimeFetch runtimeFetchFunc
-	// gateFails 是门禁判据的接缝（同上；生产路径 = gate.Fails）。
+	// gateFails 是全量门禁判据的接缝（nil 时生产路径走 gate.Fails）。
 	gateFails gateFailsFunc
+	// prePrepGateFails 是含 prep 批次在决策拍用的硬前提门禁接缝（nil 时：
+	// 若 gateFails 未被测试替换，生产路径走 gate.PrePrepFails；否则沿用测试注入的 gateFails）。
+	prePrepGateFails gateFailsFunc
 	// targetVersion 是"读目标集群 apiserver 版本"的接缝（生产路径 = 缓存里的 cluster.Client）。
 	targetVersion targetVersionFunc
 	// ciliumCheck 是"判目标集群侧 Cilium IPAM 归属"的接缝（生产路径 = 缓存里的 cluster.Client）。
@@ -235,7 +237,6 @@ func New(opts Options) (*Server, error) {
 	srv.tokenWriter = srv.cachedTokenWriter
 	srv.nodePruner = srv.cachedNodePruner
 	srv.runtimeFetch = srv.fetchRuntimeConfig
-	srv.gateFails = gate.Fails
 	srv.targetVersion = srv.cachedTargetVersion
 	srv.ciliumCheck = srv.cachedCiliumCheck
 	srv.ciliumReaders = srv.cachedCiliumReader

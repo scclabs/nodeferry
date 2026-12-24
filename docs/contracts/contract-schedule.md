@@ -22,8 +22,10 @@
 | 期望集群 | `Desired(now, loc, window, calendar)`：纯函数，可回放历史时刻 |
 | 工作日 | 日历标记优先（`holiday` / `workday`），无标记按星期；查询日期超出"覆盖至"即 `guard_failed`，不猜 |
 | 可搬条件 | `membership == assigned` 才可能被判为漂移；其余状态记 `skipped`，由人处理 |
+| 离线节点 | 清单里的节点在 hub 视图中但处于离线（`Online == false`）时单列为 `offline`，隔离在本次搬动名单之外（不连坐在线漂移节点）；存在离线受控节点时整体不判 `converged`（截止前为 `waiting`，超截止为 `deadline_miss`） |
 | 视图完整性 | 清单里的节点不在 hub 视图中 → 该台记 `unknown`，整体不得判 `converged` |
 | 窗口两端 | 边界时刻本身属于窗口之后（右开）：07:00:00 已是工作时段，20:00:00 已是其余时段 |
+| 热加载 | 日历文件（`calendar`）与节点清单文件（`nodes`）按文件元数据（修改时间与大小）变化在评估周期自动热加载，无需重启 hub；加载或解析失败进入 `guard_failed`，修复后自动恢复 |
 
 ## 2. 决策结论（verdict）
 
@@ -35,8 +37,8 @@
 | `held` | hold 文件存在 | 否 |
 | `guard_failed` | 守卫不过：时区、日历（缺失/格式错/过期）、清单（缺失/空） | 否 |
 | `converged` | 全部受控节点已在期望集群 | 否 |
-| `waiting` | 有漂移但 hub 忙，未超截止 | 否 |
-| `deadline_miss` | 有漂移且忙，超过截止（最近边界 + `deadlineWait`），本次放弃 | 否 |
+| `waiting` | 有漂移但 hub 忙，或存在离线/未知受控节点，未超截止 | 否 |
+| `deadline_miss` | 有漂移且忙，或存在持续离线的受控节点，超过截止（最近边界 + `deadlineWait`），本次放弃 | 否 |
 | `act` | 有漂移、可以发起（非终态） | act 模式下是 |
 
 `busy` 不再作为独立结论：忙且未超截止即 `waiting`，超过即 `deadline_miss`。
@@ -50,7 +52,7 @@
    边界与窗口对不上（窗口被改过）时方向不明，不发起。
 4. **复用人工路径**：搬动经进程内 `Submit` 提交，冷却、批次锁、就绪核对全部沿用；
    审计中以 `scheduler` 身份记录。批次被拒（如批次锁冲突）时该边界视为已消耗，交给人工。
-5. **不检查业务负载**：调度只决定节点在哪个集群。
+5. **不放行业务负载**：定时提交固定不启用 `allow_workloads`，源节点上仍有非 DaemonSet、非静态、未结束的业务 Pod 时，决策拍按台跳过该节点；后台批次结束时若存在被跳过或执行失败的节点，hub 向 `notifyCmd` 补发一次 `move_failed` 异常告警。
 
 ## 4. 边界保护期（对人工批次的约束）
 
@@ -80,7 +82,7 @@ hub 以 argv 形式 `exec` 它（不经 shell、无参数替换），事件以�
 
 | 项 | 决定 |
 |---|---|
-| 告什么 | `guard_failed`（调度停摆，须修配置）、`deadline_miss`（本次收敛放弃）、`moved`、`move_failed`（act 发起的结果） |
+| 告什么 | `guard_failed`（调度停摆，须修配置）、`deadline_miss`（本次收敛放弃）、`moved`、`move_failed`（act 发起被拒，或后台批次结束时存在被跳过/失败节点） |
 | 不告什么 | `converged` / `waiting` / `disabled` / `held`——它们是正常运行 |
 | 去重 | 同一 verdict 连续出现只告一次；verdict 翻转后才再告。去重状态不持久化：hub 重启会再告一次（多告比漏告安全） |
 | 失败语义 | 命令非零退出、超时（5s）都只记 hub 日志，不影响评估与搬动 |

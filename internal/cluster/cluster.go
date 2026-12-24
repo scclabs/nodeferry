@@ -471,6 +471,17 @@ func NodeInternalIP(n corev1.Node) string {
 	return ""
 }
 
+// IsControlPlaneNode 判断节点是否带有控制面角色标签（control-plane 或旧版 master）。
+func IsControlPlaneNode(n corev1.Node) bool {
+	if _, ok := n.Labels["node-role.kubernetes.io/control-plane"]; ok {
+		return true
+	}
+	if _, ok := n.Labels["node-role.kubernetes.io/master"]; ok {
+		return true
+	}
+	return false
+}
+
 // CACertPEM 返回 kubeconfig 里那份 CA 证书的 PEM。
 //
 // 它是**公开材料**（证书，不是私钥）——join 在"节点上 kubelet 读 CA 的路径与 kubeadm 写 CA 的

@@ -51,13 +51,19 @@ type Source interface {
 
 // LoopConfig 是循环的全部静态配置（来自 schedule 段，已校验）。
 type LoopConfig struct {
-	Interval     time.Duration // evaluateInterval
-	Loc          *time.Location
-	Window       Window
-	Calendar     Calendar
+	Interval time.Duration // evaluateInterval
+	Loc      *time.Location
+	Window   Window
+	Calendar Calendar
+	// CalendarFile 非空时，循环每轮按 (mtime, size) 自动热加载日历文件，无需重启 hub；
+	// 为空时直接使用 Calendar 字段。
+	CalendarFile string
 	WorkName     string
 	OffName      string
 	Nodes        []string
+	// NodesFile 非空时，循环每轮按 (mtime, size) 自动热加载节点清单文件，无需重启 hub；
+	// 为空时直接使用 Nodes 字段。
+	NodesFile    string
 	DecisionLog  string
 	RetentionDay int
 	Deadline     time.Duration // deadlineWait，相对边界的截止
@@ -86,34 +92,41 @@ func Loop(ctx context.Context, cfg LoopConfig, src Source, now func() time.Time,
 	}
 	t := time.NewTicker(cfg.Interval)
 	defer t.Stop()
-	// 去重状态在循环的整个生命周期共享：同一 verdict 连续出现只告一次。
+	// 去重状态与文件热加载器在循环的整个生命周期共享。
 	dedup := &Dedup{}
+	reloader := newFileReloader(cfg)
 	// 启动时立即评估一次，不等第一个周期。
-	tick(cfg, src, dedup, now, log)
+	tickWithReloader(cfg, src, dedup, reloader, now, log)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-t.C:
-			tick(cfg, src, dedup, now, log)
+			tickWithReloader(cfg, src, dedup, reloader, now, log)
 		}
 	}
 }
 
 // tick 做一次评估并落盘。全部错误只记录。
 func tick(cfg LoopConfig, src Source, dedup *Dedup, now func() time.Time, log ErrorLogger) {
+	tickWithReloader(cfg, src, dedup, newFileReloader(cfg), now, log)
+}
+
+func tickWithReloader(cfg LoopConfig, src Source, dedup *Dedup, reloader *fileReloader, now func() time.Time, log ErrorLogger) {
 	at := now()
+	cal, nodes, guardErr := reloader.resolve(log)
 	plan := Plan{
 		Now:      at,
 		Loc:      cfg.Loc,
 		Window:   cfg.Window,
-		Calendar: cfg.Calendar,
+		Calendar: cal,
 		WorkName: cfg.WorkName,
 		OffName:  cfg.OffName,
-		Nodes:    cfg.Nodes,
+		Nodes:    nodes,
 		Facts:    src.Facts(),
 		Enabled:  true,
 		Busy:     src.Busy(),
+		GuardErr: guardErr,
 	}
 	if cfg.Boundary != nil {
 		plan.Deadline = Deadline(cfg.Boundary(at), cfg.Deadline)

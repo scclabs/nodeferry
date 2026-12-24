@@ -216,6 +216,10 @@ type batch struct {
 	// 即暂停放行新的节点进窗口，已在窗口内的照常收尾。
 	breaker *breaker
 
+	// done 在批次进入终态（finish 写完 state/finishedAt）后关闭，供定时搬运等后台观察者等待结果。
+	done       chan struct{}
+	doneClosed bool
+
 	mu sync.Mutex
 }
 
@@ -239,11 +243,17 @@ type BatchSpec struct {
 	AllowWorkloads bool
 }
 
+// defaultMaxFinishedBatches 是内存里保留的历史终态批次上限。
+// 长驻 hub 持续运行定时调度与手工批次时，按登记顺序淘汰最老的已结束且无活跃 Watch 订阅者的批次，
+// 防止内存随时间无界增长；running 批次永不淘汰。
+const defaultMaxFinishedBatches = 200
+
 // batches 是批次注册表（内存）。
 type batches struct {
-	mu    sync.Mutex
-	byID  map[string]*batch
-	order []string
+	mu          sync.Mutex
+	byID        map[string]*batch
+	order       []string
+	maxFinished int
 
 	now func() time.Time
 	// subs 是 Watch 的订阅者：订阅键是批次 ID，空串表示"订阅所有批次"。
@@ -252,7 +262,12 @@ type batches struct {
 }
 
 func newBatches(now func() time.Time) *batches {
-	return &batches{byID: make(map[string]*batch), subs: make(map[string]map[int]chan *wire.Event), now: now}
+	return &batches{
+		byID:        make(map[string]*batch),
+		subs:        make(map[string]map[int]chan *wire.Event),
+		now:         now,
+		maxFinished: defaultMaxFinishedBatches,
+	}
 }
 
 // create 登记一个新批次。ID 重复即拒绝：调用方给的 batch_id 若撞上在跑的批次，
@@ -271,12 +286,14 @@ func (bs *batches) create(spec BatchSpec) (*batch, error) {
 		window:    newSemaphore(spec.Concurrency),
 		creds:     newBatchCreds(),
 		breaker:   newBreaker(),
+		done:      make(chan struct{}),
 	}
 	for _, n := range spec.Nodes {
 		b.progress = append(b.progress, nodeProgress{node: n, state: "pending"})
 	}
 	bs.byID[spec.ID] = b
 	bs.order = append(bs.order, spec.ID)
+	bs.pruneFinishedLocked()
 	return b, nil
 }
 
@@ -337,9 +354,60 @@ func (bs *batches) subscribe(batchID string) (<-chan *wire.Event, func()) {
 				delete(subs, id)
 				close(c)
 			}
+			if len(subs) == 0 {
+				delete(bs.subs, batchID)
+			}
 		}
+		bs.pruneFinishedLocked()
 	}
 	return ch, cancel
+}
+
+// pruneFinished 在锁内执行一次终态批次定长淘汰。
+func (bs *batches) pruneFinished() {
+	bs.mu.Lock()
+	defer bs.mu.Unlock()
+	bs.pruneFinishedLocked()
+}
+
+// pruneFinishedLocked 在持有 bs.mu 的前提下淘汰多余的已结束历史批次。
+//
+// 锁序：调用方已持有 bs.mu，本函数按需加 b.mu 读状态（与 bs.running 同序，绝不反向加锁）。
+// 规则：running 批次与仍有活跃 Watch 订阅者的批次绝不淘汰；从最老向最新清理，直到已结束批次数 <= maxFinished。
+func (bs *batches) pruneFinishedLocked() {
+	if bs.maxFinished <= 0 {
+		return
+	}
+	isFinished := make([]bool, len(bs.order))
+	finished := 0
+	for i, id := range bs.order {
+		b, ok := bs.byID[id]
+		if !ok {
+			continue
+		}
+		if !b.isRunning() {
+			isFinished[i] = true
+			finished++
+		}
+	}
+	if finished <= bs.maxFinished {
+		return
+	}
+	excess := finished - bs.maxFinished
+	kept := make([]string, 0, len(bs.order))
+	for i, id := range bs.order {
+		if _, ok := bs.byID[id]; !ok {
+			continue
+		}
+		if excess > 0 && isFinished[i] && len(bs.subs[id]) == 0 {
+			delete(bs.byID, id)
+			delete(bs.subs, id)
+			excess--
+			continue
+		}
+		kept = append(kept, id)
+	}
+	bs.order = kept
 }
 
 // publish 把一个事件推给所有相关订阅者。
@@ -432,6 +500,10 @@ func (b *batch) finish(bs *batches, state string) {
 	b.mu.Lock()
 	b.state = state
 	b.finishedAt = bs.now()
+	if b.done != nil && !b.doneClosed {
+		b.doneClosed = true
+		close(b.done)
+	}
 	b.mu.Unlock()
 	bs.publish(&wire.Event{
 		Unix:    bs.now().Unix(),
@@ -439,6 +511,7 @@ func (b *batch) finish(bs *batches, state string) {
 		State:   state,
 		Message: "batch finished",
 	})
+	bs.pruneFinished()
 }
 
 // snapshot 生成提交面要的批次快照。

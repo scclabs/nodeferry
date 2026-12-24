@@ -602,3 +602,50 @@ func TestNewWritesRateLimitsAndFingerprint(t *testing.T) {
 		t.Fatal("a kubeconfig without CA must make New fail (no fingerprint, no client)")
 	}
 }
+
+func TestIsControlPlaneNode(t *testing.T) {
+	cases := []struct {
+		name   string
+		labels map[string]string
+		want   bool
+	}{
+		{
+			name:   "control-plane label",
+			labels: map[string]string{"node-role.kubernetes.io/control-plane": ""},
+			want:   true,
+		},
+		{
+			name:   "legacy master label",
+			labels: map[string]string{"node-role.kubernetes.io/master": ""},
+			want:   true,
+		},
+		{
+			name:   "both control-plane and master labels",
+			labels: map[string]string{"node-role.kubernetes.io/control-plane": "", "node-role.kubernetes.io/master": ""},
+			want:   true,
+		},
+		{
+			name:   "worker label only",
+			labels: map[string]string{"node-role.kubernetes.io/worker": "", "kubernetes.io/hostname": "worker-01"},
+			want:   false,
+		},
+		{
+			name:   "empty labels map",
+			labels: map[string]string{},
+			want:   false,
+		},
+		{
+			name:   "nil labels",
+			labels: nil,
+			want:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1", Labels: tc.labels}}
+			if got := IsControlPlaneNode(n); got != tc.want {
+				t.Errorf("IsControlPlaneNode(%v) = %v, want %v", tc.labels, got, tc.want)
+			}
+		})
+	}
+}

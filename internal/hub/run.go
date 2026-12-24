@@ -14,6 +14,7 @@ import (
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/nodefacts"
 )
 
 // 本文件是"受理之后"的那一半：批次锁、批次驱动、以及 hub 进程的完整启动顺序。
@@ -232,6 +233,16 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 			}
 		}
 		release()
+		// 决策拍因含 prep 放行了待修配置项：prep 成功后、进不可逆窗口前必须重采新鲜 facts
+		// 并复核全量门禁。放在 release() 之后避免只读 facts 占用 prepSem，且在 b.recordAction
+		// 之前把未收敛结果归因到 prep，避免既写 succeeded 又重复追加失败动作。
+		if a == contract.ActionPrep && res.State == contract.StateSucceeded && d != nil && d.NeedPostPrepGate {
+			if reason, ok := s.verifyPostPrepGate(ctx, b, n, d); !ok {
+				res.State = contract.StateFailed
+				res.Reason = reason
+				s.log.Warn("post-prep gate verification failed", "batchId", b.spec.ID, "node", n.Name, "reason", reason)
+			}
+		}
 		b.recordAction(s.batches, res)
 		if res.State != contract.StateSucceeded {
 			b.setNodeState(s.batches, n, nodeStateOf(res.State), res.Reason)
@@ -266,6 +277,32 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 	}
 	b.setNodeState(s.batches, n, "done", "")
 	return outcomeDone
+}
+
+// verifyPostPrepGate 在 prep 完成后重采一份新鲜 facts 并执行全量门禁复核。
+//
+// 派发时使用独立的 BatchID（b.spec.ID + ":post-prep"），避免与决策拍首采 facts 撞 actionId
+// 而触发 agent 本地 Journal 幂等回放旧脏事实；也不调用 b.recordAction，避免污染批次对外展示的动作列表。
+func (s *Server) verifyPostPrepGate(ctx context.Context, b *batch, n batchNode, d *decision) (string, bool) {
+	verifyRes := s.DispatchTask(ctx, Task{
+		BatchID:   b.spec.ID + ":post-prep",
+		MachineID: n.MachineID,
+		Name:      n.Name,
+		Action:    contract.ActionFacts,
+		Args:      contract.FactsArgs{},
+	})
+	if verifyRes.State != contract.StateSucceeded {
+		return "post-prep facts verification failed: " + verifyRes.Reason, false
+	}
+	freshFacts, ok := verifyRes.Value.(nodefacts.Facts)
+	if !ok {
+		return fmt.Sprintf("post-prep facts verification failed: facts receipt decoded as %T, not a node fact", verifyRes.Value), false
+	}
+	d.Facts = freshFacts
+	if problems := s.fullGateFails(freshFacts, d.SrcAPIHost, d.TargetVersion); len(problems) > 0 {
+		return "post-prep gate check still failed: " + joinProblems(problems), false
+	}
+	return "", true
 }
 
 // nodeOutcome 是一台机器的结局。

@@ -32,8 +32,8 @@ const (
 	VerdictAct          Verdict = "act"           // 需要发起搬动（非终态）
 	VerdictMoved        Verdict = "moved"         // 搬动成功（由调用方记录）
 	VerdictMoveFailed   Verdict = "move_failed"   // 搬动失败（由调用方记录）
-	VerdictWaiting      Verdict = "waiting"       // 有漂移但 busy，未超截止，等下一次评估
-	VerdictDeadlineMiss Verdict = "deadline_miss" // 有漂移且 busy，超过截止，本次放弃
+	VerdictWaiting      Verdict = "waiting"       // 有漂移但 busy，或存在离线/未知节点且未超截止，等下一次评估
+	VerdictDeadlineMiss Verdict = "deadline_miss" // 超过截止仍未收敛（有漂移且 busy，或存在离线节点），本次放弃
 )
 
 // Target 是一个期望集群方向。
@@ -152,8 +152,13 @@ type Input struct {
 	// 既不能说 converged（那是谎报），也不能基于残缺事实发起 act。
 	Incomplete bool
 
-	// Now 与 Deadline 用于判定"有漂移且 busy 时是否已超截止"。
-	// Deadline 为零值表示无截止，此时 busy 永远是 waiting。
+	// Offline 表示至少有一个受控节点当前离线（Online == false）。
+	// 离线节点会被隔离在本次搬运名单之外；若无在线漂移节点但存在离线节点，
+	// 不能谎报 converged：窗口内返回 waiting，超过截止返回 deadline_miss。
+	Offline bool
+
+	// Now 与 Deadline 用于判定"有漂移且 busy，或无漂移但有离线节点时是否已超截止"。
+	// Deadline 为零值表示无截止，此时永远是 waiting。
 	Now      time.Time
 	Deadline time.Time
 }
@@ -175,16 +180,22 @@ func Decide(in Input) Verdict {
 		return VerdictWaiting
 	}
 
-	if !in.Drifted {
-		return VerdictConverged
+	if in.Drifted {
+		if in.Busy {
+			if !in.Deadline.IsZero() && !in.Now.Before(in.Deadline) {
+				return VerdictDeadlineMiss
+			}
+			return VerdictWaiting
+		}
+		return VerdictAct
 	}
 
-	if in.Busy {
+	if in.Offline {
 		if !in.Deadline.IsZero() && !in.Now.Before(in.Deadline) {
 			return VerdictDeadlineMiss
 		}
 		return VerdictWaiting
 	}
 
-	return VerdictAct
+	return VerdictConverged
 }

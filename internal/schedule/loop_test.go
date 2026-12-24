@@ -509,3 +509,157 @@ func TestLoopActNotifiesMoveFailedAcrossBoundaries(t *testing.T) {
 		})
 	}
 }
+
+// 部分离线不连坐：7 台在线漂移 + 1 台离线时，Mover.Move 只接收 7 台在线漂移节点，
+// 离线节点被隔离在外，不导致整批被拒。
+func TestLoopPartialOfflineMovesOnlyOnlineDriftedNodes(t *testing.T) {
+	cfg := loopCfg(t)
+	cfg.Nodes = []string{"n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"}
+	boundary := rfc("2026-11-19T07:00:00+08:00")
+	o := &orderRec{fired: map[string]bool{}}
+	cfg.Boundary = func(time.Time) time.Time { return boundary }
+	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetWork, true }
+	cfg.ActWait = 15 * time.Minute
+	cfg.Ledger = o
+	cfg.Mover = o
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n3", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n4", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n5", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n6", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n7", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n8", Cluster: "mlops", Membership: "assigned", Online: false},
+	}}
+
+	dedup := &Dedup{}
+	tick(cfg, src, dedup, fixedClock("2026-11-19T07:02:00+08:00"), quietLog())
+
+	o.mu.Lock()
+	moved := append([][]string(nil), o.moved...)
+	o.mu.Unlock()
+	if len(moved) != 1 {
+		t.Fatalf("move count=%d, want 1", len(moved))
+	}
+	want := []string{"n1", "n2", "n3", "n4", "n5", "n6", "n7"}
+	if strings.Join(moved[0], ",") != strings.Join(want, ",") {
+		t.Fatalf("moved nodes=%v, want %v (offline n8 must be excluded)", moved[0], want)
+	}
+	lines := readLines(t, cfg.DecisionLog)
+	if len(lines) != 1 || !strings.Contains(lines[0], `"verdict":"act"`) || !strings.Contains(lines[0], `"verdict":"offline"`) {
+		t.Fatalf("decision line=%v, want act with offline row for n8", lines)
+	}
+	events := nt.snapshot()
+	if len(events) != 1 || events[0].Verdict != string(VerdictMoved) {
+		t.Fatalf("events=%+v, want one moved event", events)
+	}
+	if strings.Contains(events[0].Reason, "n8") {
+		t.Fatalf("moved event unexpectedly mentions offline node n8: %q", events[0].Reason)
+	}
+}
+
+// 全离线不空耗 .fired 且重连可补搬：边界窗口刚开时唯一漂移节点离线，
+// 评估结论为 waiting、不调 Mover.Move、不写账本；窗口内节点重连后下一轮立即搬运并记账。
+func TestLoopAllDriftedOfflineDoesNotWasteFiredAndRecoversOnReconnect(t *testing.T) {
+	cfg := loopCfg(t)
+	boundary := rfc("2026-11-19T07:00:00+08:00")
+	ledger := NewFiredLedger(filepath.Join(t.TempDir(), "decisions.fired"))
+	o := &orderRec{fired: map[string]bool{}}
+	cfg.Boundary = func(time.Time) time.Time { return boundary }
+	cfg.BoundaryTarget = func(time.Time) (Target, bool) { return TargetWork, true }
+	cfg.ActWait = 15 * time.Minute
+	cfg.Ledger = ledger
+	cfg.Mover = o
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+	dedup := &Dedup{}
+
+	// 07:01：n1 已在位，唯一漂移节点 n2 离线 → waiting，不搬、不写 .fired。
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "mlops", Membership: "assigned", Online: false},
+	}}
+	tick(cfg, src, dedup, fixedClock("2026-11-19T07:01:00+08:00"), quietLog())
+
+	fired, err := ledger.Has(boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fired {
+		t.Fatal("ledger was marked while the only drifted node was offline")
+	}
+	if len(o.moved) != 0 {
+		t.Fatalf("moved=%v while node was offline, want none", o.moved)
+	}
+	if lines := readLines(t, cfg.DecisionLog); len(lines) != 1 || !strings.Contains(lines[0], `"verdict":"waiting"`) {
+		t.Fatalf("first tick line=%v, want waiting", lines)
+	}
+
+	// 07:05（仍在 ActWait 15m 内）：n2 重连上线 → 下一轮立即触发 Mover.Move 并写 .fired。
+	src.mu.Lock()
+	src.facts = []NodeFact{
+		{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "mlops", Membership: "assigned", Online: true},
+	}
+	src.mu.Unlock()
+	tick(cfg, src, dedup, fixedClock("2026-11-19T07:05:00+08:00"), quietLog())
+
+	fired, err = ledger.Has(boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fired {
+		t.Fatal("ledger was not marked after reconnected node moved")
+	}
+	if len(o.moved) != 1 || len(o.moved[0]) != 1 || o.moved[0][0] != "n2" {
+		t.Fatalf("moved=%v, want [[n2]]", o.moved)
+	}
+	events := nt.snapshot()
+	if len(events) != 1 || events[0].Verdict != string(VerdictMoved) {
+		t.Fatalf("events=%+v, want one moved event after reconnect", events)
+	}
+}
+
+// 离线持续到超截止报 deadline_miss：在线节点均已 in_place，但有 1 台受控节点一直离线；
+// 窗口内保持 waiting（不谎报 converged），超截止后翻转为 deadline_miss 并触发一次告警。
+func TestLoopOfflinePastDeadlineReportsDeadlineMissOnce(t *testing.T) {
+	cfg := loopCfg(t)
+	boundary := rfc("2026-11-19T07:00:00+08:00")
+	cfg.Boundary = func(time.Time) time.Time { return boundary }
+	cfg.Deadline = 15 * time.Minute
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+	dedup := &Dedup{}
+
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: false},
+	}}
+
+	// 窗口内（07:05）：waiting，不告警，不得谎报 converged。
+	tick(cfg, src, dedup, fixedClock("2026-11-19T07:05:00+08:00"), quietLog())
+	lines := readLines(t, cfg.DecisionLog)
+	if len(lines) != 1 || !strings.Contains(lines[0], `"verdict":"waiting"`) {
+		t.Fatalf("before deadline line=%v, want waiting", lines)
+	}
+	if got := nt.snapshot(); len(got) != 0 {
+		t.Fatalf("unexpected notification before deadline: %+v", got)
+	}
+
+	// 超过截止（07:15、07:16）：翻转为 deadline_miss，连续周期去重只告一次。
+	tick(cfg, src, dedup, fixedClock("2026-11-19T07:15:00+08:00"), quietLog())
+	tick(cfg, src, dedup, fixedClock("2026-11-19T07:16:00+08:00"), quietLog())
+
+	lines = readLines(t, cfg.DecisionLog)
+	if len(lines) != 3 || !strings.Contains(lines[1], `"verdict":"deadline_miss"`) || !strings.Contains(lines[2], `"verdict":"deadline_miss"`) {
+		t.Fatalf("after deadline lines=%v, want deadline_miss", lines)
+	}
+	events := nt.snapshot()
+	if len(events) != 1 || events[0].Verdict != string(VerdictDeadlineMiss) {
+		t.Fatalf("events=%+v, want exactly one deadline_miss notification", events)
+	}
+}

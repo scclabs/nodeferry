@@ -2,12 +2,14 @@ package state
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 )
@@ -610,5 +612,344 @@ func TestToReportSurvivesReopenAndCompact(t *testing.T) {
 	}
 	if err := reopened.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func journalOrderCopy(j *Journal) []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return append([]string(nil), j.order...)
+}
+
+// TestJournalCompactPrunesExpiredTerminalBeyondMinKeep 验证同时满足
+// "succeeded/failed + 超出最新 minKeepTerminal 条 + 有效时间戳早于 now-30d" 的历史记录
+// 在 Compact 后从内存与磁盘双双消失，同时保留无时间戳、30 天窗内与最新保底条数内的记录。
+func TestJournalCompactPrunesExpiredTerminalBeyondMinKeep(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 500_000_000, time.UTC)
+	day := 24 * time.Hour
+
+	j := newJournal(t)
+	j.now = func() time.Time { return now }
+	j.minKeepTerminal = 3
+	j.terminalRetention = DefaultTerminalRetention
+
+	// 前三条超期且不在最新 3 条之内：应被淘汰。
+	mustRecordState(t, j, st("old-ok-45d", contract.ActionPrep, contract.StateSucceeded, int(now.Add(-45*day).Unix()), []byte("ok")))
+	mustRecordState(t, j, st("old-fail-31d", contract.ActionJoin, contract.StateFailed, int(now.Add(-31*day).Unix()), []byte("err")))
+	mustRecordState(t, j, st("old-ok-30d1s", contract.ActionVerify, contract.StateSucceeded, int(now.Add(-DefaultTerminalRetention-time.Second).Unix()), []byte("edge")))
+	// 零时间戳记录即使在最新 3 条之外也不淘汰。
+	mustRecordState(t, j, st("zero-ts-ok", contract.ActionPrep, contract.StateSucceeded, 0, []byte("legacy")))
+	// 30 天内的记录即使在最新 3 条之外也不淘汰。
+	mustRecordState(t, j, st("recent-10d", contract.ActionCutover, contract.StateSucceeded, int(now.Add(-10*day).Unix()), []byte("recent")))
+	// 排在最后的 3 条终态记录：即便时间戳超过 30 天也受 minKeepTerminal 保底保留。
+	mustRecordState(t, j, st("tail-1-old60d", contract.ActionReset, contract.StateFailed, int(now.Add(-60*day).Unix()), []byte("tail1")))
+	mustRecordState(t, j, st("tail-2-old40d", contract.ActionPrep, contract.StateSucceeded, int(now.Add(-40*day).Unix()), []byte("tail2")))
+	mustRecordState(t, j, st("tail-3-now", contract.ActionJoin, contract.StateSucceeded, int(now.Unix()), []byte("tail3")))
+
+	if err := j.Compact(ctx); err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+
+	pruned := []string{"old-ok-45d", "old-fail-31d", "old-ok-30d1s"}
+	wantKept := []string{"zero-ts-ok", "recent-10d", "tail-1-old60d", "tail-2-old40d", "tail-3-now"}
+
+	if j.Len() != len(wantKept) {
+		t.Fatalf("in-memory Len want %d, got %d", len(wantKept), j.Len())
+	}
+	if gotOrder := journalOrderCopy(j); !reflect.DeepEqual(gotOrder, wantKept) {
+		t.Fatalf("in-memory order want %v, got %v", wantKept, gotOrder)
+	}
+	for _, id := range pruned {
+		if got, ok, err := j.Lookup(ctx, id); err != nil || ok {
+			t.Fatalf("pruned record %s should be absent from memory: ok=%v err=%v got=%+v", id, ok, err, got)
+		}
+	}
+	for _, id := range wantKept {
+		if _, ok, err := j.Lookup(ctx, id); err != nil || !ok {
+			t.Fatalf("kept record %s missing from memory: ok=%v err=%v", id, ok, err)
+		}
+	}
+
+	// 验证磁盘文件行数与内容，并重新 Open 验证持久化一致。
+	raw := readLedgerFile(t, j.Path())
+	if n := strings.Count(raw, "\n"); n != len(wantKept) {
+		t.Fatalf("compacted file line count want %d, got %d", len(wantKept), n)
+	}
+	for _, id := range pruned {
+		if strings.Contains(raw, id) {
+			t.Fatalf("pruned record %s still present on disk", id)
+		}
+	}
+
+	// 整理后仍可继续写入。
+	mustRecordState(t, j, st("after-compact", contract.ActionVerify, contract.StateSucceeded, int(now.Add(time.Minute).Unix()), []byte("new")))
+	dir := filepath.Dir(j.Path())
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer reopened.Close()
+
+	wantAfterReopen := append(append([]string(nil), wantKept...), "after-compact")
+	if reopened.Len() != len(wantAfterReopen) {
+		t.Fatalf("reopened Len want %d, got %d", len(wantAfterReopen), reopened.Len())
+	}
+	if gotOrder := journalOrderCopy(reopened); !reflect.DeepEqual(gotOrder, wantAfterReopen) {
+		t.Fatalf("reopened order want %v, got %v", wantAfterReopen, gotOrder)
+	}
+	for _, id := range pruned {
+		if _, ok, err := reopened.Lookup(ctx, id); err != nil || ok {
+			t.Fatalf("pruned record %s reappeared after reopen: ok=%v err=%v", id, ok, err)
+		}
+	}
+}
+
+// TestJournalCompactMinKeepProtectsOldTerminal 验证保底条数保护：
+// 即使全部终态记录都在 60 天前，只要终态总数 <= minKeepTerminal，Compact 后一条都不删。
+func TestJournalCompactMinKeepProtectsOldTerminal(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	oldTS := int(now.Add(-60 * 24 * time.Hour).Unix())
+
+	j := newJournal(t)
+	j.now = func() time.Time { return now }
+	j.minKeepTerminal = 5
+	j.terminalRetention = DefaultTerminalRetention
+
+	want := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		id := fmt.Sprintf("old-term-%d", i)
+		s := contract.StateSucceeded
+		if i%2 == 1 {
+			s = contract.StateFailed
+		}
+		mustRecordState(t, j, st(id, contract.ActionPrep, s, oldTS+i, []byte("v")))
+		want = append(want, id)
+	}
+
+	if err := j.Compact(ctx); err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+	if j.Len() != 5 {
+		t.Fatalf("all 5 terminal records within minKeepTerminal must be kept, got %d", j.Len())
+	}
+	if gotOrder := journalOrderCopy(j); !reflect.DeepEqual(gotOrder, want) {
+		t.Fatalf("order changed: want %v, got %v", want, gotOrder)
+	}
+
+	dir := filepath.Dir(j.Path())
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Len() != 5 {
+		t.Fatalf("reopened Len want 5, got %d", reopened.Len())
+	}
+}
+
+// TestJournalCompactRetentionWindowProtectsRecentTerminal 验证 30 天时间窗保护：
+// 即使终态记录数量远超 minKeepTerminal，只要都在最近 30 天内（含恰好 30 天边界），Compact 后全部保留。
+func TestJournalCompactRetentionWindowProtectsRecentTerminal(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 750_000_000, time.UTC)
+
+	j := newJournal(t)
+	j.now = func() time.Time { return now }
+	j.minKeepTerminal = 3
+	j.terminalRetention = DefaultTerminalRetention
+
+	const total = 10
+	want := make([]string, 0, total)
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("within-30d-%02d", i)
+		// i=0 恰好落在 now - 30d 边界上，其余均更近。
+		ts := int(now.Add(-DefaultTerminalRetention + time.Duration(i)*24*time.Hour).Unix())
+		s := contract.StateSucceeded
+		if i%3 == 0 {
+			s = contract.StateFailed
+		}
+		mustRecordState(t, j, st(id, contract.ActionJoin, s, ts, []byte("ok")))
+		want = append(want, id)
+	}
+
+	if err := j.Compact(ctx); err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+	if j.Len() != total {
+		t.Fatalf("all %d recent terminal records must be kept, got %d", total, j.Len())
+	}
+	if gotOrder := journalOrderCopy(j); !reflect.DeepEqual(gotOrder, want) {
+		t.Fatalf("order changed: want %v, got %v", want, gotOrder)
+	}
+
+	dir := filepath.Dir(j.Path())
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if reopened.Len() != total {
+		t.Fatalf("reopened Len want %d, got %d", total, reopened.Len())
+	}
+}
+
+// TestJournalCompactNeverPrunesNonTerminalOrUnknown 验证非终态（pending/running）及 unknown 永不淘汰：
+// 即使 UpdatedAtUnix 在 90 天前且后面跟着上千条终态记录，使用默认阈值（500 / 30d）Compact 后依然完整保留。
+func TestJournalCompactNeverPrunesNonTerminalOrUnknown(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	ts90d := int(now.Add(-90 * 24 * time.Hour).Unix())
+	ts45d := int(now.Add(-45 * 24 * time.Hour).Unix())
+
+	// 预先构造账本文件：3 条 90 天前的 pending/running/unknown + 1000 条 45 天前的 succeeded/failed。
+	var b strings.Builder
+	writeLine := func(s contract.ActionState) {
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(raw)
+		b.WriteByte('\n')
+	}
+
+	protected := []contract.ActionState{
+		st("ancient-pending", contract.ActionPrep, contract.StatePending, ts90d, nil),
+		st("ancient-running", contract.ActionJoin, contract.StateRunning, ts90d, nil),
+		st("ancient-unknown", contract.ActionCutover, contract.StateUnknown, ts90d, []byte("interrupted")),
+	}
+	for _, s := range protected {
+		writeLine(s)
+	}
+
+	const totalTerminal = 1000
+	for i := 0; i < totalTerminal; i++ {
+		s := contract.StateSucceeded
+		if i%2 == 1 {
+			s = contract.StateFailed
+		}
+		writeLine(st(fmt.Sprintf("hist-%04d", i), contract.ActionPrep, s, ts45d+i, []byte("done")))
+	}
+
+	dir, _ := writeLedgerFile(t, b.String())
+	j, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	j.now = func() time.Time { return now }
+
+	if j.minKeepTerminal != DefaultMinKeepTerminal || j.terminalRetention != DefaultTerminalRetention {
+		t.Fatalf("unexpected defaults: minKeep=%d retention=%v", j.minKeepTerminal, j.terminalRetention)
+	}
+
+	if err := j.Compact(ctx); err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+
+	wantLen := len(protected) + DefaultMinKeepTerminal
+	if j.Len() != wantLen {
+		t.Fatalf("Len after Compact want %d, got %d", wantLen, j.Len())
+	}
+
+	// 三条受保护记录全部仍在内存中，且状态与结果不变。
+	for _, want := range protected {
+		got, ok, err := j.Lookup(ctx, want.ActionID)
+		if err != nil || !ok {
+			t.Fatalf("protected record %s (%s) must never be pruned: ok=%v err=%v", want.ActionID, want.State, ok, err)
+		}
+		if got.State != want.State || string(got.Result) != string(want.Result) || got.UpdatedAtUnix != want.UpdatedAtUnix {
+			t.Fatalf("protected record %s altered: got %+v, want %+v", want.ActionID, got, want)
+		}
+	}
+
+	// 前 500 条超期终态被裁掉，后 500 条受 DefaultMinKeepTerminal 保底保留。
+	for i := 0; i < totalTerminal-DefaultMinKeepTerminal; i++ {
+		id := fmt.Sprintf("hist-%04d", i)
+		if _, ok, _ := j.Lookup(ctx, id); ok {
+			t.Fatalf("expired terminal record %s should have been pruned", id)
+		}
+	}
+	for i := totalTerminal - DefaultMinKeepTerminal; i < totalTerminal; i++ {
+		id := fmt.Sprintf("hist-%04d", i)
+		if _, ok, _ := j.Lookup(ctx, id); !ok {
+			t.Fatalf("tail terminal record %s within DefaultMinKeepTerminal must be kept", id)
+		}
+	}
+
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重新 Open 验证磁盘持久化结果。
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen failed: %v", err)
+	}
+	defer reopened.Close()
+	if reopened.Len() != wantLen {
+		t.Fatalf("reopened Len want %d, got %d", wantLen, reopened.Len())
+	}
+	for _, want := range protected {
+		if _, ok, err := reopened.Lookup(ctx, want.ActionID); err != nil || !ok {
+			t.Fatalf("protected record %s missing after reopen: ok=%v err=%v", want.ActionID, ok, err)
+		}
+	}
+}
+
+// TestJournalCompactRenameFailurePreservesMemory 验证内存与磁盘原子一致性：
+// 当磁盘替换（os.Rename）失败时，Compact 必须报错且内存索引一条不丢。
+func TestJournalCompactRenameFailurePreservesMemory(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	oldTS := int(now.Add(-60 * 24 * time.Hour).Unix())
+
+	j := newJournal(t)
+	j.now = func() time.Time { return now }
+	j.minKeepTerminal = 1
+	j.terminalRetention = DefaultTerminalRetention
+
+	ids := []string{"old-1", "old-2", "old-3"}
+	for i, id := range ids {
+		mustRecordState(t, j, st(id, contract.ActionPrep, contract.StateSucceeded, oldTS+i, []byte("ok")))
+	}
+
+	// 把目标路径换成非空目录，强制 os.Rename(tmpFile, j.path) 失败。
+	if err := os.Remove(j.path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(j.path, dirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(j.path, "blocker"), []byte("x"), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(j.path) })
+
+	if err := j.Compact(ctx); err == nil {
+		t.Fatal("expected Compact to fail when os.Rename cannot replace target path")
+	}
+
+	// 失败后内存中的记录必须完整保留，不能提前删除。
+	if j.Len() != len(ids) {
+		t.Fatalf("memory must stay intact on rename failure: want Len %d, got %d", len(ids), j.Len())
+	}
+	if gotOrder := journalOrderCopy(j); !reflect.DeepEqual(gotOrder, ids) {
+		t.Fatalf("memory order changed on rename failure: want %v, got %v", ids, gotOrder)
+	}
+	for _, id := range ids {
+		if _, ok, err := j.Lookup(ctx, id); err != nil || !ok {
+			t.Fatalf("record %s lost from memory after failed Compact: ok=%v err=%v", id, ok, err)
+		}
 	}
 }

@@ -108,7 +108,10 @@ nodeferry agent install --from-file gpu-nodes.txt      # 一批；清单可由 `
 nodeferry agent doctor  --node <节点IP>                # 只读体检
 ```
 
-`agent install` 由执行机经 SSH 完成：登记 machine-id、签发凭据（经 stdin 投放，不落 `/tmp`）、推送二进制（带 sha256 校验）、写配置、成文 systemd 单元，并跑一次接入自检。
+`agent install` 由执行机经 SSH 完成：探测节点并登记 machine-id、签发凭据（经 stdin 投放，不落 `/tmp`）、推送二进制（带 sha256 校验）、写配置、成文 systemd 单元，并跑一次接入自检。
+
+- **控制面隔离**：`nodes --discover` 自动识别控制面节点——人读表标为 `control-plane`，`--plain` 清单自动排除控制面节点；`agent install` 检测到节点存在 `kube-apiserver` 静态 Pod 清单时拒绝安装。
+- **真实节点名预登记**：`agent install` 探测节点时自动采集本机真实的 Kubernetes 节点名（依次取 `kubelet.conf` 客户端证书 CN、`kubelet.env` 的 `--hostname-override`、主机名）写入 `nodeferry.yaml` 的预登记名单，传入的 IP 仅作 SSH 连接目标。
 
 **成功标志**：`agent doctor` 全部通过，`nodeferry nodes --in <集群> --plain` 能看到该节点。
 
@@ -262,6 +265,8 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 
 **节点清单**（`nodes`）：每行一个 Kubernetes 节点名，`#` 开头为注释，清单为空即拒绝启动。调度范围由清单决定，不由当前归属推导。
 
+**热加载**：修改日历文件（`calendar`）或受控节点清单（`nodes`）后无需重启 hub；hub 按文件修改时间与大小在下一个评估周期自动热加载。若新文件格式有误或日历过期，评估会进入 `guard_failed` 告警，修复文件后在下一个周期自动恢复。
+
 **集群**：`workCluster` 与 `offCluster` 必须是 `clusters` 中两个不同的集群。
 
 ### 4.2 模式
@@ -307,6 +312,7 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 | `drift` | 不在期望集群，会被搬动 |
 | `in_place` | 已在期望集群 |
 | `skipped` | 归属不是 `assigned`，不可搬，由人处理 |
+| `offline` | 在 hub 视图中但处于离线，隔离在本次搬动名单外 |
 | `unknown` | 不在 hub 视图中，视图不完整 |
 
 `verdict`（整次评估的结论）：
@@ -341,7 +347,7 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 
 - `window` 不支持跨午夜。
 - 调度只决定节点在哪个集群。节点上有业务负载时，定时搬动会**跳过**该台（不加 `--allow-workloads`，调度不能放行）。
-- 日历需人工维护，过期即 `guard_failed`。
+- 日历与节点清单需人工维护，日历过期即 `guard_failed`；修改文件后 hub 在下一个评估周期自动热加载，无需重启服务（格式有误时告警 `guard_failed`，修复后自动恢复）。
 - 告警是尽力而为：命令挂了只记日志，不会有第二次投递。
 
 ---

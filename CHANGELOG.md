@@ -20,8 +20,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **时间窗调度支持日历与节点清单热加载，并在后台批次终态补发异常告警**：`schedule` 按文件修改时间与大小在评估周期自动热加载日历文件（`calendar`）与节点清单文件（`nodes`），无需重启 hub（加载或解析失败进入 `guard_failed`，修复后自动恢复）；`act` 提交的后台批次结束时若存在被跳过或执行失败的节点，hub 向 `notifyCmd` 补发一次 `move_failed` 告警。
+
+### Changed
+
+- **`nodes --discover` 识别并排除控制面节点，`agent install` 自动采集真实 K8s 节点名并硬拦截控制面安装**：`nodes --discover` 在人读表中将控制面节点标为 `control-plane`，在 `--plain` 清单中自动排除；`agent install` 探测节点时按 `kubelet.conf` 客户端证书 CN、`kubelet.env` 的 `--hostname-override`、主机名顺序采集真实 Kubernetes 节点名作为预登记名（传入的 IP 仅作 SSH 目标），并在检测到 `kube-apiserver` 静态 Pod 清单时拒绝安装。
+- **含 `prep` 批次的前置门禁放行可自动修复项，并在 `prep` 完成后全量复核**：有效动作序列包含 `prep` 时，决策拍执行硬前提门禁（`gate.PrePrepFails`），放行由 `prep` 自动收敛的 5 类配置项（开启的 swap、非空主机名不可解析、sysctl 内核参数、`containerd` 的 `SystemdCgroup`/镜像加速配置、`/etc/cni/net.d` 目录）；若存在待修项，`prep` 完成后、抢占不可逆窗口许可前重新采集新鲜 `facts` 并执行全量 `gate.Fails` 复核，未收敛即判失败停止。
+- **时间窗调度隔离离线受控节点**：评估阶段将离线受控节点单列为 `offline` 并隔离在本次搬动名单之外，避免连坐在线漂移节点、导致整批拒收或空耗 `.fired` 账本；存在离线受控节点时整体不判 `converged`（截止前 `waiting`，超截止 `deadline_miss`）。
+- **Hub 批次内存记录与 Agent 进度账引入有界保留策略**：Hub 内存保留最近 200 个已结束批次；Agent `Journal.Compact` 自动裁剪超 30 天且在最新 500 条之外的历史终态动作记录（保留非终态、未知态及近期记录）。
+
 ### Fixed
 
+- **Hub 集群客户端缓存去除永久错误锁死，支持 kubeconfig 变更自动重载并核对注册表 CA 指纹**：初始化集群客户端失败不再永久缓存错误，后续请求可自动恢复；kubeconfig 文件变更时自动重载客户端，并核对注册表 CA 指纹。
 - **源集群 CSR 清理遇到无 `Organization` 的证书请求时不再 panic**：`nodeCSRForName` 此前直接访问 `req.Subject.Organization[0]`，当集群中存在同节点 `CommonName` 但 `Organization` 为空的 CSR 时会在不可逆窗口中途触发切片越界崩溃；现改为安全检查 `Organization` 包含 `system:nodes`。
 - **`status --batch` 查询不存在的批次 ID 时错误信息不再重复尾句**：去除 `Status` 返回 `NotFound` 文案末尾无空格重复拼接的第二句提示。
 - **时间窗调度的告警去重器（`Dedup`）现在记录安静周期的状态翻转**：`converged`、`waiting`、`held` 及不触发新搬动的 `act` 周期会刷新去重器的观察状态，修复故障恢复后再次发生 `guard_failed`、以及跨时间窗边界第二次及后续 `moved` / `move_failed` 通知被静默抑制的问题。

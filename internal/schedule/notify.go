@@ -62,12 +62,29 @@ func NotifyFilter(res Result, at time.Time) *Event {
 		e := NewEvent(at, res.Verdict, "guards failed: "+res.Reason)
 		return &e
 	case VerdictDeadlineMiss:
-		// 整个截止窗口都被占用：本次收敛放弃，人工要知道为什么忙这么久。
-		e := NewEvent(at, res.Verdict, "drifted nodes stayed busy through the deadline; this boundary is abandoned")
+		// 整个截止窗口都被占用或受控节点持续离线：本次收敛放弃，人工介入排查。
+		reason := "drifted nodes stayed busy through the deadline; this boundary is abandoned"
+		if hasOfflineWithoutDrift(res.Rows) {
+			reason = "offline managed nodes stayed unreachable through the deadline; this boundary is abandoned"
+		}
+		e := NewEvent(at, res.Verdict, reason)
 		return &e
 	default:
 		return nil
 	}
+}
+
+func hasOfflineWithoutDrift(rows []Row) bool {
+	hasOffline := false
+	for _, row := range rows {
+		if row.Verdict == "drift" {
+			return false
+		}
+		if row.Verdict == "offline" {
+			hasOffline = true
+		}
+	}
+	return hasOffline
 }
 
 // MarshalEvent 序化事件为一行 JSON（告警命令的 stdin 载荷）。

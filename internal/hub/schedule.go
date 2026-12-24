@@ -78,30 +78,40 @@ func (s *Server) startSchedule(ctx context.Context) (<-chan struct{}, error) {
 		return nil, fmt.Errorf("schedule.nodes: %w", err)
 	}
 
+	// 告警两种模式都接：guard_failed / deadline_miss 与搬不搬动无关。
+	// notifyCmd 为空时 newCmdNotifier 返回 nil，循环不告警。
+	notifier := newCmdNotifier(cfg.NotifyCmd, s.log)
+
 	lc := schedule.LoopConfig{
 		Interval:     cfg.EvaluateInterval.Std(),
 		Loc:          loc,
 		Window:       win,
 		Calendar:     cal,
+		CalendarFile: cfg.Calendar,
 		WorkName:     cfg.WorkCluster,
 		OffName:      cfg.OffCluster,
 		Nodes:        nodes,
+		NodesFile:    cfg.Nodes,
 		DecisionLog:  cfg.DecisionLog,
 		RetentionDay: cfg.DecisionLogRetentionDays,
 		Deadline:     cfg.DeadlineWait.Std(),
 		Boundary:     windowBoundaries(loc, win),
 		HoldFile:     cfg.HoldFile,
 		ActWait:      cfg.DeadlineWait.Std(),
+		Notifier:     notifier,
 	}
 	if cfg.Mode == rolecfg.ScheduleModeAct {
 		// act：注入真实的搬动提交与账本。账本与决策日志同目录，重启后仍能记得已发起的边界。
-		lc.Mover = scheduleMover{s: s, workName: cfg.WorkCluster, offName: cfg.OffCluster}
+		lc.Mover = scheduleMover{
+			s:        s,
+			ctx:      ctx,
+			workName: cfg.WorkCluster,
+			offName:  cfg.OffCluster,
+			notifier: notifier,
+		}
 		lc.Ledger = schedule.NewFiredLedger(scheduleLedgerPath(cfg.DecisionLog))
 		lc.BoundaryTarget = boundaryTargetOf(win)
 	}
-	// 告警两种模式都接：guard_failed / deadline_miss 与搬不搬动无关。
-	// notifyCmd 为空时 newCmdNotifier 返回 nil，循环不告警。
-	lc.Notifier = newCmdNotifier(cfg.NotifyCmd, s.log)
 
 	done := make(chan struct{})
 	go func() {

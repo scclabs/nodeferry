@@ -1,6 +1,9 @@
 package schedule
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // NodeFact 是评估一台节点所需的最小事实，由 hub 的 Status 视图映射而来。
 //
@@ -53,16 +56,23 @@ type Plan struct {
 //
 // 规则（与提案 §四一致）：
 //   - 期望集群 = Desired(now)：工作时段 → WorkName，否则 → OffName。
-//   - 只有 membership == assigned 的节点才可搬；其余状态记为 skipped，
-//     不计入漂移（它们无法安全搬动，不能让"搬不动"的机器把整体判成 act）。
 //   - 清单里的节点在视图中找不到：记为 unknown（不猜，不当作已收敛）。
-//   - 漂移 = 至少一台可搬节点当前不在期望集群。
+//   - 离线节点（!Online）：记为 offline，隔离在本次搬运名单之外，不计入漂移也不计为已收敛。
+//   - 只有在线且 membership == assigned 的节点才可搬；其余状态记为 skipped，
+//     不计入漂移（它们无法安全搬动，不能让"搬不动"的机器把整体判成 act）。
+//   - 漂移 = 至少一台在线可搬节点当前不在期望集群。
 //   - 结论交给 Decide。
 func Evaluate(p Plan) Result {
-	desired, err := Desired(p.Now, p.Loc, p.Window, p.Calendar)
 	guard := p.GuardErr
-	if guard == nil && err != nil {
-		guard = err
+	var desired Target
+	if p.Calendar != nil {
+		var err error
+		desired, err = Desired(p.Now, p.Loc, p.Window, p.Calendar)
+		if guard == nil && err != nil {
+			guard = err
+		}
+	} else if guard == nil {
+		guard = errors.New("calendar is nil")
 	}
 	wantCluster := p.OffName
 	if desired == TargetWork {
@@ -80,6 +90,7 @@ func Evaluate(p Plan) Result {
 	}
 	drifted := false
 	incomplete := false
+	offline := false
 	for _, name := range p.Nodes {
 		f, ok := byName[name]
 		row := Row{Node: name, Target: desired}
@@ -88,6 +99,11 @@ func Evaluate(p Plan) Result {
 			incomplete = true
 			row.Verdict = "unknown"
 			row.Reason = "node not in hub view: not judged as converged, not moved"
+		case !f.Online:
+			offline = true
+			row.Current = f.Cluster
+			row.Verdict = "offline"
+			row.Reason = "node is offline: excluded from move until it reconnects"
 		case f.Membership != "assigned":
 			row.Current = f.Cluster
 			row.Verdict = "skipped"
@@ -112,6 +128,7 @@ func Evaluate(p Plan) Result {
 		Busy:       p.Busy,
 		Drifted:    drifted,
 		Incomplete: incomplete,
+		Offline:    offline,
 		Now:        p.Now,
 		Deadline:   p.Deadline,
 	})

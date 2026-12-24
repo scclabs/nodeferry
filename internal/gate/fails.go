@@ -21,3 +21,14 @@ func Fails(f nodefacts.Facts, srcAPIHost, targetVersion string) []string {
 	})
 	return fails
 }
+
+// PrePrepFails 只返回含 prep 动作批次在决策拍必须拦下的硬前提失败文案。
+// 与 PrePrepCheck 同源，仅豁免 prep 能够自动修复的 5 类配置项；
+// prep 完成后仍须以全量 Fails 复核，未收敛则不允许进入不可逆窗口。
+func PrePrepFails(f nodefacts.Facts, srcAPIHost, targetVersion string) []string {
+	var fails []string
+	PrePrepCheck(f, srcAPIHost, targetVersion, func(string, ...any) {}, func(format string, args ...any) {
+		fails = append(fails, fmt.Sprintf(format, args...))
+	})
+	return fails
+}

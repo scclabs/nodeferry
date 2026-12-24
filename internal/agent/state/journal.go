@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 )
@@ -35,6 +36,13 @@ const (
 	// compactThreshold 是触发自动整理的历史行数下限：一行一次状态变迁，
 	// 几十个动作也就上百行，到 512 行说明积累了不少历史。
 	compactThreshold = 512
+	// DefaultMinKeepTerminal 是整理进度账时按插入顺序无条件保留的最新终态记录下限。
+	// 无论记录距今多久，排在最后的至少这么多条可淘汰终态记录都会保留，
+	// 以保证近期批次幂等回放与断连补报不受裁剪影响。
+	DefaultMinKeepTerminal = 500
+	// DefaultTerminalRetention 是历史终态记录的保留时间窗：
+	// 超出保底条数且距今超过该时长的终态记录，会在整理时裁剪。
+	DefaultTerminalRetention = 30 * 24 * time.Hour
 	// dirMode/fileMode 是目录与文件权限。进度账里有节点路径与动作结果，不是密钥，但也没必要给同机其他用户看。
 	dirMode  = 0o700
 	fileMode = 0o600
@@ -46,10 +54,13 @@ type Journal struct {
 	path     string
 	readOnly bool
 
-	mu     sync.Mutex
-	file   *os.File
-	order  []string
-	states map[string]contract.ActionState
+	mu                sync.Mutex
+	file              *os.File
+	order             []string
+	states            map[string]contract.ActionState
+	now               func() time.Time
+	minKeepTerminal   int
+	terminalRetention time.Duration
 	// lines 是当前文件里的行数（含历史行），用于判断要不要整理。
 	lines int
 	// corrupt 是被跳过的坏行数（截断的最后一行也算）。
@@ -75,7 +86,15 @@ func open(dir string, readOnly bool) (*Journal, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("progress ledger directory is empty: StateDir must be set (stateDir in the agent role config)")
 	}
-	j := &Journal{dir: dir, path: filepath.Join(dir, journalFileName), readOnly: readOnly, states: map[string]contract.ActionState{}}
+	j := &Journal{
+		dir:               dir,
+		path:              filepath.Join(dir, journalFileName),
+		readOnly:          readOnly,
+		states:            map[string]contract.ActionState{},
+		now:               time.Now,
+		minKeepTerminal:   DefaultMinKeepTerminal,
+		terminalRetention: DefaultTerminalRetention,
+	}
 
 	if err := j.load(); err != nil {
 		return nil, err
@@ -280,10 +299,13 @@ func (j *Journal) Close() error {
 	return err
 }
 
-// Compact 把每个 actionId 只留最新一条，并原子替换原文件。
+// Compact 把每个 actionId 只留最新一条、裁剪超期历史终态记录，并原子替换原文件。
 //
 // 保留历史的代价是文件随状态变迁线性增长；整理后用 rename 一次性换掉，
 // 读到的要么是完整旧账、要么是完整新账，不存在"整理到一半"的中间态。
+// 裁剪策略严格保守：只淘汰同时满足"已终结（succeeded/failed）+ 不在最新 minKeepTerminal
+// 条可淘汰终态记录内 + 具备有效时间戳且早于 now - terminalRetention"的历史记录；
+// pending / running / unknown 以及无有效时间戳的记录永不淘汰。
 func (j *Journal) Compact(_ context.Context) error {
 	if j.readOnly {
 		return fmt.Errorf("progress ledger was opened read-only; cannot compact")
@@ -293,7 +315,67 @@ func (j *Journal) Compact(_ context.Context) error {
 	return j.compactLocked()
 }
 
+// canPruneState 报告该状态是否允许在整理时按保留策略淘汰。
+//
+// contract.State.Terminal() 包含 succeeded、failed 和 unknown；
+// 其中 unknown 表示动作已越过不可逆点但结果未知、待 hub 对账，删掉它会让后续重放失去
+// "禁止重做"的本地防线，因此只淘汰已有明确终局的 succeeded 与 failed，
+// pending / running / unknown 一律永久保留。
+func canPruneState(s contract.State) bool {
+	return s == contract.StateSucceeded || s == contract.StateFailed
+}
+
+// planCompactLocked 计算本次整理后应保留的顺序与被淘汰的 actionId 列表，
+// 期间不改动内存状态，供磁盘原子替换成功后再一次性提交。
+func (j *Journal) planCompactLocked() (keptOrder, prunedIDs []string) {
+	nowFn := j.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := time.Unix(nowFn().Unix(), 0)
+	minKeep := j.minKeepTerminal
+	if minKeep < 0 {
+		minKeep = 0
+	}
+
+	keep := make([]bool, len(j.order))
+	terminalSeen := 0
+	for i := len(j.order) - 1; i >= 0; i-- {
+		st := j.states[j.order[i]]
+		if !canPruneState(st.State) {
+			keep[i] = true
+			continue
+		}
+		terminalSeen++
+		if terminalSeen <= minKeep {
+			keep[i] = true
+			continue
+		}
+		if st.UpdatedAtUnix <= 0 {
+			keep[i] = true
+			continue
+		}
+		updatedAt := time.Unix(int64(st.UpdatedAtUnix), 0)
+		if now.Sub(updatedAt) <= j.terminalRetention {
+			keep[i] = true
+			continue
+		}
+	}
+
+	keptOrder = make([]string, 0, len(j.order))
+	for i, id := range j.order {
+		if keep[i] {
+			keptOrder = append(keptOrder, id)
+		} else {
+			prunedIDs = append(prunedIDs, id)
+		}
+	}
+	return keptOrder, prunedIDs
+}
+
 func (j *Journal) compactLocked() error {
+	keptOrder, prunedIDs := j.planCompactLocked()
+
 	tmp, err := os.CreateTemp(j.dir, ".actions-compact-*")
 	if err != nil {
 		return fmt.Errorf("create compaction temp file in %s: %w", j.dir, err)
@@ -306,7 +388,7 @@ func (j *Journal) compactLocked() error {
 	}()
 
 	lines := 0
-	for _, id := range j.order {
+	for _, id := range keptOrder {
 		line, err := json.Marshal(j.states[id])
 		if err != nil {
 			tmp.Close()
@@ -346,12 +428,19 @@ func (j *Journal) compactLocked() error {
 	}
 	syncDir(j.dir)
 
+	// 磁盘文件已原子替换为裁剪后的新账本：立即提交内存索引变更，
+	// 保证在替换失败前绝不丢内存数据、替换成功后内存与磁盘严格一致。
+	j.order = keptOrder
+	for _, id := range prunedIDs {
+		delete(j.states, id)
+	}
+	j.lines = lines
+
 	f, err := os.OpenFile(j.path, os.O_APPEND|os.O_WRONLY, fileMode)
 	if err != nil {
 		return fmt.Errorf("reopen progress ledger %s: %w", j.path, err)
 	}
 	j.file = f
-	j.lines = lines
 	return nil
 }
 

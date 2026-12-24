@@ -2,6 +2,9 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +13,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/payload"
@@ -46,6 +51,11 @@ type Probe struct {
 	// 或者这正是动手前的探测）——后者不能当成"没改动"，那会把一次真装了东西的安装说成"已是最新"。
 	// 真机 2026-11-15 踩过：执行机因此永远报 `changed=false`，报告里看不出这次到底动没动过节点。
 	Changed *bool
+	// NodeName 是节点在集群里的真实名字（按 kubelet.conf 证书 CN > kubelet.env --hostname-override > hostname 采集）。
+	// 空串表示未能采集或旧二进制未上报。
+	NodeName string
+	// ControlPlane 报告该机是否检测到 kube-apiserver 静态 Pod 清单（nil 表示旧二进制未上报）。
+	ControlPlane *bool
 }
 
 // 单元现状的取值。
@@ -59,11 +69,13 @@ const (
 // Probe 输出的键名。**改动这里等于改动执行机与节点之间的协议**：两侧共用同一份常量，
 // 因此拼错不会变成"解析失败"这种模糊错误，而是编译期就发现的引用错误。
 const (
-	probeKeyMachineID = "machineId"
-	probeKeyInstalled = "installed"
-	probeKeyEnrolled  = "enrolled"
-	probeKeyUnit      = "unit"
-	probeKeyChanged   = "changed"
+	probeKeyMachineID    = "machineId"
+	probeKeyInstalled    = "installed"
+	probeKeyEnrolled     = "enrolled"
+	probeKeyUnit         = "unit"
+	probeKeyChanged      = "changed"
+	probeKeyNodeName     = "nodeName"
+	probeKeyControlPlane = "controlPlane"
 )
 
 // Text 把现状渲染成机器可读的 kv 行（顺序固定：人读时也一眼能看全）。
@@ -75,6 +87,12 @@ func (p Probe) Text() string {
 	fmt.Fprintf(&b, "%s=%s\n", probeKeyUnit, p.Unit)
 	if p.Changed != nil {
 		fmt.Fprintf(&b, "%s=%t\n", probeKeyChanged, *p.Changed)
+	}
+	if p.NodeName != "" {
+		fmt.Fprintf(&b, "%s=%s\n", probeKeyNodeName, p.NodeName)
+	}
+	if p.ControlPlane != nil {
+		fmt.Fprintf(&b, "%s=%t\n", probeKeyControlPlane, *p.ControlPlane)
 	}
 	return b.String()
 }
@@ -126,6 +144,17 @@ func ParseProbe(out string) (Probe, error) {
 				return Probe{}, fmt.Errorf("node %s value %q is not a boolean: %w", key, value, err)
 			}
 			p.Changed = &b
+		case probeKeyNodeName:
+			if value == "" || strings.ContainsAny(value, " \t\r\n") {
+				return Probe{}, fmt.Errorf("node %s value %q is empty or contains whitespace", key, value)
+			}
+			p.NodeName = value
+		case probeKeyControlPlane:
+			b, err := strconv.ParseBool(value)
+			if err != nil {
+				return Probe{}, fmt.Errorf("node %s value %q is not a boolean: %w", key, value, err)
+			}
+			p.ControlPlane = &b
 		case probeKeyUnit:
 			switch value {
 			case UnitActive, UnitInactive, UnitAbsent, UnitUnknown:
@@ -159,6 +188,10 @@ type LocalOptions struct {
 	UnitDir string
 	// Paths 是 machine-id 的读取路径，零值表示真机路径（identity.DefaultPaths）。
 	Paths identity.Paths
+	// NodeRoot 是节点文件系统根前缀，空表示真实根（"/"）；单测指向临时目录。
+	NodeRoot string
+	// Hostname 是获取主机名的函数，空表示 os.Hostname；单测可注入固定值。
+	Hostname func() (string, error)
 	// Runner 是执行命令的接缝（systemctl、`agent run --once`），空表示本机执行。
 	Runner Runner
 	Log    *slog.Logger
@@ -377,13 +410,288 @@ func probeNode(ctx context.Context, run Runner, res *LocalResult, opts LocalOpti
 	if err != nil {
 		return Probe{}, err
 	}
+	cp := detectControlPlane(opts.NodeRoot)
 	p := Probe{
-		MachineID: id,
-		Installed: fileExists(res.BinaryPath),
-		Enrolled:  fileExists(agentCertPath()),
-		Unit:      unitState(ctx, run, res.UnitPath, systemd.AgentUnit),
+		MachineID:    id,
+		Installed:    fileExists(res.BinaryPath),
+		Enrolled:     fileExists(agentCertPath()),
+		Unit:         unitState(ctx, run, res.UnitPath, systemd.AgentUnit),
+		NodeName:     detectNodeName(opts.NodeRoot, opts.Hostname),
+		ControlPlane: &cp,
 	}
 	return p, nil
+}
+
+const (
+	kubeletConfPath           = "/etc/kubernetes/kubelet.conf"
+	kubeletEnvPath            = "/etc/kubernetes/kubelet.env"
+	apiserverManifestYAMLPath = "/etc/kubernetes/manifests/kube-apiserver.yaml"
+	apiserverManifestYMLPath  = "/etc/kubernetes/manifests/kube-apiserver.yml"
+)
+
+func nodePath(root, p string) string {
+	if root == "" {
+		return p
+	}
+	return filepath.Join(root, p)
+}
+
+func isRegularFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// detectControlPlane 检查节点上是否存在 kube-apiserver 静态 Pod 清单（普通文件）。
+func detectControlPlane(root string) bool {
+	for _, p := range []string{apiserverManifestYAMLPath, apiserverManifestYMLPath} {
+		if isRegularFile(nodePath(root, p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectNodeName 按权威优先级采集节点在集群里的真实名称：
+//  1. /etc/kubernetes/kubelet.conf 客户端证书 CN（system:node:<name>）；
+//  2. /etc/kubernetes/kubelet.env 中的 --hostname-override 参数；
+//  3. 主机名（非空且不等于 localhost）。
+func detectNodeName(root string, hostnameFn func() (string, error)) string {
+	if name := nodeNameFromKubeletConf(root); name != "" {
+		return name
+	}
+	if name := nodeNameFromKubeletEnv(root); name != "" {
+		return name
+	}
+	if hostnameFn == nil {
+		hostnameFn = os.Hostname
+	}
+	if h, err := hostnameFn(); err == nil {
+		h = strings.TrimSpace(h)
+		if h != "" && !strings.EqualFold(h, "localhost") && !strings.ContainsAny(h, " \t\r\n") {
+			return h
+		}
+	}
+	return ""
+}
+
+type kubeletConfUser struct {
+	ClientCertificateData string `yaml:"client-certificate-data"`
+	ClientCertificate     string `yaml:"client-certificate"`
+}
+
+type kubeletConfFile struct {
+	CurrentContext string `yaml:"current-context"`
+	Contexts       []struct {
+		Name    string `yaml:"name"`
+		Context struct {
+			User string `yaml:"user"`
+		} `yaml:"context"`
+	} `yaml:"contexts"`
+	Users []struct {
+		Name string          `yaml:"name"`
+		User kubeletConfUser `yaml:"user"`
+	} `yaml:"users"`
+	ClientCertificateData string `yaml:"client-certificate-data"`
+	ClientCertificate     string `yaml:"client-certificate"`
+}
+
+func nodeNameFromKubeletConf(root string) string {
+	confPath := nodePath(root, kubeletConfPath)
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		return ""
+	}
+	var cfg kubeletConfFile
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return ""
+	}
+	var candidates []kubeletConfUser
+	if cfg.CurrentContext != "" {
+		for _, ctx := range cfg.Contexts {
+			if ctx.Name == cfg.CurrentContext && ctx.Context.User != "" {
+				for _, u := range cfg.Users {
+					if u.Name == ctx.Context.User {
+						candidates = append(candidates, u.User)
+					}
+				}
+			}
+		}
+	}
+	for _, u := range cfg.Users {
+		candidates = append(candidates, u.User)
+	}
+	if cfg.ClientCertificateData != "" || cfg.ClientCertificate != "" {
+		candidates = append(candidates, kubeletConfUser{
+			ClientCertificateData: cfg.ClientCertificateData,
+			ClientCertificate:     cfg.ClientCertificate,
+		})
+	}
+	for _, u := range candidates {
+		if b64 := strings.Join(strings.Fields(u.ClientCertificateData), ""); b64 != "" {
+			if pemData, err := base64.StdEncoding.DecodeString(b64); err == nil {
+				if name := extractNodeNameFromCertPEM(pemData); name != "" {
+					return name
+				}
+			}
+		}
+		if certFile := strings.TrimSpace(u.ClientCertificate); certFile != "" {
+			var resolved string
+			if filepath.IsAbs(certFile) {
+				resolved = nodePath(root, certFile)
+			} else {
+				resolved = filepath.Join(filepath.Dir(confPath), certFile)
+			}
+			if pemData, err := os.ReadFile(resolved); err == nil {
+				if name := extractNodeNameFromCertPEM(pemData); name != "" {
+					return name
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func extractNodeNameFromCertPEM(pemData []byte) string {
+	rest := pemData
+	for len(rest) > 0 {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		name, ok := strings.CutPrefix(strings.TrimSpace(cert.Subject.CommonName), "system:node:")
+		name = strings.TrimSpace(name)
+		if ok && name != "" && !strings.ContainsAny(name, " \t\r\n") {
+			return name
+		}
+		return ""
+	}
+	return ""
+}
+
+func nodeNameFromKubeletEnv(root string) string {
+	raw, err := os.ReadFile(nodePath(root, kubeletEnvPath))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		val := extractEnvValue(line)
+		tokens := splitEnvArgs(val)
+		for i := 0; i < len(tokens); i++ {
+			tok := tokens[i]
+			var name string
+			switch {
+			case strings.HasPrefix(tok, "--hostname-override="):
+				name = strings.TrimPrefix(tok, "--hostname-override=")
+			case tok == "--hostname-override" && i+1 < len(tokens):
+				if !strings.HasPrefix(tokens[i+1], "-") {
+					name = tokens[i+1]
+				}
+			}
+			name = strings.TrimSpace(strings.Trim(name, `"'`))
+			if name != "" && !strings.ContainsAny(name, " \t\r\n") {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+func extractEnvValue(line string) string {
+	s := strings.TrimPrefix(line, "export ")
+	s = strings.TrimSpace(s)
+	if eq := strings.IndexByte(s, '='); eq > 0 {
+		key := s[:eq]
+		if !strings.HasPrefix(key, "-") && !strings.ContainsAny(key, " \t\"'") {
+			s = strings.TrimSpace(s[eq+1:])
+		}
+	}
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') {
+		q := s[0]
+		end := -1
+		for i := 1; i < len(s); i++ {
+			if q == '"' && s[i] == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if s[i] == q {
+				end = i
+				break
+			}
+		}
+		if end > 0 {
+			rest := strings.TrimSpace(s[end+1:])
+			if rest == "" || strings.HasPrefix(rest, "#") {
+				inner := s[1:end]
+				if q == '"' {
+					inner = strings.ReplaceAll(inner, `\"`, `"`)
+					inner = strings.ReplaceAll(inner, `\\`, `\`)
+				}
+				return inner
+			}
+		}
+	}
+	return s
+}
+
+func splitEnvArgs(s string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' && i+1 < len(s) && (s[i+1] == '"' || s[i+1] == '\\') {
+				i++
+				cur.WriteByte(s[i])
+				continue
+			}
+			if c == quote {
+				quote = 0
+				continue
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+			inToken = true
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '#':
+			if !inToken {
+				return tokens
+			}
+			cur.WriteByte(c)
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
+	}
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
 }
 
 // identityFor 复用前面读到的 machine-id（避免 dry-run 之外的路径读两遍）。

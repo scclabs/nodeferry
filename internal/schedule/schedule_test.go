@@ -236,3 +236,22 @@ func TestDecideZeroDeadlineNeverMisses(t *testing.T) {
 		t.Fatalf("zero deadline should never miss, got %s", got)
 	}
 }
+
+// 离线节点判定：
+//   - 同时存在在线漂移节点且不忙 → act（只搬在线漂移节点，离线节点由 Evaluate 隔离）；
+//   - 无在线漂移但存在离线节点 → 不得返回 converged；未超截止或无截止为 waiting，超截止为 deadline_miss。
+func TestDecideOfflineBehavior(t *testing.T) {
+	deadline := at("2026-11-19 07:15")
+	if got := Decide(Input{Enabled: true, Drifted: true, Offline: true, Now: at("2026-11-19 07:05"), Deadline: deadline}); got != VerdictAct {
+		t.Fatalf("drifted+offline+idle should act, got %s", got)
+	}
+	if got := Decide(Input{Enabled: true, Drifted: false, Offline: true, Now: at("2026-11-19 07:05"), Deadline: deadline}); got != VerdictWaiting {
+		t.Fatalf("offline before deadline should wait, got %s", got)
+	}
+	if got := Decide(Input{Enabled: true, Drifted: false, Offline: true, Now: deadline, Deadline: deadline}); got != VerdictDeadlineMiss {
+		t.Fatalf("offline at deadline should miss, got %s", got)
+	}
+	if got := Decide(Input{Enabled: true, Drifted: false, Offline: true, Now: at("2026-11-19 09:00")}); got != VerdictWaiting {
+		t.Fatalf("offline with zero deadline should wait, got %s", got)
+	}
+}

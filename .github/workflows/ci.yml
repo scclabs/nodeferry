@@ -39,6 +39,26 @@ jobs:
       - name: Verify committed generated code matches proto/
         run: make proto-drift
 
+  govulncheck:
+    name: 可达漏洞扫描（govulncheck）
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go (version from go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: false
+          cache: true
+
+      - name: Verify dependencies are unmodified
+        run: go mod verify
+
+      - name: Scan reachable vulnerabilities
+        run: make vuln
+
   ci:
     name: fmt / vet / test / build
     runs-on: ubuntu-latest

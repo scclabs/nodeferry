@@ -117,7 +117,8 @@ func Join(ctx context.Context, d Deps, args contract.JoinArgs) (contract.JoinRes
 		return contract.JoinResult{}, err
 	}
 
-	// 幂等判据要在动手之前采一次：本动作结束时还要用"进来时是什么样"来回答 KubeletConfGenerated。
+	// 幂等判据要在动手之前采一次：confBefore 用于判定进来时目标集群身份是否已齐备，
+	// 以决定是否跳过 kubeadm（KubeletConfGenerated 报告收尾时的后置状态，不依赖进来时的状态）。
 	//
 	// 判据是"身份**齐了**"，不是"文件在了"：kubeadm join 会先写 kubelet.conf、再启动 kubelet
 	// 自举拿客户端证书。这两步之间失败时，节点上留着 kubelet.conf 而 `/var/lib/kubelet/pki/
@@ -152,7 +153,8 @@ func Join(ctx context.Context, d Deps, args contract.JoinArgs) (contract.JoinRes
 	}
 
 	result := contract.JoinResult{
-		// 这个字段回答的是"kubelet.conf 是不是这次生成的"：进来时就在（哪怕只有半程）就算没生成。
+		// KubeletConfGenerated 报告收尾时目标集群 kubelet.conf 已就位的后置状态
+		// （与 CutoverResult 同口径），走到这里它一定非空存在，幂等重跑同样为 true。
 		KubeletConfGenerated: true,
 		NodeRegistered:       joinCheckRegistered(ctx, d),
 	}

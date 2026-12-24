@@ -283,10 +283,12 @@ func resetIdentityExactPaths() []string {
 	}
 }
 
-// resetIdentityGlobs 是备份/临时形态的身份文件（旧脚本 purge_identity 里那一串通配符）。
+// resetIdentityGlobs 是备份/临时形态的身份文件（旧脚本 purge_identity 里那一串通配符，
+// 外加 join 改写 server 时留下的 kubelet.conf.bak-*）。
 func resetIdentityGlobs() []string {
 	return []string{
 		filepath.Join(resetEtcKubernetes, "kubelet.conf-*"),
+		filepath.Join(resetEtcKubernetes, "kubelet.conf.bak-*"),
 		filepath.Join(resetEtcKubernetes, "kubelet.conf.*~"),
 		filepath.Join(resetEtcKubernetes, "kubeadm-client.conf*"),
 		filepath.Join(resetEtcKubernetes, "ssl", "ca.crt-*"),

@@ -488,9 +488,10 @@ func cutoverPurgeIdentity(ctx context.Context, d Deps) error {
 		return err
 	}
 
-	// 备份/临时残留（kubeadm、kubespray 都会留）：按通配逐个删，不用 shell 展开。
+	// 备份/临时残留（kubeadm、kubespray，以及 join 改写 server 时写的 .bak-*）：按通配逐个删，不用 shell 展开。
 	for _, g := range []struct{ dir, pattern string }{
 		{cutoverKubeConfDir, "kubelet.conf-*"},
+		{cutoverKubeConfDir, "kubelet.conf.bak-*"},
 		{cutoverKubeConfDir, "kubelet.conf.*~"},
 		{cutoverKubeConfDir, "kubeadm-client.conf*"},
 		{cutoverCertDir, "ca.crt-*"},

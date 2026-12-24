@@ -320,3 +320,192 @@ func TestLoopNotifiesMoved(t *testing.T) {
 		t.Fatalf("reason = %q, want the moved node inside", events[0].Reason)
 	}
 }
+
+// 状态翻转去重：guard_failed 连续多轮只告 1 次 → 恢复 converged（不告）→ 再次 guard_failed 必须再告第 2 次。
+func TestLoopGuardFailedRealertsAfterRecovery(t *testing.T) {
+	cfg := loopCfg(t)
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+	}}
+	dedup := &Dedup{}
+
+	// 2027-01-05 超出 testCal 覆盖期 → guard_failed，连续 4 轮只告 1 次。
+	expired := fixedClock("2027-01-05T10:00:00+08:00")
+	for i := 0; i < 4; i++ {
+		tick(cfg, src, dedup, expired, quietLog())
+	}
+	if got := nt.snapshot(); len(got) != 1 || got[0].Verdict != string(VerdictGuardFailed) {
+		t.Fatalf("after repeated guard_failed: events = %+v, want 1 guard_failed", got)
+	}
+
+	// 回到覆盖期内（2026-11-19 工作时段，节点已在 maas）→ converged，不告警。
+	covered := fixedClock("2026-11-19T10:00:00+08:00")
+	for i := 0; i < 2; i++ {
+		tick(cfg, src, dedup, covered, quietLog())
+	}
+	if got := nt.snapshot(); len(got) != 1 {
+		t.Fatalf("after converged recovery: events = %+v, want still 1", got)
+	}
+
+	// 再次进入 guard_failed → 状态翻转，必须再告第 2 次，且后续重复周期只告这一次。
+	for i := 0; i < 3; i++ {
+		tick(cfg, src, dedup, expired, quietLog())
+	}
+	got := nt.snapshot()
+	if len(got) != 2 {
+		t.Fatalf("after second guard_failed episode: got %d events (%+v), want 2", len(got), got)
+	}
+	if got[0].Verdict != string(VerdictGuardFailed) || got[1].Verdict != string(VerdictGuardFailed) {
+		t.Fatalf("events = %+v, want two guard_failed", got)
+	}
+}
+
+// act 模式跨两个时间窗边界：边界 1 moved → 中间 converged → 边界 2 moved，
+// 两次 moved 都必须通知，且不产生多余通知。
+func TestLoopActNotifiesMovedAcrossBoundaries(t *testing.T) {
+	cfg := loopCfg(t)
+	o := &orderRec{fired: map[string]bool{}}
+	morning := rfc("2026-11-19T07:00:00+08:00")
+	evening := rfc("2026-11-19T20:00:00+08:00")
+	cfg.Boundary = func(now time.Time) time.Time {
+		if !now.Before(evening) {
+			return evening
+		}
+		return morning
+	}
+	cfg.BoundaryTarget = func(b time.Time) (Target, bool) {
+		if b.Equal(morning) {
+			return TargetWork, true
+		}
+		if b.Equal(evening) {
+			return TargetOff, true
+		}
+		return "", false
+	}
+	cfg.ActWait = 15 * time.Minute
+	cfg.Ledger = o
+	cfg.Mover = o
+	nt := &fakeNotifier{}
+	cfg.Notifier = nt
+	dedup := &Dedup{}
+
+	// 边界 1（07:02）：节点在 mlops，应搬向 maas → moved #1。
+	src := &fakeSource{facts: []NodeFact{
+		{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+	}}
+	tick(cfg, src, dedup, fixedClock("2026-11-19T07:02:00+08:00"), quietLog())
+
+	// 白天（10:00）：节点已全部在 maas → converged，不产生通知。
+	src.mu.Lock()
+	src.facts = []NodeFact{
+		{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+	}
+	src.mu.Unlock()
+	tick(cfg, src, dedup, fixedClock("2026-11-19T10:00:00+08:00"), quietLog())
+	tick(cfg, src, dedup, fixedClock("2026-11-19T15:00:00+08:00"), quietLog())
+
+	// 边界 2（20:02）：节点仍在 maas，应搬向 mlops → moved #2。
+	tick(cfg, src, dedup, fixedClock("2026-11-19T20:02:00+08:00"), quietLog())
+
+	// 晚上（20:10）：已迁回 mlops → converged，不产生多余通知。
+	src.mu.Lock()
+	src.facts = []NodeFact{
+		{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "mlops", Membership: "assigned", Online: true},
+	}
+	src.mu.Unlock()
+	tick(cfg, src, dedup, fixedClock("2026-11-19T20:10:00+08:00"), quietLog())
+
+	got := nt.snapshot()
+	if len(got) != 2 {
+		t.Fatalf("events = %+v (len=%d), want exactly 2 moved notifications", got, len(got))
+	}
+	if got[0].Verdict != string(VerdictMoved) || !strings.Contains(got[0].Reason, "07:00") {
+		t.Fatalf("event[0] = %+v, want moved for 07:00 boundary", got[0])
+	}
+	if got[1].Verdict != string(VerdictMoved) || !strings.Contains(got[1].Reason, "20:00") {
+		t.Fatalf("event[1] = %+v, want moved for 20:00 boundary", got[1])
+	}
+}
+
+// act 模式跨两个时间窗边界连续失败：边界 1 move_failed → 中间安静评估周期（已 fired 的 act 或 converged）→
+// 边界 2 move_failed，两次失败都必须告警。
+func TestLoopActNotifiesMoveFailedAcrossBoundaries(t *testing.T) {
+	morning := rfc("2026-11-19T07:00:00+08:00")
+	evening := rfc("2026-11-19T20:00:00+08:00")
+
+	cases := []struct {
+		name              string
+		convergeInBetween bool // false: 节点保持漂移，中间周期是已 fired 的 act；true: 中间恢复 converged
+	}{
+		{name: "intermediate_act_already_fired", convergeInBetween: false},
+		{name: "intermediate_converged", convergeInBetween: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := loopCfg(t)
+			o := &orderRec{fired: map[string]bool{}, moveErr: errors.New("another batch is running")}
+			cfg.Boundary = func(now time.Time) time.Time {
+				if !now.Before(evening) {
+					return evening
+				}
+				return morning
+			}
+			cfg.BoundaryTarget = func(b time.Time) (Target, bool) {
+				if b.Equal(morning) {
+					return TargetWork, true
+				}
+				if b.Equal(evening) {
+					return TargetOff, true
+				}
+				return "", false
+			}
+			cfg.ActWait = 15 * time.Minute
+			cfg.Ledger = o
+			cfg.Mover = o
+			nt := &fakeNotifier{}
+			cfg.Notifier = nt
+			dedup := &Dedup{}
+
+			// 边界 1（07:02）：n1 漂移在 mlops，提交被拒 → move_failed #1。
+			src := &fakeSource{facts: []NodeFact{
+				{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true},
+				{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+			}}
+			tick(cfg, src, dedup, fixedClock("2026-11-19T07:02:00+08:00"), quietLog())
+
+			// 中间评估周期（07:05）：已 fired 的 act 或人工恢复后的 converged，均不发新告警。
+			if tc.convergeInBetween {
+				src.mu.Lock()
+				src.facts = []NodeFact{
+					{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+					{Name: "n2", Cluster: "maas", Membership: "assigned", Online: true},
+				}
+				src.mu.Unlock()
+			}
+			tick(cfg, src, dedup, fixedClock("2026-11-19T07:05:00+08:00"), quietLog())
+
+			// 边界 2（20:02）：n2 在 maas（期望 mlops），再次提交被拒 → move_failed #2。
+			tick(cfg, src, dedup, fixedClock("2026-11-19T20:02:00+08:00"), quietLog())
+			// 边界 2 同窗口后续评估（20:05）：已 fired，不重复告警。
+			tick(cfg, src, dedup, fixedClock("2026-11-19T20:05:00+08:00"), quietLog())
+
+			got := nt.snapshot()
+			if len(got) != 2 {
+				t.Fatalf("events = %+v (len=%d), want exactly 2 move_failed notifications", got, len(got))
+			}
+			if got[0].Verdict != string(VerdictMoveFailed) || !strings.Contains(got[0].Reason, "07:00") {
+				t.Fatalf("event[0] = %+v, want move_failed for 07:00 boundary", got[0])
+			}
+			if got[1].Verdict != string(VerdictMoveFailed) || !strings.Contains(got[1].Reason, "20:00") {
+				t.Fatalf("event[1] = %+v, want move_failed for 20:00 boundary", got[1])
+			}
+		})
+	}
+}

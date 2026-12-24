@@ -203,6 +203,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.ownedJournal {
 		defer closeJournal(a.journal)
 	}
+	// 注入进程级上下文给动作分发器：单次会话断连取消 sessionCtx 时，已受理的动作
+	// 仍能跑到收尾并将真实结果落盘（契约 §3.5）；进程级 ctx 取消时动作照常立即中断。
+	a.dispatcher.setActionBaseContext(ctx)
+	defer a.dispatcher.setActionBaseContext(nil)
 	machineID, err := a.machineID()
 	if err != nil {
 		return err
@@ -269,8 +273,11 @@ func (a *Agent) runSession(ctx context.Context, machineID string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = pipe.Close() }()
 	a.setPipe(pipe)
+	defer func() {
+		a.clearPipe(pipe)
+		_ = pipe.Close()
+	}()
 
 	// invalidated：本地凭据被换掉（续期成功）时关闭，用来结束这条旧连接的会话。
 	invalidated := a.currentInvalidated()
@@ -298,6 +305,7 @@ func (a *Agent) runSession(ctx context.Context, machineID string) error {
 
 	first := <-results
 	cancel() // 一侧结束，另一侧立刻停：心跳与动作流共用一条连接，留一半没有意义。
+	a.clearPipe(pipe)
 	second := <-results
 
 	if first == nil {
@@ -661,9 +669,14 @@ func (a *Agent) renewLoop(ctx context.Context, machineID string) {
 		case <-ticker.C:
 			pipe := a.pipeSnapshot()
 			if pipe == nil || !a.enrolled() {
-				// 还没有可用的 mTLS 会话（或身份已被移除）：不在这里空转。
-				// 下一次会话建立时会由 Run 里的 renewOnce 重新起一个检查循环。
-				return
+				// 还没有可用的 mTLS 会话（如首次拨号尚未完成或正处于断连退避重连中）：
+				// 等待下一轮 tick，绝不提前退出循环（renewOnce 只会启动一次）。
+				continue
+			}
+			if a.dispatcher.Busy() {
+				// 当前有在途动作：暂缓本轮续期，避免 invalidate 主动掐断正在传输回执的动作流，
+				// 等动作收尾后的下一轮 tick 再续期并重连。
+				continue
 			}
 			if err := a.renewIfDue(ctx, pipe, machineID); err != nil {
 				a.log().Warn("certificate renewal failed: keeping current certificate, will retry", "err", err)
@@ -725,6 +738,15 @@ func (a *Agent) setPipe(p Pipe) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.pipe = p
+}
+
+// clearPipe 在会话结束时清理当前 pipe 引用，避免断连退避期间 renewLoop 对已关闭连接发 RPC。
+func (a *Agent) clearPipe(p Pipe) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pipe == p {
+		a.pipe = nil
+	}
 }
 
 func (a *Agent) pipeSnapshot() Pipe {

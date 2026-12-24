@@ -45,6 +45,14 @@ func (d *Dedup) ShouldFire(v Verdict) bool {
 	return true
 }
 
+// Observe 记录一次不触发告警的评估结论（如 converged / waiting / held / act），
+// 使去重器感知状态已翻转离开上一次告警的 verdict；后续再次进入告警态时会重新告出。
+func (d *Dedup) Observe(v Verdict) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.lastFire = v
+}
+
 // NotifyFilter 从一次评估结果推导要告的事件（不含 act 搬动结果——那由 actStep 补）。
 // 返回 nil 表示本次评估无事可告（converged / waiting / disabled / held 都不告）。
 func NotifyFilter(res Result, at time.Time) *Event {

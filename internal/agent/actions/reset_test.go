@@ -368,6 +368,70 @@ func TestResetKubeConfSkipsDirectoriesAndReportsThem(t *testing.T) {
 	resetAssertStrings(t, "Remaining", res.Remaining, []string{dirNamedConf})
 }
 
+// TestResetRemovesKubeletConfBackup 验证 join 改写 server 时留下的 kubelet.conf.bak-*
+// 凭据备份在默认全清及指定 kubelet-identity 目标下都会被删除并计入 Removed，收尾 Remaining 中不残留。
+func TestResetRemovesKubeletConfBackup(t *testing.T) {
+	backupPath := filepath.Join(resetEtcKubernetes, "kubelet.conf.bak-1700000000")
+
+	cases := []struct {
+		name    string
+		targets []string
+	}{
+		{"all targets (default)", nil},
+		{"kubelet-identity target", []string{resetTargetKubeletIdentity}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n, deps := resetDirtyTree(t)
+			n.write(backupPath, "apiVersion: v1\nkind: Config\nserver: https://192.0.2.99:6443\n")
+			deps.Node = n.node()
+
+			res, err := Reset(context.Background(), deps, contract.ResetArgs{Targets: tc.targets})
+			if err != nil {
+				t.Fatalf("reset should not fail: %v", err)
+			}
+			if !resetContains(res.Removed, backupPath) {
+				t.Fatalf("Removed should include %s, got: %v", backupPath, res.Removed)
+			}
+			if resetContains(res.Remaining, backupPath) {
+				t.Fatalf("Remaining must not include %s, got: %v", backupPath, res.Remaining)
+			}
+			resetAssertStrings(t, "Remaining", res.Remaining, nil)
+			if n.node().FileExists(backupPath) {
+				t.Fatalf("%s should be deleted from disk", backupPath)
+			}
+
+			// 重跑幂等：不再重复计入 Removed，也不残留于 Remaining。
+			second, err := Reset(context.Background(), deps, contract.ResetArgs{Targets: tc.targets})
+			if err != nil {
+				t.Fatalf("second reset should not fail: %v", err)
+			}
+			resetAssertStrings(t, "Removed (second run)", second.Removed, nil)
+			resetAssertStrings(t, "Remaining (second run)", second.Remaining, nil)
+		})
+	}
+
+	t.Run("only kubelet.conf.bak-* left", func(t *testing.T) {
+		n := newVerifyCallNode(t)
+		n.hasPath("systemctl", "/usr/bin/systemctl")
+		n.hasPath("kubeadm", "/usr/bin/kubeadm")
+		n.cmd("systemctl is-active kubelet", "inactive\n")
+		n.cmd("kubeadm reset -f --cri-socket "+resetCRISocket, "reset done\n")
+		n.write(backupPath, "apiVersion: v1\nkind: Config\nserver: https://192.0.2.99:6443\n")
+		deps := Deps{Node: n.node(), Host: "192.0.2.31", ToolsDir: resetTestToolsDir}
+
+		res, err := Reset(context.Background(), deps, contract.ResetArgs{Targets: []string{resetTargetKubeletIdentity}})
+		if err != nil {
+			t.Fatalf("reset should not fail: %v", err)
+		}
+		resetAssertStrings(t, "Removed", res.Removed, []string{backupPath})
+		resetAssertStrings(t, "Remaining", res.Remaining, nil)
+		if n.node().FileExists(backupPath) {
+			t.Fatalf("%s should be deleted from disk", backupPath)
+		}
+	})
+}
+
 // resetAssertStrings 比对整份字符串列表（nil 与空切片都要分清：本动作的契约就是"空 = 没有"）。
 func resetAssertStrings(t *testing.T, label string, got, want []string) {
 	t.Helper()

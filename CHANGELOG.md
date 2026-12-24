@@ -20,6 +20,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **源集群 CSR 清理遇到无 `Organization` 的证书请求时不再 panic**：`nodeCSRForName` 此前直接访问 `req.Subject.Organization[0]`，当集群中存在同节点 `CommonName` 但 `Organization` 为空的 CSR 时会在不可逆窗口中途触发切片越界崩溃；现改为安全检查 `Organization` 包含 `system:nodes`。
+- **`status --batch` 查询不存在的批次 ID 时错误信息不再重复尾句**：去除 `Status` 返回 `NotFound` 文案末尾无空格重复拼接的第二句提示。
+- **时间窗调度的告警去重器（`Dedup`）现在记录安静周期的状态翻转**：`converged`、`waiting`、`held` 及不触发新搬动的 `act` 周期会刷新去重器的观察状态，修复故障恢复后再次发生 `guard_failed`、以及跨时间窗边界第二次及后续 `moved` / `move_failed` 通知被静默抑制的问题。
+- **`cutover` 与 `reset` 现在一并清理 `kubelet.conf.bak-*` 凭据备份**：补齐 `join` 改写 `server:` 时留下的 `/etc/kubernetes/kubelet.conf.bak-<unix>` 通配清理规则，避免旧集群凭据副本长期残留在节点 `/etc/kubernetes/` 下。
+- **`agent` 续期循环跨慢启动与断连保持存活，且断连或续期不再打断在途动作**：`renewLoop` 在连接尚未就绪或退避重连期间继续等待下一轮而非永久退出，会话结束时及时清理旧连接引用；有在途动作时暂缓自动续期换连，单次会话网络断连（进程未关停）时已受理动作继续运行至收尾落盘，并在重连后经 `ReportState` 补报。
+
 ## [0.9.1] - 2026-12-15
 
 ### Security

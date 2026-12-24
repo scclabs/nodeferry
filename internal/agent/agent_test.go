@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/backoff"
+	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 )
@@ -447,5 +448,156 @@ func TestRunKeepsRetryingWhenDialTimesOut(t *testing.T) {
 	cancel()
 	if err := waitRun(t, done); !errors.Is(err, context.Canceled) {
 		t.Fatalf("after cancel Run should return only context.Canceled, got %v", err)
+	}
+}
+
+// TestRenewLoopSurvivesSlowFirstDial 验证缺陷 A：首次拨号慢于一个心跳周期（或首次拨号失败
+// 处于退避重连期间）时，renewLoop 遇到 pipe == nil 不会提前退出，连上后证书进入 >70% 寿命
+// 仍会自动触发 Renew 换证；会话退出后 pipe 引用也会被清空。
+func TestRenewLoopSurvivesSlowFirstDial(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.trustHubCA(t)
+	// 已用 50% 寿命：刚连上时不触发续期，后续通过 opts.Now 推进 30% 后进入 80%（>70%）。
+	oldCert := env.writeEnrolledCert(t, 0.50)
+
+	opts := env.defaults()
+	opts.Config.Heartbeat = rolecfg.Duration(time.Second)
+
+	var nowUnix atomic.Int64
+	nowUnix.Store(time.Now().Unix())
+	opts.Now = func() time.Time { return time.Unix(nowUnix.Load(), 0) }
+
+	var dialAttempts atomic.Int32
+	opts.Dial = func(ctx context.Context, cfg dialConfig) (Pipe, error) {
+		if dialAttempts.Add(1) == 1 {
+			// 首次拨号耗时超过 1 个心跳周期，保证 renewLoop 至少 tick 一次并看到 pipe == nil。
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(1300 * time.Millisecond):
+				return nil, errors.New("simulated slow initial dial failure")
+			}
+		}
+		return env.hub.dial(ctx, cfg)
+	}
+
+	ag, cancel, done := startAgent(t, opts)
+	env.hub.waitStream(t)
+
+	if got := dialAttempts.Load(); got < 2 {
+		t.Fatalf("expected at least 2 dial attempts after slow first dial failure, got %d", got)
+	}
+	if _, _, _, renews, _ := env.hub.counters(); renews != 0 {
+		t.Fatalf("certificate at 50%% lifetime should not renew on initial connect, got %d renews", renews)
+	}
+
+	// 推进时钟 30% 寿命：旧证书到达 ~80%（>70%），只能由仍存活的 renewLoop 触发换证。
+	nowUnix.Store(time.Now().Add(testLeafYear * 30 / 100).Unix())
+
+	waitFor(t, 5*time.Second, "renewLoop to trigger Renew after slow start", func() bool {
+		_, _, _, renews, _ := env.hub.counters()
+		return renews >= 1
+	})
+	waitFor(t, 5*time.Second, "agent to reconnect with renewed certificate", func() bool {
+		hellos, _, _, _, _ := env.hub.counters()
+		return hellos >= 2
+	})
+
+	newPEM, err := os.ReadFile(filepath.Join(env.root, "pki", "agent.crt"))
+	if err != nil {
+		t.Fatalf("read renewed certificate: %v", err)
+	}
+	newCert, err := identity.ParseCertPEM(newPEM)
+	if err != nil {
+		t.Fatalf("parse renewed certificate: %v", err)
+	}
+	if !newCert.NotAfter.After(oldCert.NotAfter) {
+		t.Fatalf("renewed certificate NotAfter should be later: old %s, new %s", oldCert.NotAfter, newCert.NotAfter)
+	}
+
+	cancel()
+	_ = waitRun(t, done)
+	if ag.pipeSnapshot() != nil {
+		t.Fatal("pipe should be cleared after runSession exits")
+	}
+}
+
+// TestRenewDeferredWhileActionInFlight 验证缺陷 B：在途动作执行期间即使证书超过 70% 寿命
+// 并经过至少一个心跳 tick，renewLoop 也会暂缓续期与 invalidate，不打断当前动作及其回执；
+// 动作完成后随后的 tick 正常完成 Renew 并重连。
+func TestRenewDeferredWhileActionInFlight(t *testing.T) {
+	actionStarted := make(chan struct{})
+	releaseAction := make(chan struct{})
+
+	env := newTestEnv(t, map[contract.Action]ActionFunc{
+		contract.ActionPrep: func(ctx context.Context, _ any) (any, error) {
+			close(actionStarted)
+			select {
+			case <-releaseAction:
+				return contract.PrepResult{Applied: []string{"runtime"}}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	})
+	env.trustHubCA(t)
+	oldCert := env.writeEnrolledCert(t, 0.50)
+
+	opts := env.defaults()
+	opts.Config.Heartbeat = rolecfg.Duration(time.Second)
+
+	var nowUnix atomic.Int64
+	nowUnix.Store(time.Now().Unix())
+	opts.Now = func() time.Time { return time.Unix(nowUnix.Load(), 0) }
+
+	ag, cancel, done := startAgent(t, opts)
+	defer func() { cancel(); _ = waitRun(t, done) }()
+	env.hub.waitStream(t)
+
+	env.hub.sendActionFrame(t, "prep-in-flight", contract.ActionPrep, contract.PrepArgs{})
+	waitSignal(t, actionStarted, "prep action started")
+
+	if !ag.dispatcher.Busy() || ag.dispatcher.InFlight() != 1 {
+		t.Fatalf("dispatcher should report busy with 1 in-flight action, got busy=%v inFlight=%d",
+			ag.dispatcher.Busy(), ag.dispatcher.InFlight())
+	}
+
+	_, beatsBefore, _, _, _ := env.hub.counters()
+	// 动作阻塞期间推进时钟，使证书进入 ~80%（>70%）寿命。
+	nowUnix.Store(time.Now().Add(testLeafYear * 30 / 100).Unix())
+
+	// 等待至少 2 个心跳周期，确保 renewLoop 至少触发过 1 轮完整 tick。
+	waitFor(t, 5*time.Second, "at least two heartbeats while action is in flight", func() bool {
+		_, beats, _, _, _ := env.hub.counters()
+		return beats >= beatsBefore+2
+	})
+
+	if hellos, _, _, renews, _ := env.hub.counters(); renews != 0 || hellos != 1 {
+		t.Fatalf("renewal must be deferred while action is in flight: got hellos=%d renews=%d", hellos, renews)
+	}
+
+	// 放行动作：必须在同一条未中断的流上收到成功回执。
+	close(releaseAction)
+	receipt := env.hub.waitReceipt(t, "prep-in-flight")
+	if receipt.GetError() != "" {
+		t.Fatalf("in-flight action should succeed without interruption, got error: %s", receipt.GetError())
+	}
+
+	// 动作完成后，下一轮 tick 应当正常触发 Renew 并重连换新证。
+	waitFor(t, 5*time.Second, "renewLoop to renew after in-flight action completes", func() bool {
+		hellos, _, _, renews, _ := env.hub.counters()
+		return renews >= 1 && hellos >= 2
+	})
+
+	newPEM, err := os.ReadFile(filepath.Join(env.root, "pki", "agent.crt"))
+	if err != nil {
+		t.Fatalf("read renewed certificate: %v", err)
+	}
+	newCert, err := identity.ParseCertPEM(newPEM)
+	if err != nil {
+		t.Fatalf("parse renewed certificate: %v", err)
+	}
+	if !newCert.NotAfter.After(oldCert.NotAfter) {
+		t.Fatalf("renewed certificate NotAfter should be later: old %s, new %s", oldCert.NotAfter, newCert.NotAfter)
 	}
 }

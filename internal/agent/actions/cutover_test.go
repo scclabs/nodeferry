@@ -1076,6 +1076,32 @@ func TestCutoverBackupFailureBeforeRepointConverges(t *testing.T) {
 	cutoverAssertSameTree(t, cutoverTreeSnapshot(t, n), want)
 }
 
+// TestCutoverPurgesKubeletConfBackup 验证 join 改写 server 时留下的 kubelet.conf.bak-*
+// 凭据备份会在 cutover 清除旧身份时一并删除，不残留在 /etc/kubernetes/ 下。
+func TestCutoverPurgesKubeletConfBackup(t *testing.T) {
+	n := cutoverGatedNode(t)
+	backupPath := filepath.Join(cutoverKubeConfDir, "kubelet.conf.bak-1700000000")
+	n.write(backupPath, "apiVersion: v1\nkind: Config\nserver: https://192.0.2.99:6443\n")
+
+	env, _ := n.cutoverNodeEnv()
+	deps := Deps{Node: env, Host: "192.0.2.31", ToolsDir: cutoverTestToolsDir}
+	join := cutoverJoinSpec()
+
+	res, err := Cutover(context.Background(), deps, cutoverArgs(&join))
+	if err != nil {
+		t.Fatalf("cutover should not fail: %v", err)
+	}
+	if !res.OldIdentityRemoved || !res.ProxyRepointed {
+		t.Fatalf("cutover should report old identity removed + proxy repointed, got: %+v", res)
+	}
+	if env.FileExists(backupPath) {
+		t.Fatalf("%s should be deleted when cutover purges old identity", backupPath)
+	}
+	if !env.FileExists(cutoverKubeletEnvPath) || !env.FileExists(cutoverKubeletConfigPath) {
+		t.Fatal("cutover must still keep kubelet.env and kubelet-config.yaml")
+	}
+}
+
 func containsPrefix(items []string, prefix string) bool {
 	for _, s := range items {
 		if strings.HasPrefix(s, prefix) {

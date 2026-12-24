@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
@@ -39,6 +41,39 @@ type Dispatcher struct {
 	// 被调用一次，**成功与失败都调**。它是 agent 侧"改了就重新声明"的落点
 	//（见 Agent.declareIdentity）；为空表示不做这件事（测试与只读用法）。
 	onIdentityChange func(ctx context.Context)
+	// inFlight 记录当前在途动作数：续期循环靠它判断当前是否有动作正在执行，
+	// 避免动作跑在半路时主动 invalidate 掐断当前会话。
+	inFlight atomic.Int32
+	// mu 保护 actionBaseCtx（进程级上下文）。设置后已受理的动作在单次会话断连时不随
+	// streamCtx 被取消，继续跑到收尾落盘并在重连后补报（契约 §3.5）；未设置时回退到 streamCtx。
+	mu            sync.RWMutex
+	actionBaseCtx context.Context
+}
+
+// InFlight 返回当前正在执行的动作数量。
+func (d *Dispatcher) InFlight() int32 { return d.inFlight.Load() }
+
+// Busy 报告当前是否有在途动作。
+func (d *Dispatcher) Busy() bool { return d.inFlight.Load() > 0 }
+
+// setActionBaseContext 设置动作执行的进程级上下文（由 Agent.Run 注入）。
+// 传 nil 可清除，使 RunAction 回退到调用方传入的 streamCtx。
+func (d *Dispatcher) setActionBaseContext(ctx context.Context) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.actionBaseCtx = ctx
+}
+
+// actionContext 返回本次动作执行与落盘使用的上下文：优先使用进程级 actionBaseCtx，
+// 未设置时回退到 streamCtx（保持独立单测直接调用 RunAction 的既有行为）。
+func (d *Dispatcher) actionContext(streamCtx context.Context) context.Context {
+	d.mu.RLock()
+	base := d.actionBaseCtx
+	d.mu.RUnlock()
+	if base != nil {
+		return base
+	}
+	return streamCtx
 }
 
 // NewDispatcher 构造分发器。handlers 里出现白名单之外的动作会当场报错：
@@ -65,7 +100,10 @@ func NewDispatcher(j Journal, handlers map[contract.Action]ActionFunc) (*Dispatc
 // 顺序严格照契约 §3.3："结果先落盘、后回执"。回执由 contract.ServeActionChannel 在
 // RunAction 返回之后发出，因此这里的"落盘"必须发生在返回之前——这正是把 Journal 抽出来的原因：
 // 想知道有没有写反，只需要看 RunAction 里 Write 与 return 的先后。
-func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]byte, error) {
+func (d *Dispatcher) RunAction(streamCtx context.Context, req contract.Envelope) ([]byte, error) {
+	d.inFlight.Add(1)
+	defer d.inFlight.Add(-1)
+
 	fn, ok := d.handlers[req.Action]
 	if !ok {
 		// 没有实现的动作：回明确的错误，**不断流**。
@@ -74,21 +112,25 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 		return nil, fmt.Errorf("this machine does not implement action %s: refusing to run it (registered actions: %s). "+
 			"this is not a failure flow; later actions still run normally", req.Action, d.registered())
 	}
+
+	execCtx := d.actionContext(streamCtx)
+
 	// 身份可能刚被改写：交给会话外的那一层重新声明一次（见 Agent.declareIdentity）。
 	//
 	// 为什么用 defer 放在这一个位置：RunAction 的返回路径有很多条（幂等回放、参数解不开、
 	// 落盘失败、成功、失败、unknown），而"会改身份的动作"每一条都值得重新声明一次——它们的共同点是
 	// "这次下发可能已经动过手"。defer 在返回**之前**执行，因此动作结果先落盘（先落盘、后回执不变），
 	// 声明也随它一起落在回执之前：人看到批次报成功时，视图里的归属已经是对的。
+	// 若当前会话流已断开（streamCtx.Err() != nil），跳过旧会话上的声明——重连后的 Hello 会立即上报最新身份。
 	// 判据只此一处（contract.IdentityChanging）：漏一个动作的后果正是"搬完的机器还属于旧集群"。
 	defer func() {
-		if req.Action.IdentityChanging() && d.onIdentityChange != nil {
-			d.onIdentityChange(ctx)
+		if req.Action.IdentityChanging() && d.onIdentityChange != nil && streamCtx.Err() == nil {
+			d.onIdentityChange(execCtx)
 		}
 	}()
 
 	// 幂等：重复下发的 actionId 只回上次结果（契约 §3.3 Z7x 行）。
-	if stated, found, err := d.journal.Lookup(ctx, req.ActionID); err != nil {
+	if stated, found, err := d.journal.Lookup(execCtx, req.ActionID); err != nil {
 		return nil, fmt.Errorf("look up local progress failed (actionId %s): %w", req.ActionID, err)
 	} else if found && stated.State.Terminal() {
 		switch stated.State {
@@ -113,26 +155,26 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 	}
 
 	// 动手之前先把"已受理"落盘：哪怕执行到一半进程被杀，重启后也知道这件事发生过。
-	if err := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now())); err != nil {
+	if err := d.record(execCtx, contract.NewActionState(req.ActionID, req.Action, d.now())); err != nil {
 		return nil, err
 	}
-	if err := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now()).Running(d.now())); err != nil {
+	if err := d.record(execCtx, contract.NewActionState(req.ActionID, req.Action, d.now()).Running(d.now())); err != nil {
 		return nil, err
 	}
 
-	result, runErr := fn(ctx, args)
+	result, runErr := fn(execCtx, args)
 	if runErr != nil {
 		// 失败也要落盘：hub 需要的是"这台机器的真实记录"，而不是一句"我不知道"。
 		state := contract.NewActionState(req.ActionID, req.Action, d.now())
-		if ctxErr := ctx.Err(); errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctxErr != nil {
-			// 上下文被取消（进程要停、连接断了）：动作可能已经动过手，
+		if ctxErr := execCtx.Err(); errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) || ctxErr != nil {
+			// 上下文被取消（进程要停）：动作可能已经动过手，
 			// 结果既不能算成功也不能算失败——按契约 §3.5 记 unknown，由 hub 对账。
-			if err := d.record(ctx, state.Unknown(runErr.Error(), d.now())); err != nil {
+			if err := d.record(execCtx, state.Unknown(runErr.Error(), d.now())); err != nil {
 				return nil, err
 			}
 			return nil, fmt.Errorf("action %s was interrupted, result unknown (recorded as unknown): %w", req.Action, runErr)
 		}
-		if err := d.record(ctx, state.Failed(runErr.Error(), d.now())); err != nil {
+		if err := d.record(execCtx, state.Failed(runErr.Error(), d.now())); err != nil {
 			return nil, err
 		}
 		return nil, runErr
@@ -142,7 +184,7 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 	if err != nil {
 		// 结果编不出来 = 动作其实成功了，但我们没法把它讲给 hub 听。
 		// 记 failed 而不是假装成功：hub 拿到 failed 会去对账，拿到"成功但没有 payload"只会更乱。
-		if rerr := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now()).Failed(err.Error(), d.now())); rerr != nil {
+		if rerr := d.record(execCtx, contract.NewActionState(req.ActionID, req.Action, d.now()).Failed(err.Error(), d.now())); rerr != nil {
 			return nil, rerr
 		}
 		return nil, err
@@ -152,7 +194,7 @@ func (d *Dispatcher) RunAction(ctx context.Context, req contract.Envelope) ([]by
 		// 但 nil 与"空字节切片"在服务端看起来一样；这里统一成非 nil，避免下游把它当成"没结果"。
 		payload = []byte{}
 	}
-	if err := d.record(ctx, contract.NewActionState(req.ActionID, req.Action, d.now()).Succeeded(payload, d.now())); err != nil {
+	if err := d.record(execCtx, contract.NewActionState(req.ActionID, req.Action, d.now()).Succeeded(payload, d.now())); err != nil {
 		// 结果没能落盘就**不能**回成功（契约 §3.3 UEn 行"落盘失败不能回执成功"）。
 		return nil, err
 	}

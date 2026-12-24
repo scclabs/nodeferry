@@ -1374,3 +1374,26 @@ func TestServerTLSConfigKeepsItsSettings(t *testing.T) {
 		t.Fatal("the server certificate must come from GetCertificate (hot reload), not a static Certificates list")
 	}
 }
+
+func TestStatusMissingBatchNotFoundMessage(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.srv.Status(context.Background(), &wire.StatusRequest{BatchId: "b-missing"})
+	if err == nil {
+		t.Fatal("Status for unknown batchId must return an error")
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		t.Fatalf("expected gRPC status error, got %v", err)
+	}
+	if st.Code() != codes.NotFound {
+		t.Fatalf("status code = %v, want %v", st.Code(), codes.NotFound)
+	}
+	msg := st.Message()
+	const tail = "ask the nodes themselves for node-side facts (the agent's local progress)"
+	if !strings.Contains(msg, "no batch b-missing in hub memory") {
+		t.Fatalf("message missing batch identifier: %q", msg)
+	}
+	if got := strings.Count(msg, tail); got != 1 {
+		t.Fatalf("expected tail sentence exactly once, got %d in %q", got, msg)
+	}
+}

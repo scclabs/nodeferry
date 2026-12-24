@@ -27,6 +27,45 @@ func TestDedupSameVerdictFiresOnce(t *testing.T) {
 	}
 }
 
+// 安静周期（如 converged / act）通过 Observe 记录状态翻转，后续再次进入同一告警 verdict 时必须再告。
+func TestDedupObserveResetsAfterQuietVerdict(t *testing.T) {
+	d := &Dedup{}
+	if !d.ShouldFire(VerdictGuardFailed) {
+		t.Fatal("first guard_failed must fire")
+	}
+	for i := 0; i < 3; i++ {
+		if d.ShouldFire(VerdictGuardFailed) {
+			t.Fatalf("repeat guard_failed #%d must be suppressed", i)
+		}
+	}
+	// 恢复 converged 后再次 guard_failed：新一次故障必须告出。
+	d.Observe(VerdictConverged)
+	if !d.ShouldFire(VerdictGuardFailed) {
+		t.Fatal("guard_failed after Observe(converged) must fire")
+	}
+	if d.ShouldFire(VerdictGuardFailed) {
+		t.Fatal("consecutive guard_failed after re-alert must be suppressed")
+	}
+
+	// moved 经 converged 后再次 moved 必须告出。
+	if !d.ShouldFire(VerdictMoved) {
+		t.Fatal("first moved must fire")
+	}
+	d.Observe(VerdictConverged)
+	if !d.ShouldFire(VerdictMoved) {
+		t.Fatal("second moved after Observe(converged) must fire")
+	}
+
+	// move_failed 经安静 act（同边界已 fired）后再次 move_failed 必须告出。
+	if !d.ShouldFire(VerdictMoveFailed) {
+		t.Fatal("first move_failed must fire")
+	}
+	d.Observe(VerdictAct)
+	if !d.ShouldFire(VerdictMoveFailed) {
+		t.Fatal("second move_failed after Observe(act) must fire")
+	}
+}
+
 // 无事可告的结论不产生事件。
 func TestNotifyFilterQuietVerdicts(t *testing.T) {
 	at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)

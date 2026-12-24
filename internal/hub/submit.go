@@ -703,8 +703,7 @@ func (s *Server) Status(ctx context.Context, req *wire.StatusRequest) (*wire.Sta
 		resp.Batches = append(resp.Batches, b.snapshot())
 	}
 	if want != "" && len(resp.Batches) == 0 {
-		return nil, status.Errorf(codes.NotFound, "no batch %s in hub memory: batch runtime state is not persisted (nodes are the single source of truth), so it is gone after a hub restart — this is by design, not an error; ask the nodes themselves for node-side facts (the agent's local progress)"+
-			"ask the nodes themselves for node-side facts (the agent's local progress)", want)
+		return nil, status.Errorf(codes.NotFound, "no batch %s in hub memory: batch runtime state is not persisted (nodes are the single source of truth), so it is gone after a hub restart — this is by design, not an error; ask the nodes themselves for node-side facts (the agent's local progress)", want)
 	}
 	return resp, nil
 }

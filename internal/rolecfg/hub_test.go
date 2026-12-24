@@ -379,3 +379,37 @@ func TestHubEnrollKeepsExistingName(t *testing.T) {
 		t.Errorf("with an empty name the target name should be filled in and a change reported: changed=%v name=%q", changed, fresh.Identity.Enrolled[0].Name)
 	}
 }
+
+func TestHubMetricsListenValidation(t *testing.T) {
+	base, err := rolecfg.DefaultHub()
+	if err != nil {
+		t.Fatalf("DefaultHub: %v", err)
+	}
+	base.Listen.Address = "192.0.2.10"
+
+	cases := []struct {
+		name    string
+		addr    string
+		wantErr bool
+	}{
+		{name: "empty disabled", addr: "", wantErr: false},
+		{name: "loopback valid", addr: "127.0.0.1:27444", wantErr: false},
+		{name: "ipv6 loopback valid", addr: "[::1]:27444", wantErr: false},
+		{name: "hostname rejected", addr: "localhost:27444", wantErr: true},
+		{name: "privileged port rejected", addr: "127.0.0.1:80", wantErr: true},
+		{name: "missing port rejected", addr: "127.0.0.1", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			cfg.MetricsListen = tc.addr
+			err := cfg.Validate()
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for metricsListen=%q", tc.addr)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for metricsListen=%q: %v", tc.addr, err)
+			}
+		})
+	}
+}

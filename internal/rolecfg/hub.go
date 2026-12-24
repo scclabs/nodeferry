@@ -87,6 +87,9 @@ type Hub struct {
 	// Move 是本机客户端（move / status / hub dispatch）的设置：它们与 hub 同机，
 	// 读的就是这一份配置，所以不再有第二份文件去装这些键。
 	Move MoveClient `yaml:"move"`
+	// MetricsListen 是可选的只读 Prometheus /metrics HTTP 监听地址（如 "127.0.0.1:27444"）；
+	// 留空表示关闭（默认）。
+	MetricsListen string `yaml:"metricsListen,omitempty"`
 	// Schedule 是时间窗调度（定时收敛 GPU 节点归属）的配置。默认关闭；见 Schedule。
 	Schedule Schedule `yaml:"schedule"`
 }
@@ -483,6 +486,9 @@ func (h Hub) Validate() error {
 	if err := h.Move.validate(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := validateMetricsListen(h.MetricsListen); err != nil {
+		errs = append(errs, err)
+	}
 	if err := h.Schedule.validate(h); err != nil {
 		errs = append(errs, err)
 	}
@@ -581,4 +587,26 @@ func (h *Hub) expandPaths() {
 	h.KubeconfigDir = Expand(h.KubeconfigDir)
 	h.Socket = Expand(h.Socket)
 	h.Schedule.expandPaths()
+}
+
+// validateMetricsListen 校验可选的 Prometheus /metrics 监听地址。
+// 留空表示关闭；非空必须是 host:port，host 为合法 IP 字面量（推荐 127.0.0.1），port 必须是非特权端口。
+func validateMetricsListen(addr string) error {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return nil
+	}
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("metricsListen %q must be host:port (e.g. 127.0.0.1:27444): %w", addr, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("metricsListen %q: host %q must be an IP literal (e.g. 127.0.0.1)", addr, host)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1024 || port > 65535 {
+		return fmt.Errorf("metricsListen %q: port must be between 1024 and 65535", addr)
+	}
+	return nil
 }

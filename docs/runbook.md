@@ -541,6 +541,17 @@ hub 不持久化批次运行态，但持有集群身份注册表、CA 私钥与�
 
 > **安全前提**：`prep` 现取目标集群控制面的运行时配置时，会在目标集群 `default` 命名空间创建一个挂载 `hostPath: /`（只读）的临时 Pod。若集群启用了 PodSecurity Admission（`baseline` / `restricted`），需确保 `default` 命名空间放行该操作，或提前评估准入策略。
 
+### 6.8 监控指标（Prometheus `/metrics`）
+
+在 `nodeferry.yaml` 中设置 `metricsListen`（推荐仅绑定回环地址，例如 `127.0.0.1:27444`；默认留空关闭）并重启 hub，即可暴露只读 Prometheus 文本格式端点 `GET /metrics`（零外部依赖）：
+
+- `nodeferry_hub_uptime_seconds`：hub 进程运行时长
+- `nodeferry_nodes_total{state="online|offline"}`：在线/离线节点数
+- `nodeferry_nodes_membership{cluster,membership}`：各集群与归属态分布
+- `nodeferry_batch_running`、`nodeferry_batches_total{state}`：运行中标志与内存保留批次计数
+- `nodeferry_cert_expiry_remaining_seconds{role="ca|server"}`：CA 与服务端证书剩余有效期（秒）
+- `nodeferry_schedule_calendar_remaining_days`：启用定时调度时，日历剩余覆盖天数
+
 ---
 
 ## 附录

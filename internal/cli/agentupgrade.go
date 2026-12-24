@@ -211,7 +211,7 @@ func newAgentUpgradeReport(res *lifecycle.UpgradeResult, err error, started time
 		return lifecycleReport(ReportKindAgentUpgrade, ActionUpgrade, err, started, nil, 0)
 	}
 	return lifecycleReport(ReportKindAgentUpgrade, ActionUpgrade, err, started,
-		func(i int) (host, machineID, result, reason, backup string, steps []lifecycle.Step, when time.Time) {
+		func(i int) (host, machineID, result string, changed bool, reason, backup string, steps []lifecycle.Step, when time.Time) {
 			n := &res.Nodes[i]
 			result, reason = lifecycle.StepDone, ""
 			if n.Err != nil {
@@ -223,7 +223,7 @@ func newAgentUpgradeReport(res *lifecycle.UpgradeResult, err error, started time
 			} else if !n.Changed {
 				result, reason = lifecycle.StepDone, "already latest (unchanged)"
 			}
-			return n.Host, n.MachineID, result, reason, n.Backup, n.Steps, n.Finished
+			return n.Host, n.MachineID, result, n.Changed, reason, n.Backup, n.Steps, n.Finished
 		}, len(res.Nodes))
 }
 
@@ -421,7 +421,7 @@ func newAgentUninstallReport(res *lifecycle.UninstallResult, err error, started 
 		return lifecycleReport(ReportKindAgentUninstall, ActionUninstall, err, started, nil, 0)
 	}
 	return lifecycleReport(ReportKindAgentUninstall, ActionUninstall, err, started,
-		func(i int) (host, machineID, result, why, backup string, steps []lifecycle.Step, when time.Time) {
+		func(i int) (host, machineID, result string, changed bool, why, backup string, steps []lifecycle.Step, when time.Time) {
 			n := &res.Nodes[i]
 			result, why = lifecycle.StepDone, reason
 			if n.Err != nil {
@@ -433,7 +433,7 @@ func newAgentUninstallReport(res *lifecycle.UninstallResult, err error, started 
 			} else if !n.Changed && why == "" {
 				why = "no nodeferry traces were present (nothing to uninstall)"
 			}
-			return n.Host, n.MachineID, result, why, "", n.Steps, n.Finished
+			return n.Host, n.MachineID, result, n.Changed, why, "", n.Steps, n.Finished
 		}, len(res.Nodes))
 }
 
@@ -443,7 +443,7 @@ func newAgentUninstallReport(res *lifecycle.UninstallResult, err error, started 
 // lifecycleReport 把"逐台结果 + 汇总"装成报告：upgrade 与 uninstall 的差异只在取哪几个字段，
 // 骨架（schema/kind/时间/操作者/失败兜底）必须逐字一致，否则消费方要为每条命令各写一遍解析。
 func lifecycleReport(kind, action string, err error, started time.Time,
-	node func(int) (string, string, string, string, string, []lifecycle.Step, time.Time), count int) *Report {
+	node func(int) (string, string, string, bool, string, string, []lifecycle.Step, time.Time), count int) *Report {
 	rep := &Report{
 		Schema:      ReportSchema,
 		Kind:        kind,
@@ -459,12 +459,13 @@ func lifecycleReport(kind, action string, err error, started time.Time,
 		return rep
 	}
 	for i := 0; i < count; i++ {
-		host, machineID, result, reason, backup, steps, when := node(i)
+		host, machineID, result, changed, reason, backup, steps, when := node(i)
 		op := ReportOperation{
 			Target:     host,
 			MachineID:  machineID,
 			Action:     action,
 			Result:     result,
+			Changed:    changed,
 			Reason:     reason,
 			Backup:     backup,
 			StartedAt:  started.Format(time.RFC3339),

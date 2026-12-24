@@ -98,11 +98,14 @@ func TestUpgradeReportKeepsRollbackPoint(t *testing.T) {
 	if rep.Operations[0].Backup != backup {
 		t.Errorf("the rollback point must be in the report (it is the only lead for a manual rollback): %+v", rep.Operations[0])
 	}
-	if rep.Operations[1].Result != lifecycle.StepSkipped {
-		t.Errorf("unreachable machines are recorded as skipped: %+v", rep.Operations[1])
+	if !rep.Operations[0].Changed {
+		t.Errorf("a replaced node must record changed=true in report: %+v", rep.Operations[0])
 	}
-	if rep.Operations[2].Result != lifecycle.StepDone || rep.Operations[2].Reason == "" {
-		t.Errorf("\"already latest\" must also be stated in the report: %+v", rep.Operations[2])
+	if rep.Operations[1].Result != lifecycle.StepSkipped || rep.Operations[1].Changed {
+		t.Errorf("unreachable machines are recorded as skipped with changed=false: %+v", rep.Operations[1])
+	}
+	if rep.Operations[2].Result != lifecycle.StepDone || rep.Operations[2].Reason == "" || rep.Operations[2].Changed {
+		t.Errorf("\"already latest\" must also be stated in the report with changed=false: %+v", rep.Operations[2])
 	}
 	if len(rep.Operations[0].Steps) != 1 || rep.Operations[0].Steps[0].Name != "replace binary" {
 		t.Errorf("steps must be carried into the report: %+v", rep.Operations[0].Steps)
@@ -125,8 +128,11 @@ func TestUninstallReportRecordsRegistryDecision(t *testing.T) {
 	if rep.Kind != ReportKindAgentUninstall || rep.Operations[0].Action != ActionUninstall {
 		t.Fatalf("report header is wrong: kind=%q action=%q", rep.Kind, rep.Operations[0].Action)
 	}
-	if !strings.Contains(rep.Operations[1].Reason, "nothing to uninstall") {
-		t.Errorf("an already-clean machine must be stated truthfully: %+v", rep.Operations[1])
+	if !rep.Operations[0].Changed {
+		t.Errorf("an uninstalled node must record changed=true in report: %+v", rep.Operations[0])
+	}
+	if !strings.Contains(rep.Operations[1].Reason, "nothing to uninstall") || rep.Operations[1].Changed {
+		t.Errorf("an already-clean machine must be stated truthfully with changed=false: %+v", rep.Operations[1])
 	}
 	keep := newAgentUninstallReport(res, nil, started, true)
 	if !strings.Contains(keep.Operations[0].Reason, "--keep-registry") {

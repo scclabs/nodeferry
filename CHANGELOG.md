@@ -24,6 +24,10 @@
 
 - **`agent upgrade` 与 `agent uninstall` 的 `--report` 现在如实记录 `operations[].changed`**：修复共用报告构造器 `lifecycleReport` 遗漏 `Changed` 字段、导致实际替换或卸载节点后 JSON 报告中 `changed` 始终为 `false` 的问题。
 
+### Security
+
+- **升级 Go 工具链与依赖清零全部 15 个可达漏洞，并在 CI 接入 `govulncheck` 门禁**：升级 Go 至 `1.27.5`、`google.golang.org/grpc` 至 `v1.83.2`、`golang.org/x/net` 至 `v0.64.0`、`golang.org/x/text` 至 `v0.44.0`、`golang.org/x/sys` 至 `v0.50.0`（未引入新依赖），清零 `govulncheck ./...` 检出的全部可达漏洞；新增 `make vuln` 与 CI 独立 `govulncheck` 作业，对新出现的可达漏洞失败关闭。
+
 ## [0.10.0] - 2026-12-24
 
 ### Added

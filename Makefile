@@ -4,6 +4,7 @@
 #   make build          本机构建到 bin/nodeferry
 #   make build-linux    交叉编译 linux/amd64 与 arm64（部署到控制面）
 #   make ci             格式检查 + vet + 单测(-race) + 文档一致性 + 构建（CI 与本地同一套）
+#   make vuln           运行 govulncheck 扫描可达漏洞（需联网查询 Go 漏洞库，CI 独立门禁）
 #   make docs-check     一致性：链接可达 / 表格列数 / 报告字段冻进契约 / 页头徽章 / 三份脚本的台账列相同
 #   make proto          由 proto/ 生成 internal/wire 下的 Go 代码（只有改线格式时才需要；生成物入库）
 #   make badges         按 VERSION 与 go.mod 重写 README 页头的静态徽章
@@ -194,6 +195,10 @@ hooks: ## enable the repo commit-msg hook (.githooks/); make ci runs this automa
 .PHONY: ci
 ci: hooks verify-version fmt-check vet test-race docs-check build ## run CI locally
 	@echo "CI passed: $(VERSION) ($(COMMIT))"
+
+.PHONY: vuln
+vuln: verify-toolchain ## scan reachable vulnerabilities via govulncheck (requires network)
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 .PHONY: install
 install: build ## install to /root/.nodeferry/bin (project convention: everything lives under that directory)

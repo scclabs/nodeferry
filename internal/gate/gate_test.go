@@ -241,3 +241,111 @@ func TestBareOSNodeIsRejectedWithFullList(t *testing.T) {
 	}
 	t.Logf("bare-metal precheck reported %d items:\n  - %s", len(problems), strings.Join(problems, "\n  - "))
 }
+
+// TestPrePrepFailsExemptsPrepFixableItems 验证 5 类 prep 可自动收敛的配置项：
+// 全量 Fails 必须报错，PrePrepFails 必须放行。
+func TestPrePrepFailsExemptsPrepFixableItems(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*nodefacts.Facts)
+		wantSub string
+	}{
+		{"swap enabled", func(f *nodefacts.Facts) { f.Env.SwapOn = 2 }, "swap"},
+		{"hostname unresolvable with non-empty hostname", func(f *nodefacts.Facts) { f.Env.HostResolvable = false }, "cannot be resolved"},
+		{"sysctl mismatch", func(f *nodefacts.Facts) { f.Env.Sysctl["vm.overcommit_memory"] = "0" }, "kernel parameters do not match"},
+		{"sysctl missing", func(f *nodefacts.Facts) { delete(f.Env.Sysctl, "net.ipv4.ip_forward") }, "net.ipv4.ip_forward"},
+		{"containerd missing SystemdCgroup", func(f *nodefacts.Facts) { f.Env.ContainerdSystemdCgroup = false }, "SystemdCgroup"},
+		{"registry mirror not ready", func(f *nodefacts.Facts) { f.Env.RegistryMirror = false }, "hosts.toml"},
+		{"missing /etc/cni/net.d", func(f *nodefacts.Facts) { f.Env.CNIConfDir = false }, "/etc/cni/net.d"},
+		{
+			name: "all 5 prep-fixable items broken together",
+			mutate: func(f *nodefacts.Facts) {
+				f.Env.SwapOn = 1
+				f.Env.HostResolvable = false
+				f.Env.Sysctl["kernel.panic"] = "0"
+				f.Env.ContainerdSystemdCgroup = false
+				f.Env.RegistryMirror = false
+				f.Env.CNIConfDir = false
+			},
+			wantSub: "swap",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := healthyEnv()
+			tc.mutate(&f)
+
+			full := Fails(f, "192.0.2.21", "v1.36.4")
+			if len(full) == 0 || !containsSub(full, tc.wantSub) {
+				t.Fatalf("full Fails should report %q, got: %#v", tc.wantSub, full)
+			}
+			if pre := PrePrepFails(f, "192.0.2.21", "v1.36.4"); len(pre) != 0 {
+				t.Fatalf("PrePrepFails should exempt prep-fixable issue, got: %#v", pre)
+			}
+		})
+	}
+}
+
+// TestPrePrepFailsBlocksHardPrerequisites 验证 prep 无法修复的硬前提在 PrePrepFails 中仍一律拦截。
+func TestPrePrepFailsBlocksHardPrerequisites(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*nodefacts.Facts)
+		wantSub string
+	}{
+		{"swap unreadable (no swapon)", func(f *nodefacts.Facts) { f.Env.SwapOn = -1 }, "cannot read swap state"},
+		{"unresolvable with empty hostname", func(f *nodefacts.Facts) { f.Hostname = ""; f.Env.HostResolvable = false }, "cannot be resolved"},
+		{"unresolvable with whitespace hostname", func(f *nodefacts.Facts) { f.Hostname = "   "; f.Env.HostResolvable = false }, "cannot be resolved"},
+		{"cgroup v1", func(f *nodefacts.Facts) { f.Env.CgroupVersion = "tmpfs" }, "cgroup"},
+		{"kernel too old", func(f *nodefacts.Facts) { f.Env.KernelRelease = "5.4.0-150-generic" }, "5.13"},
+		{"kernel unreadable", func(f *nodefacts.Facts) { f.Env.KernelRelease = "" }, "cannot read kernel version"},
+		{"unsupported kubelet version", func(f *nodefacts.Facts) { f.KubeletVersion = "v1.30.0" }, "not within the supported k8s range"},
+		{"kubelet newer than target apiserver", func(f *nodefacts.Facts) { f.KubeletVersion = "v1.36.4" }, "newer than target apiserver"},
+		{"no nft", func(f *nodefacts.Facts) { f.Env.NftOK = false }, "nft"},
+		{"root disk low", func(f *nodefacts.Facts) { f.DiskFreeMB = 2047 }, "below the required 2048 MB"},
+		{"root disk unreadable", func(f *nodefacts.Facts) { f.DiskFreeMB = -1 }, "cannot read free space"},
+		{"identities not empty", func(f *nodefacts.Facts) { f.IdentityStores = []string{"old-cluster"} }, "/etc/kubernetes-identities is not empty"},
+		{"containerd not active", func(f *nodefacts.Facts) { f.Env.ContainerdActive = false }, "containerd on the node is not active"},
+		{"runc not executable", func(f *nodefacts.Facts) { f.Env.RuncOK = false }, "runc"},
+		{"missing CNI plugin", func(f *nodefacts.Facts) { f.Env.CNIBins = []string{"loopback"} }, "missing CNI plugin"},
+		{"missing nginx-proxy manifest", func(f *nodefacts.Facts) { f.Env.ProxyManifest = false }, "nginx-proxy.yml"},
+		{"upstream empty", func(f *nodefacts.Facts) { f.ProxyUpstreams = nil }, "upstream is empty"},
+		{"proxy image unreadable", func(f *nodefacts.Facts) { f.Env.ProxyImage = "" }, "cannot read image"},
+		{"missing kubelet config", func(f *nodefacts.Facts) { f.Env.KubeletConfig = false }, kubeletConfigPath},
+		{"kubelet cgroupDriver not systemd", func(f *nodefacts.Facts) { f.Env.KubeletCgroupDriver = "cgroupfs" }, "cgroupDriver"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := healthyEnv()
+			tc.mutate(&f)
+			targetVer := "v1.36.4"
+			if tc.name == "kubelet newer than target apiserver" {
+				targetVer = "v1.35.0"
+			}
+			problems := PrePrepFails(f, "192.0.2.21", targetVer)
+			if len(problems) == 0 {
+				t.Fatalf("PrePrepFails should have blocked hard prerequisite, got no failure")
+			}
+			if !containsSub(problems, tc.wantSub) {
+				t.Fatalf("PrePrepFails should contain %q, got: %#v", tc.wantSub, problems)
+			}
+		})
+	}
+}
+
+// TestPrePrepFailsMatchesPrePrepCheck 锁住 PrePrepFails 与 PrePrepCheck 同源一致。
+func TestPrePrepFailsMatchesPrePrepCheck(t *testing.T) {
+	f := healthyEnv()
+	f.Env.SwapOn = 1
+	f.Env.ContainerdActive = false
+	f.Env.CNIBins = []string{"loopback"}
+
+	var viaCheck []string
+	PrePrepCheck(f, "192.0.2.21", "v1.36.4", func(string, ...any) {}, func(format string, args ...any) {
+		viaCheck = append(viaCheck, fmt.Sprintf(format, args...))
+	})
+	viaFails := PrePrepFails(f, "192.0.2.21", "v1.36.4")
+	if strings.Join(viaFails, "\n") != strings.Join(viaCheck, "\n") {
+		t.Fatalf("PrePrepFails and PrePrepCheck disagree:\nPrePrepFails=%v\nPrePrepCheck=%v", viaFails, viaCheck)
+	}
+}

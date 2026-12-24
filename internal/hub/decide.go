@@ -54,6 +54,12 @@ type decision struct {
 	Workloads []string
 	// Warnings 是风险告知（GPU 等）：不阻断，但必须进报告。
 	Warnings []string
+	// NeedPostPrepGate 标记本次决策拍因节点将执行 prep 而放行了可由 prep 修复的门禁项：
+	// prep 执行成功后、进入不可逆窗口之前，必须重新采集新鲜 facts 并过全量门禁复核。
+	NeedPostPrepGate bool
+	// SrcAPIHost / TargetVersion 是决策拍记录的门禁输入，供 prep 后全量门禁复核复用。
+	SrcAPIHost    string
+	TargetVersion string
 }
 
 // dropped 报告某个动作是否被决策裁掉，并给出原因。
@@ -98,6 +104,26 @@ func needsDecision(actions []contract.Action) bool {
 // 抽成函数值是为了能测**这一层**的判断："有问题就别往前"与"没问题就继续"是两件事，
 // 而门禁本身那 20 多条判据有自己的测试（internal/gate）。
 type gateFailsFunc func(nodefacts.Facts, string, string) []string
+
+// fullGateFails 运行全量门禁（生产路径 = gate.Fails；测试可覆盖 s.gateFails）。
+func (s *Server) fullGateFails(f nodefacts.Facts, srcAPIHost, targetVersion string) []string {
+	if s.gateFails != nil {
+		return s.gateFails(f, srcAPIHost, targetVersion)
+	}
+	return gate.Fails(f, srcAPIHost, targetVersion)
+}
+
+// prePrepFails 运行含 prep 批次的决策拍硬前提门禁（生产路径 = gate.PrePrepFails）。
+// 若测试只替换了 s.gateFails（如 stubGatePasses），沿用它以保持既有测试兼容。
+func (s *Server) prePrepFails(f nodefacts.Facts, srcAPIHost, targetVersion string) []string {
+	if s.prePrepGateFails != nil {
+		return s.prePrepGateFails(f, srcAPIHost, targetVersion)
+	}
+	if s.gateFails != nil {
+		return s.gateFails(f, srcAPIHost, targetVersion)
+	}
+	return gate.PrePrepFails(f, srcAPIHost, targetVersion)
+}
 
 // targetVersionFunc 是"读目标集群 apiserver 版本"的接缝（生产路径 = cluster.Client.ServerVersion）。
 // 抽成函数值是为了在单测里不依赖真集群 API；版本判据本身在 internal/gate 里有测试。
@@ -152,29 +178,60 @@ func (s *Server) decideNode(ctx context.Context, b *batch, n batchNode, actions 
 			Reason: fmt.Sprintf("facts receipt decoded as %T, not a node fact", res.Value), Recorded: true}
 	}
 
-	// 二、门禁。源集群可能不在注册表里（见 cutoverArgs），那时门禁少一条判据而不是判失败。
+	// 二、先定位与预判本节点是否实际执行 prep，再按结果分流门禁：
+	//   - 本节点实际会跑 prep：决策拍只跑硬前提门禁（PrePrepFails），放行 prep 可自动收敛的
+	//     配置项，并在存在待修项时标记 NeedPostPrepGate，由 prep 完成后复核全量门禁；
+	//   - 本节点不跑 prep（动作序列不含 prep、verify-only 裁掉 prep、或 PathAmbiguous）：
+	//     仍走全量门禁（gate.Fails），与既有判据完全一致。
+	loc := contract.Locate(facts, s.reg, to)
+	drop := dropForDecision(loc, actions)
+	willRunPrep := loc.Path != contract.PathAmbiguous &&
+		slices.Contains(actions, contract.ActionPrep) &&
+		drop[contract.ActionPrep] == ""
+
+	// 源集群可能不在注册表里（见 cutoverArgs），那时门禁少一条判据而不是判失败。
 	from, fromOK := s.registryGet(b.spec.FromCluster)
 	srcAPIHost := ""
 	if fromOK {
 		srcAPIHost = gate.HostOf(from.APIServer)
 	}
-	problems := s.gateFails(facts, srcAPIHost, targetVersion)
-	if len(problems) > 0 {
-		return nil, &nodeStop{Outcome: outcomeFailed, Action: blame,
-			Reason: "gate failed (shape drift; resolve manually and re-run): " + joinProblems(problems)}
+	var gateProblems []string
+	needPostPrepGate := false
+	if willRunPrep {
+		if problems := s.prePrepFails(facts, srcAPIHost, targetVersion); len(problems) > 0 {
+			return nil, &nodeStop{Outcome: outcomeFailed, Action: blame,
+				Reason: "gate failed (shape drift; resolve manually and re-run): " + joinProblems(problems)}
+		}
+		gateProblems = s.fullGateFails(facts, srcAPIHost, targetVersion)
+		needPostPrepGate = len(gateProblems) > 0
+	} else {
+		problems := s.fullGateFails(facts, srcAPIHost, targetVersion)
+		if len(problems) > 0 {
+			return nil, &nodeStop{Outcome: outcomeFailed, Action: blame,
+				Reason: "gate failed (shape drift; resolve manually and re-run): " + joinProblems(problems)}
+		}
 	}
 
 	// 三、GPU 风险告知（不阻断，但必须进报告）。
 	warnings := s.gpuWarnings(ctx, b.spec.ToCluster, facts)
 
-	// 四、定位。
-	loc := contract.Locate(facts, s.reg, to)
-	d := &decision{Node: n, Facts: facts, Locate: loc, GateProblems: problems, RanFacts: true, Warnings: warnings}
+	// 四、定位结论落地。
+	d := &decision{
+		Node:             n,
+		Facts:            facts,
+		Locate:           loc,
+		GateProblems:     gateProblems,
+		RanFacts:         true,
+		Warnings:         warnings,
+		NeedPostPrepGate: needPostPrepGate,
+		SrcAPIHost:       srcAPIHost,
+		TargetVersion:    targetVersion,
+	}
 	if loc.Path == contract.PathAmbiguous {
 		// 判不了就不猜：跳过并留痕（契约 §5 的 PathAmbiguous 就是为这一条存在的）。
 		return d, &nodeStop{Outcome: outcomeSkipped, Action: blame, Reason: loc.Reason}
 	}
-	d.drop = dropForDecision(loc, actions)
+	d.drop = drop
 	// 四、业务负载。只有这一拍会把节点从源集群拿走（cutover 未被裁掉）时才判：
 	// 删除源 Node 对象后，节点上的 Pod 会随之失去节点，而工具不做 drain。
 	if loc.Path == contract.PathSource && slices.Contains(actions, contract.ActionCutover) {
@@ -362,6 +419,7 @@ func (s *Server) auditDecision(b *batch, n batchNode, d *decision, actions []con
 		"effectiveActions", formatActions(d.effectiveActions(actions)),
 		"droppedCutover", dropped,
 		"droppedJoin", droppedJoin,
+		"needPostPrepGate", d.NeedPostPrepGate,
 		"workloads", strings.Join(d.Workloads, ","),
 		"allowWorkloads", b.spec.AllowWorkloads,
 		"reason", d.Locate.Reason,

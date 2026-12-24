@@ -3,6 +3,8 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +12,11 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
+	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/schedule"
 	"github.com/scclabs/nodeferry/internal/version"
@@ -344,6 +350,296 @@ func TestSchedulerSubmitMayNotCarryAllowWorkloads(t *testing.T) {
 	b, _ := f.srv.batches.get(resp.GetBatchId())
 	waitFor(t, func() bool { return !b.isRunning() }, "manual control batch should finish")
 }
+
+// TestStartScheduleHotReloadsCalendarAndNodes 验证 startSchedule 把日历与节点清单文件路径
+// 接入调度循环：运行期间修改磁盘文件无需重启 Hub 即可在下一评估周期自动生效。
+func TestStartScheduleHotReloadsCalendarAndNodes(t *testing.T) {
+	dir := t.TempDir()
+	calPath := filepath.Join(dir, "calendar.tsv")
+	nodesPath := filepath.Join(dir, "nodes.txt")
+	logPath := filepath.Join(dir, "decisions.jsonl")
+
+	if err := os.WriteFile(calPath, []byte("# 覆盖至 2099-12-31\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nodesPath, []byte("gpu-initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := registry.New([]registry.Cluster{
+		{Name: "cluster-a", ControlPlanes: []string{"192.0.2.1"}, CAFingerprint: strings.Repeat("a", 64)},
+		{Name: "cluster-b", ControlPlanes: []string{"192.0.2.2"}, CAFingerprint: strings.Repeat("b", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := rolecfg.DefaultSchedule()
+	sc.Enabled = true
+	sc.Mode = rolecfg.ScheduleModeObserve
+	sc.EvaluateInterval = rolecfg.Duration(20 * time.Millisecond)
+	sc.Calendar = calPath
+	sc.Nodes = nodesPath
+	sc.HoldFile = filepath.Join(dir, "hold")
+	sc.DecisionLog = logPath
+	sc.WorkCluster = "cluster-b"
+	sc.OffCluster = "cluster-a"
+
+	srv := &Server{
+		reg:      reg,
+		sessions: newSessions(time.Now, time.Minute),
+		batches:  newBatches(time.Now),
+		log:      silentLog{},
+		now:      time.Now,
+	}
+	srv.cfg.Schedule = sc
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done, err := srv.startSchedule(ctx)
+	if err != nil {
+		t.Fatalf("startSchedule: %v", err)
+	}
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	lastEntry := func() (schedule.Entry, bool) {
+		data, err := os.ReadFile(logPath)
+		if err != nil {
+			return schedule.Entry{}, false
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if line == "" {
+				continue
+			}
+			var e schedule.Entry
+			if err := json.Unmarshal([]byte(line), &e); err == nil {
+				return e, true
+			}
+		}
+		return schedule.Entry{}, false
+	}
+
+	// 1. 初始评估看到 gpu-initial。
+	waitFor(t, func() bool {
+		e, ok := lastEntry()
+		return ok && len(e.Rows) == 1 && e.Rows[0].Node == "gpu-initial"
+	}, "initial schedule evaluation should load gpu-initial")
+
+	// 2. 运行期更新节点清单文件，下一评估周期无需重启即可切换为 gpu-reloaded。
+	if err := os.WriteFile(nodesPath, []byte("gpu-reloaded\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bump := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(nodesPath, bump, bump)
+
+	waitFor(t, func() bool {
+		e, ok := lastEntry()
+		return ok && len(e.Rows) == 1 && e.Rows[0].Node == "gpu-reloaded"
+	}, "updated nodes file should hot reload into schedule loop")
+
+	// 3. 运行期修改日历文件使其过期，下一评估周期无需重启即进入 guard_failed。
+	if err := os.WriteFile(calPath, []byte("# 覆盖至 2020-01-01\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bump = time.Now().Add(4 * time.Second)
+	_ = os.Chtimes(calPath, bump, bump)
+
+	waitFor(t, func() bool {
+		e, ok := lastEntry()
+		return ok && e.Verdict == schedule.VerdictGuardFailed
+	}, "expired calendar file should hot reload and trigger guard_failed")
+
+	// 4. 修复日历文件后自动恢复离开 guard_failed。
+	if err := os.WriteFile(calPath, []byte("# 覆盖至 2099-12-31\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bump = time.Now().Add(6 * time.Second)
+	_ = os.Chtimes(calPath, bump, bump)
+
+	waitFor(t, func() bool {
+		e, ok := lastEntry()
+		return ok && e.Verdict != schedule.VerdictGuardFailed && len(e.Rows) == 1 && e.Rows[0].Node == "gpu-reloaded"
+	}, "repaired calendar file should hot reload and recover from guard_failed")
+}
+
+// TestScheduleMoveNotifiesOnBackgroundBatchAnomaly 验证定时搬运受理后：
+// 1) 若后台节点因源集群存在业务 Pod 被 skipped，notifyCmd 收到补发的 move_failed 告警；
+// 2) 若后台节点在动作执行期变为 failed，notifyCmd 同样收到补发的 move_failed 告警；
+// 3) 若全部受理节点均收敛（done / succeeded），安静退出，不重复发告警。
+func TestScheduleMoveNotifiesOnBackgroundBatchAnomaly(t *testing.T) {
+	makeNotifyScript := func(t *testing.T) (schedule.Notifier, string) {
+		t.Helper()
+		dir := t.TempDir()
+		outPath := filepath.Join(dir, "events.jsonl")
+		script := filepath.Join(dir, "notify.sh")
+		// 每次调用把事件 JSON 追写一行到 outPath，便于精确反序列化断言。
+		body := "#!/bin/sh\ncat >> " + outPath + "\nprintf '\\n' >> " + outPath + "\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return newCmdNotifier(script, silentLog{}), outPath
+	}
+
+	readEvents := func(path string) []schedule.Event {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		var out []schedule.Event
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var ev schedule.Event
+			if err := json.Unmarshal([]byte(line), &ev); err == nil {
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+
+	t.Run("node skipped due to running workload pod triggers move_failed alert", func(t *testing.T) {
+		f := newFixture(t)
+		agent := newRecordingAgent()
+		agent.facts = nodeFactsSourceMember()
+		f.onlineRealAgentWith(t, nil, agent)
+		stubTokenWriter(f)
+		stubRuntimeFetch(f)
+		stubSourceCluster(f)
+		stubGatePasses(f)
+		// 覆写 sourcePods：模拟源集群节点上仍有正在运行的业务 Pod。
+		web := podNamed("app", "train-job-1", corev1.PodRunning, "ReplicaSet")
+		f.srv.sourcePods = func(string) (podReader, error) {
+			return fakePods{pods: []corev1.Pod{web}}, nil
+		}
+		f.srv.nodePruner = func(string) (nodePruneClient, error) { return &fakePruner{cilium: map[string]bool{}}, nil }
+
+		notifier, outPath := makeNotifyScript(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		m := scheduleMover{
+			s:        f.srv,
+			ctx:      ctx,
+			workName: schedWorkCluster,
+			offName:  schedOffCluster,
+			notifier: notifier,
+		}
+		if err := m.Move([]string{testName}, schedule.TargetWork); err != nil {
+			t.Fatalf("Move should be accepted: %v", err)
+		}
+		batches := f.srv.batches.list()
+		if len(batches) != 1 {
+			t.Fatalf("want 1 batch, got %d", len(batches))
+		}
+		b := batches[0]
+		waitFor(t, func() bool { return !b.isRunning() }, "batch should finish")
+		waitFor(t, func() bool { return len(readEvents(outPath)) > 0 }, "notifyCmd should receive move_failed alert")
+
+		events := readEvents(outPath)
+		if len(events) != 1 {
+			t.Fatalf("want 1 alert event, got %d: %+v", len(events), events)
+		}
+		ev := events[0]
+		if ev.Verdict != string(schedule.VerdictMoveFailed) {
+			t.Fatalf("alert verdict = %q, want %q", ev.Verdict, schedule.VerdictMoveFailed)
+		}
+		for _, want := range []string{b.spec.ID, "skipped", testName, "app/train-job-1"} {
+			if !strings.Contains(ev.Reason, want) {
+				t.Errorf("alert reason %q missing %q", ev.Reason, want)
+			}
+		}
+	})
+
+	t.Run("node action failure triggers move_failed alert", func(t *testing.T) {
+		f := newFixture(t)
+		agent := newRecordingAgent()
+		agent.failOn[contract.ActionCutover] = errors.New("simulated cutover failure")
+		f.onlineRealAgentWith(t, nil, agent)
+		stubTokenWriter(f)
+		stubRuntimeFetch(f)
+		stubSourceCluster(f)
+		stubGatePasses(f)
+		f.srv.nodePruner = func(string) (nodePruneClient, error) { return &fakePruner{cilium: map[string]bool{}}, nil }
+
+		notifier, outPath := makeNotifyScript(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		m := scheduleMover{
+			s:        f.srv,
+			ctx:      ctx,
+			workName: schedWorkCluster,
+			offName:  schedOffCluster,
+			notifier: notifier,
+		}
+		if err := m.Move([]string{testName}, schedule.TargetWork); err != nil {
+			t.Fatalf("Move should be accepted: %v", err)
+		}
+		b := f.srv.batches.list()[0]
+		waitFor(t, func() bool { return !b.isRunning() }, "batch should finish")
+		waitFor(t, func() bool { return len(readEvents(outPath)) > 0 }, "notifyCmd should receive move_failed alert")
+
+		events := readEvents(outPath)
+		if len(events) != 1 {
+			t.Fatalf("want 1 alert event, got %d: %+v", len(events), events)
+		}
+		ev := events[0]
+		if ev.Verdict != string(schedule.VerdictMoveFailed) {
+			t.Fatalf("alert verdict = %q, want %q", ev.Verdict, schedule.VerdictMoveFailed)
+		}
+		for _, want := range []string{b.spec.ID, "failed", testName, "simulated cutover failure"} {
+			if !strings.Contains(ev.Reason, want) {
+				t.Errorf("alert reason %q missing %q", ev.Reason, want)
+			}
+		}
+	})
+
+	t.Run("all nodes converged stays silent", func(t *testing.T) {
+		f := newFixture(t)
+		f.onlineRealAgentWith(t, nil, newRecordingAgent())
+		stubTokenWriter(f)
+		stubRuntimeFetch(f)
+		stubSourceCluster(f)
+		stubGatePasses(f)
+		f.srv.nodePruner = func(string) (nodePruneClient, error) { return &fakePruner{cilium: map[string]bool{}}, nil }
+
+		var mu sync.Mutex
+		var got []schedule.Event
+		rec := funcNotifier(func(e schedule.Event) {
+			mu.Lock()
+			got = append(got, e)
+			mu.Unlock()
+		})
+
+		m := scheduleMover{
+			s:        f.srv,
+			workName: schedWorkCluster,
+			offName:  schedOffCluster,
+			notifier: rec,
+		}
+		if err := m.Move([]string{testName}, schedule.TargetWork); err != nil {
+			t.Fatalf("Move should be accepted: %v", err)
+		}
+		b := f.srv.batches.list()[0]
+		waitFor(t, func() bool { return !b.isRunning() }, "batch should finish")
+		// 给后台 watch goroutine 一点调度时间，确认其安静退出。
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		if len(got) != 0 {
+			t.Fatalf("fully succeeded batch must not trigger follow-up alert, got %+v", got)
+		}
+	})
+}
+
+type funcNotifier func(schedule.Event)
+
+func (fn funcNotifier) Notify(e schedule.Event) { fn(e) }
 
 // clusterBMember 把节点摆成 cluster-b 的完整成员（CA 指纹与代理上游都指向 cluster-b）。
 func clusterBMember(id *nodefacts.Identity) {

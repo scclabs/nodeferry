@@ -204,3 +204,96 @@ func TestEvaluateMissingNodeIsNotConverged(t *testing.T) {
 		t.Fatalf("verdict=%s, want waiting", r.Verdict)
 	}
 }
+
+// 部分离线不连坐：7 台在线漂移 + 1 台离线时，离线节点判为 offline 且隔离在搬运名单外，
+// 整体结论为 act，DecideAct 只返回 7 台在线漂移节点。
+func TestEvaluatePartialOfflineIsolatesOfflineFromAct(t *testing.T) {
+	nodes := []string{"n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"}
+	facts := []NodeFact{
+		{Name: "n1", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n3", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n4", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n5", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n6", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n7", Cluster: "mlops", Membership: "assigned", Online: true},
+		{Name: "n8", Cluster: "mlops", Membership: "assigned", Online: false},
+	}
+	p := basePlan("2026-11-19T07:02:00+08:00", facts)
+	p.Nodes = nodes
+	p.Deadline = rfc("2026-11-19T07:15:00+08:00")
+
+	r := Evaluate(p)
+	if r.Verdict != VerdictAct {
+		t.Fatalf("verdict=%s, want act", r.Verdict)
+	}
+	offRow := rowOf(r, "n8")
+	if offRow.Verdict != "offline" {
+		t.Fatalf("n8 verdict=%s, want offline", offRow.Verdict)
+	}
+	if offRow.Current != "mlops" {
+		t.Fatalf("n8 current=%s, want mlops", offRow.Current)
+	}
+
+	d := DecideAct(r, rfc("2026-11-19T07:02:00+08:00"), rfc("2026-11-19T07:00:00+08:00"), 15*time.Minute, TargetWork, false)
+	if !d.Fire {
+		t.Fatalf("DecideAct did not fire: %s", d.Reason)
+	}
+	wantNodes := []string{"n1", "n2", "n3", "n4", "n5", "n6", "n7"}
+	if len(d.Nodes) != len(wantNodes) {
+		t.Fatalf("DecideAct nodes=%v, want %v", d.Nodes, wantNodes)
+	}
+	for i, w := range wantNodes {
+		if d.Nodes[i] != w {
+			t.Fatalf("DecideAct nodes[%d]=%s, want %s (full=%v)", i, d.Nodes[i], w, d.Nodes)
+		}
+	}
+}
+
+// 离线判定优先于非 assigned（skipped）：离线节点统一标记为 offline。
+func TestEvaluateOfflineTakesPrecedenceOverNonAssigned(t *testing.T) {
+	facts := []NodeFact{
+		{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "mlops", Membership: "incomplete", Online: false},
+	}
+	p := basePlan("2026-11-19T07:05:00+08:00", facts)
+	p.Nodes = []string{"n1", "n2"}
+	p.Deadline = rfc("2026-11-19T07:15:00+08:00")
+
+	r := Evaluate(p)
+	if got := rowOf(r, "n2").Verdict; got != "offline" {
+		t.Fatalf("n2 verdict=%s, want offline", got)
+	}
+	if r.Verdict != VerdictWaiting {
+		t.Fatalf("verdict=%s, want waiting", r.Verdict)
+	}
+}
+
+// 无在线漂移节点但存在离线受控节点：不能谎报 converged；
+// 窗口内为 waiting，超过截止翻转为 deadline_miss。
+func TestEvaluateOfflineWithoutDriftWaitsThenMissesDeadline(t *testing.T) {
+	facts := []NodeFact{
+		{Name: "n1", Cluster: "maas", Membership: "assigned", Online: true},
+		{Name: "n2", Cluster: "maas", Membership: "assigned", Online: false},
+	}
+
+	before := basePlan("2026-11-19T07:05:00+08:00", facts)
+	before.Nodes = []string{"n1", "n2"}
+	before.Deadline = rfc("2026-11-19T07:15:00+08:00")
+	if r := Evaluate(before); r.Verdict != VerdictWaiting {
+		t.Fatalf("before deadline: verdict=%s, want waiting (must not claim converged)", r.Verdict)
+	}
+
+	atDeadline := before
+	atDeadline.Now = rfc("2026-11-19T07:15:00+08:00")
+	if r := Evaluate(atDeadline); r.Verdict != VerdictDeadlineMiss {
+		t.Fatalf("at deadline: verdict=%s, want deadline_miss", r.Verdict)
+	}
+
+	// 零值截止时保持 waiting，不误报 deadline_miss。
+	noDeadline := before
+	noDeadline.Deadline = time.Time{}
+	if r := Evaluate(noDeadline); r.Verdict != VerdictWaiting {
+		t.Fatalf("zero deadline: verdict=%s, want waiting", r.Verdict)
+	}
+}

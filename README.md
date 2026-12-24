@@ -110,7 +110,7 @@ nodeferry status
 nodeferry nodes --in cluster-a --movable --plain
 ```
 
-> `--movable` 只检查静态条件：在线、已预登记、不在冷却期、是当前集群的完整成员、不在运行中的批次。**节点上是否还有业务负载不在判据内，需要人工确认。**
+> `--movable` 只检查静态条件：在线、已预登记、不在冷却期、是当前集群的完整成员、不在运行中的批次，不查询节点上的业务 Pod。执行 `move` 时，hub 决策拍会自动检查源节点上的业务负载（排除 DaemonSet、静态 Pod 与已结束的 Pod）并按台跳过仍有负载的节点；确认可中断后需显式传入 `--allow-workloads` 放行（详见 [runbook](docs/runbook.md#31-搬运前检查)）。
 
 **4. 搬一台**
 

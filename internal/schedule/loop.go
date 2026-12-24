@@ -130,11 +130,17 @@ func tick(cfg LoopConfig, src Source, dedup *Dedup, now func() time.Time, log Er
 		entry.Act = actStep(cfg, at, res, &entry, log)
 	}
 	// 告警：评估级事件（guard_failed / deadline_miss）加 act 搬动结果（moved / move_failed）。
-	// 同一 verdict 连续出现只告一次；去重状态在循环的 ticks 之间共享。
+	// 同一 verdict 连续出现只告一次；安静周期通过 Observe 记录当前结论，
+	// 使状态翻转后再次进入告警态时能重新告出。去重状态在循环的 ticks 之间共享。
 	if cfg.Notifier != nil {
-		for _, e := range eventsOf(res, entry, at) {
-			if dedup.ShouldFire(Verdict(e.Verdict)) {
-				cfg.Notifier.Notify(e)
+		events := eventsOf(res, entry, at)
+		if len(events) == 0 {
+			dedup.Observe(res.Verdict)
+		} else {
+			for _, e := range events {
+				if dedup.ShouldFire(Verdict(e.Verdict)) {
+					cfg.Notifier.Notify(e)
+				}
 			}
 		}
 	}

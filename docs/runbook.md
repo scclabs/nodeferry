@@ -261,7 +261,7 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 
 - 只写与星期不一致的日子。未列出的日期按周一至周五工作、周六日休息。
 - 日期补零（`2026-1-1` 会被拒绝）；标记只认 `workday` / `holiday`；同一天不能重复。
-- 查询日期超出"覆盖至"时**拒绝评估**（`guard_failed`），不会猜测。年底前更新日历。
+- 查询日期超出"覆盖至"时**拒绝评估**（`guard_failed`），不会猜测。当距离"覆盖至"不足 30 天时，hub 每天在运行日志输出一条 `WARN`（`schedule: calendar expires soon`）提前提醒，请在过期前更新日历。
 
 **节点清单**（`nodes`）：每行一个 Kubernetes 节点名，`#` 开头为注释，清单为空即拒绝启动。调度范围由清单决定，不由当前归属推导。
 
@@ -364,7 +364,7 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 | 节点显示 `offline` | [5.5](#55-hub-重启与-agent-掉线) |
 | 节点在线但异常 | `agent doctor` 与集群 API，见 [5.5](#55-hub-重启与-agent-掉线) |
 | hub 起不来 | [6.1](#61-查看日志) 的 journal 兜底 |
-| 批次卡住 | `status --batch` 显示每台节点的状态与各动作状态（如 `prep=running`），不显示动作开始时刻与耗时；hub 日志中某台的 `dispatching action` 之后既无 `action completed` 也无 `action did not succeed`，即该动作仍在进行或已卡住，再看节点日志 |
+| 批次卡住 | `status --batch` 显示每台节点的状态与各动作状态，运行中的动作会显示已耗时（如 `prep=running (2m)`）；也可对照 hub 日志中的 `dispatching action` 与节点日志定位原因 |
 
 ### 5.2 按动作处理
 
@@ -414,7 +414,7 @@ nodeferry status --batch <批次id>
 | --- | --- | --- |
 | hub 重启 | 批次运行态不落盘，**不恢复** | agent 重连后自动补报，视图恢复；要继续搬，重新提交同一批（幂等） |
 | agent 掉线 | 该机在视图中为 `offline`；已下发的动作在节点上继续写进度账，重连后补报 | 恢复不了就上节点看 `stateDir`（进度账）与日志 |
-| 动作卡住 | hub 日志中出现 `dispatching action` 而没有对应的 `action completed` 或 `action did not succeed`，即该动作仍在进行或已卡住；`status` 显示各节点的各动作状态（如 `prep=running`），不显示动作开始时刻与耗时 | 节点日志见 [6.1](#61-查看日志) |
+| 动作卡住 | `status --batch` 会实时标出正在运行的动作及已耗时（如 `prep=running (2m)`）；也可核对 hub 日志中 `dispatching action` 之后是否尚无 `action completed` / `action did not succeed` | 节点日志见 [6.1](#61-查看日志) |
 | 需要单动作排查 | `nodeferry hub dispatch --node <节点IP> --action facts --from <源> --to <目标> --wait` | 与 `move` 走同一提交面、同一批护栏，不是旁路 |
 
 ### 5.6 hub 不可达时的节点带外收尾（`agent recover`）

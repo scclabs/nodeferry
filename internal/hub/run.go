@@ -214,6 +214,7 @@ func (s *Server) runNodePipeline(ctx context.Context, b *batch, n batchNode, act
 			}
 			return outcomeFailed
 		}
+		b.startAction(s.batches, n, a, s.now())
 		res := s.DispatchTask(ctx, Task{
 			BatchID:   b.spec.ID,
 			MachineID: n.MachineID,

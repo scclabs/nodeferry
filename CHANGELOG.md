@@ -20,6 +20,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **时间窗调度日历过期提前 30 天预警**：节假日日历距离 `# 覆盖至` 剩余不足 30 天（含最后一天）时，hub 每天在运行日志输出一次 `WARN`（`schedule: calendar expires soon`），提示到期日期与剩余天数。
+- **`status --batch` 实时展示运行中动作及已耗时**：hub 在派发动作前记录 `running` 状态与开始时刻，`status --batch` 对运行中的动作直接显示已耗时（如 `prep=running (2m)`），便于快速识别卡住的动作（不改变线协议字段）。
+
 ## [0.10.1] - 2026-12-24
 
 ### Fixed

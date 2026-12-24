@@ -213,7 +213,7 @@ hub 已经把每条路的"下一步命令"打在失败输出里，照着抄即�
 的只有误操作，防护全部前置：`prep` 先把 token 与代理准备好、`join` 前复核门禁、方向由批次的
 源/目标集群记录在案（`--from` 缺省时记的是 hub 推断出来的那个源集群）。
 
-节点侧动作是**原生 Go**（`internal/actions`），不经 shell 下发脚本：节点上不散落脚本、也不会版本漂移，
+节点侧动作是**原生 Go**（`internal/agent/actions`），不经 shell 下发脚本：节点上不散落脚本、也不会版本漂移，
 动作的日志（kubeadm join 原文）按固定路径落在 `~/.nodeferry/logs/kubeadm-join-<unix秒>.log`，权限 0600。
 日志的统一约定见下文「日志」一节。
 

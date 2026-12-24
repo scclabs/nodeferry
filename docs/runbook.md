@@ -171,7 +171,9 @@ nodeferry move --to <目标集群> --node <节点IP>                     # 省�
 nodeferry status --batch <批次id>
 ```
 
-**工具判断的**（`verify` 的八项，全部通过才算成功）：
+**工具判断的**：
+
+1. **节点本地八项**（`verify` 动作，全部通过才算节点侧通过）：
 
 | 检查名 | 含义 |
 | --- | --- |
@@ -182,16 +184,15 @@ nodeferry status --batch <批次id>
 | `client-cert-cn` | 客户端证书 CN 等于主机名 |
 | `kubelet-port` | 10250 在监听 |
 | `containerd-active` | containerd 在运行 |
-| `api-healthz` | 本机 API 入口 `/healthz` 通过 |
+| `api-healthz` | 本机 API 入口 `/healthz` 通过（轮询上限 30 秒） |
+
+2. **hub 侧 Cilium IPAM 验收**（节点本地八项通过后自动执行）：hub 读取目标集群的 `CiliumNode` 与 `kube-system/cilium-config` IPAM 池，逐块校验掩码一致且落在目标池内。若 `CiliumNode` 尚未被 cilium-agent 注册，hub 每 2 秒重读一次，最多等待 90 秒；超时未注册、块不在池内、掩码不一致或读取出错均判验收失败。
 
 **工具不判断的，需要人工核对**：
 
 ```bash
 # 目标集群：节点是否 Ready
 kubectl --kubeconfig <目标集群 conf> get node <节点名>
-
-# Cilium：节点地址块是否落在集群 IPAM 池内
-kubectl --kubeconfig <目标集群 conf> get ciliumnode <节点名> -o yaml
 
 # cilium-agent 就绪（刚 join 后十几秒内 Running 但未就绪属正常收敛）
 kubectl --kubeconfig <目标集群 conf> -n kube-system get pod -o wide --field-selector spec.nodeName=<节点名> | grep cilium
@@ -201,8 +202,6 @@ ssh root@<节点IP> 'cat /etc/nginx/nginx.conf'
 ```
 
 > `Node.spec.podCIDR` 与 `CiliumNode` 的 IPAM 不一致是**正常现象**。要看的是 Cilium 的块是否落在集群池内，原因见 [design.md](design.md#谁决定节点的地址块)。
-
-`verify` 只对节点本机 `/healthz` 轮询，上限 30 秒。集群侧收敛要自己等、自己看。
 
 ### 3.4 源集群的副作用
 
@@ -230,11 +229,12 @@ nodeferry move --from <目标集群> --to <源集群> --node <节点IP>
 - 搬回是重新接入：新客户端证书、新 Node 对象。被删掉的源集群 Node 对象**不会恢复**，podCIDR 会重新分配。
 
 > [!IMPORTANT]
-> **若 kubelet 已被停掉（`cutover` 的第一步），先把节点拉起再重跑。** 中断在这里会留下"kubelet inactive、身份文件还在"的节点。正向 `join` 要求 kubelet active，反向 `verify` 的 `kubelet-active` 也会判失败，两条路径都走不通。
+> **若在 `cutover` 停掉 kubelet 后、旧身份尚未销毁前中断**：
+> - **继续搬往目标集群**：直接重跑原 `move --from <源集群> --to <目标集群>` 即可，`cutover` 会从销毁旧身份与改代理继续往下走并完成 `join`。
+> - **放弃搬运、让节点回到源集群**：由于旧身份未损坏，反向 `move --to <源集群>` 会被裁剪成只做 `verify`，而 `verify` 的 `kubelet-active` 会因 kubelet 已停而失败。请先拉起 kubelet 让节点回到源集群，再按需重跑：
 >
 > ```bash
 > ssh root@<节点IP> systemctl start kubelet      # 身份未损坏，起来后回到原集群
-> nodeferry move --from <源集群> --to <目标集群> --nodes nodes.txt   # 再按原计划重跑
 > ```
 >
 > 实测：两台被中断的机器执行 `systemctl start kubelet` 后约 30 秒回到原集群；随后整份 5 台清单重跑，5/5 成功。
@@ -417,6 +417,19 @@ nodeferry status --batch <批次id>
 | 动作卡住 | hub 日志中出现 `dispatching action` 而没有对应的 `action completed` 或 `action did not succeed`，即该动作仍在进行或已卡住；`status` 显示各节点的各动作状态（如 `prep=running`），不显示动作开始时刻与耗时 | 节点日志见 [6.1](#61-查看日志) |
 | 需要单动作排查 | `nodeferry hub dispatch --node <节点IP> --action facts --from <源> --to <目标> --wait` | 与 `move` 走同一提交面、同一批护栏，不是旁路 |
 
+### 5.6 hub 不可达时的节点带外收尾（`agent recover`）
+
+若执行机或网络故障导致 hub 长时间不可达，而节点正好卡在不可逆窗口内（已过 `cutover`、尚未完成 `join`），可通过 BMC/SOL 或带外控制台登录节点本地运行：
+
+```bash
+/root/.nodeferry/bin/nodeferry agent recover --dry-run   # 先只读查看本地进度与待办动作
+/root/.nodeferry/bin/nodeferry agent recover             # 执行收尾
+```
+
+- 该命令不连 hub，直接读取本机 `agent.yaml` 的 `stateDir`（进度账）与 `toolsDir`（窗口凭据）。
+- **只执行一件会改动节点的事**：当本地仍持有 `join-spec.json` 凭据时，复用与常驻 agent 相同的动作实现完成 `join` 并清理明文凭据。
+- 需要由 hub 决定方向的操作（如改指代理或清理身份）只报告不执行，避免脱离 hub 凭空选路。
+
 ---
 
 ## 6 日常运维
@@ -495,6 +508,38 @@ nodeferry hub cert renew                              # 监听地址变过时：
 - **两次替换之间中断**：证书与私钥可能暂时不配对。运行中的 hub 保留上一份可用证书并记 `WARN`；hub 重启时会因配对失败而起不来。重跑 `nodeferry hub cert renew` 即可修复。
 
 SAN 只解决证书校验。节点拨号的地址仍由各节点 `agent.yaml` 的 `hub` 决定，改地址见[附录 B](#b-listen-怎么选)。CA 本身到期（默认 10 年，剩余不足 180 天同样预警）不能用本节的方法：换 CA 要为所有节点重新入网，属人工决策，见[附录 A](#a-低层命令)。
+
+### 6.6 执行机灾备与备份清单
+
+hub 不持久化批次运行态，但持有集群身份注册表、CA 私钥与节点准入凭据。执行机整机故障时，若丢失以下资产将导致所有节点需要重新入网：
+
+| 路径 | 重要性 | 说明 |
+| --- | --- | --- |
+| `/root/.nodeferry/pki/ca.crt`、`ca.key` | **必须备份**（0600，加密存放） | 所有已入网节点信任锚与签发根；丢失意味着所有节点需重装入网 |
+| `/root/.nodeferry/nodeferry.yaml` | **必须备份** | 监听地址、集群注册表、预登记/吊销名单、护栏与调度配置 |
+| `/root/.nodeferry/kubeconfig/*.conf` | **必须备份**（0600） | 各集群 API 凭据 |
+| `/root/.nodeferry/enroll-tokens/` | **必须备份**（0600） | 节点长期入网凭据原件（支持节点重装自愈） |
+| `/root/.nodeferry/schedule/` | 建议备份 | 日历、受控节点清单、`.fired` 已发起账本与决策日志 |
+
+恢复步骤：在新执行机绑定原 `listen.address`（或先为新 IP 签发含新 SAN 的服务端证书并更新节点 `agent.yaml`）→ 还原上述文件并核对权限（目录 `0700`、私钥与凭据 `0600`）→ 运行 `nodeferry config check` 与 `nodeferry hub init` 启动服务 → 用 `nodeferry status` 确认各节点自动重连。
+
+### 6.7 kubeconfig 最小 RBAC 权限清单
+
+若不希望给执行机分配 `cluster-admin`，可按 hub 实际调用的 Kubernetes API 授予最小权限（基于 `internal/cluster/` 实现）：
+
+| API 组 | 资源 | 范围 | 动词 | 用途 |
+| --- | --- | --- | --- | --- |
+| `""` (core) | `nodes` | 集群级 | `get`, `list`, `delete` | 读节点冷却年龄/IP/控制面列表；清理源与目标同名旧登记 |
+| `""` (core) | `pods` | 全命名空间 | `list` | 决策拍检查源节点业务负载（按 `spec.nodeName` 过滤） |
+| `""` (core) | `pods`, `pods/log` | `default` 命名空间 | `create`, `get`, `delete` | `prep` 在目标控制面创建临时只读 Pod 读取 `/etc/containerd/`（见下方说明） |
+| `""` (core) | `secrets` | `kube-system` | `create`, `delete` | 签发与回收 `bootstrap-token-*` 引导凭据 |
+| `""` (core) | `configmaps`（`cilium-config`） | `kube-system` | `get` | 读取目标集群 Cilium IPAM 池 |
+| `apps` | `daemonsets` | 全命名空间 | `list` | 探测目标集群 GPU 供给方（风险告知） |
+| `certificates.k8s.io` | `certificatesigningrequests` | 集群级 | `list`, `delete` | 清理节点旧客户端 CSR |
+| `cilium.io` | `ciliumnodes` | 集群级 | `get`, `delete` | `verify` 校验 IPAM 池；清理源与目标同名旧登记 |
+| 非资源 URL | `/version` | 集群级 | `get` | 读取目标 apiserver 版本用于版本门禁 |
+
+> **安全前提**：`prep` 现取目标集群控制面的运行时配置时，会在目标集群 `default` 命名空间创建一个挂载 `hostPath: /`（只读）的临时 Pod。若集群启用了 PodSecurity Admission（`baseline` / `restricted`），需确保 `default` 命名空间放行该操作，或提前评估准入策略。
 
 ---
 

@@ -48,7 +48,7 @@
 >
 > **入网首跳的 TLS 客户端认证**：agent 不带客户端证书，hub 侧用 `tls.VerifyClientCertIfGiven`。Enroll 之前的可达面一律由应用层校验（token + 预登记 machine-id + 对端 IP）。这样「没有证书」是显式可判的（`peer.AuthInfo` 里没有已校验链）；入网成功后 agent 重新拨一次连接，那一跳才是 §1 意义上的 mTLS。
 >
-> **身份摘要由节点自报**：agent 在连接建立时与身份改写后（`ReportIdentity`）声明身份；hub 按采集时刻单调合并；`facts` 回执里的身份也并入在线视图。`status` / `nodes` 的默认表格必须显示采集时刻。
+> **身份摘要由节点自报**：agent 在连接建立时与身份改写后（`ReportIdentity`）声明身份；hub 按采集时刻单调合并；`facts` 回执里的身份也并入在线视图。采集时刻必须在协议与 `--report` / `nodes --why` 中可取，默认表格不展示它（取舍见 §3.2）。
 
 `Heartbeat` 的实现形态是 **agent 发起的 unary 调用 + hub 应答**，不维护双向流状态：§3.2 的「连续 N 次未收到即判离线」仍然成立，应答只是给 agent 一个明确的在网信号。
 

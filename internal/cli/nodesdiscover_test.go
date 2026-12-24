@@ -181,3 +181,65 @@ func TestDiscoverRowsAlignsByIPWhenAddressCarriesAgentPort(t *testing.T) {
 		t.Errorf("only machines absent from the online view are candidates, got %q", got)
 	}
 }
+
+func TestDiscoverExcludesControlPlaneNodes(t *testing.T) {
+	cp1 := k8sNode("master-1", "192.0.2.1")
+	cp1.Labels = map[string]string{"node-role.kubernetes.io/control-plane": ""}
+	cp2 := k8sNode("master-2", "192.0.2.2")
+	cp2.Labels = map[string]string{"node-role.kubernetes.io/master": ""}
+	w1 := k8sNode("worker-1", "192.0.2.11")
+	w1.Labels = map[string]string{"node-role.kubernetes.io/worker": ""}
+	w2 := k8sNode("worker-2", "192.0.2.12")
+
+	online := []nodeRow{
+		onlineNode("worker-1", "192.0.2.11:51000", "maas", "00000000000000000000000000000011"),
+	}
+	rows := discoverRows([]corev1.Node{cp1, cp2, w1, w2}, online, "maas")
+
+	byName := map[string]discoverRow{}
+	for _, r := range rows {
+		byName[r.Name] = r
+	}
+	for _, cpName := range []string{"master-1", "master-2"} {
+		r := byName[cpName]
+		if r.State != discoverControlPlane {
+			t.Errorf("%s state = %q, want %q", cpName, r.State, discoverControlPlane)
+		}
+		if r.Note != "control-plane node: excluded from install and migration candidates" {
+			t.Errorf("%s note = %q", cpName, r.Note)
+		}
+	}
+	if byName["worker-1"].State != discoverEnrolled {
+		t.Errorf("worker-1 state = %q, want %q", byName["worker-1"].State, discoverEnrolled)
+	}
+	if byName["worker-2"].State != discoverCandidate {
+		t.Errorf("worker-2 state = %q, want %q", byName["worker-2"].State, discoverCandidate)
+	}
+
+	// --plain 只输出未入网 worker IP，不输出任何控制面 IP。
+	var plainOut, plainErr bytes.Buffer
+	if err := printDiscoverPlain(&plainErr, &plainOut, rows, "maas"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(plainOut.String()); got != "192.0.2.12" {
+		t.Errorf("--plain stdout = %q, want only worker-2 IP 192.0.2.12", got)
+	}
+	if strings.Contains(plainOut.String(), "192.0.2.1\n") || strings.Contains(plainOut.String(), "192.0.2.2") {
+		t.Errorf("--plain stdout must never include control-plane IPs: %q", plainOut.String())
+	}
+	if !strings.Contains(plainErr.String(), "1 candidate(s)") || !strings.Contains(plainErr.String(), "2 control-plane") {
+		t.Errorf("--plain stderr should reflect candidate and excluded control-plane counts: %q", plainErr.String())
+	}
+
+	// 人读表应展示 control-plane 状态与统计。
+	var tableOut bytes.Buffer
+	app := NewApp()
+	app.printDiscover(&tableOut, rows, "maas")
+	table := tableOut.String()
+	if !strings.Contains(table, "master-1") || !strings.Contains(table, "control-plane") {
+		t.Errorf("human table should display control-plane rows: %s", table)
+	}
+	if !strings.Contains(table, "control-plane 2") {
+		t.Errorf("human table summary should count control-plane nodes: %s", table)
+	}
+}

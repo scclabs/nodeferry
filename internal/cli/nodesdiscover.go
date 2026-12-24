@@ -29,14 +29,15 @@ import (
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
-// 一台候选机器在 `--discover` 里的三种结局。
+// 一台候选机器在 `--discover` 里的四种结局。
 //
 // 这些是**内部状态值**：判断只比较它们，与显示无关。人读的词由 discoverStateText 给出，
 // 所以改显示文字不会让"要不要进清单"的判断静默失效。
 const (
-	discoverEnrolled  = "enrolled"
-	discoverCandidate = "candidate"
-	discoverConflict  = "conflict"
+	discoverEnrolled     = "enrolled"
+	discoverCandidate    = "candidate"
+	discoverConflict     = "conflict"
+	discoverControlPlane = "control-plane"
 )
 
 // discoverStateText 把内部状态渲染成人读的词（只用于表格与汇总，不参与任何判断）。
@@ -48,6 +49,8 @@ func discoverStateText(s string) string {
 		return "candidate"
 	case discoverConflict:
 		return "conflict"
+	case discoverControlPlane:
+		return "control-plane"
 	default:
 		return s
 	}
@@ -150,6 +153,15 @@ func discoverRows(nodes []corev1.Node, online []nodeRow, inCluster string) []dis
 	rows := make([]discoverRow, 0, len(nodes))
 	for _, n := range nodes {
 		ip := cluster.NodeInternalIP(n)
+		if cluster.IsControlPlaneNode(n) {
+			rows = append(rows, discoverRow{
+				Name:    n.Name,
+				Address: ip,
+				State:   discoverControlPlane,
+				Note:    "control-plane node: excluded from install and migration candidates",
+			})
+			continue
+		}
 		row := discoverRow{Name: n.Name, Address: ip, State: discoverCandidate}
 		m, hit := byIP[ip]
 		if ip == "" {
@@ -186,7 +198,12 @@ func discoverRows(nodes []corev1.Node, online []nodeRow, inCluster string) []dis
 // 与 `nodes --plain` 同一条纪律：stdout 是可以直接重定向的清单文件。
 func printDiscoverPlain(errOut, out io.Writer, rows []discoverRow, inCluster string) error {
 	printed := 0
+	controlPlane := 0
 	for _, r := range rows {
+		if r.State == discoverControlPlane {
+			controlPlane++
+			continue
+		}
 		if r.State != discoverCandidate {
 			continue
 		}
@@ -197,34 +214,42 @@ func printDiscoverPlain(errOut, out io.Writer, rows []discoverRow, inCluster str
 		fmt.Fprintln(out, target)
 		printed++
 	}
-	fmt.Fprintf(errOut, "cluster %s: %d in API, %d candidate(s); enrolled ones are not printed to stdout "+
-		"(this list feeds straight into agent install --from-file)\n", inCluster, len(rows), printed)
+	if controlPlane > 0 {
+		fmt.Fprintf(errOut, "cluster %s: %d in API, %d candidate(s), %d control-plane excluded; enrolled and control-plane nodes are not printed to stdout "+
+			"(this list feeds straight into agent install --from-file)\n", inCluster, len(rows), printed, controlPlane)
+	} else {
+		fmt.Fprintf(errOut, "cluster %s: %d in API, %d candidate(s); enrolled ones are not printed to stdout "+
+			"(this list feeds straight into agent install --from-file)\n", inCluster, len(rows), printed)
+	}
 	return nil
 }
 
 // printDiscover 打印人读表。
 func (a *App) printDiscover(out io.Writer, rows []discoverRow, inCluster string) {
-	enrolled, candidates, conflicts := 0, 0, 0
+	enrolled, candidates, conflicts, controlPlane := 0, 0, 0, 0
 	for _, r := range rows {
 		switch r.State {
 		case discoverEnrolled:
 			enrolled++
 		case discoverConflict:
 			conflicts++
+		case discoverControlPlane:
+			controlPlane++
 		default:
 			candidates++
 		}
 	}
 	fmt.Fprintf(out, "Nodes of cluster %s (from the cluster API)\n", inCluster)
-	fmt.Fprintf(out, "%-32s %-16s %-12s %s\n", "node", "address", "state", "reason")
+	fmt.Fprintf(out, "%-32s %-16s %-14s %s\n", "node", "address", "state", "reason")
 	for _, r := range rows {
 		addr := r.Address
 		if addr == "" {
 			addr = "—"
 		}
-		fmt.Fprintf(out, "%-32s %-16s %-12s %s\n", r.Name, addr, discoverStateText(r.State), r.Note)
+		fmt.Fprintf(out, "%-32s %-16s %-14s %s\n", r.Name, addr, discoverStateText(r.State), r.Note)
 	}
-	fmt.Fprintf(out, "summary: enrolled %d, candidate %d, conflict %d (total %d)\n", enrolled, candidates, conflicts, len(rows))
+	fmt.Fprintf(out, "summary: enrolled %d, candidate %d, conflict %d, control-plane %d (total %d)\n",
+		enrolled, candidates, conflicts, controlPlane, len(rows))
 	if candidates > 0 {
 		fmt.Fprintf(out, "candidate list: nodeferry nodes --discover --in %s --plain > nodes.txt\n"+
 			"            nodeferry agent install --from-file nodes.txt\n", inCluster)

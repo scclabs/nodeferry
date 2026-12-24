@@ -2,12 +2,21 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/systemd"
@@ -120,6 +129,7 @@ func (r *agentRunner) has(prefix ...string) bool {
 type agentFixture struct {
 	home      string
 	unitDir   string
+	nodeRoot  string
 	idFile    string
 	token     []byte
 	hub       string
@@ -175,6 +185,7 @@ func newAgentFixture(t *testing.T) *agentFixture {
 	return &agentFixture{
 		home:      home,
 		unitDir:   t.TempDir(),
+		nodeRoot:  t.TempDir(),
 		idFile:    idFile,
 		token:     token,
 		hub:       hub,
@@ -188,6 +199,7 @@ func (f *agentFixture) opts(run Runner) LocalOptions {
 	return LocalOptions{
 		Token:    f.token,
 		UnitDir:  f.unitDir,
+		NodeRoot: f.nodeRoot,
 		Paths:    f.paths,
 		SelfPath: f.selfBinary(),
 		Runner:   run,
@@ -409,12 +421,262 @@ func TestParseProbeRejectsBrokenOutput(t *testing.T) {
 		{"not a key=value line", "nodeferry: installed\n"},
 		{"changed not a bool", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nchanged=yes\n"},
 		{"invalid unit value", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=running\n"},
+		{"empty nodeName", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nnodeName=\n"},
+		{"blank nodeName", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nnodeName=   \n"},
+		{"nodeName with whitespace", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\nnodeName=worker 02\n"},
+		{"controlPlane not a bool", "machineId=0123456789abcdef0123456789abcdef\ninstalled=false\nenrolled=false\nunit=absent\ncontrolPlane=yes\n"},
 	}
 	for _, c := range cases {
 		if _, err := ParseProbe(c.in); err == nil {
 			t.Errorf("%s：should error but passed", c.name)
 		}
 	}
+}
+
+func TestProbeNodeNameAndControlPlaneRoundTripAndCompat(t *testing.T) {
+	// 旧格式：没有 nodeName 与 controlPlane，必须向后兼容。
+	oldOut := "machineId=0123456789abcdef0123456789abcdef\ninstalled=true\nenrolled=true\nunit=active\n"
+	oldProbe, err := ParseProbe(oldOut)
+	if err != nil {
+		t.Fatalf("legacy probe output should parse without error: %v", err)
+	}
+	if oldProbe.NodeName != "" || oldProbe.ControlPlane != nil {
+		t.Errorf("legacy probe should leave NodeName empty and ControlPlane nil, got %+v", oldProbe)
+	}
+
+	// 新格式：含 nodeName、controlPlane、changed，Text -> ParseProbe 完整往返。
+	cpTrue := true
+	changedTrue := true
+	want := Probe{
+		MachineID:    "0123456789abcdef0123456789abcdef",
+		Installed:    true,
+		Enrolled:     false,
+		Unit:         UnitInactive,
+		Changed:      &changedTrue,
+		NodeName:     "worker-02",
+		ControlPlane: &cpTrue,
+	}
+	rendered := want.Text()
+	if !strings.Contains(rendered, "nodeName=worker-02\n") || !strings.Contains(rendered, "controlPlane=true\n") {
+		t.Fatalf("rendered probe missing new fields:\n%s", rendered)
+	}
+	got, err := ParseProbe(rendered)
+	if err != nil {
+		t.Fatalf("ParseProbe failed: %v", err)
+	}
+	if got.NodeName != want.NodeName {
+		t.Errorf("NodeName = %q, want %q", got.NodeName, want.NodeName)
+	}
+	if got.ControlPlane == nil || *got.ControlPlane != *want.ControlPlane {
+		t.Errorf("ControlPlane = %v, want %v", got.ControlPlane, *want.ControlPlane)
+	}
+	if got.Changed == nil || *got.Changed != *want.Changed {
+		t.Errorf("Changed = %v, want %v", got.Changed, *want.Changed)
+	}
+
+	// NodeName 为空时 Text 不输出 nodeName= 行。
+	cpFalse := false
+	noName := Probe{
+		MachineID:    "0123456789abcdef0123456789abcdef",
+		Installed:    false,
+		Enrolled:     false,
+		Unit:         UnitAbsent,
+		ControlPlane: &cpFalse,
+	}
+	if strings.Contains(noName.Text(), "nodeName=") {
+		t.Errorf("empty NodeName must not be emitted in Probe.Text():\n%s", noName.Text())
+	}
+	parsedNoName, err := ParseProbe(noName.Text())
+	if err != nil {
+		t.Fatalf("ParseProbe(noName) failed: %v", err)
+	}
+	if parsedNoName.NodeName != "" || parsedNoName.ControlPlane == nil || *parsedNoName.ControlPlane {
+		t.Errorf("parsedNoName mismatch: %+v", parsedNoName)
+	}
+}
+
+func makeTestCertPEM(t *testing.T, cn string) ([]byte, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	return certPEM, keyPEM
+}
+
+func writeRootFile(t *testing.T, root, absPath string, content []byte) {
+	t.Helper()
+	full := filepath.Join(root, absPath)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentInstallLocalProbeNodeNameAndControlPlane(t *testing.T) {
+	t.Run("priority 1a: kubelet.conf inline client-certificate-data wins over env and hostname", func(t *testing.T) {
+		f := newAgentFixture(t)
+		certPEM, _ := makeTestCertPEM(t, "system:node:worker-cert-inline")
+		conf := "apiVersion: v1\nkind: Config\nusers:\n- name: default-auth\n  user:\n    client-certificate-data: " +
+			base64.StdEncoding.EncodeToString(certPEM) + "\n"
+		writeRootFile(t, f.nodeRoot, "/etc/kubernetes/kubelet.conf", []byte(conf))
+		writeRootFile(t, f.nodeRoot, "/etc/kubernetes/kubelet.env", []byte(`KUBELET_HOSTNAME="--hostname-override=worker-env"`+"\n"))
+
+		opts := f.opts(&agentRunner{})
+		opts.DryRun = true
+		opts.Token = nil
+		opts.Hostname = func() (string, error) { return "worker-host", nil }
+
+		res, err := AgentInstallLocal(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Probe.NodeName != "worker-cert-inline" {
+			t.Errorf("NodeName = %q, want %q", res.Probe.NodeName, "worker-cert-inline")
+		}
+		if res.Probe.ControlPlane == nil || *res.Probe.ControlPlane {
+			t.Errorf("ControlPlane = %v, want false", res.Probe.ControlPlane)
+		}
+	})
+
+	t.Run("priority 1b: kubelet.conf client-certificate file with key+cert PEM", func(t *testing.T) {
+		f := newAgentFixture(t)
+		certPEM, keyPEM := makeTestCertPEM(t, "system:node:worker-cert-file")
+		combined := append(keyPEM, certPEM...)
+		writeRootFile(t, f.nodeRoot, "/var/lib/kubelet/pki/kubelet-client-current.pem", combined)
+		conf := "apiVersion: v1\nkind: Config\nusers:\n- name: default-auth\n  user:\n    client-certificate: /var/lib/kubelet/pki/kubelet-client-current.pem\n"
+		writeRootFile(t, f.nodeRoot, "/etc/kubernetes/kubelet.conf", []byte(conf))
+
+		opts := f.opts(&agentRunner{})
+		opts.DryRun = true
+		opts.Token = nil
+		opts.Hostname = func() (string, error) { return "worker-host", nil }
+
+		res, err := AgentInstallLocal(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Probe.NodeName != "worker-cert-file" {
+			t.Errorf("NodeName = %q, want %q", res.Probe.NodeName, "worker-cert-file")
+		}
+	})
+
+	t.Run("priority 2a: kubelet.env --hostname-override=<name>", func(t *testing.T) {
+		f := newAgentFixture(t)
+		writeRootFile(t, f.nodeRoot, "/etc/kubernetes/kubelet.env", []byte("# comment\nKUBELET_HOSTNAME=\"--hostname-override=worker-env-eq\"\n"))
+
+		opts := f.opts(&agentRunner{})
+		opts.DryRun = true
+		opts.Token = nil
+		opts.Hostname = func() (string, error) { return "worker-host", nil }
+
+		res, err := AgentInstallLocal(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Probe.NodeName != "worker-env-eq" {
+			t.Errorf("NodeName = %q, want %q", res.Probe.NodeName, "worker-env-eq")
+		}
+	})
+
+	t.Run("priority 2b: kubelet.env --hostname-override <name> with quotes", func(t *testing.T) {
+		f := newAgentFixture(t)
+		writeRootFile(t, f.nodeRoot, "/etc/kubernetes/kubelet.env", []byte(`KUBELET_ARGS="--node-ip=10.0.0.12 --hostname-override 'worker-env-space'"`+"\n"))
+
+		opts := f.opts(&agentRunner{})
+		opts.DryRun = true
+		opts.Token = nil
+		opts.Hostname = func() (string, error) { return "worker-host", nil }
+
+		res, err := AgentInstallLocal(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Probe.NodeName != "worker-env-space" {
+			t.Errorf("NodeName = %q, want %q", res.Probe.NodeName, "worker-env-space")
+		}
+	})
+
+	t.Run("priority 3: hostname fallback and localhost exclusion", func(t *testing.T) {
+		f := newAgentFixture(t)
+		opts := f.opts(&agentRunner{})
+		opts.DryRun = true
+		opts.Token = nil
+		opts.Hostname = func() (string, error) { return "worker-host-03", nil }
+
+		res, err := AgentInstallLocal(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Probe.NodeName != "worker-host-03" {
+			t.Errorf("NodeName = %q, want %q", res.Probe.NodeName, "worker-host-03")
+		}
+
+		opts.Hostname = func() (string, error) { return "localhost", nil }
+		res, err = AgentInstallLocal(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Probe.NodeName != "" {
+			t.Errorf("localhost must not be used as NodeName, got %q", res.Probe.NodeName)
+		}
+	})
+
+	t.Run("control-plane manifest detection (.yaml and .yml)", func(t *testing.T) {
+		for _, manifest := range []string{
+			"/etc/kubernetes/manifests/kube-apiserver.yaml",
+			"/etc/kubernetes/manifests/kube-apiserver.yml",
+		} {
+			f := newAgentFixture(t)
+			writeRootFile(t, f.nodeRoot, manifest, []byte("apiVersion: v1\nkind: Pod\n"))
+			opts := f.opts(&agentRunner{})
+			opts.DryRun = true
+			opts.Token = nil
+			opts.Hostname = func() (string, error) { return "cp-01", nil }
+
+			res, err := AgentInstallLocal(context.Background(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Probe.ControlPlane == nil || !*res.Probe.ControlPlane {
+				t.Errorf("%s present: ControlPlane = %v, want true", manifest, res.Probe.ControlPlane)
+			}
+		}
+
+		// 同名目录不算普通文件。
+		f := newAgentFixture(t)
+		if err := os.MkdirAll(filepath.Join(f.nodeRoot, "/etc/kubernetes/manifests/kube-apiserver.yaml"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		opts := f.opts(&agentRunner{})
+		opts.DryRun = true
+		opts.Token = nil
+		res, err := AgentInstallLocal(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Probe.ControlPlane == nil || *res.Probe.ControlPlane {
+			t.Errorf("directory at kube-apiserver.yaml must not count as regular file: ControlPlane=%v", res.Probe.ControlPlane)
+		}
+	})
 }
 
 func mustRead(t *testing.T, path string) string {

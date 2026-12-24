@@ -325,6 +325,7 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 	// workDirs[i] 是第 i 台在节点上的私有目录（mktemp -d 建的）；空串 = 没有目录或已经删了。
 	// 删除一律走 cleanup，每条出口都会调到它。
 	workDirs := make([]string, len(res.Nodes))
+	probed := make([]Probe, len(res.Nodes))
 	cleanup := func(i int) {
 		if workDirs[i] == "" {
 			return
@@ -351,7 +352,14 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 			cleanup(i)
 			continue
 		}
+		if p.ControlPlane != nil && *p.ControlPlane {
+			n.Err = fmt.Errorf("refusing to install agent on control-plane node %s (kube-apiserver static pod manifest detected)", n.Host)
+			n.Finished = time.Now()
+			cleanup(i)
+			continue
+		}
 		n.MachineID = p.MachineID
+		probed[i] = p
 	}
 
 	// ② 登记轮：一批一次重启（设计稿 §6.2）。已登记过的不改文件、也就不会触发重启。
@@ -360,7 +368,11 @@ func AgentInstall(ctx context.Context, opts InstallOptions) (*InstallResult, err
 		if n.Err != nil || n.MachineID == "" {
 			continue
 		}
-		changed, err := hubAccess.Enroll(n.MachineID, n.Host)
+		enrollName := strings.TrimSpace(probed[i].NodeName)
+		if enrollName == "" {
+			enrollName = n.Host
+		}
+		changed, err := hubAccess.Enroll(n.MachineID, enrollName)
 		if err != nil {
 			n.Err = err
 			continue

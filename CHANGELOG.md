@@ -20,6 +20,8 @@
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-24
+
 ### Fixed
 
 - **`agent upgrade` 与 `agent uninstall` 的 `--report` 现在如实记录 `operations[].changed`**：修复共用报告构造器 `lifecycleReport` 遗漏 `Changed` 字段、导致实际替换或卸载节点后 JSON 报告中 `changed` 始终为 `false` 的问题。

@@ -56,6 +56,9 @@ type Options struct {
 	TokensDir string
 	// SubmitSocketPath 覆盖提交面 socket；空 = rolecfg.SocketPath()（与 move 侧同一份默认值）。
 	SubmitSocketPath string
+	// ConfigPath 是 nodeferry.yaml 的磁盘路径；非空时启用 identity（enrolled/revoked/allowedCIDRs）
+	// 与 minAgentVersion 的按文件变更热加载。
+	ConfigPath string
 }
 
 // Server 是执行机侧的常驻进程。
@@ -77,9 +80,10 @@ type Server struct {
 	tokens   *tokenStore
 	issued   *issuances
 
-	// allowed / allowedText 是解析好的入网网段门禁（空 = 门禁未开，启动时 Warn 一次）。
+	// allowed / allowedText 是启动时解析好的入网网段门禁（运行期热加载通过 policyRL 读取）。
 	allowed     []*net.IPNet
 	allowedText string
+	policyRL    *policyReloader
 
 	log logger
 	now func() time.Time
@@ -232,6 +236,7 @@ func New(opts Options) (*Server, error) {
 		now:         opts.Now,
 		startedAt:   opts.Now(),
 	}
+	srv.policyRL = newPolicyReloader(opts.ConfigPath, cfg, srv)
 	srv.sourceNodes = srv.cachedSourceNodes
 	srv.sourcePods = srv.cachedSourcePods
 	srv.tokenWriter = srv.cachedTokenWriter

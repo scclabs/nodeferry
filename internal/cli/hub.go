@@ -88,7 +88,12 @@ func (a *App) runHubServe(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = rot.Close() }()
-	srv, err := hub.New(hub.Options{Config: loaded.Config, Log: log, SubmitSocketPath: loaded.Config.Socket})
+	srv, err := hub.New(hub.Options{
+		Config:           loaded.Config,
+		Log:              log,
+		SubmitSocketPath: loaded.Config.Socket,
+		ConfigPath:       loaded.Path,
+	})
 	if err != nil {
 		return err
 	}

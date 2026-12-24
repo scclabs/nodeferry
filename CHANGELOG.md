@@ -24,6 +24,7 @@
 
 - **时间窗调度日历过期提前 30 天预警**：节假日日历距离 `# 覆盖至` 剩余不足 30 天（含最后一天）时，hub 每天在运行日志输出一次 `WARN`（`schedule: calendar expires soon`），提示到期日期与剩余天数。
 - **`status --batch` 实时展示运行中动作及已耗时**：hub 在派发动作前记录 `running` 状态与开始时刻，`status --batch` 对运行中的动作直接显示已耗时（如 `prep=running (2m)`），便于快速识别卡住的动作（不改变线协议字段）。
+- **`identity` 名单与 `minAgentVersion` 支持热加载**：hub 在运行期按 `nodeferry.yaml` 文件变化（约 2 秒内）自动热加载 `identity.enrolled`、`identity.revoked`、`identity.allowedCIDRs` 与 `minAgentVersion`，升级期间调整最低版本或吊销节点无需重启 hub；配置解析/校验失败时 fail-safe 保留上一份有效快照并输出 WARN。
 
 ## [0.10.1] - 2026-12-24
 

@@ -464,7 +464,7 @@ journalctl -u nodeferry-hub.service -n 100             # 启动失败等兜底�
 
 两者都不需要手工 `scp`。
 
-**先升执行机、节点还是旧版时的顺序**：新 hub 的最低 agent 版本默认跟随自身版本，旧 agent 会在连接时被拒绝，于是无法经 hub 升级。先在 `nodeferry.yaml` 把 `minAgentVersion` 临时设为节点当前版本（如 `"0.7.14"`）并重启 hub，再执行 `agent upgrade`，确认节点都回到线上、版本已是新版后，把 `minAgentVersion` 改回 `""` 并重启 hub。
+**先升执行机、节点还是旧版时的顺序**：新 hub 的最低 agent 版本默认跟随自身版本，旧 agent 会在连接时被拒绝，于是无法经 hub 升级。先在 `nodeferry.yaml` 把 `minAgentVersion` 临时设为节点当前版本（如 `"0.7.14"`，hub 约 2 秒内热加载生效，无需重启），再执行 `agent upgrade`，确认节点都回到线上、版本已是新版后，把 `minAgentVersion` 改回 `""` 即可自动热加载生效。
 
 ### 6.4 hub 与 agent 服务
 

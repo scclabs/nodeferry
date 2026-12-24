@@ -129,11 +129,11 @@ hub 只能把它记成**未接入**：`agent upgrade --in <集群>` 会**跳过*
 | **P5 完整迁移** | `move --to mlops --node <一台>`（跟进度）→ 逐台；再 `--detach` 一次（**等它跑完再发下一条**：hub 一次只允许一个批次）、`--concurrency 2` 一次；搬完补一次 `hub dispatch --action verify`；两个方向各跑；带业务负载的节点先用默认路径判跳过，再加 `--allow-workloads` 判放行 | 六动作顺序正确；搬完 `nodes`/`status` **立刻**跟到新集群（带业务负载而被门禁跳过的节点，留在源集群、状态里有"workload pod"跳过原因，判过）；`--allow-workloads` 放行后该台搬到目标集群（判过）；目标集群 Node Ready、代理指向正确；源集群旧登记被清（`source-registration-pruned` 自动判） |
 | **P6 护栏与失败面** | 冷却期内再搬（期望退 3 + 逐台理由）；缺 `--from` 的推断路径；源集群无登记的"归属存疑"；`--force-cooling`；清单里写不存在的名字；同机并发冲突 | 退出码与理由逐条对上[契约](../contracts/contract-cli-errors.md)；`nodes` 说"能搬"而 `move` 拒绝的组合**不得出现**（两边同判） |
 | **P7 恢复演练** | `service restart`（hub）；`service restart --node <一台>`；节点上 `kill` agent 进程；节点重启一次；`agent recover`（带外收尾，含 `--dry-run`）；hub 停机窗口内提交一次批次；**窗口内中断 cutover（人工项，见下）** | 视图靠重连恢复、批次可重提交；`ReportState` 补报进度；`recover` 只向前、不替 hub 决定；**正常搬运**后源集群旧登记被删（`kubectl` 里看不到它、hub 日志有「删掉源集群里的旧登记」）；重连退避有上界。**窗口内断连的补删**：F-4 已实现（agent 重连补报 `cutover` 成功时 hub 补删源集群旧登记）；本轮不造窗口内断连现场，仍记为"仅记录"，不作为判据 |
-
-**窗口内中断 cutover（已知不自动化，仅记录）**：在 cutover 中途打断 hub 需要人在跟前盯着制造半途状态，本流程不做，简报里标 `仅记录`。这是已知边界，不是缺陷；对应的 F-4（孤儿补删）已实现，但仍不造现场，只记录。
 | **P8 生命周期子命令** | `agent doctor --from-file f`；`service status\|logs --node`、`--in maas`；`agent upgrade --in maas`（已是最新）；`agent uninstall --node <一台>`（含 `--keep-registry`）；重新 `agent install` | doctor 只读且"没装"退 1；`restart` 轮询到 active 才算成功；升级/重装幂等；uninstall 清干净并（默认）撤预登记；重装后回到在线 |
 | **P9 版本专项** | 见 §5（按版本列出的回归判据），每轮把当轮修复的判据补进来 | 逐条见 §5 |
 | **P10 复位与结论** | **不再搬回起始归属**（决定：验收结束时节点停在最后一次搬运之后的集群，不做复位搬运）；`nodes`/`status`/`kubectl` 三方复核当前归属一致；脚本生成 `REPORT.md` 简报 | 三方（hub 视图、kubectl、`nodes --why` 的归属）逐台一致；简报每项一行，失败项附一句原因；`baseline.tsv` 仅作留痕，不作为验收判据 |
+
+**窗口内中断 cutover（已知不自动化，仅记录）**：在 cutover 中途打断 hub 需要人在跟前盯着制造半途状态，本流程不做，简报里标 `仅记录`。这是已知边界，不是缺陷；对应的 F-4（孤儿补删）已实现，但仍不造现场，只记录。
 
 **归属可读的人工核对命令**（与 `run.sh` 的 `ca_fingerprint_want` / 归属核对同一口径）：
 

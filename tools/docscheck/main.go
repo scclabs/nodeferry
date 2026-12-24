@@ -39,6 +39,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // contractDoc 是输出契约（报告字段的唯一事实源）。
@@ -87,9 +88,13 @@ func main() {
 	}
 
 	var problems []string
+	anchorsByFile := make(map[string]map[string]bool, len(docs))
+	for _, f := range docs {
+		anchorsByFile[filepath.Clean(f)] = collectAnchors(f)
+	}
 	for _, f := range docs {
 		rel, _ := filepath.Rel(root, f)
-		problems = append(problems, checkLinks(f, rel)...)
+		problems = append(problems, checkLinks(f, rel, anchorsByFile)...)
 		problems = append(problems, checkTables(f, rel)...)
 	}
 	problems = append(problems, checkReportContract(root)...)
@@ -106,33 +111,104 @@ func main() {
 	fmt.Printf("consistency check passed: %d documents; links, tables, report contract and header badges are all consistent.\n", len(docs))
 }
 
-// checkLinks 校验相对链接指向的文件存在。
-func checkLinks(path, rel string) []string {
+// checkLinks 校验相对链接指向的文件存在，且锚点（#anchor）在目标 Markdown 文件中真实存在。
+func checkLinks(path, rel string, anchorsByFile map[string]map[string]bool) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return []string{fmt.Sprintf("%s: read failed: %v", rel, err)}
 	}
 	dir := filepath.Dir(path)
+	inCode := false
 	var out []string
-	for _, m := range linkRe.FindAllStringSubmatch(string(data), -1) {
-		target := strings.TrimSpace(m[1])
-		if target == "" || strings.HasPrefix(target, "#") ||
-			strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") ||
-			strings.HasPrefix(target, "mailto:") {
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inCode = !inCode
 			continue
 		}
-		target = strings.SplitN(target, "#", 2)[0]
-		if target == "" {
+		if inCode {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(target))); err != nil {
-			out = append(out, fmt.Sprintf("%s: broken link -> %s", rel, target))
+		for _, m := range linkRe.FindAllStringSubmatch(line, -1) {
+			raw := strings.TrimSpace(m[1])
+			if raw == "" ||
+				strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") ||
+				strings.HasPrefix(raw, "mailto:") {
+				continue
+			}
+			filePart, anchor, hasAnchor := strings.Cut(raw, "#")
+			targetPath := filepath.Clean(path)
+			if filePart != "" {
+				targetPath = filepath.Clean(filepath.Join(dir, filepath.FromSlash(filePart)))
+				if _, err := os.Stat(targetPath); err != nil {
+					out = append(out, fmt.Sprintf("%s: broken link -> %s", rel, filePart))
+					continue
+				}
+			}
+			if hasAnchor && anchor != "" && strings.HasSuffix(strings.ToLower(targetPath), ".md") {
+				anchors := anchorsByFile[targetPath]
+				if anchors != nil && !anchors[strings.ToLower(anchor)] {
+					out = append(out, fmt.Sprintf("%s: broken anchor -> %s", rel, raw))
+				}
+			}
 		}
 	}
 	return out
 }
 
-// checkTables 校验同一张表内每行的列数一致。
+var headingRe = regexp.MustCompile(`^#{1,6}\s+(.+?)\s*#*\s*$`)
+
+// collectAnchors 按 GitHub Markdown 规则收集文件内所有标题锚点。
+func collectAnchors(path string) map[string]bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	anchors := map[string]bool{}
+	seen := map[string]int{}
+	inCode := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inCode = !inCode
+			continue
+		}
+		if inCode {
+			continue
+		}
+		m := headingRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		base := githubSlug(m[1])
+		if base == "" {
+			continue
+		}
+		n := seen[base]
+		seen[base] = n + 1
+		if n == 0 {
+			anchors[base] = true
+		} else {
+			anchors[fmt.Sprintf("%s-%d", base, n)] = true
+		}
+	}
+	return anchors
+}
+
+// githubSlug 近似 GitHub 标题锚点生成规则：去反引号、小写、保留字母/数字/连字符与下划线、空格转连字符。
+func githubSlug(heading string) string {
+	heading = strings.ReplaceAll(heading, "`", "")
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(heading)) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-':
+			b.WriteRune(r)
+		case unicode.IsSpace(r):
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// checkTables 校验同一张表内每行的列数一致，并拦下缺少表头分隔行的断裂表格块。
 func checkTables(path, rel string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -140,8 +216,13 @@ func checkTables(path, rel string) []string {
 	}
 	lines := strings.Split(string(data), "\n")
 	var out []string
+	inCode := false
 	for i := 0; i < len(lines); i++ {
-		if !tableRowRe.MatchString(lines[i]) {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
+			inCode = !inCode
+			continue
+		}
+		if inCode || !tableRowRe.MatchString(lines[i]) {
 			continue
 		}
 		j := i
@@ -149,7 +230,6 @@ func checkTables(path, rel string) []string {
 			j++
 		}
 		block := lines[i:j]
-		// 只有第 2 行是分隔行时才当成表格，避免把正文里以 | 开头的行也算进来。
 		if len(block) >= 2 && tableSepRe.MatchString(block[1]) {
 			want := cells(block[0])
 			for k, l := range block {
@@ -158,10 +238,23 @@ func checkTables(path, rel string) []string {
 						rel, i+k+1, k+1, got, want))
 				}
 			}
+		} else if looksLikeOrphanTable(block) {
+			out = append(out, fmt.Sprintf("%s:%d: broken/orphan table block (missing header separator row `| --- |`)",
+				rel, i+1))
 		}
 		i = j - 1
 	}
 	return out
+}
+
+func looksLikeOrphanTable(block []string) bool {
+	for _, l := range block {
+		t := strings.TrimSpace(l)
+		if !strings.HasPrefix(t, "|") || !strings.HasSuffix(t, "|") || cells(t) < 2 {
+			return false
+		}
+	}
+	return len(block) > 0
 }
 
 // cells 数一张表格行的列数：未被转义的竖线数 - 1。

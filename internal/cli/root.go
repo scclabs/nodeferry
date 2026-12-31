@@ -123,6 +123,7 @@ Quick start: ca init → config init <kubeconfig> → set listen.address → con
 		a.newAgentCmd(),
 		a.newHubCmd(),
 		a.newServiceCmd(),
+		a.newNotifyCmd(),
 	)
 	// 用法模板与内置命令文案在这里收口：cobra 的子命令继承父命令的模板，改一处覆盖整棵树。
 	root.SetUsageTemplate(usageTemplate)

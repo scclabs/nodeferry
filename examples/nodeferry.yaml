@@ -99,6 +99,17 @@ move:
   # 而用户看到失败就会重跑——那才是真正的破坏。要看进度用 `nodeferry status`。
   timeout: 0
 
+# ——— 批次结束通知（可选，默认关闭）———
+# 说明见 docs/contracts/contract-notify.md。webhook 地址即凭据：写进 0600 的文件，这里只填路径。
+# 配好后用 `nodeferry notify test` 验证。
+# notify:
+#   channels:
+#     - type: wecom                             # 企业微信群机器人
+#       urlFile: ~/.nodeferry/notify-wecom.url
+#     - type: feishu                            # 飞书自定义机器人
+#       urlFile: ~/.nodeferry/notify-feishu.url
+#       secretFile: ~/.nodeferry/notify-feishu.secret   # 启用签名校验时填
+
 # ——— 定时调度（可选，默认关闭）：工作时段内集群 A、其余时段集群 B ———
 # 说明与运维步骤见 docs/runbook.md §4（定时调度）。启用前先完成 observe 观察，再改为 act。
 

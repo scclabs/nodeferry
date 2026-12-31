@@ -551,6 +551,26 @@ hub 不持久化批次运行态，但持有集群身份注册表、CA 私钥与�
 - `nodeferry_batch_running`、`nodeferry_batches_total{state}`：运行中标志与内存保留批次计数
 - `nodeferry_cert_expiry_remaining_seconds{role="ca|server"}`：CA 与服务端证书剩余有效期（秒）
 - `nodeferry_schedule_calendar_remaining_days`：启用定时调度时，日历剩余覆盖天数
+- `nodeferry_notify_pending{channel}`、`nodeferry_notify_failed{channel}`：配置了通知时，待发与已放弃的条数
+
+### 6.9 批次结束通知（企业微信 / 飞书）
+
+完整搬运批次结束后，hub 向群机器人发一条汇总。在群里添加机器人，拿到 webhook 地址后在执行机上：
+
+```bash
+umask 077
+read -rs URL && printf '%s' "$URL" > /root/.nodeferry/notify-wecom.url   # 粘贴地址后回车，不进命令历史
+```
+
+在 `nodeferry.yaml` 中加入 `notify` 段（见 [examples/nodeferry.yaml](../examples/nodeferry.yaml)），然后发测试消息并重启 hub：
+
+```bash
+/root/.nodeferry/nodeferry notify test       # 每个通道一行结果
+/root/.nodeferry/nodeferry service restart
+```
+
+收不到时先看 `notify test` 的报错和 hub 日志中的 `notify:` 行。积压在 `/root/.nodeferry/notify/`。
+字段、触发规则与限制见[通知契约](contracts/contract-notify.md)。
 
 ---
 
@@ -606,5 +626,5 @@ ip route get <任一控制面IP>     # 看输出中的 src
 
 - [design.md](design.md)：分层、决策拍、状态机、护栏、日志约定
 - [requirements.md](requirements.md)：前提判据 A–G（门禁硬失败项）与 H（风险告知）
-- [contracts/](contracts/)：动作、身份协议、提交面、CLI 与退出码、报告
+- [contracts/](contracts/)：动作、身份协议、提交面、CLI 与退出码、报告、调度、通知
 - [acceptance/](acceptance/)：实测验收手册与全流程验收

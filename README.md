@@ -130,7 +130,8 @@ nodeferry move --from cluster-a --to cluster-b --nodes nodes.txt   # 多台
 | `status [--batch ID]` | 在线视图与批次进度 |
 | `agent install / doctor / upgrade / uninstall` | 节点入网、体检、升级、卸载（经 SSH） |
 | `service status / logs` | 节点 agent 状态（`--node`），或本机 hub 日志 |
-| `hub init` / `hub dispatch` | 执行机部署；`dispatch` 为排障入口，可指定一台或多台节点与动作（`--action` / `--actions`），同样经过全部护栏 |
+| `hub init` / `hub dispatch` / `hub cert renew` | 执行机部署；`dispatch` 为排障入口，可指定一台或多台节点与动作（`--action` / `--actions`），同样经过全部护栏；`cert renew` 续期 hub 服务端证书（运行期热加载） |
+| `notify test` | 向已配置的群机器人通道发送测试消息（企业微信 / 飞书） |
 | `completion <shell>` | 输出 shell 补全脚本（见下文） |
 | `config check` | 校验两侧配置 |
 | `version` | 打印版本 |

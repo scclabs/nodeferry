@@ -57,6 +57,7 @@
 | `agent uninstall (--node … \| --from-file <清单>) [--keep-registry] [--dry-run] [--report <文件\|->] [--ssh-*]` | 停服务、删单元、清 `~/.nodeferry`、复核删干净、撤销登记（运行中的同版本 hub 自动热加载生效，免重启；否则重启一次 hub；`--keep-registry` 保留名单条目）；已经干净的机器是成功而不是失败 | `nodeferry.yaml`（改 `identity.enrolled`） | 0 / 1 / 2 / 4 / 5 |
 | `service status\|restart\|logs [--node <地址> \| --in <集群>] [--lines N] [--report <文件\|->]` | 服务与日志：不给 `--node` / `--in` = **本机 hub**（直接 `systemctl` / `journalctl`，不经 SSH）；给了 = 节点上的 agent（经 SSH 调节点本机的 `agent service --local`）。`status` 报现状（没在跑也是成功回答），`restart` 轮询到 active 才算成功 | 只读 `nodeferry.yaml`；`--in` 另读提交面（问 hub 要名单） | 0 / 1 / 2 / 4 / 5 |
 | `agent recover [--dry-run]` | 节点本机带外收尾（hub 不可达时经 BMC/控制台在节点上执行）：只读进度账，若本地窗口内仍有 `join-spec.json` 凭据则完成 `join` 收尾；需要 hub 决策的方向性操作只报告不执行 | 只读 `agent.yaml`（`stateDir` / `toolsDir`） | 0 / 1 / 2 |
+| `notify test` | 向每个已配置的通知通道直接发一条测试消息（[通知契约](contract-notify.md)），不需要 hub 在运行 | 读 `nodeferry.yaml`（只校验 `notify` 段） | 0 / 1 / 2 |
 | `completion <bash\|zsh\|fish\|powershell>` | 输出对应 shell 的命令行补全脚本 | 不读任何配置 | 0 / 1 / 2 |
 
 **生命周期命令族**（`hub init` / `agent …` / `service …`，规格见[归档设计稿](../archive/plans/README.md)）——安装与运维面，四条纪律：
@@ -112,7 +113,7 @@
 
 | 机器 | 文件 | 字段组 | 默认落点 |
 |---|---|---|---|
-| 执行机 | `nodeferry.yaml` | `log` · `listen` · `pki` · `identity`（两份名单 + `allowedCIDRs`） · `clusters` · `limits` · `minAgentVersion` · `kubeconfigDir` · `socket` · `move`（本机客户端的 `timeout`） | `~/.nodeferry/nodeferry.yaml` |
+| 执行机 | `nodeferry.yaml` | `log` · `listen` · `pki` · `identity`（两份名单 + `allowedCIDRs`） · `clusters` · `limits` · `minAgentVersion` · `kubeconfigDir` · `socket` · `move`（本机客户端的 `timeout`） · `notify`（[通知契约](contract-notify.md)） | `~/.nodeferry/nodeferry.yaml` |
 | 节点 | `agent.yaml` | `log` · `hub` · `trustAnchor` · `tokenFile` · `stateDir` · `toolsDir` · `pki` · `heartbeat` | `~/.nodeferry/agent.yaml` |
 
 规则：

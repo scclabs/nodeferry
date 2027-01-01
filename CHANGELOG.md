@@ -20,6 +20,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **批次结束通知（企业微信 / 飞书群机器人）**：配置 `notify.channels` 后，完整搬运批次结束时发送汇总（已切换 / 失败 / 跳过等台数与节点清单）；事件先落盘再异步投递，失败退避重试、24 小时后放弃，不影响批次结论；新增 `nodeferry notify test` 与 `nodeferry_notify_pending` / `nodeferry_notify_failed` 指标。默认关闭；`schedule.notifyCmd` 行为不变。降级到旧版本前须删除 `notify` 段。
+
 ## [0.11.0] - 2026-12-24
 
 ### Added

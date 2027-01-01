@@ -11,6 +11,7 @@ import (
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
 	"github.com/scclabs/nodeferry/internal/nodefacts"
+	"github.com/scclabs/nodeferry/internal/notify"
 	"github.com/scclabs/nodeferry/internal/wire"
 )
 
@@ -241,6 +242,9 @@ type BatchSpec struct {
 	// AllowWorkloads 为真时，源节点上仍有业务负载（非 DaemonSet、未结束的 Pod）也放行搬走（`--allow-workloads`）。
 	// 默认假：有负载的节点跳过并列出 Pod。定时调度永远不设它（见 submit.go 的拒绝）。
 	AllowWorkloads bool
+	// Trigger 与 Skipped 只进结束通知：谁发起的；受理时就按台跳过（冷却）而不在 Nodes 里的机器。
+	Trigger string
+	Skipped []notify.Node
 }
 
 // defaultMaxFinishedBatches 是内存里保留的历史终态批次上限。

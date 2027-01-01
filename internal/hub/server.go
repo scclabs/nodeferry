@@ -20,6 +20,7 @@ import (
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/notify"
 	"github.com/scclabs/nodeferry/internal/registry"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
@@ -99,6 +100,8 @@ type Server struct {
 	// 不因为"这次是一个批次"而变得可以同时发生。
 	prepSem *semaphore
 	batches *batches
+	// sender 投递批次结束通知；未配置 notify 时为 nil。
+	sender *notify.Sender
 	// clusters 是集群客户端缓存（就绪核对读源集群 Node、切片2 装配参数要用）。
 	clusters *clusterCache
 	// sourceNodes 是"按集群名取读节点能力"的接缝：生产路径是缓存里的 cluster.Client，
@@ -216,6 +219,10 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("failed to read hub CA certificate %s: %w", cfg.PKI.CACert, err)
 	}
 
+	sender, err := newSender(cfg.Notify, opts.Log)
+	if err != nil {
+		return nil, err
+	}
 	allowed, allowedText := cfg.Identity.AllowedNetworks()
 	srv := &Server{
 		opts:        opts,
@@ -227,6 +234,7 @@ func New(opts Options) (*Server, error) {
 		tokens:      newTokenStore(opts.TokensDir),
 		issued:      newIssuances(),
 		batches:     newBatches(opts.Now),
+		sender:      sender,
 		prepSem:     newSemaphore(cfg.Limits.PrepConcurrency),
 		clusters:    newClusterCache(),
 		submitPath:  strings.TrimSpace(opts.SubmitSocketPath),
@@ -496,6 +504,7 @@ func (s *Server) ServeListener(ctx context.Context, lis net.Listener) error {
 		return fmt.Errorf("schedule: %w", err)
 	}
 	defer s.stopSchedule(cancelSched, schedDone)
+	defer s.startNotify(ctx)()
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(lis) }()
 

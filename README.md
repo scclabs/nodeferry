@@ -188,7 +188,7 @@ hub 侧护栏包括：窗口并发上限、源集群冷却期（默认 2 小时�
 | [requirements](docs/requirements.md) | 前提条件与门禁判据 |
 | [compatibility](docs/compatibility.md) | 兼容范围与部署形态 |
 | [agent-runbook](docs/acceptance/agent-runbook.md) · [procedure](docs/acceptance/procedure.md) | 实测验收手册与全流程验收 |
-| [contracts](docs/contracts/) | 身份协议、提交面、动作、CLI 退出码、报告 |
+| [contracts](docs/contracts/) | 身份协议、提交面、动作、CLI 退出码、报告、调度、通知 |
 | [examples](examples/) | `nodeferry.yaml` 与 `agent.yaml` 示例 |
 | [CHANGELOG](CHANGELOG.md) | 版本变更记录 |
 

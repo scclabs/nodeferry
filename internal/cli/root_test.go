@@ -541,6 +541,7 @@ var allCommandGroups = []commandGroup{
 	{"hub cert", []string{"hub", "cert"}, []string{"hub", "cert", "renew"}},
 	{"config", []string{"config"}, []string{"config", "check"}},
 	{"service", []string{"service"}, []string{"service", "status"}},
+	{"notify", []string{"notify"}, []string{"notify", "test"}},
 	{"completion", []string{"completion"}, []string{"completion", "bash"}},
 }
 

@@ -156,6 +156,21 @@ func (s *Server) renderMetrics() string {
 		}
 	}
 
+	// 6. 结束通知积压与放弃数（仅在配置了通道时输出）。
+	if s.sender != nil {
+		stats := s.sender.Stats()
+		b.WriteString("# HELP nodeferry_notify_pending Batch notifications waiting for delivery.\n")
+		b.WriteString("# TYPE nodeferry_notify_pending gauge\n")
+		for _, c := range s.cfg.Notify.Channels {
+			fmt.Fprintf(&b, "nodeferry_notify_pending{channel=%q} %d\n", c.Type, stats[c.Type].Pending)
+		}
+		b.WriteString("# HELP nodeferry_notify_failed Abandoned batch notifications retained on disk.\n")
+		b.WriteString("# TYPE nodeferry_notify_failed gauge\n")
+		for _, c := range s.cfg.Notify.Channels {
+			fmt.Fprintf(&b, "nodeferry_notify_failed{channel=%q} %d\n", c.Type, stats[c.Type].Failed)
+		}
+	}
+
 	return b.String()
 }
 

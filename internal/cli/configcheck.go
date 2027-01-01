@@ -95,6 +95,7 @@ func (a *App) checkRole(role string) roleCheck {
 	switch role {
 	case "hub":
 		l, err := rolecfg.LoadHub(rolecfg.Options{})
+		err = errors.Join(err, l.Config.Notify.CheckFiles())
 		return roleCheck{Role: "hub", Path: l.Path, Exists: l.Exists, Err: err}
 	case "agent":
 		l, err := rolecfg.LoadAgent(rolecfg.Options{})

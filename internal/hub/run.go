@@ -112,6 +112,9 @@ func (s *Server) runBatch(b *batch, actions []contract.Action) {
 	if cred, ok := b.creds.release(); ok {
 		s.releaseJoinCred(ctx, cred)
 	}
+	// 先落盘通知、后公布批次结束：看得到"已结束"时事件已经在盘上。
+	// finishedAt 此刻还没写，事件时间由 queueNotification 取当前时刻。
+	s.queueNotification(b)
 	b.finish(s.batches, state)
 	consecutive, tripped, _ := b.breaker.state()
 	fields := []any{"batchId", b.spec.ID, "state", state, "nodes", len(b.spec.Nodes),
@@ -502,6 +505,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	// 收尾顺序：服务先停（shutdown），再取消并等待调度循环退出；defer 保证任一返回路径都执行。
 	defer s.stopSchedule(cancel, schedDone)
+	defer s.startNotify(ctx)()
 	// 只读 Prometheus /metrics 端点（可选，默认关闭）。
 	stopMetrics, err := s.startMetrics(ctx)
 	if err != nil {

@@ -92,6 +92,8 @@ type Hub struct {
 	MetricsListen string `yaml:"metricsListen,omitempty"`
 	// Schedule 是时间窗调度（定时收敛 GPU 节点归属）的配置。默认关闭；见 Schedule。
 	Schedule Schedule `yaml:"schedule"`
+	// Notify 是批次结束通知（企业微信 / 飞书群机器人）。默认关闭。
+	Notify Notify `yaml:"notify,omitempty"`
 }
 
 // MoveClient 是执行机上**本机客户端**的设置。
@@ -492,6 +494,9 @@ func (h Hub) Validate() error {
 	if err := h.Schedule.validate(h); err != nil {
 		errs = append(errs, err)
 	}
+	if err := h.Notify.Validate(); err != nil {
+		errs = append(errs, err)
+	}
 	if _, err := h.Registry(); err != nil {
 		errs = append(errs, err)
 	}
@@ -587,6 +592,10 @@ func (h *Hub) expandPaths() {
 	h.KubeconfigDir = Expand(h.KubeconfigDir)
 	h.Socket = Expand(h.Socket)
 	h.Schedule.expandPaths()
+	for i := range h.Notify.Channels {
+		h.Notify.Channels[i].URLFile = Expand(h.Notify.Channels[i].URLFile)
+		h.Notify.Channels[i].SecretFile = Expand(h.Notify.Channels[i].SecretFile)
+	}
 }
 
 // validateMetricsListen 校验可选的 Prometheus /metrics 监听地址。

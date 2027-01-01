@@ -18,6 +18,7 @@ import (
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/identity"
+	"github.com/scclabs/nodeferry/internal/notify"
 	"github.com/scclabs/nodeferry/internal/rolecfg"
 	"github.com/scclabs/nodeferry/internal/version"
 	"github.com/scclabs/nodeferry/internal/wire"
@@ -211,6 +212,17 @@ func (s *Server) Submit(ctx context.Context, req *wire.SubmitRequest) (*wire.Sub
 		// 源集群旧登记默认清（见 nodeprune.go）：不清就只剩僵尸，还挂着该节点的 Pod。
 		KeepSourceNode: req.GetKeepSourceNode(),
 		AllowWorkloads: req.GetAllowWorkloads(),
+		Trigger:        notify.TriggerManual,
+	}
+	if isSchedulerCtx(ctx) {
+		spec.Trigger = notify.TriggerScheduler
+	}
+	for _, sk := range ready.skip {
+		name := sk.GetNode()
+		if name == "" {
+			name = sk.GetMachineId()
+		}
+		spec.Skipped = append(spec.Skipped, notify.Node{Name: name, Result: notify.Skipped, Reason: sk.GetReason()})
 	}
 	b, err := s.batches.create(spec)
 	if err != nil {

@@ -173,7 +173,7 @@ func (a *App) clusterHosts(ctx context.Context, cluster string) ([]string, error
 // clusterHostsFrom 从在线视图挑出该集群的机器，并给出**可作 SSH 目标**的地址。
 //
 // 这里必须取主机部分：在线视图的 Address 是 hub 看到的对端地址，带着 agent 拨号时的临时端口
-// （真机 2026-11-15 踩过：`agent upgrade --in maas` 把 `192.168.3.50:57300` 当 SSH 目标，
+// （真机 2026-11-15 踩过：`agent upgrade --in maas` 把 `192.0.2.50:57300` 当 SSH 目标，
 // scp 报 "dest open \"57300:/tmp/...\": No such file or directory"）。没有 Address 时退回名字
 // （DNS 与 ~/.ssh/config 的别名都可用）。
 func clusterHostsFrom(rows []nodeRow, cluster string) []string {

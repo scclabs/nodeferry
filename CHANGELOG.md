@@ -396,7 +396,7 @@
   `agent upgrade --from-file` 五台机器全报"节点侧输出了无法解析的一行 …（这一般是版本不一致）"，
   而节点上其实一个字节都没动。现在 SSH 会话只取 stdout，stderr 只在失败时拼进错误信息。
 - **`nodes --discover` 把已装好的机器当成候选**：在线视图的 `Address` 带着 agent 拨号的临时端口
-  （`192.168.3.50:57300`），而 API 侧给的是裸 InternalIP——IP 这条对齐路永远走不通，只能靠名字兜底
+  （`192.0.2.50:57300`），而 API 侧给的是裸 InternalIP——IP 这条对齐路永远走不通，只能靠名字兜底
   （真机 2026-11-15 踩过：5 台已接入的机器整批列进候选，汇总还写着"已接入的不打进 stdout"）。
   现在按主机部分对齐，名字只作兜底。
 - **`agent install` 会用目标地址盖掉已登记的名字**：`identity.enrolled[].name` 是人的抓手
@@ -417,7 +417,7 @@
   节点都报一条永远修不掉的 FAIL（真机 2026-11-15 看到 5/5 台全红）。体检现在按"秘密 0600、证书 0644"
   判：入网凭据与 agent 私钥 0600，agent 证书与信任锚 0644——与 `identity` 的 `fileModeCert` 一致。
 - **`--in <集群>` 把 hub 在线视图里的临时端口当成了 SSH 目标**：在线视图的 `Address` 是 hub 看到的
-  对端地址（`192.168.3.50:57300`，端口是 agent 拨号时的临时端口），`agent upgrade --in maas` 于是
+  对端地址（`192.0.2.50:57300`，端口是 agent 拨号时的临时端口），`agent upgrade --in maas` 于是
   报 `scp: dest open "57300:/tmp/…": No such file or directory`。现在只取主机部分（没有地址时退回名字），
   并补了 IPv6 括号形式的处理。
 

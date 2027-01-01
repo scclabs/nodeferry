@@ -57,7 +57,7 @@ flowchart LR
 - CNI 插件与运行时资产已就位
 - 执行机可以 SSH 到节点（`agent install` 经 SSH 投放；当前部署约定为 root）
 
-以上条件由门禁每次现算，不满足即硬失败。详细判据见 [前提条件](docs/requirements.md)；裸机准备见[实测验收手册](docs/acceptance/agent-runbook.md)。
+以上条件由门禁每次现算，不满足即硬失败。详细判据见 [前提条件](docs/requirements.md)（裸机需要具备的条件见其 §A–§H）。
 
 ## 安装
 

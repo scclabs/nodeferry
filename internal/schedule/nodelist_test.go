@@ -32,7 +32,7 @@ func TestParseNodeListRejectsInvalidNames(t *testing.T) {
 		"-g0007",                // 以 - 开头
 		"g0007-",                // 以 - 结尾
 		"g_0007",                // 非法字符
-		"192.168.3.21",          // 写成 IP 不是节点名
+		"192.0.2.21",            // 写成 IP 不是节点名
 		strings.Repeat("a", 64), // 超长
 	} {
 		if _, err := parseList(t, bad+"\n"); err == nil {

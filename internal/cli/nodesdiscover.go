@@ -140,7 +140,7 @@ func discoverRows(nodes []corev1.Node, online []nodeRow, inCluster string) []dis
 	byName := map[string]nodeRow{}
 	for _, r := range online {
 		// 在线视图的 Address 是 hub 看到的**对端地址**，带着 agent 拨号时的临时端口
-		// （192.168.3.50:57300），而 API 侧给的是裸 InternalIP——不取主机部分就永远对不上 IP，
+		// （192.0.2.50:57300），而 API 侧给的是裸 InternalIP——不取主机部分就永远对不上 IP，
 		// 于是"已接入"只能靠名字兜底（真机 2026-11-15 踩过：5 台已装好的机器被当成候选，
 		// 汇总还写着"已接入的不打进 stdout"）。名字会变（重装可能改登记名），IP 不会。
 		if host := hostOnlyAddr(r.Address); host != "" {

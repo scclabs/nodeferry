@@ -158,7 +158,7 @@ func TestDiscoverRowsAgainstWireView(t *testing.T) {
 
 // TestDiscoverRowsAlignsByIPWhenAddressCarriesAgentPort 是真机事故的回归测试（2026-11-15）：
 // 在线视图的 Address 是 hub 看到的对端地址，带着 agent 拨号时的临时端口
-// （192.168.3.50:57300），而 API 侧给的是裸 InternalIP。不取主机部分就永远对不上 IP，
+// （192.0.2.50:57300），而 API 侧给的是裸 InternalIP。不取主机部分就永远对不上 IP，
 // "已接入"只能靠名字兜底——重装改过登记名之后，5 台已装好的机器会被整批当成候选，
 // 汇总还写着"已接入的不打进 stdout"。
 func TestDiscoverRowsAlignsByIPWhenAddressCarriesAgentPort(t *testing.T) {

@@ -115,7 +115,7 @@ nodeferry agent doctor  --node <节点IP>                # 只读体检
 
 **成功标志**：`agent doctor` 全部通过，`nodeferry nodes --in <集群> --plain` 能看到该节点。
 
-**前置条件**：节点已满足[前提判据](requirements.md)。裸机准备见[实测验收手册](acceptance/agent-runbook.md)。nodeferry 不安装集群组件（kubelet、containerd、CNI、代理清单都要先就位）。
+**前置条件**：节点已满足[前提判据](requirements.md)（裸机需要具备的条件见其 §A–§H）。nodeferry 不安装集群组件（kubelet、containerd、CNI、代理清单都要先就位）。
 
 > 手工入网（`hub token issue` + 手写 `agent.yaml`）是低层路径，仅在无法 SSH 时使用，见[附录 A](#a-低层命令)。
 
@@ -291,8 +291,9 @@ hub 可以按时段自动收敛节点归属：工作时段内节点应在 `workC
 
 1. 配好日历与节点清单，设 `mode: observe`、`enabled: true`，重启 `nodeferry-hub.service`。
 2. 观察几个完整的昼夜周期。读取决策日志，确认 `desired` 与预期一致、漂移名单正确：
+   决策日志路径取 `nodeferry.yaml` 里的 `schedule.decisionLog`（必填配置项，无默认路径，示例 `~/.nodeferry/schedule/decisions.jsonl`，见 [examples/nodeferry.yaml](../examples/nodeferry.yaml)）：
    ```bash
-   tail -n 5 /root/.nodeferry/schedule/decisions.jsonl
+   tail -n 5 <配置项 schedule.decisionLog 的值>
    ```
 3. 确认无误后改 `mode: act` 并重启。首个边界前执行 `nodeferry status`，确认没有人工批次占用。
 

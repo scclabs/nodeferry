@@ -94,9 +94,13 @@ func TestBatchNotificationResults(t *testing.T) {
 		b.setNodeState(f.srv.batches, node(n), st, "why-"+n)
 	}
 
-	ev, ok := batchNotification(b)
+	at := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	ev, ok := batchNotification(b, at)
 	if !ok {
 		t.Fatal("a move batch must produce an event")
+	}
+	if !ev.Time.Equal(at) {
+		t.Errorf("ev.Time = %v, want %v", ev.Time, at)
 	}
 	got := map[string]notify.Result{}
 	for _, n := range ev.Nodes {
@@ -127,7 +131,7 @@ func TestReadOnlyAndSingleStepBatchesDoNotNotify(t *testing.T) {
 			t.Fatal(err)
 		}
 		b.setNodeState(f.srv.batches, batchNode{MachineID: "m"}, "done", "")
-		if _, ok := batchNotification(b); ok {
+		if _, ok := batchNotification(b, time.Now()); ok {
 			t.Errorf("actions %v must not notify", actions)
 		}
 	}

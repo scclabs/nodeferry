@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/scclabs/nodeferry/internal/contract"
 	"github.com/scclabs/nodeferry/internal/notify"
@@ -49,11 +50,10 @@ func (s *Server) queueNotification(b *batch) {
 	if s.sender == nil {
 		return
 	}
-	ev, ok := batchNotification(b)
+	ev, ok := batchNotification(b, s.now())
 	if !ok {
 		return
 	}
-	ev.Time = s.now()
 	if err := s.sender.Enqueue(ev); err != nil {
 		s.log.Error("notify: cannot queue batch notification", "batchId", b.spec.ID, "err", err)
 	}
@@ -61,7 +61,7 @@ func (s *Server) queueNotification(b *batch) {
 
 // batchNotification 从批次进度装配事件。只有完整搬运（含 join 与 verify）的批次才算
 // "切换"；全部节点无变化时不发。
-func batchNotification(b *batch) (notify.Event, bool) {
+func batchNotification(b *batch, at time.Time) (notify.Event, bool) {
 	if !slices.Contains(b.spec.Actions, contract.ActionJoin) || !slices.Contains(b.spec.Actions, contract.ActionVerify) {
 		return notify.Event{}, false
 	}
@@ -89,7 +89,7 @@ func batchNotification(b *batch) (notify.Event, bool) {
 		nodes = append(nodes, n)
 	}
 	nodes = append(nodes, b.spec.Skipped...)
-	ev := notify.NewEvent(b.finishedAt, notify.Batch{
+	ev := notify.NewEvent(at, notify.Batch{
 		ID: b.spec.ID, Trigger: b.spec.Trigger, From: b.spec.FromCluster, To: b.spec.ToCluster, Nodes: nodes,
 	})
 	return ev, ev.Notable()
